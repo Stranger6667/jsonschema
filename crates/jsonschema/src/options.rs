@@ -1448,8 +1448,8 @@ mod tests {
     use super::*;
     use referencing::{Registry, Resource, Retrieve, Uri};
     use serde_json::{json, Number, Value};
-    use std::sync::Mutex;
-    use test_case::test_case;
+    use std::{collections::HashMap, sync::Mutex};
+    use test_case::{test_case, test_matrix};
 
     fn custom(s: &str) -> bool {
         s.ends_with("42!")
@@ -1598,6 +1598,136 @@ mod tests {
              and retrieving it failed: Retrieval is disabled, cannot fetch \
              https://example.com/schema.json"
         );
+    }
+
+    #[test_matrix([Draft::Draft7, Draft::Draft201909, Draft::Draft202012], ["then", "else"])]
+    fn test_offline_ignores_branches_without_if(draft: Draft, keyword: &str) {
+        let schema = json!({(keyword): {"$ref": "https://example.invalid/schema"}});
+        let validator = crate::options()
+            .with_draft(draft)
+            .offline()
+            .build(&schema)
+            .unwrap();
+        assert!(validator.is_valid(&json!(0)));
+    }
+
+    #[test_case(true, "then")]
+    #[test_case(false, "else")]
+    fn test_offline_refuses_remote_references_in_conditional_branches(
+        condition: bool,
+        keyword: &str,
+    ) {
+        let uri = "https://example.invalid/schema";
+        let schema = json!({"if": condition, (keyword): {"$ref": uri}});
+        let error = crate::options().offline().build(&schema).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "Resource '{uri}' is not present in a registry and retrieving it failed: \
+                 Retrieval is disabled, cannot fetch {uri}"
+            )
+        );
+    }
+
+    #[test]
+    fn test_offline_ignores_branches_below_pointer_target() {
+        let schema = json!({
+            "$ref": "#/then",
+            "then": {"type": "integer", "else": {"$ref": "https://example.invalid/schema"}}
+        });
+        let validator = crate::options().offline().build(&schema).unwrap();
+        assert!(validator.is_valid(&json!(0)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
+    #[test_case("child/", json!({"$id": "child/"}), "https://example.invalid/child/dependency")]
+    #[test_case("#branch", json!({"$anchor": "branch"}), "https://example.invalid/dependency")]
+    #[test_case("https://example.invalid/root#/then", json!({}), "https://example.invalid/dependency")]
+    #[test_case("#/then", json!({}), "https://example.invalid/dependency")]
+    fn test_reference_can_select_an_ignored_branch(reference: &str, mut branch: Value, uri: &str) {
+        branch["allOf"] = json!([{"$ref": "dependency"}]);
+        let mut schema = json!({"$id": "https://example.invalid/root"});
+        schema["then"] = branch;
+        let validator = crate::options().offline().build(&schema).unwrap();
+        assert!(validator.is_valid(&json!("string")));
+
+        schema["$ref"] = json!(reference);
+        let retriever = RecordingRetriever::default();
+        let validator = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .unwrap();
+        assert_eq!(retriever.retrieved(), [uri]);
+        assert!(validator.is_valid(&json!(0)));
+    }
+
+    #[test]
+    fn test_dynamic_reference_can_select_an_ignored_branch() {
+        let schema = json!({
+            "$id": "https://example.invalid/root",
+            "$dynamicRef": "#branch",
+            "then": {"$dynamicAnchor": "branch", "allOf": [{"$ref": "dependency"}]}
+        });
+        let retriever = RecordingRetriever::default();
+        let validator = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .unwrap();
+        assert_eq!(
+            retriever.retrieved(),
+            ["https://example.invalid/dependency"]
+        );
+        assert!(validator.is_valid(&json!(0)));
+    }
+
+    // A schema nested deeper than the crawl recursion limit, with `$ref` at the bottom.
+    fn nested_reference(depth: usize, reference: &str) -> Value {
+        let mut schema = json!({"$ref": reference});
+        for _ in 0..depth {
+            schema = json!({"properties": {"nested": schema}});
+        }
+        schema
+    }
+
+    #[test_case(
+        json!({"then": {"$ref": "dependency"}}),
+        &["https://example.invalid/document"];
+        "ignored branch"
+    )]
+    #[test_case(
+        json!({"then": nested_reference(150, "dependency")}),
+        &["https://example.invalid/document"];
+        "deeply nested ignored branch"
+    )]
+    #[test_case(
+        json!({"$ref": "#/then", "then": {"$ref": "dependency"}}),
+        &["https://example.invalid/document", "https://example.invalid/dependency"];
+        "referenced branch"
+    )]
+    fn test_retrieved_document_with_branch_without_if(document: Value, expected: &[&str]) {
+        let retriever = RecordingRetriever::serving("https://example.invalid/document", document);
+        let schema = json!({"$ref": "https://example.invalid/document"});
+        let validator = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .unwrap();
+        assert_eq!(retriever.retrieved(), expected);
+        assert!(validator.is_valid(&json!(0)));
+    }
+
+    // `$dynamicAnchor` is not a keyword before 2020-12, so it does not select the branch.
+    #[test]
+    fn test_offline_ignores_dynamic_anchor_before_2020_12() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "then": {
+                "$anchor": "branch",
+                "$dynamicAnchor": "branch",
+                "$ref": "https://example.invalid/schema"
+            }
+        });
+        let validator = crate::options().offline().build(&schema).unwrap();
+        assert!(validator.is_valid(&json!(0)));
     }
 
     const ROOT_DRAFTS: [(Draft, &str); 5] = [
@@ -1757,6 +1887,21 @@ mod tests {
         );
     }
 
+    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
+    #[tokio::test]
+    async fn test_async_offline_ignores_branches_without_if() {
+        let schema = json!({
+            "then": {"$ref": "https://example.invalid/then"},
+            "else": {"$ref": "https://example.invalid/else"}
+        });
+        let validator = crate::async_options()
+            .offline()
+            .build(&schema)
+            .await
+            .unwrap();
+        assert!(validator.is_valid(&json!(0)));
+    }
+
     #[test]
     fn custom_format() {
         let schema = json!({"type": "string", "format": "custom"});
@@ -1840,11 +1985,21 @@ mod tests {
     }
 
     #[derive(Clone, Default)]
-    struct RecordingRetriever(Arc<Mutex<Vec<String>>>);
+    struct RecordingRetriever {
+        retrieved: Arc<Mutex<Vec<String>>>,
+        documents: Arc<HashMap<String, Value>>,
+    }
 
     impl RecordingRetriever {
+        fn serving(uri: &str, document: Value) -> Self {
+            Self {
+                documents: Arc::new(HashMap::from([(uri.to_string(), document)])),
+                ..Self::default()
+            }
+        }
+
         fn retrieved(&self) -> Vec<String> {
-            self.0.lock().expect("Lock is poisoned").clone()
+            self.retrieved.lock().expect("Lock is poisoned").clone()
         }
     }
 
@@ -1853,11 +2008,13 @@ mod tests {
             &self,
             uri: &Uri<String>,
         ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            self.0
+            self.retrieved
                 .lock()
                 .expect("Lock is poisoned")
                 .push(uri.as_str().to_string());
-            Ok(json!({"$schema": "https://json-schema.org/draft/2020-12/schema"}))
+            Ok(self.documents.get(uri.as_str()).cloned().unwrap_or_else(
+                || json!({"$schema": "https://json-schema.org/draft/2020-12/schema"}),
+            ))
         }
     }
 

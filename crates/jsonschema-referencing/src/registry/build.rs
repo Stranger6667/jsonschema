@@ -10,7 +10,7 @@ use std::{
 
 use ahash::{AHashMap, AHashSet};
 use fluent_uri::Uri;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::{
     cache::UriCache,
@@ -18,8 +18,8 @@ use crate::{
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
     resource::unescape_segment,
-    spec::{Children, ObjectAnalysis},
-    uri, Draft, Error, JsonPointerNode, Retrieve,
+    spec::{self, Children, ObjectAnalysis},
+    uri, Draft, Error, JsonPointerNode, Registry, Retrieve,
 };
 
 use super::{index::Index, input::PendingResource};
@@ -136,16 +136,44 @@ struct CrawlState {
     deferred_refs: Vec<PendingLocalRef>,
     /// Whether a resource whose draft is known has its `$schema` retrieved.
     retrieve_known_draft_meta_schemas: bool,
+    skip_ignored_conditionals: bool,
+    /// How many ignored `then` or `else` enclose the schema being crawled.
+    ignored_depth: u32,
+    /// Created when the crawl skips the first `then` or `else`.
+    ignored: Option<Box<IgnoredBranches>>,
+    /// Reference targets that may lie in an ignored `then` or `else`, not yet looked up.
+    targets: Vec<Arc<Uri<String>>>,
+}
+
+#[derive(Default)]
+struct IgnoredBranches {
+    /// The owning document of each schema indexed without scanning its references.
+    owners: AHashMap<NonZeroUsize, Arc<Uri<String>>>,
+    /// Reference targets already looked up.
+    looked_up_targets: AHashSet<Arc<Uri<String>>>,
 }
 
 impl CrawlState {
-    fn new(retrieve_known_draft_meta_schemas: bool) -> Self {
+    fn record_ignored(&mut self, schema: &Value, document_root_uri: &Arc<Uri<String>>) {
+        self.ignored
+            .get_or_insert_with(Box::default)
+            .owners
+            .insert(schema_ptr(schema), Arc::clone(document_root_uri));
+    }
+}
+
+impl CrawlState {
+    fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
         Self {
             external: AHashSet::new(),
             referenced_meta_schema_drafts: BTreeSet::new(),
             visited_schemas: AHashSet::new(),
             deferred_refs: Vec::new(),
             retrieve_known_draft_meta_schemas,
+            skip_ignored_conditionals,
+            ignored_depth: 0,
+            ignored: None,
+            targets: Vec::new(),
         }
     }
 }
@@ -158,12 +186,12 @@ struct BuildState<'a> {
 }
 
 impl BuildState<'_> {
-    fn new(retrieve_known_draft_meta_schemas: bool) -> Self {
+    fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
         Self {
             queue: VecDeque::new(),
             custom_metaschemas: Vec::new(),
             index: Index::default(),
-            crawl: CrawlState::new(retrieve_known_draft_meta_schemas),
+            crawl: CrawlState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals),
         }
     }
 }
@@ -183,8 +211,9 @@ pub(super) fn index_resources<'a>(
     resolution_cache: &mut UriCache,
     draft_override: Option<Draft>,
     retrieve_known_draft_meta_schemas: bool,
+    skip_ignored_conditionals: bool,
 ) -> Result<(Vec<String>, Index<'a>), Error> {
-    let mut state = BuildState::new(retrieve_known_draft_meta_schemas);
+    let mut state = BuildState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals);
     enqueue_resources(
         pairs,
         documents,
@@ -212,8 +241,9 @@ pub(super) async fn index_resources_async<'a>(
     resolution_cache: &mut UriCache,
     draft_override: Option<Draft>,
     retrieve_known_draft_meta_schemas: bool,
+    skip_ignored_conditionals: bool,
 ) -> Result<(Vec<String>, Index<'a>), Error> {
-    let mut state = BuildState::new(retrieve_known_draft_meta_schemas);
+    let mut state = BuildState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals);
     enqueue_resources(
         pairs,
         documents,
@@ -238,7 +268,7 @@ pub(super) fn build_index_from_stored<'a>(
     documents: &ResourceStore<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Index<'a>, Error> {
-    let mut state = BuildState::new(true);
+    let mut state = BuildState::new(true, false);
     let mut known_resources = KnownResources::default();
 
     for (doc_uri, document) in documents {
@@ -442,8 +472,82 @@ fn flush_pending<'a>(
 ) -> Result<(), Error> {
     let mut visited_local_refs = VisitedLocalRefs::new();
     drain_queue(state, documents, known_resources, resolution_cache)?;
-    process_deferred_refs(state, documents, resolution_cache, &mut visited_local_refs)?;
+    loop {
+        process_deferred_refs(state, documents, resolution_cache, &mut visited_local_refs)?;
+        if !activate_referenced_branches(state, resolution_cache)? {
+            break;
+        }
+    }
     Ok(())
+}
+
+/// Scan explicitly referenced schemas that the root crawl only indexed.
+fn activate_referenced_branches(
+    state: &mut BuildState<'_>,
+    resolution_cache: &mut UriCache,
+) -> Result<bool, Error> {
+    if state.crawl.targets.is_empty() {
+        return Ok(false);
+    }
+    let Some(mut ignored) = state.crawl.ignored.take() else {
+        return Ok(false);
+    };
+    let pending = std::mem::take(&mut state.crawl.targets);
+    let registry = Registry {
+        baseline: None,
+        resolution_cache: UriCache::new().into_shared(),
+        known_resources: KnownResources::new(),
+        index: std::mem::take(&mut state.index),
+    };
+    let mut unresolved = Vec::new();
+    let result = (|| {
+        let mut activated = false;
+        let mut visited = VisitedLocalRefs::new();
+        for target in pending {
+            if ignored.looked_up_targets.contains(&target) {
+                continue;
+            }
+            let mut base = (*target).clone();
+            base.set_fragment(None);
+            let resolver = registry.resolver(base);
+            let Ok(resolved) = resolver.lookup(target.as_str()) else {
+                // An external document may still be waiting to be retrieved and indexed.
+                unresolved.push(target);
+                continue;
+            };
+            ignored.looked_up_targets.insert(target);
+            let (contents, resolver, draft) = resolved.into_inner();
+            let Some(doc_key) = ignored.owners.get(&schema_ptr(contents)).cloned() else {
+                continue;
+            };
+            let base = resolver.base_uri();
+            let base = resolution_cache.resolve_against(&base.borrow(), base.as_str())?;
+            if state
+                .crawl
+                .visited_schemas
+                .contains(&visited_schema_context(&base, draft, contents))
+            {
+                continue;
+            }
+            // The root crawl scans schemas under a URN base, so their activation does too.
+            record_refs_recursive(
+                &base,
+                contents,
+                &mut state.crawl,
+                resolution_cache,
+                draft,
+                &doc_key,
+                &mut visited,
+                false,
+            )?;
+            activated = true;
+        }
+        Ok(activated)
+    })();
+    state.index = registry.index;
+    state.crawl.ignored = Some(ignored);
+    state.crawl.targets.append(&mut unresolved);
+    result
 }
 
 /// Process deferred local-ref targets collected during the main traversal.
@@ -495,6 +599,7 @@ fn process_deferred_refs<'a>(
                 draft,
                 &doc_key,
                 visited_local_refs,
+                true,
             )?;
         }
     }
@@ -630,6 +735,7 @@ async fn fetch_external_resources_async<'a>(
 const RECURSION_DEPTH_CAP: usize = 128;
 
 struct DeferredBorrowed<'v> {
+    in_ignored_branch: bool,
     base: Arc<Uri<String>>,
     subschema: &'v Value,
     draft: Draft,
@@ -681,12 +787,15 @@ fn crawl_borrowed_at<'r>(
         0,
     )?;
     while let Some(DeferredBorrowed {
+        in_ignored_branch,
         base,
         subschema,
         draft,
     }) = crawl.deferred.pop()
     {
+        crawl.state.crawl.ignored_depth = u32::from(in_ignored_branch);
         crawl_schema(&mut crawl, base, subschema, draft, false, 0)?;
+        crawl.state.crawl.ignored_depth = 0;
     }
     Ok(())
 }
@@ -732,41 +841,86 @@ fn crawl_schema<'v>(
             .register_borrowed_subresource(&base, draft, false, subschema);
     }
 
-    if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
-        record_refs(
-            &base,
-            analysis.dollar_ref,
-            analysis.meta_schema,
-            &mut crawl.state.crawl,
-            crawl.resolution_cache,
-            draft,
-            crawl.document_root_uri,
-            crawl.visited_local_refs,
-        )?;
+    if crawl.state.crawl.ignored_depth == 0 {
+        if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
+            record_refs(
+                &base,
+                analysis.dollar_ref,
+                analysis.meta_schema,
+                &mut crawl.state.crawl,
+                crawl.resolution_cache,
+                draft,
+                crawl.document_root_uri,
+                crawl.visited_local_refs,
+            )?;
+        }
+    } else {
+        crawl
+            .state
+            .crawl
+            .record_ignored(subschema, crawl.document_root_uri);
+        if analysis.has_anchor {
+            record_dynamic_anchor_target(
+                &mut crawl.state.crawl,
+                crawl.resolution_cache,
+                &base,
+                object,
+                draft,
+            );
+        }
     }
 
-    draft.walk_children(object, &mut |_key, _sub, child, child_draft| {
-        if depth + 1 >= RECURSION_DEPTH_CAP {
-            crawl.deferred.push(DeferredBorrowed {
-                base: Arc::clone(&base),
-                subschema: child,
-                draft: child_draft.detect(child),
-            });
-            Ok(())
-        } else {
-            crawl_schema(
-                crawl,
-                Arc::clone(&base),
-                child,
-                child_draft,
-                false,
-                depth + 1,
-            )
-        }
-    })
+    if crawl.state.crawl.skip_ignored_conditionals {
+        draft.walk_children(object, &mut |key, _sub, child, child_draft| {
+            let ignored = spec::is_ignored_conditional_branch(object, key);
+            crawl.state.crawl.ignored_depth += u32::from(ignored);
+            let result = if depth + 1 >= RECURSION_DEPTH_CAP {
+                crawl.deferred.push(DeferredBorrowed {
+                    in_ignored_branch: crawl.state.crawl.ignored_depth > 0,
+                    base: Arc::clone(&base),
+                    subschema: child,
+                    draft: child_draft.detect(child),
+                });
+                Ok(())
+            } else {
+                crawl_schema(
+                    crawl,
+                    Arc::clone(&base),
+                    child,
+                    child_draft,
+                    false,
+                    depth + 1,
+                )
+            };
+            crawl.state.crawl.ignored_depth -= u32::from(ignored);
+            result
+        })
+    } else {
+        draft.walk_children(object, &mut |_key, _sub, child, child_draft| {
+            if depth + 1 >= RECURSION_DEPTH_CAP {
+                crawl.deferred.push(DeferredBorrowed {
+                    in_ignored_branch: false,
+                    base: Arc::clone(&base),
+                    subschema: child,
+                    draft: child_draft.detect(child),
+                });
+                Ok(())
+            } else {
+                crawl_schema(
+                    crawl,
+                    Arc::clone(&base),
+                    child,
+                    child_draft,
+                    false,
+                    depth + 1,
+                )
+            }
+        })
+    }
 }
 
 struct DeferredOwned<'doc> {
+    in_ignored_branch: bool,
     base: Arc<Uri<String>>,
     subschema: &'doc Value,
     draft: Draft,
@@ -814,12 +968,14 @@ fn crawl_owned_at<'r>(
     )?;
 
     while let Some(DeferredOwned {
+        in_ignored_branch,
         base,
         subschema,
         draft,
         pointer,
     }) = deferred.pop()
     {
+        state.crawl.ignored_depth = u32::from(in_ignored_branch);
         crawl_owned_schema(
             base,
             subschema,
@@ -836,6 +992,7 @@ fn crawl_owned_at<'r>(
             resolution_cache,
             &mut visited_local_refs,
         )?;
+        state.crawl.ignored_depth = 0;
     }
     Ok(())
 }
@@ -913,49 +1070,95 @@ fn crawl_owned_schema<'r, 'doc>(
             .register_owned_subresource(&base, document, &pointer, draft, false, subschema);
     }
 
-    if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
-        record_refs(
-            &base,
-            analysis.dollar_ref,
-            analysis.meta_schema,
-            &mut state.crawl,
-            resolution_cache,
-            draft,
-            document_root_uri,
-            visited_local_refs,
-        )?;
+    if state.crawl.ignored_depth == 0 {
+        if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
+            record_refs(
+                &base,
+                analysis.dollar_ref,
+                analysis.meta_schema,
+                &mut state.crawl,
+                resolution_cache,
+                draft,
+                document_root_uri,
+                visited_local_refs,
+            )?;
+        }
+    } else {
+        state.crawl.record_ignored(subschema, document_root_uri);
+        if analysis.has_anchor {
+            record_dynamic_anchor_target(&mut state.crawl, resolution_cache, &base, object, draft);
+        }
     }
 
-    draft.walk_children(object, &mut |key, sub, child_value, child_draft| {
-        with_owned_child_path(path, key, sub.as_ref(), |child_path| {
-            if depth + 1 >= RECURSION_DEPTH_CAP {
-                deferred.push(DeferredOwned {
-                    base: Arc::clone(&base),
-                    subschema: child_value,
-                    draft: child_draft.detect(child_value),
-                    pointer: absolute_pointer(base_pointer, child_path),
-                });
-                Ok(())
-            } else {
-                crawl_owned_schema(
-                    Arc::clone(&base),
-                    child_value,
-                    child_draft,
-                    false,
-                    base_pointer,
-                    child_path,
-                    depth + 1,
-                    deferred,
-                    document_root_uri,
-                    document,
-                    state,
-                    known_resources,
-                    resolution_cache,
-                    visited_local_refs,
-                )
-            }
+    if state.crawl.skip_ignored_conditionals {
+        draft.walk_children(object, &mut |key, sub, child_value, child_draft| {
+            let ignored = spec::is_ignored_conditional_branch(object, key);
+            state.crawl.ignored_depth += u32::from(ignored);
+            let result = with_owned_child_path(path, key, sub.as_ref(), |child_path| {
+                if depth + 1 >= RECURSION_DEPTH_CAP {
+                    deferred.push(DeferredOwned {
+                        in_ignored_branch: state.crawl.ignored_depth > 0,
+                        base: Arc::clone(&base),
+                        subschema: child_value,
+                        draft: child_draft.detect(child_value),
+                        pointer: absolute_pointer(base_pointer, child_path),
+                    });
+                    Ok(())
+                } else {
+                    crawl_owned_schema(
+                        Arc::clone(&base),
+                        child_value,
+                        child_draft,
+                        false,
+                        base_pointer,
+                        child_path,
+                        depth + 1,
+                        deferred,
+                        document_root_uri,
+                        document,
+                        state,
+                        known_resources,
+                        resolution_cache,
+                        visited_local_refs,
+                    )
+                }
+            });
+            state.crawl.ignored_depth -= u32::from(ignored);
+            result
         })
-    })
+    } else {
+        draft.walk_children(object, &mut |key, sub, child_value, child_draft| {
+            with_owned_child_path(path, key, sub.as_ref(), |child_path| {
+                if depth + 1 >= RECURSION_DEPTH_CAP {
+                    deferred.push(DeferredOwned {
+                        in_ignored_branch: false,
+                        base: Arc::clone(&base),
+                        subschema: child_value,
+                        draft: child_draft.detect(child_value),
+                        pointer: absolute_pointer(base_pointer, child_path),
+                    });
+                    Ok(())
+                } else {
+                    crawl_owned_schema(
+                        Arc::clone(&base),
+                        child_value,
+                        child_draft,
+                        false,
+                        base_pointer,
+                        child_path,
+                        depth + 1,
+                        deferred,
+                        document_root_uri,
+                        document,
+                        state,
+                        known_resources,
+                        resolution_cache,
+                        visited_local_refs,
+                    )
+                }
+            })
+        })
+    }
 }
 
 /// Index the subschemas below `subschema`, which declares `$schema`, under that `$schema` when
@@ -1063,6 +1266,9 @@ fn record_refs<'doc>(
         }
         if is_local {
             if reference.len() > 1 && record_local_ref_visit(visited, base, reference) {
+                if crawl.skip_ignored_conditionals {
+                    record_local_target(crawl, resolution_cache, base, reference);
+                }
                 crawl.deferred_refs.push(PendingLocalRef {
                     document_root_uri: Arc::clone(doc_key),
                     pointer: reference.trim_start_matches('#').to_string(),
@@ -1081,6 +1287,9 @@ fn record_refs<'doc>(
             crawl.referenced_meta_schema_drafts.insert(draft);
             continue;
         }
+        if crawl.skip_ignored_conditionals {
+            crawl.targets.push(Arc::clone(&resolved));
+        }
         let resolved = (*resolved).clone();
 
         let kind = if key == "$schema" {
@@ -1095,6 +1304,48 @@ fn record_refs<'doc>(
     Ok(())
 }
 
+/// Record a reference if it can reach an ignored `then` or `else`: anything but a JSON Pointer
+/// that passes through neither keyword.
+#[inline(never)]
+fn record_local_target(
+    crawl: &mut CrawlState,
+    resolution_cache: &mut UriCache,
+    base: &Arc<Uri<String>>,
+    reference: &str,
+) {
+    let reachable = match reference.strip_prefix("#/") {
+        Some(pointer) => {
+            pointer.contains("then") || pointer.contains("else") || pointer.contains('%')
+        }
+        None => reference.len() > 1,
+    };
+    if reachable {
+        if let Ok(uri) = resolution_cache.resolve_against(&base.borrow(), reference) {
+            crawl.targets.push(uri);
+        }
+    }
+}
+
+/// Record a `$dynamicAnchor` in an ignored `then` or `else` as a reference target: dynamic
+/// scope can reach it without a reference naming it.
+#[cold]
+fn record_dynamic_anchor_target(
+    crawl: &mut CrawlState,
+    resolution_cache: &mut UriCache,
+    base: &Arc<Uri<String>>,
+    object: &Map<String, Value>,
+    draft: Draft,
+) {
+    if !matches!(draft, Draft::Draft202012 | Draft::Unknown) {
+        return;
+    }
+    if let Some(anchor) = object.get("$dynamicAnchor").and_then(Value::as_str) {
+        if let Ok(uri) = resolution_cache.resolve_against(&base.borrow(), format!("#{anchor}")) {
+            crawl.targets.push(uri);
+        }
+    }
+}
+
 fn record_refs_from_object<'doc>(
     base: &Arc<Uri<String>>,
     contents: &'doc Value,
@@ -1103,8 +1354,9 @@ fn record_refs_from_object<'doc>(
     draft: Draft,
     doc_key: &Arc<Uri<String>>,
     visited: &mut VisitedLocalRefs<'doc>,
+    skip_urn_bases: bool,
 ) -> Result<(), Error> {
-    if base.scheme().as_str() == "urn" {
+    if skip_urn_bases && base.scheme().as_str() == "urn" {
         return Ok(());
     }
     if let Some(object) = contents.as_object() {
@@ -1134,42 +1386,49 @@ fn record_refs_recursive<'doc>(
     draft: Draft,
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
+    skip_urn_bases: bool,
 ) -> Result<(), Error> {
-    let current_base = match draft.id_of(contents) {
-        Some(id) => resolve_id(base, id, resolution_cache)?,
-        None => Arc::clone(base),
-    };
-
     if !crawl
         .visited_schemas
-        .insert(visited_schema_context(&current_base, draft, contents))
+        .insert(visited_schema_context(base, draft, contents))
     {
         return Ok(());
     }
 
     record_refs_from_object(
-        &current_base,
+        base,
         contents,
         crawl,
         resolution_cache,
         draft,
         doc_key,
         visited_refs,
+        skip_urn_bases,
     )?;
 
-    for subresource in draft.subresources_of(contents) {
-        let subresource_draft = draft.detect(subresource);
+    let Some(object) = contents.as_object() else {
+        return Ok(());
+    };
+    draft.walk_children(object, &mut |key, _sub, child, child_draft| {
+        if crawl.skip_ignored_conditionals && spec::is_ignored_conditional_branch(object, key) {
+            return Ok(());
+        }
+        let child_draft = child_draft.detect(child);
+        let child_base = match child_draft.id_of(child) {
+            Some(id) => resolve_id(base, id, resolution_cache)?,
+            None => Arc::clone(base),
+        };
         record_refs_recursive(
-            &current_base,
-            subresource,
+            &child_base,
+            child,
             crawl,
             resolution_cache,
-            subresource_draft,
+            child_draft,
             doc_key,
             visited_refs,
-        )?;
-    }
-    Ok(())
+            skip_urn_bases,
+        )
+    })
 }
 
 fn enqueue_fragment_entry(

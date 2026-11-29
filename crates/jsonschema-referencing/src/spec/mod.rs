@@ -29,6 +29,11 @@ pub(crate) enum Children {
     ObjectOfObjects,
 }
 
+/// A conditional branch is ignored unless its schema also has an `if` keyword.
+pub(crate) fn is_ignored_conditional_branch(schema: &Map<String, Value>, key: &str) -> bool {
+    matches!(key, "then" | "else") && !schema.contains_key("if")
+}
+
 /// Call `f` for every subschema of `schema`, passing `draft` through unchanged.
 #[inline]
 pub(crate) fn walk_children<'a>(
