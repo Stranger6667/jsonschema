@@ -126,7 +126,6 @@ fn initial_output_capacity(value: &Value) -> usize {
     estimated.clamp(MIN_CAPACITY, MAX_PREALLOC)
 }
 
-#[derive(Default)]
 struct CanonicalFormatter {
     default: CompactFormatter,
 }
