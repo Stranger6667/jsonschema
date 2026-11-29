@@ -1377,17 +1377,17 @@ pub(crate) fn build_validator<F: Json>(
         validate_schema(draft, schema)?;
     }
 
-    if let Some(registry) = config.registry {
-        let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
-        let registry = registry
-            .add(base_uri.as_str(), resource)?
-            .retriever(config.retriever.clone())
-            .draft(draft)
-            .retrieve_known_draft_meta_schemas(config.draft.is_none())
-            .prepare()?;
-        return build_validator_with_registry(config, schema, draft, resource, &registry);
-    }
-    let (registry, _) = build_registry(config, draft, resource, resource.id())?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+    let builder = match config.registry {
+        Some(registry) => registry.add(base_uri.as_str(), resource)?,
+        None => referencing::Registry::new().add(base_uri.as_str(), resource)?,
+    };
+    let registry = builder
+        .retriever(config.retriever.clone())
+        .draft(draft)
+        .retrieve_known_draft_meta_schemas(config.draft.is_none())
+        .skip_ignored_conditionals()
+        .prepare()?;
     build_validator_with_registry(config, schema, draft, resource, &registry)
 }
 
@@ -1421,20 +1421,18 @@ pub(crate) async fn build_validator_async<F: Json>(
         validate_schema(draft, schema)?;
     }
 
-    if let Some(registry) = config.registry {
-        let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource_ref.id())?;
-        let registry = registry
-            .add(base_uri.as_str(), resource_ref)?
-            .async_retriever(config.retriever.clone())
-            .draft(draft)
-            .retrieve_known_draft_meta_schemas(config.draft.is_none())
-            .async_prepare()
-            .await?;
-        return build_validator_with_registry(config, schema, draft, resource_ref, &registry);
-    }
-
-    let (registry, _) =
-        build_registry_async(config, draft, resource_ref, resource_ref.id()).await?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource_ref.id())?;
+    let builder = match config.registry {
+        Some(registry) => registry.add(base_uri.as_str(), resource_ref)?,
+        None => referencing::Registry::new().add(base_uri.as_str(), resource_ref)?,
+    };
+    let registry = builder
+        .async_retriever(config.retriever.clone())
+        .draft(draft)
+        .retrieve_known_draft_meta_schemas(config.draft.is_none())
+        .skip_ignored_conditionals()
+        .async_prepare()
+        .await?;
     build_validator_with_registry(config, schema, draft, resource_ref, &registry)
 }
 

@@ -34,6 +34,7 @@ pub static SPECIFICATIONS: LazyLock<Registry<'static>> =
 pub struct RegistryBuilder<'a> {
     baseline: Option<&'a Registry<'a>>,
     pending: AHashMap<Uri<String>, PendingResource<'a>>,
+    skip_ignored_conditionals: bool,
     retriever: Arc<dyn Retrieve>,
     #[cfg(feature = "retrieve-async")]
     async_retriever: Option<Arc<dyn crate::AsyncRetrieve>>,
@@ -90,6 +91,7 @@ impl<'a> RegistryBuilder<'a> {
         Self {
             baseline: None,
             pending: AHashMap::new(),
+            skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
             #[cfg(feature = "retrieve-async")]
             async_retriever: None,
@@ -102,6 +104,7 @@ impl<'a> RegistryBuilder<'a> {
         Self {
             baseline: Some(registry),
             pending: AHashMap::new(),
+            skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
             #[cfg(feature = "retrieve-async")]
             async_retriever: None,
@@ -113,6 +116,15 @@ impl<'a> RegistryBuilder<'a> {
     #[must_use]
     pub fn draft(mut self, draft: Draft) -> Self {
         self.draft = Some(draft);
+        self
+    }
+
+    /// Skip reference discovery in `then` and `else` without a sibling `if`, unless a reference
+    /// selects them.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn skip_ignored_conditionals(mut self) -> Self {
+        self.skip_ignored_conditionals = true;
         self
     }
 
@@ -163,6 +175,7 @@ impl<'a> RegistryBuilder<'a> {
             #[cfg(feature = "retrieve-async")]
             async_retriever: self.async_retriever,
             draft: self.draft,
+            skip_ignored_conditionals: self.skip_ignored_conditionals,
             retrieve_known_draft_meta_schemas: self.retrieve_known_draft_meta_schemas,
         })
     }
@@ -186,6 +199,7 @@ impl<'a> RegistryBuilder<'a> {
             #[cfg(feature = "retrieve-async")]
             async_retriever: self.async_retriever,
             draft: self.draft,
+            skip_ignored_conditionals: self.skip_ignored_conditionals,
             retrieve_known_draft_meta_schemas: self.retrieve_known_draft_meta_schemas,
         };
         for (uri, resource) in pairs {
@@ -217,6 +231,7 @@ impl<'a> RegistryBuilder<'a> {
             &mut resolution_cache,
             self.draft,
             self.retrieve_known_draft_meta_schemas,
+            self.skip_ignored_conditionals,
         )?;
         build::validate_custom_metaschemas(&custom_metaschemas, &known_resources)?;
         Ok(Registry {
@@ -253,6 +268,7 @@ impl<'a> RegistryBuilder<'a> {
             &mut resolution_cache,
             self.draft,
             self.retrieve_known_draft_meta_schemas,
+            self.skip_ignored_conditionals,
         )
         .await?;
         build::validate_custom_metaschemas(&custom_metaschemas, &known_resources)?;

@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- External `$ref`s in `then` or `else` without `if` causing validator construction to fail. [#2056](https://github.com/Stranger6667/jsonschema/issues/2056)
 - `contentEncoding: base16` accepting strings with characters whose uppercase form is a hex digit, such as U+FB00 (LATIN SMALL LIGATURE FF).
 - `CanonicalSchema#satisfiability` answering `:unknown` for Draft 4 schemas that need an integer.
 
