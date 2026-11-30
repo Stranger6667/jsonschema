@@ -31,7 +31,7 @@ insta = "1"
 prettyplease = "0.3"
 test-case = "3"
 jsonschema = { path = "../jsonschema", features = ["macros"] }
-codspeed-criterion-compat = { version = "5.0", default-features = false }
+codspeed-criterion-compat = { version = "6.1", default-features = false }
 criterion = { version = "0.8", default-features = false }
 benchmark = { path = "../benchmark" }
 
