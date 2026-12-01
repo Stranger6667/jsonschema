@@ -30,7 +30,7 @@ tls-aws-lc-rs = ["rustls/aws-lc-rs"]
 # Use ring instead of aws-lc-rs for TLS.
 tls-ring = ["rustls/ring"]
 # Support for arbitrarily large integers and exact decimal values when parsing JSON from strings.
-arbitrary-precision = ["serde_json/arbitrary_precision", "dep:num-bigint", "jsonschema-macros?/arbitrary-precision", "jsonschema-value/arbitrary-precision"]
+arbitrary-precision = ["serde_json/arbitrary_precision", "dep:fraction", "jsonschema-macros?/arbitrary-precision", "jsonschema-value/arbitrary-precision"]
 # The `#[jsonschema::validator]` compile-time validator macro.
 # `float-roundtrip` keeps the macro's schema parsing bit-identical to the runtime's.
 macros = ["dep:jsonschema-macros", "jsonschema-macros/float-roundtrip", "jsonschema-value/macros"]
@@ -71,12 +71,13 @@ bytecount = { version = "0.6", features = ["runtime-dispatch-simd"] }
 data-encoding = "2.9"
 email_address = "0.2.9"
 fancy-regex = "0.20.2"
-fraction = { version = "0.17", default-features = false, features = [
+fraction = { version = "0.17", default-features = false, optional = true, features = [
   "with-bigint",
 ] }
 idna = { version = "1.0.2", optional = true }
 itoa = "1"
-num-bigint = { version = "0.4", optional = true }
+num-bigint = "0.4"
+num-integer = "0.1"
 num-cmp = "0.1"
 num-traits = "0.2.19"
 percent-encoding = "2.3"

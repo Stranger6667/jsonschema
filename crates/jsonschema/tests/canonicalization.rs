@@ -2284,6 +2284,20 @@ fn divisors_past_exact_precision(text: &str, expected: &Value) {
     assert_eq!(&form, expected);
 }
 
+// Divisors combine as the decimals they are written as, so the canonical form accepts what the
+// pair accepts.
+#[test_case(752_577_685_822_761.1, true; "twenty steps of the larger divisor")]
+#[test_case(940_722_107_278_451.4, false; "a common multiple of a misread divisor")]
+fn combined_fractional_divisors_keep_their_values(instance: f64, expected: bool) {
+    let schema = json!({"allOf": [{"multipleOf": 37_628_884_291_138.055}, {"multipleOf": 0.1}]});
+    let form = canonicalize(&schema)
+        .expect("canonicalizes")
+        .to_json_schema();
+    let instance = json!(instance);
+    assert_eq!(jsonschema::is_valid(&schema, &instance), expected);
+    assert_eq!(jsonschema::is_valid(&form, &instance), expected);
+}
+
 // A multiple of the divisor survives even where the integer type cannot hold it.
 #[cfg(not(feature = "arbitrary-precision"))]
 #[test]

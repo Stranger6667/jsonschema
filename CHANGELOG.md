@@ -5,6 +5,7 @@
 ### Fixed
 
 - `multipleOf` results for numbers past `f64` precision or far apart in magnitude.
+- `canonicalize` combining fractional `multipleOf` divisors into one that accepts different numbers.
 
 ## [0.64.0] - 2026-12-01
 
