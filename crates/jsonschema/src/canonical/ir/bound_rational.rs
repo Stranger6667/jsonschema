@@ -1,9 +1,10 @@
 //! A positive `multipleOf` divisor over the `number` domain.
 use std::cmp::Ordering;
 
-use fraction::{BigFraction, BigInt, Integer, Sign};
 use jsonschema_value::numeric_check::{divisor_kind, satisfies_multiple_of, DivisorKind};
-use num_traits::{One, Signed, Zero};
+use num_bigint::{BigInt, BigUint, Sign};
+use num_integer::Integer;
+use num_traits::{FromPrimitive, One, Signed, Zero};
 use serde_json::Number;
 
 use super::{normalized_number, BoundInteger};
@@ -15,7 +16,96 @@ use super::{normalized_number, BoundInteger};
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct BoundRational {
     limit: Number,
-    value: Option<BigFraction>,
+    value: Option<Rational>,
+}
+
+/// An exact rational in lowest terms, with the sign on the numerator.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Rational {
+    numerator: BigInt,
+    denominator: BigUint,
+}
+
+impl Rational {
+    fn new(numerator: BigInt, denominator: BigUint) -> Self {
+        let common = numerator.magnitude().gcd(&denominator);
+        if common.is_one() {
+            return Self {
+                numerator,
+                denominator,
+            };
+        }
+        Self {
+            numerator: numerator / BigInt::from(common.clone()),
+            denominator: denominator / common,
+        }
+    }
+
+    fn whole(numerator: BigInt) -> Self {
+        Self {
+            numerator,
+            denominator: BigUint::one(),
+        }
+    }
+
+    /// The number a JSON number literal writes, `None` for anything else.
+    fn parse_decimal(text: &str) -> Option<Self> {
+        let (mantissa, exponent) = match text.find(['e', 'E']) {
+            Some(position) => (&text[..position], text[position + 1..].parse::<i32>().ok()?),
+            None => (text, 0),
+        };
+        let (negative, mantissa) = match mantissa.strip_prefix('-') {
+            Some(rest) => (true, rest),
+            None => (false, mantissa),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        let digits = BigUint::parse_bytes(format!("{whole}{fraction}").as_bytes(), 10)?;
+        let exponent = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
+        let ten = BigUint::from(10_u8);
+        let (numerator, denominator) = if exponent >= 0 {
+            (digits * ten.pow(exponent.unsigned_abs()), BigUint::one())
+        } else {
+            (digits, ten.pow(exponent.unsigned_abs()))
+        };
+        let sign = if negative { Sign::Minus } else { Sign::Plus };
+        Some(Self::new(
+            BigInt::from_biguint(sign, numerator),
+            denominator,
+        ))
+    }
+
+    #[cfg(feature = "arbitrary-precision")]
+    fn of_fraction(value: &fraction::BigFraction) -> Option<Self> {
+        let sign = if value.is_sign_negative() {
+            Sign::Minus
+        } else {
+            Sign::Plus
+        };
+        let numerator = BigInt::from_biguint(sign, value.numer()?.clone());
+        Some(Self::new(numerator, value.denom()?.clone()))
+    }
+
+    fn is_one(&self) -> bool {
+        self.numerator.is_one() && self.denominator.is_one()
+    }
+
+    fn is_negative(&self) -> bool {
+        self.numerator.is_negative()
+    }
+}
+
+impl PartialOrd for Rational {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Rational {
+    fn cmp(&self, other: &Self) -> Ordering {
+        // Denominators are positive, so cross-multiplying keeps the order.
+        (&self.numerator * BigInt::from(other.denominator.clone()))
+            .cmp(&(&other.numerator * BigInt::from(self.denominator.clone())))
+    }
 }
 
 /// What a divisor becomes over the integers.
@@ -39,7 +129,7 @@ impl BoundRational {
     }
 
     /// The rational the divisor denotes, when this build holds it.
-    fn exact_value(&self) -> Option<&BigFraction> {
+    fn exact_value(&self) -> Option<&Rational> {
         self.value.as_ref()
     }
 
@@ -72,7 +162,11 @@ impl BoundRational {
         let (Some(mine), Some(theirs)) = (self.exact_value(), other.exact_value()) else {
             return false;
         };
-        (theirs / mine.clone()).denom().is_none_or(One::is_one)
+        // `theirs / mine` is whole when `mine`'s numerator times `theirs`' denominator divides
+        // `theirs`' numerator times `mine`'s denominator.
+        let dividend = theirs.numerator.magnitude() * &mine.denominator;
+        let divisor = mine.numerator.magnitude() * &theirs.denominator;
+        (dividend % divisor).is_zero()
     }
 
     /// Whether one divisor may stand in for the other. A whole divisor within `f64` keeps integer
@@ -96,9 +190,9 @@ impl BoundRational {
     pub(crate) fn checked_lcm(&self, other: &Self) -> Option<Self> {
         // For reduced fractions `lcm(p/q, r/s)` is `lcm(p, r) / gcd(q, s)`.
         let (mine, theirs) = (self.exact_value()?, other.exact_value()?);
-        let numerator = mine.numer()?.lcm(theirs.numer()?);
-        let denominator = mine.denom()?.gcd(theirs.denom()?);
-        let combined = Self::new(&decimal(&BigFraction::new(numerator, denominator))?)?;
+        let numerator = mine.numerator.lcm(&theirs.numerator);
+        let denominator = mine.denominator.gcd(&theirs.denominator);
+        let combined = Self::new(&decimal(&Rational::new(numerator, denominator))?)?;
         // A text the validator reads as a different number cannot stand for the pair, and nor
         // can one it reads with different arithmetic.
         (combined.exact_value().is_some()
@@ -145,7 +239,7 @@ impl BoundRational {
     pub(crate) fn without_factors_of(&self, other: &Self) -> Option<Self> {
         let (mine, theirs) = (self.whole()?, other.whole()?);
         // The largest divisor of `mine` built only from primes `theirs` has.
-        let (mut shared, mut rest) = (fraction::BigUint::one(), mine.clone());
+        let (mut shared, mut rest) = (BigUint::one(), mine.clone());
         loop {
             let common = rest.gcd(theirs);
             if common.is_one() {
@@ -157,14 +251,17 @@ impl BoundRational {
         if shared.is_one() || !(theirs % &shared).is_zero() {
             return None;
         }
-        Self::new(&decimal(&BigFraction::new(rest, fraction::BigUint::one()))?)
+        Self::new(&decimal(&Rational::whole(BigInt::from(rest)))?)
             .filter(|stripped| stripped.exact_value().is_some())
     }
 
     /// The divisor as a whole number, when it is one.
-    fn whole(&self) -> Option<&fraction::BigUint> {
+    fn whole(&self) -> Option<&BigUint> {
         let value = self.exact_value()?;
-        value.denom()?.is_one().then(|| value.numer()).flatten()
+        value
+            .denominator
+            .is_one()
+            .then(|| value.numerator.magnitude())
     }
 
     /// The first multiple at or past `bound` in `direction`, as a bound including it. `None` when
@@ -195,7 +292,7 @@ impl BoundRational {
 
     /// Whether the divisor is `1`, which accepts exactly the integers.
     pub(crate) fn is_identity(&self) -> bool {
-        self.exact_value().is_some_and(One::is_one)
+        self.exact_value().is_some_and(Rational::is_one)
     }
 
     /// Whether every whole value is a multiple, which leaves the divisor no work on the integers.
@@ -217,8 +314,7 @@ impl BoundRational {
     fn integer_fold(&self) -> IntegerFold {
         let Some(numerator) = self
             .exact_value()
-            .and_then(BigFraction::numer)
-            .and_then(|numerator| numerator.to_string().parse().ok())
+            .and_then(|value| value.numerator.to_string().parse().ok())
             .and_then(|numerator: Number| BoundInteger::from_number(&numerator))
         else {
             return IntegerFold::Unfaithful;
@@ -255,20 +351,9 @@ impl Ord for BoundRational {
 
 /// How many whole steps of `divisor` reach `bound`, rounded as `direction` says. Rational division
 /// would reduce the quotient before it is rounded away, and reduction walks the whole numerator.
-fn step_index(
-    bound: &BigFraction,
-    divisor: &BigFraction,
-    direction: super::Round,
-) -> Option<BigInt> {
-    let (bound_numerator, bound_denominator) = (bound.numer()?, bound.denom()?);
-    let (divisor_numerator, divisor_denominator) = (divisor.numer()?, divisor.denom()?);
-    let magnitude = BigInt::from(bound_numerator * divisor_denominator);
-    let numerator = if bound.is_sign_negative() {
-        -magnitude
-    } else {
-        magnitude
-    };
-    let denominator = BigInt::from(bound_denominator * divisor_numerator);
+fn step_index(bound: &Rational, divisor: &Rational, direction: super::Round) -> Option<BigInt> {
+    let numerator = &bound.numerator * BigInt::from(divisor.denominator.clone());
+    let denominator = BigInt::from(&bound.denominator * divisor.numerator.magnitude());
     Some(match direction {
         super::Round::Up => numerator.div_ceil(&denominator),
         super::Round::Down => numerator.div_floor(&denominator),
@@ -278,8 +363,9 @@ fn step_index(
 /// `divisor * index`, already in lowest terms. A reduced divisor leaves the index as the only thing
 /// its denominator can share a factor with, and taking the index modulo that denominator first keeps
 /// the common factor off the numerator, which is the part that grows.
-fn grid_point(divisor: &BigFraction, index: &BigInt) -> Option<BigFraction> {
-    let (divisor_numerator, divisor_denominator) = (divisor.numer()?, divisor.denom()?);
+fn grid_point(divisor: &Rational, index: &BigInt) -> Option<Rational> {
+    let (divisor_numerator, divisor_denominator) =
+        (divisor.numerator.magnitude(), &divisor.denominator);
     let magnitude = index.magnitude();
     let common = (magnitude % divisor_denominator).gcd(divisor_denominator);
     let numerator = divisor_numerator * (magnitude / &common);
@@ -293,38 +379,46 @@ fn grid_point(divisor: &BigFraction, index: &BigInt) -> Option<BigFraction> {
     } else {
         Sign::Plus
     };
-    Some(BigFraction::new_raw_signed(sign, numerator, denominator))
+    Some(Rational {
+        numerator: BigInt::from_biguint(sign, numerator),
+        denominator,
+    })
 }
 
 /// The rational a JSON number denotes, when this build reads one that round-trips to its text.
 /// Exact arithmetic may only stand in for a text it reproduces: past `f64` precision `exact`
 /// rounds, and the rounded value is not what the validator compares against.
-fn denoted(number: &Number) -> Option<BigFraction> {
+fn denoted(number: &Number) -> Option<Rational> {
     exact(number).filter(|value| decimal(value).as_ref() == Some(number))
 }
 
-/// The rational this build reads a JSON number as, which past `f64` precision is a rounded one.
-fn exact(number: &Number) -> Option<BigFraction> {
+/// The rational this build reads a JSON number as, which past `f64` precision is a rounded one:
+/// a whole `f64` is the integer it holds, and a fractional one the decimal it prints as.
+fn exact(number: &Number) -> Option<Rational> {
     #[cfg(feature = "arbitrary-precision")]
     {
         if let Some(value) = jsonschema_value::numeric::bignum::try_parse_bigint(number) {
-            return Some(jsonschema_value::numeric::bignum::whole(value));
+            return Some(Rational::whole(value));
         }
         if let Some(value) = jsonschema_value::numeric::bignum::try_parse_bigfraction(number) {
-            return Some(value);
+            return Rational::of_fraction(&value);
         }
     }
-    number.as_f64().map(BigFraction::from)
+    let value = number.as_f64().filter(|value| value.is_finite())?;
+    if value.fract() == 0.0 {
+        return BigInt::from_f64(value).map(Rational::whole);
+    }
+    Rational::parse_decimal(&format!("{value:e}"))
 }
 
 /// `value` written as a decimal JSON number, or `None` when no finite decimal writes it.
-fn decimal(value: &BigFraction) -> Option<Number> {
-    let (numerator, denominator) = (value.numer()?, value.denom()?);
+fn decimal(value: &Rational) -> Option<Number> {
+    let (numerator, denominator) = (value.numerator.magnitude(), &value.denominator);
     // Scaling by ten clears one factor of two and one of five, so a finite decimal exists exactly
     // when those are the denominator's only prime factors, and the wider power decides how many
     // places it takes.
     let (mut rest, mut twos, mut fives) = (denominator.clone(), 0_u32, 0_u32);
-    let (two, five) = (fraction::BigUint::from(2_u8), fraction::BigUint::from(5_u8));
+    let (two, five) = (BigUint::from(2_u8), BigUint::from(5_u8));
     while (&rest % &two).is_zero() {
         rest /= &two;
         twos += 1;
@@ -337,24 +431,15 @@ fn decimal(value: &BigFraction) -> Option<Number> {
         return None;
     }
     let places = twos.max(fives);
-    let text = decimal_text(numerator, denominator, places, value.is_sign_negative());
-    debug_assert_eq!(
-        text,
-        format!("{value:.width$}", width = places as usize),
-        "the scaled text reads as the formatted one"
-    );
-    text.parse().ok()
+    decimal_text(numerator, denominator, places, value.is_negative())
+        .parse()
+        .ok()
 }
 
-/// The text `format!("{value:.places$}")` writes. Scaling to a whole number and placing the point
-/// keeps this clear of the fraction crate's formatting, which walks the numerator once per place.
-fn decimal_text(
-    numerator: &fraction::BigUint,
-    denominator: &fraction::BigUint,
-    places: u32,
-    negative: bool,
-) -> String {
-    let scale = fraction::BigUint::from(10_u8).pow(places);
+/// `numerator / denominator` written with `places` digits after the point, scaled to a whole
+/// number so the digits come from one conversion.
+fn decimal_text(numerator: &BigUint, denominator: &BigUint, places: u32, negative: bool) -> String {
+    let scale = BigUint::from(10_u8).pow(places);
     debug_assert!(
         (&scale % denominator).is_zero(),
         "ten to the places is a multiple of the denominator"
