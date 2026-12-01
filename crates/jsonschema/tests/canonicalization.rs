@@ -2298,6 +2298,21 @@ fn combined_fractional_divisors_keep_their_values(instance: f64, expected: bool)
     assert_eq!(jsonschema::is_valid(&form, &instance), expected);
 }
 
+// A common multiple past `f64` precision has no decimal the validator reads as it, so the divisors
+// stay apart.
+#[test_case(0.3, 2_257_733_057_468_283.5; "beside three tenths")]
+#[test_case(0.07, 526_804_380_075_932.75; "beside seven hundredths")]
+fn divisors_whose_common_multiple_rounds_stay_apart(divisor: f64, instance: f64) {
+    let schema =
+        json!({"allOf": [{"multipleOf": 37_628_884_291_138.055}, {"multipleOf": divisor}]});
+    let form = canonicalize(&schema)
+        .expect("canonicalizes")
+        .to_json_schema();
+    let instance = json!(instance);
+    assert!(!jsonschema::is_valid(&schema, &instance));
+    assert!(!jsonschema::is_valid(&form, &instance));
+}
+
 // A multiple of the divisor survives even where the integer type cannot hold it.
 #[cfg(not(feature = "arbitrary-precision"))]
 #[test]

@@ -192,10 +192,11 @@ impl BoundRational {
         let (mine, theirs) = (self.exact_value()?, other.exact_value()?);
         let numerator = mine.numerator.lcm(&theirs.numerator);
         let denominator = mine.denominator.gcd(&theirs.denominator);
-        let combined = Self::new(&decimal(&Rational::new(numerator, denominator))?)?;
+        let common = Rational::new(numerator, denominator);
+        let combined = Self::new(&decimal(&common)?)?;
         // A text the validator reads as a different number cannot stand for the pair, and nor
         // can one it reads with different arithmetic.
-        (combined.exact_value().is_some()
+        (combined.exact_value() == Some(&common)
             && combined.shares_arithmetic(self)
             && combined.shares_arithmetic(other))
         .then_some(combined)
