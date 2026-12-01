@@ -3938,6 +3938,12 @@ pub mod __private {
             crate::numeric::is_multiple_of_float(value, multiple)
         }
 
+        /// Check `multipleOf` with whole divisors past `2^53` using runtime numeric semantics.
+        #[must_use]
+        pub fn is_multiple_of_whole(value: &serde_json::Number, multiple: u64) -> bool {
+            crate::numeric::is_multiple_of_whole(value, multiple)
+        }
+
         /// Check numeric bounds with a compiled descriptor for arbitrary-precision schemas.
         #[cfg(feature = "arbitrary-precision")]
         #[must_use]

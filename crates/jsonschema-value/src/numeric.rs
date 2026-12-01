@@ -7,7 +7,8 @@
     clippy::must_use_candidate
 )]
 
-use fraction::{BigFraction, One, Zero};
+#[cfg(feature = "arbitrary-precision")]
+use fraction::BigFraction;
 #[cfg(feature = "arbitrary-precision")]
 use std::cmp::Ordering;
 
@@ -167,67 +168,161 @@ fn parse_exponent(bytes: &mut impl Iterator<Item = u8>) -> Option<i32> {
     Some(if negative { -exponent } else { exponent })
 }
 
-/// Whether `value / multiple` is an integer, in the decimal reading both operands print as.
-///
-/// `None` when either side leaves `i128`, which leaves the caller on `BigFraction`. That
-/// fallback is not exact - `fraction` builds its rational from around 16 significant digits
-/// of the binary value, reading `1070468.14` as `1070468.1399999998` - so this answers
-/// wherever it can rather than only where the two agree.
-fn divides_exactly(value: f64, multiple: f64) -> Option<bool> {
-    let (value_mantissa, value_decimals) = decimal_parts(value)?;
-    let (multiple_mantissa, multiple_decimals) = decimal_parts(multiple)?;
-    if multiple_mantissa == 0 {
-        return None;
-    }
-    // value / multiple = (value_mantissa * 10^multiple_decimals)
-    //                  / (multiple_mantissa * 10^value_decimals)
-    // Cancelling the shared powers of ten first keeps both sides inside `i128` far more often.
-    let shared = value_decimals.min(multiple_decimals);
-    let scale = |mantissa: i128, decimals: i32| {
-        let places = u32::try_from(decimals - shared).ok()?;
-        mantissa.checked_mul(10_i128.checked_pow(places)?)
-    };
-    Some(scale(value_mantissa, multiple_decimals)? % scale(multiple_mantissa, value_decimals)? == 0)
+/// A positive `multipleOf` divisor as `mantissa * 10^exponent`, with no trailing zero in
+/// `mantissa`. A divisor held as `u64` or `f64` keeps its mantissa within `u64`, so every product
+/// of two remainders below stays inside `u128`.
+#[derive(Clone, Copy)]
+struct Divisor {
+    mantissa: u128,
+    exponent: i64,
 }
 
+impl Divisor {
+    /// The decimal a float divisor prints as.
+    fn of_float(value: f64) -> Option<Self> {
+        let (mantissa, decimals) = decimal_parts(value)?;
+        Some(Self {
+            mantissa: mantissa.unsigned_abs(),
+            exponent: -i64::from(decimals),
+        })
+    }
+
+    #[cfg(not(feature = "arbitrary-precision"))]
+    fn of_whole(value: u64) -> Self {
+        Self {
+            mantissa: u128::from(value),
+            exponent: 0,
+        }
+    }
+
+    /// Whether `digits * 10^exponent` is a multiple, given `remainder`, which is `digits` modulo
+    /// the mantissa, for non-zero `digits` with no trailing zero.
+    fn divides(self, remainder: u128, exponent: i64) -> bool {
+        // A negative shift asks `digits` to divide by ten, which it never does.
+        let Ok(mut shift) = u64::try_from(exponent.saturating_sub(self.exponent)) else {
+            return false;
+        };
+        // `remainder * 10^shift` modulo the mantissa, by repeated squaring. Once the shift covers
+        // the mantissa's factors of two and five the answer stops depending on it, so a
+        // saturated exponent still gives the exact answer.
+        let (mut remainder, mut base) = (remainder, 10 % self.mantissa);
+        while shift > 0 && remainder != 0 {
+            if shift & 1 == 1 {
+                remainder = remainder * base % self.mantissa;
+            }
+            base = base * base % self.mantissa;
+            shift >>= 1;
+        }
+        remainder == 0
+    }
+
+    /// Whether `mantissa * 10^exponent` is a multiple.
+    fn divides_decimal(self, mantissa: i128, exponent: i64) -> bool {
+        let (mut mantissa, mut exponent) = (mantissa.unsigned_abs(), exponent);
+        if mantissa == 0 {
+            return true;
+        }
+        while mantissa % 10 == 0 {
+            mantissa /= 10;
+            exponent += 1;
+        }
+        self.divides(mantissa % self.mantissa, exponent)
+    }
+
+    /// Whether the JSON number written in `text` is a multiple, read digit by digit.
+    fn divides_text(self, text: &str) -> bool {
+        let mut remainder = 0_u128;
+        let mut nonzero = false;
+        // Zeros are held back until a later digit, so trailing ones move into the exponent.
+        let mut zeros: i64 = 0;
+        let mut fraction: i64 = 0;
+        let mut in_fraction = false;
+        let mut exponent: i64 = 0;
+        let mut exponent_negative = false;
+        let mut in_exponent = false;
+        for byte in text.bytes() {
+            match byte {
+                b'0'..=b'9' if in_exponent => {
+                    exponent = exponent
+                        .saturating_mul(10)
+                        .saturating_add(i64::from(byte - b'0'));
+                }
+                b'0' => {
+                    zeros = zeros.saturating_add(1);
+                    fraction = fraction.saturating_add(i64::from(in_fraction));
+                }
+                b'1'..=b'9' => {
+                    if nonzero {
+                        for _ in 0..zeros {
+                            remainder = remainder * 10 % self.mantissa;
+                        }
+                    }
+                    zeros = 0;
+                    nonzero = true;
+                    remainder = (remainder * 10 + u128::from(byte - b'0')) % self.mantissa;
+                    fraction = fraction.saturating_add(i64::from(in_fraction));
+                }
+                b'.' => in_fraction = true,
+                b'e' | b'E' => in_exponent = true,
+                b'-' if in_exponent => exponent_negative = true,
+                _ => {}
+            }
+        }
+        let exponent = if exponent_negative {
+            -exponent
+        } else {
+            exponent
+        };
+        self.divides(
+            remainder,
+            exponent.saturating_sub(fraction).saturating_add(zeros),
+        )
+    }
+}
+
+/// Whether the instance is a multiple of `divisor`, read as the number it holds: integers exactly,
+/// floats below `2^53` as the decimal they print as, and anything else by its written digits.
+fn holds_multiple<N: crate::JsonNumber>(value: &N, divisor: Divisor) -> bool {
+    if let Some(value) = value.as_u64() {
+        return divisor.divides_decimal(i128::from(value), 0);
+    }
+    if let Some(value) = value.as_i64() {
+        return divisor.divides_decimal(i128::from(value), 0);
+    }
+    match value.as_f64() {
+        // Zero is a multiple of any number, but a magnitude below the smallest subnormal reads
+        // as zero without being one.
+        Some(0.0) => decimal_is_zero(&value.as_str()),
+        Some(float) if float.abs() < MAX_SAFE_INTEGER as f64 => {
+            decimal_parts(float).is_some_and(|(mantissa, decimals)| {
+                divisor.divides_decimal(mantissa, -i64::from(decimals))
+            })
+        }
+        // Past `2^53` a float's binary value can differ from the decimal it prints as.
+        _ => divisor.divides_text(&value.as_str()),
+    }
+}
+
+/// `multipleOf` with a fractional divisor, read as the decimal it prints as.
 pub fn is_multiple_of_float<N: crate::JsonNumber>(value: &N, multiple: f64) -> bool {
     #[cfg(feature = "arbitrary-precision")]
     if let Some(decimal) = bignum::past_digit_budget(&value.as_str()) {
         return bignum::Decimal::of_limit(multiple)
             .is_some_and(|multiple| decimal.is_multiple_of(&multiple));
     }
-    if let Some(value_f64) = value.as_f64() {
-        // Zero is a multiple of any non-zero number, but a magnitude below the smallest
-        // subnormal reads as zero without being one.
-        if value_f64.is_zero() {
-            return decimal_is_zero(&value.as_str());
-        }
-        if value_f64.abs() < multiple {
-            return false;
-        }
-        // From the JSON Schema spec
-        //
-        // > A numeric instance is valid only if division by this keyword's value results in an integer.
-        //
-        // For fractions, integers have denominator equal to one.
-        //
-        // Ref: https://json-schema.org/draft/2020-12/json-schema-validation#section-6.2.1
-        if let Some(answer) = divides_exactly(value_f64, multiple) {
-            return answer;
-        }
-        (BigFraction::from(value_f64) / BigFraction::from(multiple))
-            .denom()
-            .is_none_or(One::is_one)
-    } else {
-        // This branch is only possible for large floats in scientific notation, we don't really
-        // support it
-        false
+    // A non-zero magnitude below the divisor's is never a multiple.
+    if value
+        .as_f64()
+        .is_some_and(|float| float != 0.0 && float.abs() < multiple)
+    {
+        return false;
     }
+    Divisor::of_float(multiple).is_some_and(|divisor| holds_multiple(value, divisor))
 }
 
 /// The maximum integer that can be exactly represented in f64.
 /// Beyond this value, f64 loses precision and arithmetic operations become unreliable.
-const MAX_SAFE_INTEGER: u64 = 1u64 << 53;
+pub(crate) const MAX_SAFE_INTEGER: u64 = 1u64 << 53;
 
 /// A finite `f64` as a JSON number holding the value the float holds.
 ///
@@ -276,81 +371,98 @@ pub(crate) fn decimal_is_multiple_of(text: &str, divisor: u64) -> Option<bool> {
 }
 
 pub fn is_multiple_of_integer<N: crate::JsonNumber>(value: &N, multiple: f64) -> bool {
-    // Integer instances use integer modulo directly: it is exact and avoids the slower float
-    // `fract()` + `%`. The divisor guard keeps it exact - divisors above 2^53 may already have
-    // lost precision when converted to f64 during schema compilation, and `multiple > 0.0` avoids
-    // a divide-by-zero panic on the integer modulo. Non-integer or huge instances fall through to
-    // the f64 path below.
-    let divisor_ok =
-        multiple > 0.0 && multiple <= MAX_SAFE_INTEGER as f64 && multiple.fract() == 0.0;
-    if divisor_ok {
-        if let Some(v) = value.as_u64() {
-            return (v % (multiple as u64)) == 0;
-        }
-        if let Some(v) = value.as_i64() {
-            return (v % (multiple as i64)) == 0;
-        }
-        // An integer past `u64` still divides exactly, and `as_f64` below would answer about the
-        // value it rounds to instead.
-        #[cfg(feature = "arbitrary-precision")]
-        if let Some(decimal) = bignum::past_digit_budget(&value.as_str()) {
-            return bignum::Decimal::of_limit(multiple)
-                .is_some_and(|multiple| decimal.is_multiple_of(&multiple));
-        }
-        #[cfg(feature = "arbitrary-precision")]
-        if let Some(big_value) = bignum::try_parse_bigint(&value.to_number()) {
-            let divisor = num_bigint::BigInt::from(multiple as i64);
-            return bignum::is_multiple_of_bigint(&big_value, &divisor);
-        }
-        // Only where `f64` cannot answer exactly, so the literal is not rendered on the hot path.
-        #[cfg(not(feature = "arbitrary-precision"))]
-        if value
-            .as_f64()
-            .is_none_or(|value_f64| value_f64.abs() >= MAX_SAFE_INTEGER as f64)
-        {
-            if let Some(answer) = decimal_is_multiple_of(&value.as_str(), multiple as u64) {
-                return answer;
-            }
-        }
+    // Integer modulo is exact while the divisor is, which `f64` guarantees up to `2^53`.
+    if !(multiple > 0.0 && multiple <= MAX_SAFE_INTEGER as f64) {
+        return is_multiple_of_whole_float(value, multiple);
     }
+    is_multiple_of_whole(value, multiple as u64)
+}
 
-    if let Some(value_f64) = value.as_f64() {
-        // A magnitude below the smallest subnormal underflows to zero, which the modulo below
-        // would read as the divisor dividing evenly; such a value is a proper fraction of any
-        // whole divisor.
-        if value_f64 == 0.0 && !decimal_is_zero(&value.as_str()) {
-            return false;
+/// `multipleOf` with a whole divisor past `2^53`, which `f64` cannot hold exactly.
+pub fn is_multiple_of_whole<N: crate::JsonNumber>(value: &N, multiple: u64) -> bool {
+    if let Some(value) = value.as_u64() {
+        return value % multiple == 0;
+    }
+    if let Some(value) = value.as_i64() {
+        return value.unsigned_abs() % multiple == 0;
+    }
+    float_is_multiple_of_integer(value, multiple)
+}
+
+/// `multipleOf` with a float divisor past `2^53`, which is the integer the float holds.
+fn is_multiple_of_whole_float<N: crate::JsonNumber>(value: &N, multiple: f64) -> bool {
+    let (odd, twos) = binary_parts(multiple);
+    let integer = value
+        .as_u64()
+        .map(u128::from)
+        .or_else(|| value.as_i64().map(i64::unsigned_abs).map(u128::from));
+    if let Some(integer) = integer {
+        return integer == 0
+            || (integer.trailing_zeros() >= twos && integer % u128::from(odd) == 0);
+    }
+    match value.as_f64() {
+        Some(0.0) => decimal_is_zero(&value.as_str()),
+        // `f64` remainder is exact.
+        Some(float) => float % multiple == 0.0,
+        None => false,
+    }
+}
+
+/// A float past `2^53`, every one of which is whole, as `odd * 2^twos`: the integer it holds.
+fn binary_parts(float: f64) -> (u64, u32) {
+    let bits = float.to_bits();
+    let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
+    let zeros = mantissa.trailing_zeros();
+    // The biased exponent of a float past `2^53` is at least 1076.
+    let exponent = ((bits >> 52) & 0x7ff) as u32 - 1075;
+    (mantissa >> zeros, exponent + zeros)
+}
+
+/// Whether a float past `2^53` is a multiple of a whole divisor. Without an exponent, its text
+/// writes the digits exactly; otherwise it is the integer the float holds.
+#[cfg(not(feature = "arbitrary-precision"))]
+fn whole_float_is_multiple<N: crate::JsonNumber>(value: &N, float: f64, divisor: u64) -> bool {
+    let text = value.as_str();
+    if !text.contains(['e', 'E']) {
+        return Divisor::of_whole(divisor).divides_text(&text);
+    }
+    let (odd, twos) = binary_parts(float);
+    let modulus = u128::from(divisor);
+    let (mut remainder, mut base, mut exponent) = (u128::from(odd) % modulus, 2 % modulus, twos);
+    while exponent > 0 && remainder != 0 {
+        if exponent & 1 == 1 {
+            remainder = remainder * base % modulus;
         }
-        // As the divisor has its fractional part as zero, then any value with a non-zero
-        // fractional part can't be a multiple of this divisor, therefore it is short-circuited
-        value_f64.fract() == 0. && (value_f64 % multiple) == 0.
-    } else {
-        // Number doesn't fit in f64 - must be huge with arbitrary_precision
-        #[cfg(feature = "arbitrary-precision")]
-        {
-            // Try parsing as BigInt first for large integers
-            if let Some(big_value) = bignum::try_parse_bigint(&value.to_number()) {
-                use num_bigint::BigInt;
-                // Convert the multiple to BigInt.
-                // Note: For large divisors beyond i64/u64 range, the schema compilation
-                // should have created a MultipleOfBigIntValidator instead, which stores
-                // the divisor as BigInt directly. This path handles the case where the
-                // instance is huge but the divisor fits in f64.
-                // Since we know multiple is an integer (checked before calling this function),
-                // we can safely convert via i64 for divisors in the i64 range.
-                // For divisors beyond i64 but representable in f64, precision may be lost,
-                // but that's inherent to f64 representation.
-                let multiple_int = BigInt::from(multiple as i64);
-                return bignum::is_multiple_of_bigint(&big_value, &multiple_int);
-            }
-            // Not an integer - can't be a multiple of an integer divisor
-            false
+        base = base * base % modulus;
+        exponent >>= 1;
+    }
+    remainder == 0
+}
+
+#[cfg(feature = "arbitrary-precision")]
+fn float_is_multiple_of_integer<N: crate::JsonNumber>(value: &N, divisor: u64) -> bool {
+    if let Some(decimal) = bignum::past_digit_budget(&value.as_str()) {
+        return bignum::Decimal::of_limit(divisor)
+            .is_some_and(|divisor| decimal.is_multiple_of(&divisor));
+    }
+    // Within the digit budget every whole number has an exact integer reading, so an instance
+    // without one is a fraction.
+    bignum::try_parse_bigint(&value.to_number()).is_some_and(|value| {
+        bignum::is_multiple_of_bigint(&value, &num_bigint::BigInt::from(divisor))
+    })
+}
+
+#[cfg(not(feature = "arbitrary-precision"))]
+fn float_is_multiple_of_integer<N: crate::JsonNumber>(value: &N, divisor: u64) -> bool {
+    match value.as_f64() {
+        // A magnitude below the smallest subnormal underflows to zero without being one, and is a
+        // proper fraction of any whole divisor.
+        Some(0.0) => decimal_is_zero(&value.as_str()),
+        Some(float) if float.abs() < MAX_SAFE_INTEGER as f64 => {
+            float.fract() == 0.0 && (float.abs() as u64) % divisor == 0
         }
-        // Exponent forms past `f64` are placed only by `arbitrary-precision`.
-        #[cfg(not(feature = "arbitrary-precision"))]
-        {
-            false
-        }
+        Some(float) => whole_float_is_multiple(value, float, divisor),
+        None => Divisor::of_whole(divisor).divides_text(&value.as_str()),
     }
 }
 
@@ -358,13 +470,13 @@ pub fn is_multiple_of_integer<N: crate::JsonNumber>(value: &N, multiple: f64) ->
 pub mod bignum {
     use fraction::BigFraction;
     use num_bigint::BigInt;
-    use num_traits::{ToPrimitive, Zero};
+    use num_traits::{Signed, ToPrimitive, Zero};
     use serde_json::Number;
     use std::str::FromStr;
 
     /// The most digits `BigInt` and `BigFraction` materialise for one number. Their arithmetic
     /// grows quadratically with the digit count and a short literal like `1e-1000000` writes a
-    /// million, so numbers past this budget take [`Decimal`], which is linear in the written text.
+    /// million, so numbers past this budget take [`Decimal`], which is linear in the digits it writes.
     const MAX_DIGITS: u64 = 10_000;
 
     /// Whether materialising the number written in `text` takes more than `MAX_DIGITS` digits:
@@ -420,12 +532,12 @@ pub mod bignum {
     }
 
     /// A decimal number, `digits * 10^exponent`, with no leading or trailing zeros in `digits`;
-    /// zero has no digits. Exact at any magnitude, with work linear in the written text.
+    /// zero has no digits. Exact at any magnitude, with work linear in the digits it writes.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub struct Decimal {
         negative: bool,
         digits: Vec<u8>,
-        exponent: i64,
+        exponent: BigInt,
     }
 
     impl Decimal {
@@ -435,15 +547,16 @@ pub mod bignum {
             let mut digits = Vec::new();
             let mut fraction: i64 = 0;
             let mut in_fraction = false;
-            let mut exponent: i64 = 0;
+            let mut exponent_digits = text.len()..text.len();
             let mut exponent_negative = false;
             let mut in_exponent = false;
-            for byte in text.bytes() {
+            for (index, byte) in text.bytes().enumerate() {
                 match byte {
                     b'0'..=b'9' if in_exponent => {
-                        exponent = exponent
-                            .saturating_mul(10)
-                            .saturating_add(i64::from(byte - b'0'));
+                        if exponent_digits.start == text.len() {
+                            exponent_digits.start = index;
+                        }
+                        exponent_digits.end = index + 1;
                     }
                     b'0'..=b'9' => {
                         if !(digits.is_empty() && byte == b'0') {
@@ -468,20 +581,16 @@ pub mod bignum {
                 return Self {
                     negative: false,
                     digits,
-                    exponent: 0,
+                    exponent: BigInt::zero(),
                 };
             }
-            let exponent = if exponent_negative {
-                -exponent
-            } else {
-                exponent
-            };
+            let written =
+                BigInt::parse_bytes(&text.as_bytes()[exponent_digits], 10).unwrap_or_default();
+            let exponent = if exponent_negative { -written } else { written };
             Self {
                 negative,
                 digits,
-                exponent: exponent
-                    .saturating_sub(fraction)
-                    .saturating_add(trailing as i64),
+                exponent: exponent - fraction + trailing,
             }
         }
 
@@ -533,7 +642,7 @@ pub mod bignum {
         }
 
         pub fn is_integer(&self) -> bool {
-            self.exponent >= 0
+            !self.exponent.is_negative()
         }
 
         pub fn is_multiple_of(&self, multiple: &Self) -> bool {
@@ -547,11 +656,10 @@ pub mod bignum {
             }
             // `self / multiple` is `self.digits / (multiple.digits * 10^-shift)`. A negative shift
             // asks for `self.digits` to divide by ten, which a value with no trailing zero never does.
-            let Ok(shift) =
-                u64::try_from(i128::from(self.exponent) - i128::from(multiple.exponent))
-            else {
+            let shift = &self.exponent - &multiple.exponent;
+            if shift.is_negative() {
                 return false;
-            };
+            }
             let divisor = digit_chunks(&multiple.digits)
                 .fold(BigUint::zero(), |value, (scale, chunk)| {
                     value * scale + chunk
@@ -560,7 +668,7 @@ pub mod bignum {
                 .fold(BigUint::zero(), |value, (scale, chunk)| {
                     (value * scale + chunk) % &divisor
                 });
-            let scale = BigUint::from(10_u8).modpow(&BigUint::from(shift), &divisor);
+            let scale = BigUint::from(10_u8).modpow(shift.magnitude(), &divisor);
             (remainder * scale % &divisor).is_zero()
         }
     }
@@ -593,7 +701,7 @@ pub mod bignum {
             };
             // The position of the leading digit orders magnitudes first; with no trailing zeros,
             // digit strings sharing that position order lexicographically.
-            let leading = |value: &Self| value.digits.len() as i128 + i128::from(value.exponent);
+            let leading = |value: &Self| BigInt::from(value.digits.len()) + &value.exponent;
             sign(self).cmp(&sign(other)).then_with(|| {
                 let magnitude = leading(self)
                     .cmp(&leading(other))
@@ -1040,7 +1148,8 @@ pub mod bignum {
 
 #[cfg(test)]
 mod tests {
-    use super::{decimal_parts, divides_exactly};
+    use super::{decimal_parts, is_multiple_of_float};
+    use serde_json::Number;
     use test_case::test_case;
 
     #[test_case(0.1, Some((1, 1)); "leading zero")]
@@ -1056,7 +1165,7 @@ mod tests {
         assert_eq!(decimal_parts(value), expected);
     }
 
-    // `BigFraction::from(f64)` rounds these into non-multiples; the decimal reading does not.
+    // The binary values of these floats are not multiples; the decimals they print as are.
     #[test_case(1_070_468.14, 0.01, true; "large amount of cents")]
     #[test_case(1_070_468.13, 0.01, true; "another large amount of cents")]
     #[test_case(1_070_468.145, 0.01, false; "large amount of half cents")]
@@ -1064,14 +1173,9 @@ mod tests {
     #[test_case(0.0075, 0.0001, true; "fourth decimal place")]
     #[test_case(5.35, 2.675, true; "fractional divisor")]
     #[test_case(505_661.899_999_999_97, 0.1, false; "seventeen significant digits")]
-    fn divides_exactly_answers(value: f64, multiple: f64, expected: bool) {
-        assert_eq!(divides_exactly(value, multiple), Some(expected));
-    }
-
-    #[test_case(1e300; "too large to scale into i128")]
-    #[test_case(1e-300; "too small to scale into i128")]
-    fn divides_exactly_defers_out_of_range(value: f64) {
-        assert_eq!(divides_exactly(value, 0.01), None);
+    fn multiple_of_float_reads_the_printed_decimal(value: f64, multiple: f64, expected: bool) {
+        let value = Number::from_f64(value).expect("finite");
+        assert_eq!(is_multiple_of_float(&value, multiple), expected);
     }
 }
 

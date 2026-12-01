@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `multipleOf` results for numbers past `f64` precision or far apart in magnitude.
+
 ## [0.64.0] - 2026-12-01
 
 ### Added

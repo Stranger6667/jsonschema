@@ -377,7 +377,7 @@ pub fn check_multiple_of(compiled: &CompiledMultipleOf, value: &Number) -> bool 
 pub enum DivisorKind {
     /// Integer instances take exact integer modulo.
     Whole,
-    /// A whole divisor past the exact-modulo guard, where instances go through `f64` remainder.
+    /// A whole divisor past `2^53`, beyond the exact `f64` integers.
     WholeLossy,
     /// Every instance goes through rational division.
     Fractional,
@@ -417,6 +417,13 @@ pub fn satisfies_multiple_of(divisor: &Number, value: &Number) -> bool {
         if compiled != CompiledMultipleOf::Unsupported {
             return check_multiple_of(&compiled, value);
         }
+    }
+    #[cfg(not(feature = "arbitrary-precision"))]
+    if let Some(whole) = divisor
+        .as_u64()
+        .filter(|whole| *whole > numeric::MAX_SAFE_INTEGER)
+    {
+        return numeric::is_multiple_of_whole(value, whole);
     }
     // A divisor with no `f64` is one the validator skips, so every instance passes there.
     divisor.as_f64().is_none_or(|limit| {
