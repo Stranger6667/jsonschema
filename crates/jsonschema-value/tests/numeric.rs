@@ -51,6 +51,7 @@ fn a_number_past_f64_equals_no_literal() {
 #[test_case("9007199254740993.0", 3.0, true; "zero fraction past 2^53 stays whole")]
 #[test_case("9007199254740993.5", 4.0, false; "fraction past 2^53 is not whole")]
 #[test_case("1e-400", 2.0, false; "below the smallest subnormal is not zero")]
+#[test_case("1e-400", 4_611_686_018_427_387_904.0, false; "below the smallest subnormal over a divisor past 2^53")]
 fn multiple_of_integer_reads_the_digits(text: &'static str, divisor: f64, expected: bool) {
     assert_eq!(
         numeric::is_multiple_of_integer(&Literal(text), divisor),
@@ -58,11 +59,21 @@ fn multiple_of_integer_reads_the_digits(text: &'static str, divisor: f64, expect
     );
 }
 
-// An exponent form past `f64` is placed only with `arbitrary-precision`.
-#[cfg(not(feature = "arbitrary-precision"))]
-#[test]
-fn multiple_of_integer_leaves_an_exponent_form_past_f64_unplaced() {
-    assert!(!numeric::is_multiple_of_integer(&Literal("1e400"), 2.0));
+#[test_case("1e400", 2.0, true; "even divisor")]
+#[test_case("1e400", 3.0, false; "divisor sharing no factor with ten")]
+#[test_case("1e400", 300.0, false; "divisor with trailing zeros and a factor of three")]
+#[test_case("1e400", 100.0, true; "divisor with trailing zeros")]
+#[test_case("1e99999999999999999999", 7.0, false; "exponent past i64")]
+#[test_case("7e99999999999999999999", 7.0, true; "multiple with an exponent past i64")]
+fn multiple_of_integer_reads_an_exponent_form_past_f64(
+    text: &'static str,
+    multiple: f64,
+    expected: bool,
+) {
+    assert_eq!(
+        numeric::is_multiple_of_integer(&Literal(text), multiple),
+        expected
+    );
 }
 
 #[test]
@@ -70,6 +81,25 @@ fn multiple_of_integer_divides_a_number_past_f64() {
     let text: &'static str = format!("1{}", "0".repeat(400)).leak();
     assert!(numeric::is_multiple_of_integer(&Literal(text), 4.0));
     assert!(!numeric::is_multiple_of_integer(&Literal(text), 3.0));
+}
+
+// Operands whose decimal quotient leaves `i128` once both are scaled to whole numbers.
+#[test_case("1e300", 0.01, true; "huge value over cents")]
+#[test_case("7e300", 0.7, true; "huge value over a fractional divisor")]
+#[test_case("1e300", 0.7, false; "huge value not over a fractional divisor")]
+#[test_case("1e40", 0.3, false; "value past i128 over thirds")]
+#[test_case("3e300", 3e-300, true; "huge value over a tiny divisor")]
+#[test_case("1e300", 3e-300, false; "huge value not over a tiny divisor")]
+#[test_case("1e-300", 0.01, false; "tiny value over cents")]
+#[test_case("1.5e-290", 5e-291, true; "tiny value over a tinier divisor")]
+#[test_case("1e30", 1e-20, true; "value over a divisor far below it")]
+#[test_case("123456789012345678901e-3", 0.001, true; "negative exponent past 2^53 over its last place")]
+#[test_case("123456789012345678901e-3", 0.002, false; "negative exponent past 2^53 with an odd last digit")]
+fn multiple_of_float_far_apart_operands(text: &'static str, multiple: f64, expected: bool) {
+    assert_eq!(
+        numeric::is_multiple_of_float(&Literal(text), multiple),
+        expected
+    );
 }
 
 #[test_case("1e-400", false; "below the smallest subnormal is not zero")]

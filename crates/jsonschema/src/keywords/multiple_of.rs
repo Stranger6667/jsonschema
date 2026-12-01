@@ -13,6 +13,9 @@ use jsonschema_value::JsonNumber;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
+#[cfg(not(feature = "arbitrary-precision"))]
+const MAX_SAFE_INTEGER: u64 = 1 << 53;
+
 pub(crate) struct MultipleOfFloatValidator {
     multiple_of: f64,
     #[cfg(feature = "arbitrary-precision")]
@@ -73,6 +76,43 @@ impl<F: Json> Validate<F> for MultipleOfFloatValidator {
                     self.multiple_of,
                 ));
             }
+        }
+        Ok(())
+    }
+}
+
+/// A whole divisor past `2^53`, which `f64` cannot hold exactly.
+#[cfg(not(feature = "arbitrary-precision"))]
+pub(crate) struct MultipleOfWholeValidator {
+    multiple_of: u64,
+    // The divisor as `ValidationErrorKind::MultipleOf` reports it.
+    reported: f64,
+    location: Location,
+}
+
+#[cfg(not(feature = "arbitrary-precision"))]
+impl<F: Json> Validate<F> for MultipleOfWholeValidator {
+    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
+        instance
+            .as_number()
+            .is_none_or(|item| numeric::is_multiple_of_whole(&item, self.multiple_of))
+    }
+
+    fn validate<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        if !Validate::<F>::is_valid(self, instance, ctx) {
+            return Err(ValidationError::multiple_of(
+                self.location.clone(),
+                crate::paths::capture_evaluation_path(tracker, &self.location),
+                location.into(),
+                instance.lazy_value(),
+                self.reported,
+            ));
         }
         Ok(())
     }
@@ -384,7 +424,16 @@ pub(crate) fn compile<'a, F: Json>(
             }
             #[cfg(not(feature = "arbitrary-precision"))]
             {
-                if f64_value.fract() == 0. {
+                if let Some(multiple_of) = multiple_of
+                    .as_u64()
+                    .filter(|value| *value > MAX_SAFE_INTEGER)
+                {
+                    Some(Ok(Box::new(MultipleOfWholeValidator {
+                        multiple_of,
+                        reported: f64_value,
+                        location,
+                    })))
+                } else if f64_value.fract() == 0. {
                     Some(MultipleOfIntegerValidator::compile(f64_value, location))
                 } else {
                     Some(MultipleOfFloatValidator::compile(f64_value, location))
@@ -420,6 +469,7 @@ mod tests {
     #[test_case(&json!({"multipleOf": 0.0001}), &json!(3.1254))]
     #[test_case(&json!({"multipleOf": 0.0001}), &json!(47.498))]
     #[test_case(&json!({"multipleOf": 0.1}), &json!(1.1))]
+    #[test_case(&json!({"multipleOf": 0.1}), &json!(10.1))]
     #[test_case(&json!({"multipleOf": 0.1}), &json!(1.2))]
     #[test_case(&json!({"multipleOf": 0.1}), &json!(1.3))]
     #[test_case(&json!({"multipleOf": 0.02}), &json!(1.02))]
@@ -452,6 +502,40 @@ mod tests {
     #[test_case(&json!({"multipleOf": 10}), &json!(-9_223_372_036_854_775_800_i64), true; "negative beyond 2^53 multiple of 10")]
     #[test_case(&json!({"multipleOf": 10}), &json!(-9_223_372_036_854_775_801_i64), false; "negative beyond 2^53 not multiple of 10")]
     fn multiple_of_large_integers(schema: &Value, instance: &Value, expected: bool) {
+        if expected {
+            tests_util::is_valid(schema, instance);
+        } else {
+            tests_util::is_not_valid(schema, instance);
+        }
+    }
+
+    // Integers stay exact, whichever arithmetic the divisor compiles to.
+    #[test_case(r#"{"multipleOf": 9007199254740993}"#, "9007199254740993", true; "divisor past 2^53 divides itself")]
+    #[test_case(r#"{"multipleOf": 9007199254740993}"#, "9007199254740992", false; "divisor past 2^53 does not divide its neighbour")]
+    #[test_case(r#"{"multipleOf": 18446744073709551615}"#, "18446744073709551614", false; "u64 max divisor does not divide its neighbour")]
+    #[test_case(r#"{"multipleOf": 1.5}"#, "9007199254740993", true; "fractional divisor over an integer past 2^53")]
+    #[test_case(r#"{"multipleOf": 2.5}"#, "9007199254740995", true; "fractional divisor over an odd integer past 2^53")]
+    #[test_case(r#"{"multipleOf": 12.5}"#, "7687395889093675412", false; "fractional divisor over an integer past 2^53 non-multiple")]
+    #[test_case(r#"{"multipleOf": 2.5}"#, "-9223372036854775808", false; "fractional divisor over i64 min")]
+    fn multiple_of_reads_numbers_exactly(schema: &str, instance: &str, expected: bool) {
+        let schema: Value = serde_json::from_str(schema).expect("valid schema");
+        let instance: Value = serde_json::from_str(instance).expect("valid instance");
+        if expected {
+            tests_util::is_valid(&schema, &instance);
+        } else {
+            tests_util::is_not_valid(&schema, &instance);
+        }
+    }
+
+    // A float past 2^53 is the integer it holds, as `const` and the numeric bounds read it.
+    #[cfg(not(feature = "arbitrary-precision"))]
+    #[test_case(&json!({"multipleOf": 4}), &json!(36_028_797_018_963_968_f64), true; "whole float instance")]
+    #[test_case(&json!({"multipleOf": 4_611_686_018_427_387_904_f64}), &json!(4_611_686_018_427_387_904_u64), true; "whole float divisor over the integer it holds")]
+    #[test_case(&json!({"multipleOf": 4_611_686_018_427_387_904_f64}), &json!(4_611_686_018_427_387_905_u64), false; "whole float divisor over its neighbour")]
+    #[test_case(&json!({"multipleOf": 4_611_686_018_427_387_904_f64}), &json!(9_223_372_036_854_775_808_f64), true; "whole float divisor over a float multiple")]
+    #[test_case(&json!({"multipleOf": 9_007_199_254_740_993_u64}), &json!(36_028_797_018_963_968_f64), false; "divisor past 2^53 over a whole float")]
+    #[test_case(&json!({"multipleOf": 1e300}), &json!(0), true; "whole float divisor past u128 over zero")]
+    fn multiple_of_whole_floats_past_2_53(schema: &Value, instance: &Value, expected: bool) {
         if expected {
             tests_util::is_valid(schema, instance);
         } else {
@@ -537,6 +621,16 @@ mod tests {
         #[test_case(r#"{"multipleOf": 1e-400}"#, "3e-400", true; "underflowing divisor divides a triple")]
         #[test_case(r#"{"multipleOf": 1e-400}"#, "1e-401", false; "underflowing divisor does not divide a tenth")]
         #[test_case(r#"{"multipleOf": 3}"#, "1e-400", false; "underflowing instance is not a multiple of three")]
+        // A fraction past `f64` precision stays a fraction, though its `f64` is whole.
+        #[test_case(r#"{"multipleOf": 100}"#, "700.00000000000001", false; "whole divisor over a fraction rounding to a multiple")]
+        #[test_case(r#"{"multipleOf": 2}"#, "2.00000000000000000001", false; "whole divisor over a fraction rounding to itself")]
+        #[test_case(r#"{"multipleOf": 1}"#, "9007199254740993.5", false; "identity divisor over a fraction past 2^53")]
+        #[test_case(r#"{"multipleOf": 3}"#, "2.9999999999999999", false; "whole divisor over a fraction just below it")]
+        // Exponents past `i64` keep their exact value.
+        #[test_case(r#"{"multipleOf": 1e99999999999999999999}"#, "1e99999999999999999998", false; "huge divisor over a tenth of itself")]
+        #[test_case(r#"{"multipleOf": 1e99999999999999999999}"#, "1e100000000000000000000", true; "huge divisor over ten times itself")]
+        #[test_case(r#"{"multipleOf": 1e-99999999999999999998}"#, "3e-99999999999999999999", false; "tiny divisor over a smaller value")]
+        #[test_case(r#"{"multipleOf": 1e-9223372036854775808}"#, "1e-9223372036854775809", false; "divisor at the i64 exponent edge")]
         fn arbitrary_precision_validation(schema_json: &str, instance_json: &str, expected: bool) {
             let schema = parse_json(schema_json);
             let instance = parse_json(instance_json);

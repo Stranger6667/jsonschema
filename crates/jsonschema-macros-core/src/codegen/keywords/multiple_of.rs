@@ -68,6 +68,11 @@ fn generate_multiple_of_check(value: &Value) -> TokenStream {
         };
     }
 
+    #[cfg(not(feature = "arbitrary-precision"))]
+    if let Some(whole) = value.as_u64().filter(|whole| *whole > 1u64 << 53) {
+        return quote! { __num::is_multiple_of_whole(n, #whole) };
+    }
+
     let divisor = value.as_f64().expect("multipleOf is a finite JSON number");
     if divisor.fract() == 0.0 {
         quote! { __num::is_multiple_of_integer(n, #divisor) }

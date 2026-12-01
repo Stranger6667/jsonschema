@@ -2644,6 +2644,12 @@ struct RequiredInPropertiesValidator;
 #[jsonschema::validator(schema = r#"{"type":"number","multipleOf":0.1}"#)]
 struct DecimalMultipleOfValidator;
 
+#[jsonschema::validator(schema = r#"{"type":"number","multipleOf":9007199254740993}"#)]
+struct WholeMultipleOfPastSafeIntegerValidator;
+
+#[jsonschema::validator(schema = r#"{"type":"number","multipleOf":100}"#)]
+struct WholeMultipleOfValidator;
+
 #[jsonschema::validator(schema = r#"{"type":"number","exclusiveMinimum":3}"#)]
 struct IntegerExclusiveMinimumValidator;
 
@@ -4159,6 +4165,23 @@ fn test_required_tracking_when_properties_are_trivial(instance: serde_json::Valu
 #[test_case(serde_json::json!(0.35), false ; "0_35_not_multiple_of_0_1")]
 fn test_multiple_of_decimal_matches_runtime_semantics(instance: serde_json::Value, expected: bool) {
     assert_eq!(DecimalMultipleOfValidator::is_valid(&instance), expected);
+}
+
+#[test_case("9007199254740993", true ; "divides_itself")]
+#[test_case("9007199254740992", false ; "does_not_divide_its_neighbour")]
+fn test_multiple_of_whole_divisor_past_safe_integer(instance: &str, expected: bool) {
+    let instance: serde_json::Value = serde_json::from_str(instance).expect("valid instance");
+    assert_eq!(
+        WholeMultipleOfPastSafeIntegerValidator::is_valid(&instance),
+        expected
+    );
+}
+
+#[cfg_attr(not(feature = "arbitrary-precision"), test_case("1e23", false ; "whole_float_is_the_integer_it_holds"))]
+#[cfg_attr(feature = "arbitrary-precision", test_case("700.00000000000001", false ; "fraction_rounding_to_a_multiple"))]
+fn test_multiple_of_whole_divisor(instance: &str, expected: bool) {
+    let instance: serde_json::Value = serde_json::from_str(instance).expect("valid instance");
+    assert_eq!(WholeMultipleOfValidator::is_valid(&instance), expected);
 }
 
 #[test_case(serde_json::json!(4), true ; "above_bound_accepted")]
