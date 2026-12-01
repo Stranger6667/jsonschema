@@ -1,5 +1,5 @@
 # frozen_string_literal: true
 
 module JSONSchema
-  VERSION = "0.63.2"
+  VERSION = "0.64.0"
 end

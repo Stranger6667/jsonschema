@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.64.0] - 2026-12-01
+
 ### Added
 
 - `mask:` hiding instance values in `Evaluation` outputs, and on `JSONSchema.evaluate`.
@@ -896,7 +898,8 @@
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.2...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.0...HEAD
+[0.64.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.2...ruby-v0.64.0
 [0.63.2]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.1...ruby-v0.63.2
 [0.63.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.0...ruby-v0.63.1
 [0.63.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.62.0...ruby-v0.63.0
