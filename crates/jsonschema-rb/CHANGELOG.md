@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.64.1] - 2026-12-02
+
 ### Fixed
 
 - `multipleOf` results for numbers past `f64` precision or far apart in magnitude.
@@ -902,7 +904,8 @@
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.0...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.1...HEAD
+[0.64.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.0...ruby-v0.64.1
 [0.64.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.2...ruby-v0.64.0
 [0.63.2]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.1...ruby-v0.63.2
 [0.63.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.0...ruby-v0.63.1
