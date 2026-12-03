@@ -297,7 +297,8 @@ impl<F: Json> Walk<F> {
 const MAX_PARTS: usize = 64;
 /// Parts the base set contains are dropped only once it is complete, so collecting allows more.
 /// Paths through `then`, `else` or `dependentSchemas` to one `$ref` target bring their parts under
-/// other conditions each, so without a bound they double at every level.
+/// other conditions each, and paths through `anyOf` bring its branches again, so without a bound
+/// they double at every level.
 const MAX_COLLECTED_PARTS: usize = MAX_PARTS * 4;
 
 /// `patternProperties` regexes built with the configured engine, as `patternProperties` builds them.
@@ -418,6 +419,8 @@ struct Evaluated {
     first: u64,
     rest: Vec<u64>,
     count: usize,
+    /// `$ref` targets already marked into this set: marking one again adds nothing.
+    marked: AHashSet<usize>,
 }
 
 impl Evaluated {
@@ -426,6 +429,7 @@ impl Evaluated {
             first: 0,
             rest: vec![0; members.saturating_sub(1) / 64],
             count: 0,
+            marked: AHashSet::new(),
         }
     }
 
@@ -563,7 +567,8 @@ impl<F: Json> PropertyValidators<F> {
         let branches = collected.within_base.len();
         let collected_all = self
             .collect_contributions_inner(out, conditions, collected, walk, marking)
-            && collected.parts.len() <= MAX_COLLECTED_PARTS;
+            && collected.parts.len() <= MAX_COLLECTED_PARTS
+            && collected.within_base.len() <= MAX_COLLECTED_PARTS;
         walk.path.pop();
         collected.settle_within(branches, out);
         collected_all
@@ -889,12 +894,15 @@ impl<F: Json> PropertyValidators<F> {
             .flatten()
         {
             if reference.counts(instance, ctx, marking) {
-                reference.validators.get().mark_evaluated_properties(
-                    instance,
-                    properties,
-                    ctx,
-                    Marking::Verdict,
-                );
+                let target = reference.validators.get();
+                // A `$ref` target is reached along many paths, which would otherwise repeat its walk
+                // once per path
+                if properties
+                    .marked
+                    .insert(std::ptr::from_ref(&*target) as usize)
+                {
+                    target.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
+                }
             }
         }
 
@@ -2586,6 +2594,10 @@ mod tests {
     }
 
     fn chain(definition: fn(&str) -> Value) -> Value {
+        chain_to(definition, json!({"required": ["p"]}))
+    }
+
+    fn chain_to(definition: fn(&str) -> Value, last: Value) -> Value {
         let levels = 32;
         let mut definitions = Map::new();
         for level in 0..levels {
@@ -2594,7 +2606,7 @@ mod tests {
                 definition(&format!("#/$defs/d{}", level + 1)),
             );
         }
-        definitions.insert(format!("d{levels}"), json!({"required": ["p"]}));
+        definitions.insert(format!("d{levels}"), last);
         json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$defs": definitions,
@@ -2632,6 +2644,38 @@ mod tests {
                 "properties": {"p": {}, "x": {}}
             })
         }))
+        .expect("schema compiles");
+        assert_eq!(validator.is_valid(instance), expected);
+        assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    // Every `anyOf` branch validates, so each path to a definition reaches it, and validation walks
+    // the conditional in the last one
+    #[test_case(&json!({"p": 1}), true; "evaluated")]
+    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
+    fn shared_reference_targets_in_any_of_with_conditional(instance: &Value, expected: bool) {
+        let validator = crate::validator_for(&chain_to(
+            |next| json!({"anyOf": [{"$ref": next}, {"$ref": next}], "properties": {"p": {}}}),
+            json!({"required": ["p"], "if": {"required": ["x"]}, "then": {"properties": {"r": {}}}}),
+        ))
+        .expect("schema compiles");
+        assert_eq!(validator.is_valid(instance), expected);
+        assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    // Every `anyOf` branch validates, so each path to a definition reaches it, and the last one
+    // returns to the first for `c`
+    #[test_case(&json!({"p": 1}), true; "evaluated")]
+    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
+    #[test_case(&json!({"p": 1, "c": {"p": 1, "q": 2}}), false; "unevaluated below")]
+    fn shared_reference_targets_in_any_of_with_cycle(instance: &Value, expected: bool) {
+        let validator = crate::validator_for(&chain_to(
+            |next| json!({"anyOf": [{"$ref": next}, {"$ref": next}], "properties": {"p": {}}}),
+            json!({
+                "required": ["p"],
+                "properties": {"c": {"$ref": "#/$defs/d0", "unevaluatedProperties": false}}
+            }),
+        ))
         .expect("schema compiles");
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
