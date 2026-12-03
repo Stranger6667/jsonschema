@@ -188,6 +188,31 @@ impl ItemsValidatorsPendingKey {
     }
 }
 
+/// A `$ref` target compiled for `unevaluatedProperties` or `unevaluatedItems`. Its validators
+/// depend only on the target and how references inside it resolve, so every `$ref` to it shares
+/// them.
+#[derive(PartialEq, Eq, Clone)]
+struct EvaluatedTargetKey {
+    schema_ptr: usize,
+    base_uri: BaseUriKey,
+    dynamic_scope: List<Uri<String>>,
+}
+
+/// The schema address almost always tells keys apart on its own; equality compares the rest.
+impl std::hash::Hash for EvaluatedTargetKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.schema_ptr.hash(state);
+    }
+}
+
+/// Validators compiled for an [`EvaluatedTargetKey`].
+struct EvaluatedTarget<T> {
+    validators: T,
+    round: usize,
+    /// Whether they reach no node still compiling and no deferred target.
+    settled: bool,
+}
+
 /// Identifies a `$ref` target: its address and its JSON Pointer from the root of the document the
 /// reference names, or of the resource holding the anchor it names. A pointer from an outer
 /// document into an embedded resource is another identity than the resource's own URI, as the
@@ -366,6 +391,10 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
         SharedCache<PropertyValidatorsPendingKey, PendingPropertyValidators<F>>,
     pending_items_validators_by_schema:
         SharedCache<ItemsValidatorsPendingKey, PendingItemsValidators<F>>,
+    property_validators_by_target:
+        SharedCache<EvaluatedTargetKey, EvaluatedTarget<PendingPropertyValidators<F>>>,
+    items_validators_by_target:
+        SharedCache<EvaluatedTargetKey, EvaluatedTarget<PendingItemsValidators<F>>>,
     pattern_cache: SharedCache<Arc<str>, PatternCacheEntry>,
     ref_targets: SharedCache<BaseUriKey, AHashMap<Box<str>, RefTargetEntry<'a>>>,
     /// Locations of anchor-bearing schemas, keyed by their resource root's address and then
@@ -407,6 +436,8 @@ impl<F: Json> SharedContextState<'_, F> {
             deferred_placeholders: RefCell::new(AHashMap::new()),
             pending_property_validators_by_schema: RefCell::new(AHashMap::new()),
             pending_items_validators_by_schema: RefCell::new(AHashMap::new()),
+            property_validators_by_target: RefCell::new(AHashMap::new()),
+            items_validators_by_target: RefCell::new(AHashMap::new()),
             pattern_cache: RefCell::new(AHashMap::new()),
             ref_targets: RefCell::new(AHashMap::new()),
             anchor_locations: RefCell::new(AHashMap::new()),
@@ -865,7 +896,71 @@ impl<'a, F: Json> Context<'a, F> {
         PropertyValidatorsPendingKey::new(schema)
     }
 
-    pub(crate) fn get_pending_property_validators_for_schema(
+    /// The validators of the `$ref` target `schema`, from `compile` on first use.
+    pub(crate) fn property_validators_for_target<E>(
+        &self,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<PendingPropertyValidators<F>, E>,
+    ) -> Result<PendingPropertyValidators<F>, E> {
+        // A target compiling now is a reference cycle
+        if let Some(pending) = self.get_pending_property_validators_for_schema(schema) {
+            return Ok(pending);
+        }
+        self.evaluated_target(&self.shared.property_validators_by_target, schema, compile)
+    }
+
+    /// The validators of the `$ref` target `schema`, from `compile` on first use.
+    pub(crate) fn items_validators_for_target<E>(
+        &self,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<PendingItemsValidators<F>, E>,
+    ) -> Result<PendingItemsValidators<F>, E> {
+        // A target compiling now is a reference cycle
+        if let Some(pending) = self.get_pending_items_validators_for_schema(schema) {
+            return Ok(pending);
+        }
+        self.evaluated_target(&self.shared.items_validators_by_target, schema, compile)
+    }
+
+    /// Reuse what `cache` holds for `schema`, or compile and keep it.
+    fn evaluated_target<T: Clone, E>(
+        &self,
+        cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<T>>,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let key = EvaluatedTargetKey {
+            schema_ptr: std::ptr::from_ref(schema) as usize,
+            base_uri: BaseUriKey(self.resolver.base_uri()),
+            dynamic_scope: self.resolver.dynamic_scope(),
+        };
+        if let Some(target) = cache.borrow().get(&key) {
+            // Unsettled validators are owned only from their own round, as `may_own` requires
+            if target.settled || target.round == self.shared.round.get() {
+                // The node compiling now reaches what the target reaches
+                if !target.settled {
+                    self.reach_unsettled();
+                }
+                return Ok(target.validators.clone());
+            }
+        }
+        let outer = self.start_node();
+        let compiled = compile();
+        let settled = self.finish_node(outer);
+        if let Ok(validators) = &compiled {
+            cache.borrow_mut().insert(
+                key,
+                EvaluatedTarget {
+                    validators: validators.clone(),
+                    round: self.shared.round.get(),
+                    settled,
+                },
+            );
+        }
+        compiled
+    }
+
+    fn get_pending_property_validators_for_schema(
         &self,
         schema: &Map<String, Value>,
     ) -> Option<PendingPropertyValidators<F>> {
@@ -916,7 +1011,7 @@ impl<'a, F: Json> Context<'a, F> {
         ItemsValidatorsPendingKey::new(schema)
     }
 
-    pub(crate) fn get_pending_items_validators_for_schema(
+    fn get_pending_items_validators_for_schema(
         &self,
         schema: &Map<String, Value>,
     ) -> Option<PendingItemsValidators<F>> {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- Exponential time with shared `$ref` targets under `unevaluatedProperties`.
+
 ## [0.64.1] - 2026-12-02
 
 ### Fixed
