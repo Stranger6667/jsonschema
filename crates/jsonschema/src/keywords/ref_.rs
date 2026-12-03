@@ -257,6 +257,65 @@ fn embedded_resource_start<F: Json>(
     Ok(start)
 }
 
+/// Where the target of a reference sits.
+pub(crate) struct LocatedTarget {
+    pub(crate) location: Location,
+    absolute: Option<Arc<Uri<String>>>,
+    /// Where in `location` a `$id` subschema begins.
+    pub(crate) resource_start: usize,
+}
+
+/// Locate the target `alias` names, `pointer` into its document, that `resolved` holds.
+fn locate_target<F: Json>(
+    ctx: &compiler::Context<F>,
+    alias: &Uri<String>,
+    pointer: Location,
+    resolved: &Resolved<'_>,
+) -> Result<LocatedTarget, referencing::Error> {
+    let base = resolved.resolver().base_uri();
+    // A pointer counts from the resource the reference names, an anchor from the one it is in.
+    if is_named(alias) {
+        let location = named_target_base(ctx, resolved)?;
+        return Ok(LocatedTarget {
+            absolute: target_location(&base, &location),
+            location,
+            resource_start: 0,
+        });
+    }
+    let resource_start = embedded_resource_start(ctx, alias, &pointer, resolved)?;
+    // The resource's own URI, which a document registered under another one keeps.
+    let absolute = if resource_start == 0 {
+        target_location(&base, &pointer)
+    } else {
+        let within = Location::from_escaped(&pointer.as_str()[resource_start..]);
+        target_location(&base, &within)
+    };
+    Ok(LocatedTarget {
+        location: pointer,
+        absolute,
+        resource_start,
+    })
+}
+
+/// Locate the target `reference` names, which `keyword` resolved to `resolved`.
+pub(crate) fn locate_reference_target<F: Json>(
+    ctx: &compiler::Context<F>,
+    keyword: &str,
+    reference: &str,
+    resolved: &Resolved<'_>,
+) -> Result<LocatedTarget, referencing::Error> {
+    let (alias, pointer) = ctx.ref_target(reference, extract_ref_target_base)?;
+    // The target depends on the dynamic scope, not on the string, as for the `$recursiveRef` node
+    if keyword == "$recursiveRef" {
+        return Ok(LocatedTarget {
+            absolute: None,
+            location: pointer,
+            resource_start: 0,
+        });
+    }
+    locate_target(ctx, &alias, pointer, resolved)
+}
+
 /// What a `$ref` holds: a node it owns, or one the tree owns elsewhere.
 enum RefTarget<F: Json> {
     Node(SchemaNode<F>),
@@ -306,29 +365,13 @@ fn compile_reference_validator<'a, F: Json>(
         };
 
     let ref_location = ctx.location().join(keyword);
-    // A pointer counts from the resource the reference names, an anchor from the one it is in.
-    let (ref_target_base, target_location, resource_start) = if is_named(&alias) {
-        match named_target_base(ctx, &resolved) {
-            Ok(location) => {
-                let target = target_location(&resolved.resolver().base_uri(), &location);
-                (location, target, 0)
-            }
-            Err(error) => return Some(Err(ValidationError::from(error))),
-        }
-    } else {
-        match embedded_resource_start(ctx, &alias, &ref_target_base, &resolved) {
-            Ok(0) => {
-                // The resource's own URI, which a document registered under another one keeps.
-                let target = target_location(&resolved.resolver().base_uri(), &ref_target_base);
-                (ref_target_base, target, 0)
-            }
-            Ok(start) => {
-                let within = Location::from_escaped(&ref_target_base.as_str()[start..]);
-                let target = target_location(&resolved.resolver().base_uri(), &within);
-                (ref_target_base, target, start)
-            }
-            Err(error) => return Some(Err(ValidationError::from(error))),
-        }
+    let LocatedTarget {
+        location: ref_target_base,
+        absolute: target_location,
+        resource_start,
+    } = match locate_target(ctx, &alias, ref_target_base, &resolved) {
+        Ok(located) => located,
+        Err(error) => return Some(Err(ValidationError::from(error))),
     };
 
     // Direct self-reference - skip to avoid infinite recursion. This compares node identity
@@ -1061,6 +1104,45 @@ mod tests {
             ("/properties/a/$ref/properties/child/$recursiveRef/properties", "https://example.com/root#/properties"),
         ]
     ; "$recursiveRef to another resource")]
+    // `unevaluatedProperties` compiles the embedded resource first; the plain `$ref` reuses it.
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/root",
+            "$ref": "https://example.com/root#/$defs/d0",
+            "dependentSchemas": {"a": {"$ref": "https://example.com/root#anchor"}},
+            "$defs": {
+                "d0": {"$id": "https://example.com/r0", "allOf": [true]},
+                "d5": {
+                    "$anchor": "anchor",
+                    "anyOf": [
+                        {"$ref": "https://example.com/root#/$defs/d6"},
+                        {"properties": {"x": {"$ref": "https://example.com/root#/$defs/d0"}}}
+                    ]
+                },
+                "d6": {"properties": {"c": {"$ref": "https://example.com/root#", "unevaluatedProperties": false}}}
+            }
+        }),
+        &json!({"x": 1, "a": "s"}),
+        &[
+            ("", "https://example.com/root#"),
+            ("/dependentSchemas", "https://example.com/root#/dependentSchemas"),
+            ("/dependentSchemas/a", "https://example.com/root#/dependentSchemas/a"),
+            ("/dependentSchemas/a/$ref", "https://example.com/root#/$defs/d5"),
+            ("/dependentSchemas/a/$ref/anyOf", "https://example.com/root#/$defs/d5/anyOf"),
+            ("/dependentSchemas/a/$ref/anyOf/0", "https://example.com/root#/$defs/d5/anyOf/0"),
+            ("/dependentSchemas/a/$ref/anyOf/0/$ref", "https://example.com/root#/$defs/d6"),
+            ("/dependentSchemas/a/$ref/anyOf/0/$ref/properties", "https://example.com/root#/$defs/d6/properties"),
+            ("/dependentSchemas/a/$ref/anyOf/1", "https://example.com/root#/$defs/d5/anyOf/1"),
+            ("/dependentSchemas/a/$ref/anyOf/1/properties", "https://example.com/root#/$defs/d5/anyOf/1/properties"),
+            ("/dependentSchemas/a/$ref/anyOf/1/properties/x", "https://example.com/root#/$defs/d5/anyOf/1/properties/x"),
+            ("/dependentSchemas/a/$ref/anyOf/1/properties/x/$ref", "https://example.com/r0#"),
+            ("/dependentSchemas/a/$ref/anyOf/1/properties/x/$ref/allOf", "https://example.com/r0#/allOf"),
+            ("/dependentSchemas/a/$ref/anyOf/1/properties/x/$ref/allOf/0", "https://example.com/r0#/allOf/0"),
+            ("/$ref", "https://example.com/r0#"),
+            ("/$ref/allOf", "https://example.com/r0#/allOf"),
+            ("/$ref/allOf/0", "https://example.com/r0#/allOf/0"),
+        ]
+    ; "embedded resource compiled under unevaluatedProperties first")]
     fn reference_node_schema_location(schema: &Value, instance: &Value, expected: &[(&str, &str)]) {
         let validator = crate::validator_for(schema).expect("Invalid schema");
         let output = serde_json::to_value(validator.evaluate(instance).list())
