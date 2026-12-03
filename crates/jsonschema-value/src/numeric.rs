@@ -24,10 +24,10 @@ fn exact_ordering<N, T>(value: &N, rounded: f64, limit: T) -> Option<Ordering>
 where
     N: crate::JsonNumber,
     T: Copy + num_traits::ToPrimitive,
-    f64: num_cmp::NumCmp<T>,
+    f64: crate::num_cmp::NumCmp<T>,
 {
     let saturated = rounded <= i64::MIN as f64 || rounded >= u64::MAX as f64;
-    if !saturated && !num_cmp::NumCmp::num_eq(rounded, limit) {
+    if !saturated && !crate::num_cmp::NumCmp::num_eq(rounded, limit) {
         return None;
     }
     bignum::compare_to_limit(&value.to_number(), limit)
@@ -40,20 +40,20 @@ macro_rules! define_num_cmp {
             where
                 N: crate::JsonNumber,
                 T: Copy + num_traits::ToPrimitive,
-                u64: num_cmp::NumCmp<T>,
-                i64: num_cmp::NumCmp<T>,
-                f64: num_cmp::NumCmp<T>,
+                u64: crate::num_cmp::NumCmp<T>,
+                i64: crate::num_cmp::NumCmp<T>,
+                f64: crate::num_cmp::NumCmp<T>,
             {
                 if let Some(v) = value.as_u64() {
-                    num_cmp::NumCmp::$trait_fn(v, limit)
+                    crate::num_cmp::NumCmp::$trait_fn(v, limit)
                 } else if let Some(v) = value.as_i64() {
-                    num_cmp::NumCmp::$trait_fn(v, limit)
+                    crate::num_cmp::NumCmp::$trait_fn(v, limit)
                 } else if let Some(v) = value.as_f64() {
                     #[cfg(feature = "arbitrary-precision")]
                     if let Some(ordering) = exact_ordering(value, v, limit) {
                         return matches!(ordering, $ord_pat);
                     }
-                    num_cmp::NumCmp::$trait_fn(v, limit)
+                    crate::num_cmp::NumCmp::$trait_fn(v, limit)
                 } else {
                     #[cfg(feature = "arbitrary-precision")]
                     if let Some(big_value) = bignum::try_parse_bigfraction(&value.to_number()) {
@@ -87,20 +87,20 @@ pub fn eq<N, T>(value: &N, limit: T) -> bool
 where
     N: crate::JsonNumber,
     T: Copy + num_traits::ToPrimitive,
-    u64: num_cmp::NumCmp<T>,
-    i64: num_cmp::NumCmp<T>,
-    f64: num_cmp::NumCmp<T>,
+    u64: crate::num_cmp::NumCmp<T>,
+    i64: crate::num_cmp::NumCmp<T>,
+    f64: crate::num_cmp::NumCmp<T>,
 {
     if let Some(v) = value.as_u64() {
-        num_cmp::NumCmp::num_eq(v, limit)
+        crate::num_cmp::NumCmp::num_eq(v, limit)
     } else if let Some(v) = value.as_i64() {
-        num_cmp::NumCmp::num_eq(v, limit)
+        crate::num_cmp::NumCmp::num_eq(v, limit)
     } else if let Some(v) = value.as_f64() {
         #[cfg(feature = "arbitrary-precision")]
         if let Some(ordering) = exact_ordering(value, v, limit) {
             return ordering == Ordering::Equal;
         }
-        num_cmp::NumCmp::num_eq(v, limit)
+        crate::num_cmp::NumCmp::num_eq(v, limit)
     } else {
         #[cfg(feature = "arbitrary-precision")]
         if let Some(big_value) = bignum::try_parse_bigfraction(&value.to_number()) {

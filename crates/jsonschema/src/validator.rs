@@ -1173,7 +1173,7 @@ mod tests {
         Validator, ValidatorMap,
     };
     use fancy_regex::Regex;
-    use num_cmp::NumCmp;
+    use jsonschema_value::num_cmp::NumCmp;
     use serde_json::{json, Map, Value};
     use std::sync::LazyLock;
     use test_case::test_case;

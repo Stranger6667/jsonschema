@@ -8,7 +8,7 @@ use crate::{
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
 };
-use num_cmp::NumCmp;
+use jsonschema_value::num_cmp::NumCmp;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
