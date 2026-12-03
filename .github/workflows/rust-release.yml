@@ -25,6 +25,8 @@ jobs:
 
       - run: cargo publish --manifest-path crates/jsonschema-regex/Cargo.toml
 
+      - run: cargo publish --manifest-path crates/jsonschema-graph/Cargo.toml
+
       - run: cargo publish --manifest-path crates/jsonschema-macros-core/Cargo.toml
 
       - run: cargo publish --manifest-path crates/jsonschema-macros/Cargo.toml

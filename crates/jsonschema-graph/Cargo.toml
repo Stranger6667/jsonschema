@@ -2,7 +2,6 @@
 name = "jsonschema-graph"
 version = "0.64.1"
 description = "The graph of subschemas and references a JSON Schema applies"
-publish = false
 rust-version.workspace = true
 edition.workspace = true
 authors.workspace = true

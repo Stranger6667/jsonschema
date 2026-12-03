@@ -9,15 +9,13 @@
 
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    ops::Range,
     sync::Arc,
 };
 
-use referencing::{Draft, Uri};
-use serde_json::{Map, Value};
+use jsonschema_graph::{ComponentId, Components, Edge, Keyword, NodeId, Position, SchemaGraph};
+use serde_json::Value;
 
 use super::{
-    draft::DraftExt,
     emit::ValueEmitter,
     keywords::one_of::{branch_discriminators, DiscriminatorLiteral},
     refs::{resolve_lone_top_level_ref, resolve_ref},
@@ -36,21 +34,37 @@ pub(crate) struct RefCycles {
     pub(crate) through_scope: bool,
 }
 
-pub(crate) fn ref_cycles<'cfg, E: ValueEmitter>(
-    ctx: &mut CompileContext<'cfg, E>,
-    schema: &'cfg Value,
-) -> RefCycles {
+pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> RefCycles {
     let base_uri = ctx.current_base_uri.clone();
     let draft = ctx.draft;
-    let graph = Graph::build(ctx, schema);
-    let revisited = graph.revisited(ctx);
+    let config = ctx.config;
+    let root = config
+        .registry
+        .resolver((*base_uri).clone())
+        .lookup("")
+        .expect("the root schema is in the registry");
+    // A reference that does not resolve fails when its code compiles, with an error naming it.
+    let Ok(graph) = SchemaGraph::build(root) else {
+        return RefCycles {
+            revisited: HashSet::new(),
+            same_instance: HashSet::new(),
+            through_scope: false,
+        };
+    };
+    let analysis = Analysis::new(&graph);
+    let revisited = analysis.revisited(ctx);
+    let same_instance = analysis.same_instance_cycles();
+    let cycles = RefCycles {
+        revisited: analysis.locations(ctx, &revisited),
+        same_instance: analysis.locations(ctx, &same_instance),
+        through_scope: graph
+            .nodes()
+            .flat_map(|node| graph.edges(node))
+            .any(|edge| matches!(edge.keyword, Keyword::DynamicRef | Keyword::RecursiveRef)),
+    };
     ctx.current_base_uri = base_uri;
     ctx.draft = draft;
-    RefCycles {
-        revisited,
-        same_instance: graph.same_instance_cycles(),
-        through_scope: graph.dynamic,
-    }
+    cycles
 }
 
 /// Where a subschema applies, relative to the instance of the schema that holds it.
@@ -168,359 +182,202 @@ enum Applied {
     Target(usize),
 }
 
-struct Child<'cfg> {
+struct Child<'r> {
     slot: Slot,
     applied: Applied,
-    schema: &'cfg Value,
-    branch: Option<Branch>,
+    /// The subschema, or the reference naming the target.
+    schema: &'r Value,
+    /// The `oneOf` the subschema is a branch of, by the node holding it, and its position there.
+    one_of_branch: Option<usize>,
 }
 
-/// An `anyOf` or `oneOf` branch.
-struct Branch {
-    group: usize,
-    position: usize,
+/// The `$ref` targets of the schema graph, the root first, with the subschemas each one's code
+/// applies in place.
+struct Analysis<'g, 'r> {
+    graph: &'g SchemaGraph<'r>,
+    nodes: Vec<NodeId>,
+    /// Each node's subschemas, in the terms of the macro's walk.
+    children: Vec<Vec<Child<'r>>>,
+    /// Graph node of each target.
+    targets: Vec<NodeId>,
+    /// The nodes each target's code walks in place, every one after the node applying it.
+    spans: Vec<Vec<usize>>,
+    /// The `$ref` cycles, without `propertyNames`, whose member names are fresh instances.
+    components: Components,
 }
 
-/// The branches of one `anyOf` or `oneOf`.
-struct Group<'cfg> {
-    branches: &'cfg [Value],
-    one_of: bool,
-    env: usize,
-}
-
-/// What a schema's references resolve against.
-struct Env {
-    base_uri: Arc<Uri<String>>,
-    draft: Draft,
-}
-
-struct Node<'cfg> {
-    children: Vec<Child<'cfg>>,
-    env: usize,
-}
-
-/// One target per distinct `$ref` location, plus the root schema at index 0.
-struct Graph<'cfg> {
-    nodes: Vec<Node<'cfg>>,
-    envs: Vec<Env>,
-    env: usize,
-    groups: Vec<Group<'cfg>>,
-    locations: Vec<String>,
-    /// The nodes of each target's schema, its root first.
-    spans: Vec<Range<usize>>,
-    targets: HashMap<String, usize>,
-    /// The target of each reference, by the base it resolves against.
-    resolved: HashMap<String, HashMap<&'cfg str, Option<usize>>>,
-    names: HashMap<&'cfg str, usize>,
-    dynamic: bool,
-}
-
-impl<'cfg> Graph<'cfg> {
-    fn build<E: ValueEmitter>(ctx: &mut CompileContext<'cfg, E>, schema: &'cfg Value) -> Self {
-        let mut graph = Graph {
-            nodes: Vec::new(),
-            envs: Vec::new(),
-            env: 0,
-            groups: Vec::new(),
-            locations: vec![String::new()],
-            spans: Vec::new(),
-            targets: HashMap::new(),
-            resolved: HashMap::new(),
-            names: HashMap::new(),
-            dynamic: false,
+impl<'g, 'r> Analysis<'g, 'r> {
+    fn new(graph: &'g SchemaGraph<'r>) -> Self {
+        let is_reference = |edge: &Edge<'_>| {
+            matches!(
+                edge.keyword,
+                Keyword::Ref | Keyword::DynamicRef | Keyword::RecursiveRef
+            )
         };
-        graph.spans.push(0..0);
-        let mut pending = vec![Pending {
-            target: 0,
-            schema,
-            base_uri: ctx.current_base_uri.clone(),
-            draft: ctx.draft,
-        }];
-        while let Some(next) = pending.pop() {
-            ctx.current_base_uri = next.base_uri;
-            ctx.draft = next.draft;
-            graph.enter(ctx);
-            let start = graph.node(ctx, next.schema, &mut pending);
-            graph.spans[next.target] = start..graph.nodes.len();
-        }
-        graph
-    }
-
-    /// Makes the context's base and draft the ones new nodes resolve against.
-    fn enter<E: ValueEmitter>(&mut self, ctx: &CompileContext<'cfg, E>) {
-        self.env = self.envs.len();
-        self.envs.push(Env {
-            base_uri: ctx.current_base_uri.clone(),
-            draft: ctx.draft,
-        });
-    }
-
-    fn node<E: ValueEmitter>(
-        &mut self,
-        ctx: &mut CompileContext<'cfg, E>,
-        schema: &'cfg Value,
-        pending: &mut Vec<Pending<'cfg>>,
-    ) -> usize {
-        let index = self.nodes.len();
-        self.nodes.push(Node {
-            children: Vec::new(),
-            env: self.env,
-        });
-        let Value::Object(object) = schema else {
-            return index;
-        };
-        let ignored_siblings = (!ctx.draft.supports_adjacent_validation())
-            .then(|| object.get("$ref"))
-            .flatten();
-        let children = if let Some(reference) = ignored_siblings {
-            self.reference(ctx, reference, pending)
-                .into_iter()
-                .collect()
-        } else {
-            let id_key = if ctx.draft == Draft::Draft4 {
-                "id"
-            } else {
-                "$id"
-            };
-            let resource = object
-                .get(id_key)
-                .and_then(Value::as_str)
-                .and_then(|id| {
-                    ctx.config
-                        .registry
-                        .resolver((*ctx.current_base_uri).clone())
-                        .lookup(id)
-                        .ok()
-                })
-                .map(|resolved| resolved.resolver().base_uri().clone());
-            match resource {
-                Some(base_uri) => {
-                    let outer = (
-                        std::mem::replace(&mut ctx.current_base_uri, base_uri),
-                        self.env,
-                    );
-                    self.enter(ctx);
-                    self.nodes[index].env = self.env;
-                    let children = self.children(ctx, object, pending);
-                    (ctx.current_base_uri, self.env) = outer;
-                    children
-                }
-                None => self.children(ctx, object, pending),
+        let mut target_of = vec![None; graph.nodes().count()];
+        let mut targets = vec![graph.root()];
+        target_of[graph.root().index()] = Some(0);
+        for edge in graph.nodes().flat_map(|node| graph.edges(node)) {
+            if is_reference(edge) && target_of[edge.target.index()].is_none() {
+                target_of[edge.target.index()] = Some(targets.len());
+                targets.push(edge.target);
             }
-        };
-        self.nodes[index].children = children;
-        index
-    }
-
-    fn reference<E: ValueEmitter>(
-        &mut self,
-        ctx: &mut CompileContext<'cfg, E>,
-        schema: &'cfg Value,
-        pending: &mut Vec<Pending<'cfg>>,
-    ) -> Option<Child<'cfg>> {
-        let reference = schema.as_str()?;
-        let cached = self
-            .resolved
-            .get(ctx.current_base_uri.as_str())
-            .and_then(|references| references.get(reference));
-        let target = if let Some(&target) = cached {
-            target
-        } else {
-            let target = self.resolve(ctx, reference, pending);
-            self.resolved
-                .entry(ctx.current_base_uri.to_string())
-                .or_default()
-                .insert(reference, target);
-            target
-        }?;
-        Some(Child {
-            slot: Slot::Same,
-            applied: Applied::Target(target),
-            schema,
-            branch: None,
-        })
-    }
-
-    fn resolve<E: ValueEmitter>(
-        &mut self,
-        ctx: &mut CompileContext<'cfg, E>,
-        reference: &str,
-        pending: &mut Vec<Pending<'cfg>>,
-    ) -> Option<usize> {
-        let resolved = resolve_ref(ctx, reference).ok()?;
-        if let Some(&target) = self.targets.get(&resolved.location) {
-            return Some(target);
         }
-        let target = self.spans.len();
-        self.spans.push(0..0);
-        self.locations.push(resolved.location.clone());
-        self.targets.insert(resolved.location, target);
-        let draft = match resolved.schema.get("$schema") {
-            Some(dialect) => ctx.draft.detect(&serde_json::json!({ "$schema": dialect })),
-            None => ctx.draft,
-        };
-        pending.push(Pending {
-            target,
-            schema: resolved.schema,
-            base_uri: resolved.base_uri,
-            draft,
-        });
-        Some(target)
-    }
-
-    fn children<E: ValueEmitter>(
-        &mut self,
-        ctx: &mut CompileContext<'cfg, E>,
-        object: &'cfg Map<String, Value>,
-        pending: &mut Vec<Pending<'cfg>>,
-    ) -> Vec<Child<'cfg>> {
-        let conditional = ctx.draft.supports_if_then_else_keyword() && object.contains_key("if");
-        let mut children = Vec::new();
-        for (keyword, value) in object {
-            match keyword.as_str() {
-                "$recursiveRef" | "$dynamicRef" => {
-                    self.dynamic = true;
-                    // Without an anchor in its dynamic scope, it applies the schema it names.
-                    children.extend(self.reference(ctx, value, pending));
-                }
-                "$ref" => children.extend(self.reference(ctx, value, pending)),
-                "allOf" | "anyOf" | "oneOf" => {
-                    let Value::Array(branches) = value else {
-                        continue;
-                    };
-                    let group = (keyword != "allOf").then(|| {
-                        self.groups.push(Group {
-                            branches,
-                            one_of: keyword == "oneOf",
-                            env: self.env,
+        let mut names: HashMap<&'r str, usize> = HashMap::new();
+        let children = graph
+            .nodes()
+            .map(|node| {
+                let mut one_of_position = 0;
+                graph
+                    .edges(node)
+                    .iter()
+                    .filter_map(|edge| {
+                        let slot = slot(edge, &mut names)?;
+                        let target = graph.node(edge.target).contents();
+                        let (applied, schema) = if is_reference(edge) {
+                            let keyword = match edge.keyword {
+                                Keyword::Ref => "$ref",
+                                Keyword::DynamicRef => "$dynamicRef",
+                                _ => "$recursiveRef",
+                            };
+                            let target = target_of[edge.target.index()]
+                                .expect("every reference leads to a target");
+                            (
+                                Applied::Target(target),
+                                &graph.node(node).contents()[keyword],
+                            )
+                        } else {
+                            (Applied::Node(edge.target.index()), target)
+                        };
+                        let one_of_branch = (edge.keyword == Keyword::OneOf).then(|| {
+                            one_of_position += 1;
+                            one_of_position - 1
                         });
-                        self.groups.len() - 1
-                    });
-                    for (position, branch) in branches.iter().enumerate() {
-                        let mut child = self.child(ctx, Slot::Same, branch, pending);
-                        child.branch = group.map(|group| Branch { group, position });
-                        children.push(child);
+                        Some(Child {
+                            slot,
+                            applied,
+                            schema,
+                            one_of_branch,
+                        })
+                    })
+                    .collect()
+            })
+            .collect::<Vec<Vec<_>>>();
+        let spans =
+            targets
+                .iter()
+                .map(|target| {
+                    let mut span = Vec::new();
+                    let mut pending = vec![target.index()];
+                    while let Some(node) = pending.pop() {
+                        span.push(node);
+                        pending.extend(children[node].iter().filter_map(
+                            |child| match child.applied {
+                                Applied::Node(nested) => Some(nested),
+                                Applied::Target(_) => None,
+                            },
+                        ));
                     }
-                }
-                "not" => children.push(self.child(ctx, Slot::Same, value, pending)),
-                "if" if conditional => children.push(self.child(ctx, Slot::Same, value, pending)),
-                "then" if conditional => children.push(self.child(ctx, Slot::Then, value, pending)),
-                "else" if conditional => children.push(self.child(ctx, Slot::Else, value, pending)),
-                "dependencies" | "dependentSchemas" => {
-                    let Value::Object(dependencies) = value else {
-                        continue;
-                    };
-                    for schema in dependencies.values().filter(|value| !value.is_array()) {
-                        children.push(self.child(ctx, Slot::Same, schema, pending));
-                    }
-                }
-                "properties" => {
-                    let Value::Object(properties) = value else {
-                        continue;
-                    };
-                    for (name, schema) in properties {
-                        let next = self.names.len();
-                        let name = *self.names.entry(name.as_str()).or_insert(next);
-                        children.push(self.child(ctx, Slot::Property(name), schema, pending));
-                    }
-                }
-                "patternProperties" => {
-                    let Value::Object(patterns) = value else {
-                        continue;
-                    };
-                    for schema in patterns.values() {
-                        children.push(self.child(ctx, Slot::PatternProperty, schema, pending));
-                    }
-                }
-                "additionalProperties" => {
-                    children.push(self.child(ctx, Slot::AdditionalProperty, value, pending));
-                }
-                "unevaluatedProperties" => {
-                    children.push(self.child(ctx, Slot::UnevaluatedProperty, value, pending));
-                }
-                "additionalItems" => children.push(self.child(ctx, Slot::RestItem, value, pending)),
-                "contains" => children.push(self.child(ctx, Slot::Contains, value, pending)),
-                "unevaluatedItems" => {
-                    children.push(self.child(ctx, Slot::UnevaluatedItem, value, pending));
-                }
-                "prefixItems" | "items" => match value {
-                    Value::Array(items) => {
-                        for (position, schema) in items.iter().enumerate() {
-                            children.push(self.child(
-                                ctx,
-                                Slot::PrefixItem(position),
-                                schema,
-                                pending,
-                            ));
-                        }
-                    }
-                    schema if keyword == "items" => {
-                        children.push(self.child(ctx, Slot::RestItem, schema, pending));
-                    }
-                    _ => {}
-                },
-                _ => {}
-            }
-        }
-        children
-    }
-
-    fn child<E: ValueEmitter>(
-        &mut self,
-        ctx: &mut CompileContext<'cfg, E>,
-        slot: Slot,
-        schema: &'cfg Value,
-        pending: &mut Vec<Pending<'cfg>>,
-    ) -> Child<'cfg> {
-        Child {
-            slot,
-            applied: Applied::Node(self.node(ctx, schema, pending)),
-            schema,
-            branch: None,
+                    span
+                })
+                .collect();
+        Analysis {
+            graph,
+            nodes: graph.nodes().collect(),
+            children,
+            targets,
+            spans,
+            components: graph.components_by(|edge| edge.keyword != Keyword::PropertyNames),
         }
     }
 
-    fn revisited<E: ValueEmitter>(&self, ctx: &mut CompileContext<'cfg, E>) -> HashSet<String> {
-        let edges: Vec<Vec<usize>> = (0..self.spans.len())
-            .map(|target| self.targets_applied(target).collect())
-            .collect();
-        let components = components(&edges);
-        let mut component_of = vec![0; self.spans.len()];
-        for (component, members) in components.iter().enumerate() {
-            for &member in members {
-                component_of[member] = component;
+    /// The location strings the macro's code names each target in `targets` by: one per
+    /// reference to it.
+    fn locations<E: ValueEmitter>(
+        &self,
+        ctx: &mut CompileContext<'_, E>,
+        targets: &HashSet<usize>,
+    ) -> HashSet<String> {
+        let mut locations = HashSet::new();
+        for node in self.graph.nodes() {
+            for child in &self.children[node.index()] {
+                let Applied::Target(target) = child.applied else {
+                    continue;
+                };
+                if !targets.contains(&target) {
+                    continue;
+                }
+                let Some(reference) = child.schema.as_str() else {
+                    continue;
+                };
+                self.enter(ctx, node.index());
+                if let Ok(resolved) = resolve_ref(ctx, reference) {
+                    locations.insert(resolved.location);
+                }
             }
         }
-        let cyclic: Vec<bool> = components
+        locations
+    }
+
+    /// Makes the context resolve references the way a node's own keywords do.
+    fn enter<E: ValueEmitter>(&self, ctx: &mut CompileContext<'_, E>, node: usize) {
+        let node = self.graph.node(self.nodes[node]);
+        ctx.current_base_uri = Arc::new(node.resource().clone());
+        ctx.draft = node.draft();
+    }
+
+    fn component_of(&self, target: usize) -> ComponentId {
+        self.components.of(self.targets[target])
+    }
+
+    /// The targets each target's code applies directly.
+    fn targets_applied(&self, target: usize) -> impl Iterator<Item = usize> + '_ {
+        self.spans[target]
             .iter()
-            .map(|members| members.len() > 1 || edges[members[0]].contains(&members[0]))
-            .collect();
-        if !cyclic.contains(&true) {
+            .flat_map(|&node| &self.children[node])
+            .filter_map(|child| match child.applied {
+                Applied::Target(target) => Some(target),
+                Applied::Node(_) => None,
+            })
+    }
+
+    fn revisited<E: ValueEmitter>(&self, ctx: &mut CompileContext<'r, E>) -> HashSet<usize> {
+        let count = self.targets.len();
+        let cyclic = |target: usize| self.components.is_cyclic(self.component_of(target));
+        if !(0..count).any(cyclic) {
             return HashSet::new();
         }
+        // Targets by component, components in the order that puts every one after those it
+        // reaches.
+        let mut by_component: Vec<(ComponentId, Vec<usize>)> = Vec::new();
+        let mut order: Vec<usize> = (0..count).collect();
+        order.sort_by_key(|&target| self.component_of(target));
+        for target in order {
+            let component = self.component_of(target);
+            match by_component.last_mut() {
+                Some((last, members)) if *last == component => members.push(target),
+                _ => by_component.push((component, vec![target])),
+            }
+        }
         // Whether each target, then each node, leads into a cycle; dependencies come first.
-        let mut leads = vec![false; self.spans.len()];
-        for (component, members) in components.iter().enumerate() {
-            let value = cyclic[component]
+        let mut leads = vec![false; count];
+        for (component, members) in &by_component {
+            let value = self.components.is_cyclic(*component)
                 || members
                     .iter()
-                    .flat_map(|&member| &edges[member])
-                    .any(|&applied| leads[applied]);
+                    .flat_map(|&member| self.targets_applied(member))
+                    .any(|applied| leads[applied]);
             for &member in members {
                 leads[member] = value;
             }
         }
-        let mut node_leads = vec![false; self.nodes.len()];
+        let mut node_leads = vec![false; self.children.len()];
         for span in &self.spans {
-            for node in span.clone().rev() {
-                node_leads[node] =
-                    self.nodes[node]
-                        .children
-                        .iter()
-                        .any(|child| match child.applied {
-                            Applied::Node(nested) => node_leads[nested],
-                            Applied::Target(target) => leads[target],
-                        });
+            for &node in span.iter().rev() {
+                node_leads[node] = self.children[node].iter().any(|child| match child.applied {
+                    Applied::Node(nested) => node_leads[nested],
+                    Applied::Target(target) => leads[target],
+                });
             }
         }
         let candidates = self.candidates(ctx, &leads, &node_leads);
@@ -528,22 +385,20 @@ impl<'cfg> Graph<'cfg> {
             return HashSet::new();
         }
         let mut reaches = Reaches {
-            graph: self,
-            component_of,
-            cyclic,
-            target: vec![Vec::new(); self.spans.len()],
-            node: vec![Vec::new(); self.nodes.len()],
+            analysis: self,
+            target: vec![Vec::new(); count],
+            node: vec![Vec::new(); self.children.len()],
         };
-        let mut dependents = vec![Vec::new(); self.spans.len()];
-        for (target, applied) in edges.iter().enumerate() {
-            for &applied in applied {
+        let mut dependents = vec![Vec::new(); count];
+        for target in 0..count {
+            for applied in self.targets_applied(target) {
                 dependents[applied].push(target);
             }
         }
         // Components come dependencies first, so each converges on its own, re-walking only the
         // members that apply a target whose reach grew.
-        let mut queued = vec![false; self.spans.len()];
-        for (component, members) in components.iter().enumerate() {
+        let mut queued = vec![false; count];
+        for (component, members) in &by_component {
             let mut queue: VecDeque<usize> = members.iter().copied().collect();
             for &member in members {
                 queued[member] = true;
@@ -551,11 +406,11 @@ impl<'cfg> Graph<'cfg> {
             while let Some(member) = queue.pop_front() {
                 queued[member] = false;
                 reaches.walk(member);
-                let root = self.spans[member].start;
+                let root = self.targets[member].index();
                 if reaches.node[root] != reaches.target[member] {
                     reaches.target[member].clone_from(&reaches.node[root]);
                     for &dependent in &dependents[member] {
-                        if reaches.component_of[dependent] == component && !queued[dependent] {
+                        if self.component_of(dependent) == *component && !queued[dependent] {
                             queued[dependent] = true;
                             queue.push_back(dependent);
                         }
@@ -563,29 +418,32 @@ impl<'cfg> Graph<'cfg> {
                 }
             }
         }
-        let mut target_of = vec![0; self.nodes.len()];
+        let mut by_node: HashMap<usize, Vec<&Candidate>> = HashMap::new();
+        for candidate in &candidates {
+            by_node.entry(candidate.node).or_default().push(candidate);
+        }
+        // A subschema in the code of several targets leads into the cycle of each of them.
+        let mut revisited: HashSet<ComponentId> = HashSet::new();
         for (target, span) in self.spans.iter().enumerate() {
-            for node in span.clone() {
-                target_of[node] = target;
+            let component = self.component_of(target);
+            for node in span {
+                let children = &self.children[*node];
+                let overlapping = by_node.get(node).is_some_and(|candidates| {
+                    candidates.iter().any(|candidate| {
+                        reaches.overlap_into(
+                            &children[candidate.first],
+                            &children[candidate.second],
+                            component,
+                        )
+                    })
+                });
+                if overlapping {
+                    revisited.insert(component);
+                }
             }
         }
-        let revisited: HashSet<usize> = candidates
-            .iter()
-            .filter_map(|candidate| {
-                let component = reaches.component_of[target_of[candidate.node]];
-                let children = &self.nodes[candidate.node].children;
-                reaches
-                    .overlap_into(
-                        &children[candidate.first],
-                        &children[candidate.second],
-                        component,
-                    )
-                    .then_some(component)
-            })
-            .collect();
-        (1..self.spans.len())
-            .filter(|&target| revisited.contains(&reaches.component_of[target]))
-            .map(|target| self.locations[target].clone())
+        (0..count)
+            .filter(|&target| revisited.contains(&self.component_of(target)))
             .collect()
     }
 
@@ -593,7 +451,7 @@ impl<'cfg> Graph<'cfg> {
     /// same instance.
     fn candidates<E: ValueEmitter>(
         &self,
-        ctx: &mut CompileContext<'cfg, E>,
+        ctx: &mut CompileContext<'r, E>,
         leads: &[bool],
         node_leads: &[bool],
     ) -> Vec<Candidate> {
@@ -601,8 +459,7 @@ impl<'cfg> Graph<'cfg> {
         let mut discriminators = HashMap::new();
         let mut accepted = Vec::new();
         let mut leading = Vec::new();
-        for (index, node) in self.nodes.iter().enumerate() {
-            let children = &node.children;
+        for (index, children) in self.children.iter().enumerate() {
             leading.clear();
             leading.extend(
                 children
@@ -624,12 +481,13 @@ impl<'cfg> Graph<'cfg> {
                     if children[first].slot.overlaps(children[second].slot)
                         && !self.discriminated(
                             ctx,
+                            index,
                             &children[first],
                             &children[second],
                             &mut discriminators,
                         )
-                        && self.accepted(ctx, node, &mut accepted, first)
-                            & self.accepted(ctx, node, &mut accepted, second)
+                        && self.accepted(ctx, index, &mut accepted, first)
+                            & self.accepted(ctx, index, &mut accepted, second)
                             != 0
                     {
                         candidates.push(Candidate {
@@ -647,23 +505,23 @@ impl<'cfg> Graph<'cfg> {
     /// Whether two `oneOf` branches run for disjoint discriminator values.
     fn discriminated<E: ValueEmitter>(
         &self,
-        ctx: &mut CompileContext<'cfg, E>,
-        one: &Child<'cfg>,
-        other: &Child<'cfg>,
+        ctx: &mut CompileContext<'r, E>,
+        node: usize,
+        one: &Child<'r>,
+        other: &Child<'r>,
         discriminators: &mut HashMap<usize, Vec<Option<Vec<DiscriminatorLiteral>>>>,
     ) -> bool {
-        let (Some(one), Some(other)) = (&one.branch, &other.branch) else {
+        let (Some(one), Some(other)) = (one.one_of_branch, other.one_of_branch) else {
             return false;
         };
-        let group = &self.groups[one.group];
-        if one.group != other.group || !group.one_of {
-            return false;
-        }
-        let values = discriminators.entry(one.group).or_insert_with(|| {
-            self.envs[group.env].apply(ctx);
-            branch_discriminators(ctx, group.branches)
+        let values = discriminators.entry(node).or_insert_with(|| {
+            self.enter(ctx, node);
+            let branches = self.graph.node(self.nodes[node]).contents()["oneOf"]
+                .as_array()
+                .expect("a node with `oneOf` branches holds them in an array");
+            branch_discriminators(ctx, branches)
         });
-        match (&values[one.position], &values[other.position]) {
+        match (&values[one], &values[other]) {
             (Some(one), Some(other)) => one.iter().all(|value| !other.contains(value)),
             _ => false,
         }
@@ -672,18 +530,18 @@ impl<'cfg> Graph<'cfg> {
     /// The types of the holding instance from which a child can descend further, computed once.
     fn accepted<E: ValueEmitter>(
         &self,
-        ctx: &mut CompileContext<'cfg, E>,
-        node: &Node<'cfg>,
+        ctx: &mut CompileContext<'r, E>,
+        node: usize,
         accepted: &mut [Option<u8>],
         position: usize,
     ) -> u8 {
         if let Some(types) = accepted[position] {
             return types;
         }
-        let child = &node.children[position];
+        let child = &self.children[node][position];
         let types = match (child.slot.step(), child.applied) {
             (Step::Same, Applied::Node(_)) => {
-                self.envs[node.env].apply(ctx);
+                self.enter(ctx, node);
                 accepted_types(resolve_lone_top_level_ref(ctx, child.schema))
             }
             (Step::Same, Applied::Target(_)) => ANY_TYPE,
@@ -694,134 +552,52 @@ impl<'cfg> Graph<'cfg> {
         types
     }
 
-    /// The targets a target's schema applies directly.
-    fn targets_applied(&self, target: usize) -> impl Iterator<Item = usize> + '_ {
-        self.nodes[self.spans[target].clone()]
-            .iter()
-            .flat_map(|node| &node.children)
-            .filter_map(|child| match child.applied {
-                Applied::Target(target) => Some(target),
-                Applied::Node(_) => None,
-            })
-    }
-
     /// The targets on cycles of subschemas that apply to the instance of the schema holding them.
-    fn same_instance_cycles(&self) -> HashSet<String> {
-        let edges: Vec<Vec<usize>> = (0..self.spans.len())
-            .map(|target| self.targets_applied_in_place(target))
-            .collect();
-        components(&edges)
-            .into_iter()
-            .filter(|members| members.len() > 1 || edges[members[0]].contains(&members[0]))
-            .flatten()
-            .map(|target| self.locations[target].clone())
+    fn same_instance_cycles(&self) -> HashSet<usize> {
+        let components = self.graph.components_by(|edge| {
+            edge.position == Position::Instance && edge.keyword != Keyword::PropertyNames
+        });
+        (0..self.targets.len())
+            .filter(|&target| components.is_cyclic(components.of(self.targets[target])))
             .collect()
     }
-
-    /// The targets a target's schema applies to its own instance.
-    fn targets_applied_in_place(&self, target: usize) -> Vec<usize> {
-        let mut applied = Vec::new();
-        let mut nodes = vec![self.spans[target].start];
-        while let Some(node) = nodes.pop() {
-            for child in &self.nodes[node].children {
-                if child.slot.step() != Step::Same {
-                    continue;
-                }
-                match child.applied {
-                    Applied::Node(nested) => nodes.push(nested),
-                    Applied::Target(target) => applied.push(target),
-                }
-            }
-        }
-        applied
-    }
 }
 
-/// Strongly connected targets, each component after every component it reaches.
-fn components(edges: &[Vec<usize>]) -> Vec<Vec<usize>> {
-    let mut tarjan = Tarjan {
-        edges,
-        index: vec![None; edges.len()],
-        low: vec![0; edges.len()],
-        on_stack: vec![false; edges.len()],
-        stack: Vec::new(),
-        next: 0,
-        components: Vec::new(),
-    };
-    for target in 0..edges.len() {
-        if tarjan.index[target].is_none() {
-            tarjan.visit(target);
+/// The keyword position an edge applies its subschema from; `None` for `propertyNames`.
+fn slot<'r>(edge: &Edge<'r>, names: &mut HashMap<&'r str, usize>) -> Option<Slot> {
+    Some(match (edge.keyword, edge.position) {
+        (Keyword::Then, _) => Slot::Then,
+        (Keyword::Else, _) => Slot::Else,
+        (Keyword::PropertyNames, _) => return None,
+        (Keyword::Properties, Position::Member(name)) => {
+            let next = names.len();
+            Slot::Property(*names.entry(name).or_insert(next))
         }
-    }
-    tarjan.components
-}
-
-/// A target whose schema is not walked yet, with the environment it is walked in.
-struct Pending<'cfg> {
-    target: usize,
-    schema: &'cfg Value,
-    base_uri: Arc<Uri<String>>,
-    draft: Draft,
-}
-
-struct Tarjan<'a> {
-    edges: &'a [Vec<usize>],
-    index: Vec<Option<usize>>,
-    low: Vec<usize>,
-    on_stack: Vec<bool>,
-    stack: Vec<usize>,
-    next: usize,
-    components: Vec<Vec<usize>>,
-}
-
-impl Tarjan<'_> {
-    fn visit(&mut self, target: usize) {
-        self.index[target] = Some(self.next);
-        self.low[target] = self.next;
-        self.next += 1;
-        self.stack.push(target);
-        self.on_stack[target] = true;
-        for &next in &self.edges[target] {
-            match self.index[next] {
-                None => {
-                    self.visit(next);
-                    self.low[target] = self.low[target].min(self.low[next]);
-                }
-                Some(index) if self.on_stack[next] => {
-                    self.low[target] = self.low[target].min(index);
-                }
-                Some(_) => {}
-            }
+        (Keyword::PatternProperties, _) => Slot::PatternProperty,
+        (Keyword::AdditionalProperties, _) => Slot::AdditionalProperty,
+        (Keyword::UnevaluatedProperties, _) => Slot::UnevaluatedProperty,
+        (Keyword::PrefixItems | Keyword::Items, Position::Item(position)) => {
+            Slot::PrefixItem(position)
         }
-        if Some(self.low[target]) == self.index[target] {
-            let mut component = Vec::new();
-            loop {
-                let member = self.stack.pop().expect("the target is on the stack");
-                self.on_stack[member] = false;
-                component.push(member);
-                if member == target {
-                    break;
-                }
-            }
-            self.components.push(component);
-        }
-    }
+        (Keyword::Items | Keyword::AdditionalItems, _) => Slot::RestItem,
+        (Keyword::Contains, _) => Slot::Contains,
+        (Keyword::UnevaluatedItems, _) => Slot::UnevaluatedItem,
+        _ => Slot::Same,
+    })
 }
 
 /// The cycles each schema leads to, and the first step it takes to get there.
-struct Reaches<'a, 'cfg> {
-    graph: &'a Graph<'cfg>,
-    component_of: Vec<usize>,
-    cyclic: Vec<bool>,
-    target: Vec<Vec<(usize, Step)>>,
-    node: Vec<Vec<(usize, Step)>>,
+struct Reaches<'a, 'g, 'r> {
+    analysis: &'a Analysis<'g, 'r>,
+    target: Vec<Vec<(ComponentId, Step)>>,
+    node: Vec<Vec<(ComponentId, Step)>>,
 }
 
-impl Reaches<'_, '_> {
+impl Reaches<'_, '_, '_> {
     /// Recomputes the reach of each node of a target's schema, innermost first.
     fn walk(&mut self, target: usize) {
-        for node in self.graph.spans[target].clone().rev() {
-            let children = &self.graph.nodes[node].children;
+        for &node in self.analysis.spans[target].iter().rev() {
+            let children = &self.analysis.children[node];
             let size = children
                 .iter()
                 .map(|child| {
@@ -847,21 +623,24 @@ impl Reaches<'_, '_> {
     }
 
     /// Where the subschema itself leads, and the cycle of the target it is, if any.
-    fn inner(&self, child: &Child<'_>) -> (&[(usize, Step)], Option<usize>) {
+    fn inner(&self, child: &Child<'_>) -> (&[(ComponentId, Step)], Option<ComponentId>) {
         match child.applied {
             Applied::Node(node) => (&self.node[node], None),
             Applied::Target(target) => {
-                let component = self.component_of[target];
+                let component = self.analysis.component_of(target);
                 (
                     &self.target[target],
-                    self.cyclic[component].then_some(component),
+                    self.analysis
+                        .components
+                        .is_cyclic(component)
+                        .then_some(component),
                 )
             }
         }
     }
 
     /// Adds where a child leads, relative to the instance of the schema that holds it.
-    fn extend(&self, child: &Child<'_>, reach: &mut Vec<(usize, Step)>) {
+    fn extend(&self, child: &Child<'_>, reach: &mut Vec<(ComponentId, Step)>) {
         let (inner, own) = self.inner(child);
         match child.slot.step() {
             Step::Same => reach.extend_from_slice(inner),
@@ -881,7 +660,7 @@ impl Reaches<'_, '_> {
     }
 
     /// Whether two subschemas of one schema both lead into `component` through the same instance.
-    fn overlap_into(&self, first: &Child<'_>, second: &Child<'_>, component: usize) -> bool {
+    fn overlap_into(&self, first: &Child<'_>, second: &Child<'_>, component: ComponentId) -> bool {
         match (
             self.steps_into(first, component),
             self.steps_into(second, component),
@@ -892,7 +671,7 @@ impl Reaches<'_, '_> {
     }
 
     /// The first steps a child takes on its way into `component`, if it gets there.
-    fn steps_into<'s>(&'s self, child: &Child<'_>, component: usize) -> Option<Steps<'s>> {
+    fn steps_into<'s>(&'s self, child: &Child<'_>, component: ComponentId) -> Option<Steps<'s>> {
         let (inner, own) = self.inner(child);
         let start = inner.partition_point(|&(reached, _)| reached < component);
         let end = start + inner[start..].partition_point(|&(reached, _)| reached == component);
@@ -922,7 +701,7 @@ struct Candidate {
 /// The first steps a subschema takes into a cycle.
 struct Steps<'a> {
     /// Entries of the cycle, when the subschema applies to the same instance.
-    inner: &'a [(usize, Step)],
+    inner: &'a [(ComponentId, Step)],
     own: Option<Step>,
 }
 
@@ -934,12 +713,5 @@ impl Steps<'_> {
     fn overlaps(&self, other: &Steps<'_>) -> bool {
         self.iter()
             .any(|step| other.iter().any(|other| step.overlaps(other)))
-    }
-}
-
-impl Env {
-    fn apply<E: ValueEmitter>(&self, ctx: &mut CompileContext<'_, E>) {
-        ctx.current_base_uri = self.base_uri.clone();
-        ctx.draft = self.draft;
     }
 }

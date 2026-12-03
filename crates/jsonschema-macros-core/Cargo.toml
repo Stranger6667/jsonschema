@@ -16,6 +16,7 @@ bench = []
 [dependencies]
 fancy-regex = "0.20.2"
 indexmap = "2"
+jsonschema-graph = { version = "0.64.1", path = "../jsonschema-graph" }
 jsonschema-regex = { version = "0.64.1", path = "../jsonschema-regex" }
 percent-encoding = "2.3"
 proc-macro2 = "1"

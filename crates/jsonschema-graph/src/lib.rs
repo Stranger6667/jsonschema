@@ -164,6 +164,12 @@ impl<'r> SchemaGraph<'r> {
     /// a component comes after every component it reaches.
     #[must_use]
     pub fn components(&self) -> Components {
+        self.components_by(|_| true)
+    }
+
+    /// [`SchemaGraph::components`] over the edges `follow` keeps.
+    #[must_use]
+    pub fn components_by(&self, follow: impl Fn(&Edge<'r>) -> bool) -> Components {
         const UNVISITED: u32 = u32::MAX;
         let count = self.nodes.len();
         let mut order = vec![UNVISITED; count];
@@ -191,6 +197,9 @@ impl<'r> SchemaGraph<'r> {
             while let Some(&mut (node, ref mut next_edge)) = visiting.last_mut() {
                 if let Some(edge) = self.edges[node].get(*next_edge) {
                     *next_edge += 1;
+                    if !follow(edge) {
+                        continue;
+                    }
                     let target = edge.target.index();
                     if order[target] == UNVISITED {
                         order[target] = next_order;
@@ -222,7 +231,7 @@ impl<'r> SchemaGraph<'r> {
                     let cyclic = members.len() > 1
                         || self.edges[node]
                             .iter()
-                            .any(|edge| edge.target.index() == node);
+                            .any(|edge| edge.target.index() == node && follow(edge));
                     components.members.push(members);
                     components.cyclic.push(cyclic);
                 }
@@ -466,7 +475,7 @@ impl<'r> Builder<'r> {
     }
 }
 
-/// JSON Pointers from `root` to each object and boolean below it, by address.
+/// JSON Pointers from `root` to itself and to each object and boolean below it, by address.
 fn index_pointers(root: &Value) -> AHashMap<usize, String> {
     let mut pointers = AHashMap::new();
     let mut pending = vec![(root, String::new())];
@@ -490,7 +499,8 @@ fn index_pointers(root: &Value) -> AHashMap<usize, String> {
             }
             _ => {}
         }
-        if matches!(value, Value::Object(_) | Value::Bool(_)) {
+        // The root is a node whatever it holds: an invalid schema still gets a graph
+        if pointer.is_empty() || matches!(value, Value::Object(_) | Value::Bool(_)) {
             pointers.insert(std::ptr::from_ref(value) as usize, pointer);
         }
     }
