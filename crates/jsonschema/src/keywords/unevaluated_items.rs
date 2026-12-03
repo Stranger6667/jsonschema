@@ -17,6 +17,7 @@ use crate::{
 };
 
 use super::{
+    ref_,
     unevaluated::{self, initialized, Checked, Marking, ReferenceTarget},
     CompilationResult,
 };
@@ -451,11 +452,15 @@ fn compile_ref<'a, F: Json>(
 
     let resolved = ctx.lookup(reference).map_err(ValidationError::from)?;
 
+    let target = ref_::locate_reference_target(ctx, "$ref", reference, &resolved)
+        .map_err(ValidationError::from)?;
     let (contents, resolver, draft) = resolved.into_inner();
     if let Value::Object(subschema) = &contents {
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let ref_ctx =
-            ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
+        // At the target's own location, the same for every reference to it
+        let ref_ctx = ctx
+            .with_resolver_and_draft(resolver, draft, vocabularies, target.location)?
+            .with_resource_start(target.resource_start);
 
         let check = if root {
             unevaluated::reference(ctx, parent, "$ref").map_err(ValidationError::to_owned)?
@@ -485,11 +490,15 @@ fn compile_dynamic_ref<'a, F: Json>(
         .lookup_dynamic_ref(reference)
         .map_err(ValidationError::from)?;
 
+    let target = ref_::locate_reference_target(ctx, "$dynamicRef", reference, &resolved)
+        .map_err(ValidationError::from)?;
     let (contents, resolver, draft) = resolved.into_inner();
     if let Value::Object(subschema) = &contents {
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let ref_ctx =
-            ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
+        // At the target's own location, the same for every reference to it
+        let ref_ctx = ctx
+            .with_resolver_and_draft(resolver, draft, vocabularies, target.location)?
+            .with_resource_start(target.resource_start);
 
         let check = if root {
             unevaluated::reference(ctx, parent, "$dynamicRef").map_err(ValidationError::to_owned)?
@@ -511,9 +520,9 @@ fn compile_recursive_ref<'a, F: Json>(
     parent: &Map<String, Value>,
     root: bool,
 ) -> Result<Option<ItemsReference<F>>, ValidationError<'a>> {
-    if !parent.contains_key("$recursiveRef") {
+    let Some(Value::String(reference)) = parent.get("$recursiveRef") else {
         return Ok(None);
-    }
+    };
 
     // For $recursiveRef, we need to resolve the reference and check if it's already being compiled
     let resolved = ctx
@@ -521,11 +530,15 @@ fn compile_recursive_ref<'a, F: Json>(
         .map_err(ValidationError::from)?;
 
     // Create context for the resolved reference and check its cache key
+    let target = ref_::locate_reference_target(ctx, "$recursiveRef", reference, &resolved)
+        .map_err(ValidationError::from)?;
     let (contents, resolver, draft) = resolved.into_inner();
     if let Value::Object(subschema) = &contents {
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let ref_ctx =
-            ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
+        // At the target's own location, the same for every reference to it
+        let ref_ctx = ctx
+            .with_resolver_and_draft(resolver, draft, vocabularies, target.location)?
+            .with_resource_start(target.resource_start);
 
         let check = if root {
             unevaluated::reference(ctx, parent, "$recursiveRef")

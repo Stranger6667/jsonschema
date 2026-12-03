@@ -595,6 +595,23 @@ mod tests {
         ) ;
         "pattern met with its instance only under an assumed outcome"
     )]
+    #[test_case(
+        &json!({
+            "$defs": {"t": {"patternProperties": {MATCHES: true}}},
+            "properties": {
+                "o": {"$ref": "#/$defs/t", "unevaluatedProperties": false},
+                "q": {"$ref": "#/$defs/t", "unevaluatedProperties": false}
+            }
+        }),
+        &json!({"q": {"abc": 1}}),
+        (
+            "/$defs/t/patternProperties/(?<=ab)c",
+            "/$defs/t/patternProperties/(?<=ab)c",
+            "/q",
+            json!({"abc": 1}),
+        ) ;
+        "unevaluatedProperties through a reference other ones share"
+    )]
     fn unfinished_match_error_points_at_the_match(
         schema: &Value,
         instance: &Value,
