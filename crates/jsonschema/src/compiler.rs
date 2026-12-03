@@ -31,7 +31,7 @@ use std::{
     collections::{hash_map::Entry, VecDeque},
     fmt,
     rc::Rc,
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 pub(crate) const DEFAULT_SCHEME: &str = "json-schema";
@@ -286,6 +286,42 @@ impl std::hash::Hash for BaseUriKey {
 /// takes a few KiB of stack.
 const MAX_NESTED_REF_COMPILATIONS: usize = 8;
 
+/// Nested `unevaluatedProperties` or `unevaluatedItems` `$ref` targets compiled on the call stack
+/// before the next goes to the worklist; each takes a few KiB of stack.
+const MAX_NESTED_EVALUATED_TARGETS: usize = 8;
+
+/// Compiles the validators of an `unevaluatedProperties` or `unevaluatedItems` `$ref` target into
+/// its cell.
+pub(crate) type FillEvaluatedTarget<'a, F, V> = fn(
+    &Context<'a, F>,
+    &'a Map<String, Value>,
+    &Arc<OnceLock<V>>,
+) -> Result<(), ValidationError<'static>>;
+
+/// An `unevaluatedProperties` or `unevaluatedItems` `$ref` target left for the worklist of the
+/// keyword compiling it.
+struct DeferredEvaluatedTarget<'a, F: Json, K, V> {
+    context: ContextParts<'a, F>,
+    schema: &'a Map<String, Value>,
+    validators: Arc<OnceLock<V>>,
+    fill: FillEvaluatedTarget<'a, F, V>,
+    key: EvaluatedTargetKey,
+    /// Targets compiling when this one was deferred, still compiling for the references it holds,
+    /// so those references stay weak as on the call stack.
+    in_progress: AHashMap<K, Arc<OnceLock<V>>>,
+}
+
+/// A `Context` without the shared state, which holds deferred targets and so cannot be held by
+/// them.
+struct ContextParts<'a, F: Json> {
+    config: &'a dyn CompilationOptions<F>,
+    resolver: Resolver<'a>,
+    vocabularies: VocabularySet,
+    location: Location,
+    resource_start: usize,
+    draft: Draft,
+}
+
 /// A `$ref` target left for the worklist.
 struct DeferredTarget<'a, F: Json> {
     contents: &'a Value,
@@ -404,6 +440,13 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
     uri_buffer: RefCell<uri::EncodedBuffer>,
     /// `$ref` targets compiling on the call stack.
     nested_ref_compilations: Cell<usize>,
+    /// `unevaluatedProperties` and `unevaluatedItems` `$ref` targets compiling on the call stack.
+    nested_evaluated_targets: Cell<usize>,
+    deferred_property_targets: RefCell<
+        Vec<DeferredEvaluatedTarget<'a, F, PropertyValidatorsPendingKey, PropertyValidators<F>>>,
+    >,
+    deferred_items_targets:
+        RefCell<Vec<DeferredEvaluatedTarget<'a, F, ItemsValidatorsPendingKey, ItemsValidators<F>>>>,
     /// Deferred targets, in the order found.
     deferred_targets: RefCell<VecDeque<DeferredTarget<'a, F>>>,
     round: Cell<usize>,
@@ -444,6 +487,9 @@ impl<F: Json> SharedContextState<'_, F> {
             anchor_locations: RefCell::new(AHashMap::new()),
             uri_buffer: RefCell::new(uri::EncodedBuffer::new()),
             nested_ref_compilations: Cell::new(0),
+            nested_evaluated_targets: Cell::new(0),
+            deferred_property_targets: RefCell::new(Vec::new()),
+            deferred_items_targets: RefCell::new(Vec::new()),
             deferred_targets: RefCell::new(VecDeque::new()),
             round: Cell::new(0),
             reaches_unsettled: Cell::new(false),
@@ -897,41 +943,56 @@ impl<'a, F: Json> Context<'a, F> {
         PropertyValidatorsPendingKey::new(schema)
     }
 
-    /// The validators of the `$ref` target `schema`, from `compile` on first use.
-    pub(crate) fn property_validators_for_target<E>(
+    /// The validators of the `$ref` target `schema`, from `fill` on first use.
+    pub(crate) fn property_validators_for_target(
         &self,
-        schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<PendingPropertyValidators<F>, E>,
-    ) -> Result<ReferenceTarget<PropertyValidators<F>>, E> {
+        schema: &'a Map<String, Value>,
+        fill: FillEvaluatedTarget<'a, F, PropertyValidators<F>>,
+    ) -> Result<ReferenceTarget<PropertyValidators<F>>, ValidationError<'static>> {
         // A target compiling now is a reference cycle
         if let Some(pending) = self.get_pending_property_validators_for_schema(schema) {
             return Ok(ReferenceTarget::Cycle(Arc::downgrade(&pending)));
         }
-        self.evaluated_target(&self.shared.property_validators_by_target, schema, compile)
-            .map(ReferenceTarget::Owned)
+        self.evaluated_target(
+            &self.shared.property_validators_by_target,
+            &self.shared.pending_property_validators_by_schema,
+            &self.shared.deferred_property_targets,
+            schema,
+            fill,
+        )
+        .map(ReferenceTarget::Owned)
     }
 
-    /// The validators of the `$ref` target `schema`, from `compile` on first use.
-    pub(crate) fn items_validators_for_target<E>(
+    /// The validators of the `$ref` target `schema`, from `fill` on first use.
+    pub(crate) fn items_validators_for_target(
         &self,
-        schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<PendingItemsValidators<F>, E>,
-    ) -> Result<ReferenceTarget<ItemsValidators<F>>, E> {
+        schema: &'a Map<String, Value>,
+        fill: FillEvaluatedTarget<'a, F, ItemsValidators<F>>,
+    ) -> Result<ReferenceTarget<ItemsValidators<F>>, ValidationError<'static>> {
         // A target compiling now is a reference cycle
         if let Some(pending) = self.get_pending_items_validators_for_schema(schema) {
             return Ok(ReferenceTarget::Cycle(Arc::downgrade(&pending)));
         }
-        self.evaluated_target(&self.shared.items_validators_by_target, schema, compile)
-            .map(ReferenceTarget::Owned)
+        self.evaluated_target(
+            &self.shared.items_validators_by_target,
+            &self.shared.pending_items_validators_by_schema,
+            &self.shared.deferred_items_targets,
+            schema,
+            fill,
+        )
+        .map(ReferenceTarget::Owned)
     }
 
-    /// Reuse what `cache` holds for `schema`, or compile and keep it.
-    fn evaluated_target<T: Clone, E>(
+    /// Reuse what `cache` holds for `schema`, or compile it with `fill` and keep it. Past
+    /// `MAX_NESTED_EVALUATED_TARGETS` targets on the call stack, `schema` goes to `deferred` instead.
+    fn evaluated_target<K: Clone, V>(
         &self,
-        cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<T>>,
-        schema: &Map<String, Value>,
-        compile: impl FnOnce() -> Result<T, E>,
-    ) -> Result<T, E> {
+        cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<Arc<OnceLock<V>>>>,
+        pending: &SharedCache<K, Arc<OnceLock<V>>>,
+        deferred: &RefCell<Vec<DeferredEvaluatedTarget<'a, F, K, V>>>,
+        schema: &'a Map<String, Value>,
+        fill: FillEvaluatedTarget<'a, F, V>,
+    ) -> Result<Arc<OnceLock<V>>, ValidationError<'static>> {
         let key = EvaluatedTargetKey {
             schema_ptr: std::ptr::from_ref(schema) as usize,
             base_uri: BaseUriKey(self.resolver.base_uri()),
@@ -944,23 +1005,151 @@ impl<'a, F: Json> Context<'a, F> {
                 if !target.settled {
                     self.reach_unsettled();
                 }
-                return Ok(target.validators.clone());
+                return Ok(Arc::clone(&target.validators));
             }
         }
-        let outer = self.start_node();
-        let compiled = compile();
-        let settled = self.finish_node(outer);
-        if let Ok(validators) = &compiled {
+        let validators = Arc::new(OnceLock::new());
+        let round = self.shared.round.get();
+        if self.shared.nested_evaluated_targets.get() >= MAX_NESTED_EVALUATED_TARGETS {
+            self.reach_unsettled();
             cache.borrow_mut().insert(
-                key,
+                key.clone(),
                 EvaluatedTarget {
-                    validators: validators.clone(),
-                    round: self.shared.round.get(),
-                    settled,
+                    validators: Arc::clone(&validators),
+                    round,
+                    settled: false,
                 },
             );
+            deferred.borrow_mut().push(DeferredEvaluatedTarget {
+                context: self.parts(),
+                schema,
+                validators: Arc::clone(&validators),
+                fill,
+                key,
+                in_progress: pending.borrow().clone(),
+            });
+            return Ok(validators);
         }
-        compiled
+        let outer = self.start_node();
+        let filled = self.fill_evaluated_target(fill, schema, &validators);
+        let settled = self.finish_node(outer);
+        filled?;
+        cache.borrow_mut().insert(
+            key,
+            EvaluatedTarget {
+                validators: Arc::clone(&validators),
+                round,
+                settled,
+            },
+        );
+        Ok(validators)
+    }
+
+    fn fill_evaluated_target<V>(
+        &self,
+        fill: FillEvaluatedTarget<'a, F, V>,
+        schema: &'a Map<String, Value>,
+        validators: &Arc<OnceLock<V>>,
+    ) -> Result<(), ValidationError<'static>> {
+        let nested = &self.shared.nested_evaluated_targets;
+        nested.set(nested.get() + 1);
+        let filled = fill(self, schema, validators);
+        nested.set(nested.get() - 1);
+        filled
+    }
+
+    /// How many `unevaluatedProperties` targets wait for the worklist; a keyword compiles the ones
+    /// past this count with `compile_deferred_property_targets`.
+    pub(crate) fn deferred_property_targets(&self) -> usize {
+        self.shared.deferred_property_targets.borrow().len()
+    }
+
+    /// How many `unevaluatedItems` targets wait for the worklist; a keyword compiles the ones past
+    /// this count with `compile_deferred_items_targets`.
+    pub(crate) fn deferred_items_targets(&self) -> usize {
+        self.shared.deferred_items_targets.borrow().len()
+    }
+
+    /// Compile the `unevaluatedProperties` targets deferred past the first `start`.
+    pub(crate) fn compile_deferred_property_targets(
+        &self,
+        start: usize,
+    ) -> Result<(), ValidationError<'static>> {
+        self.compile_deferred_evaluated_targets(
+            &self.shared.property_validators_by_target,
+            &self.shared.pending_property_validators_by_schema,
+            &self.shared.deferred_property_targets,
+            start,
+        )
+    }
+
+    /// Compile the `unevaluatedItems` targets deferred past the first `start`.
+    pub(crate) fn compile_deferred_items_targets(
+        &self,
+        start: usize,
+    ) -> Result<(), ValidationError<'static>> {
+        self.compile_deferred_evaluated_targets(
+            &self.shared.items_validators_by_target,
+            &self.shared.pending_items_validators_by_schema,
+            &self.shared.deferred_items_targets,
+            start,
+        )
+    }
+
+    /// Drain `deferred` down to `start` targets in a loop at this frame, so long `$ref` chains do
+    /// not deepen the stack.
+    fn compile_deferred_evaluated_targets<K, V>(
+        &self,
+        cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<Arc<OnceLock<V>>>>,
+        pending: &SharedCache<K, Arc<OnceLock<V>>>,
+        deferred: &RefCell<Vec<DeferredEvaluatedTarget<'a, F, K, V>>>,
+        start: usize,
+    ) -> Result<(), ValidationError<'static>> {
+        loop {
+            let target = {
+                let mut deferred = deferred.borrow_mut();
+                if deferred.len() <= start {
+                    return Ok(());
+                }
+                deferred
+                    .pop()
+                    .expect("the worklist holds more than `start` targets")
+            };
+            let context = self.attach(target.context);
+            let compiling = pending.replace(target.in_progress);
+            let outer = self.start_node();
+            let filled =
+                context.fill_evaluated_target(target.fill, target.schema, &target.validators);
+            let settled = self.finish_node(outer);
+            *pending.borrow_mut() = compiling;
+            filled?;
+            if let Some(entry) = cache.borrow_mut().get_mut(&target.key) {
+                entry.settled = settled;
+            }
+        }
+    }
+
+    fn parts(&self) -> ContextParts<'a, F> {
+        ContextParts {
+            config: self.config,
+            resolver: self.resolver.clone(),
+            vocabularies: self.vocabularies.clone(),
+            location: self.location.clone(),
+            resource_start: self.resource_start,
+            draft: self.draft,
+        }
+    }
+
+    fn attach(&self, parts: ContextParts<'a, F>) -> Context<'a, F> {
+        Context {
+            config: parts.config,
+            resolver: parts.resolver,
+            vocabularies: parts.vocabularies,
+            location: parts.location,
+            resource_start: parts.resource_start,
+            draft: parts.draft,
+            shared: Rc::clone(&self.shared),
+        }
     }
 
     fn get_pending_property_validators_for_schema(

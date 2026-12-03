@@ -1,6 +1,8 @@
 //! What `unevaluatedProperties` and `unevaluatedItems` share: a subschema that fails evaluates
 //! nothing.
 use std::{
+    any::Any,
+    cell::RefCell,
     ops::Deref,
     sync::{Arc, OnceLock, Weak},
 };
@@ -32,6 +34,49 @@ pub(crate) enum ReferenceTarget<V> {
     /// A target still compiling when referenced, which owns this reference: owning it back would
     /// close an `Arc` cycle that is never freed.
     Cycle(Weak<OnceLock<V>>),
+}
+
+std::thread_local! {
+    /// Targets waiting for the outermost drop on this thread; `None` while none runs.
+    static DROPPING: RefCell<Option<Vec<Box<dyn Any>>>> = const { RefCell::new(None) };
+}
+
+/// Drop `references`, leaving each target they own last to the outermost drop on this thread.
+///
+/// The last owner of a target in a long `$ref` chain would otherwise drop the rest of the chain
+/// inside its own drop.
+pub(crate) fn drop_references<F: Json, V: 'static>(
+    references: impl IntoIterator<Item = Option<Checked<F, ReferenceTarget<V>>>>,
+) {
+    for reference in references.into_iter().flatten() {
+        if let ReferenceTarget::Owned(cell) = &reference.validators {
+            if Arc::strong_count(cell) == 1 {
+                drop_in_turn(Box::new(reference));
+            }
+        }
+    }
+}
+
+/// Drop `target` after the targets the outermost drop on this thread already holds, one at a
+/// time at its frame.
+fn drop_in_turn(target: Box<dyn Any>) {
+    let Ok(outermost) = DROPPING.try_with(|dropping| {
+        let mut dropping = dropping.borrow_mut();
+        let outermost = dropping.is_none();
+        dropping.get_or_insert_with(Vec::new).push(target);
+        outermost
+    }) else {
+        // Thread-local storage is gone at thread exit; `target` drops here
+        return;
+    };
+    if !outermost {
+        return;
+    }
+    while let Some(next) = DROPPING.with_borrow_mut(|dropping| dropping.as_mut().and_then(Vec::pop))
+    {
+        drop(next);
+    }
+    DROPPING.set(None);
 }
 
 impl<V> Clone for ReferenceTarget<V> {
