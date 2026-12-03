@@ -6,6 +6,10 @@
 
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
 
+### Performance
+
+- `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` up to 3x faster when an integer is compared with a fractional number.
+
 ## [0.64.1] - 2026-12-02
 
 ### Fixed

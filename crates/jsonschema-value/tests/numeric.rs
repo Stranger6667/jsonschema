@@ -29,16 +29,16 @@ impl JsonNumber for Literal {
 #[test_case("-1e400", false; "negative past f64 sits below every limit")]
 fn a_number_past_f64_compares_as_an_infinity_of_its_sign(text: &'static str, above: bool) {
     let value = Literal(text);
-    assert_eq!(numeric::ge(&value, 5), above);
-    assert_eq!(numeric::gt(&value, 5), above);
-    assert_eq!(numeric::le(&value, 5), !above);
-    assert_eq!(numeric::lt(&value, 5), !above);
+    assert_eq!(numeric::ge(&value, 5u64), above);
+    assert_eq!(numeric::gt(&value, 5u64), above);
+    assert_eq!(numeric::le(&value, 5u64), !above);
+    assert_eq!(numeric::lt(&value, 5u64), !above);
 }
 
 #[cfg(feature = "macros")]
 #[test]
 fn a_number_past_f64_equals_no_limit() {
-    assert!(!numeric::eq(&Literal("1e400"), 5));
+    assert!(!numeric::eq(&Literal("1e400"), 5u64));
 }
 
 #[test]
