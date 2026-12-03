@@ -74,6 +74,7 @@ fn node_at(graph: &SchemaGraph<'_>, pointer: &str) -> NodeId {
 #[test_case(&json!({"contains": {}, "propertyNames": {}}), Draft::Draft4, &[]; "draft 4 has neither contains nor propertyNames")]
 #[test_case(&json!({"$defs": {"a": {}}, "contentSchema": {}, "minimum": 1}), Draft::Draft202012, &[]; "keywords that apply nothing")]
 #[test_case(&json!({"dependencies": {"a": "b"}, "not": 1, "items": [null], "properties": {"p": "q"}}), Draft::Draft4, &[]; "values that are not schemas")]
+#[test_case(&json!(42), Draft::Draft202012, &[]; "a root that is not a schema")]
 fn root_edges(schema: &Value, draft: Draft, expected: &[&str]) {
     with_graph(schema, draft, |graph| {
         assert_eq!(edges_of(graph, graph.root()), expected);
@@ -175,6 +176,27 @@ fn components_follow_references() {
         assert!(leaf < a);
         assert!(a < component(""));
         assert_eq!(components.members(a).len(), 4);
+    });
+}
+
+// `a` comes back to its own instance through `allOf`, and to a member through `properties`.
+#[test]
+fn components_over_some_edges() {
+    let schema = json!({
+        "$defs": {
+            "a": {"allOf": [{"$ref": "#/$defs/a"}], "properties": {"p": {"$ref": "#/$defs/b"}}},
+            "b": {"properties": {"q": {"$ref": "#/$defs/b"}}}
+        },
+        "$ref": "#/$defs/a"
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        let components = graph.components_by(|edge| edge.position == Position::Instance);
+        let component = |pointer| components.of(node_at(graph, pointer));
+        assert!(components.is_cyclic(component("/$defs/a")));
+        assert!(!components.is_cyclic(component("/$defs/b")));
+        assert!(graph
+            .components()
+            .is_cyclic(graph.components().of(node_at(graph, "/$defs/b"))));
     });
 }
 

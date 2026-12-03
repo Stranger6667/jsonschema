@@ -55,7 +55,7 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
     impl_mod_name: &Ident,
 ) -> syn::Result<TokenStream> {
     let mut ctx = CompileContext::<E>::new(config);
-    let ref_cycles = ref_revisits::ref_cycles(&mut ctx, &config.schema);
+    let ref_cycles = ref_revisits::ref_cycles(&mut ctx);
     ctx.revisited_ref_targets = ref_cycles.revisited;
     ctx.same_instance_ref_targets = ref_cycles.same_instance;
     if ref_cycles.through_scope {
