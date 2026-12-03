@@ -3,7 +3,8 @@ source: crates/jsonschema-macros-core/src/tests.rs
 description: "{\"$defs\":{\"base\":{\"prefixItems\":[{}]}},\"$ref\":\"#/$defs/base\",\"type\":\"array\",\"unevaluatedItems\":false}"
 expression: errors_body(schema)
 ---
-match instance {
+__ref_memo::clear_evaluated();
+        match instance {
             __Value::Array(arr) => {
                 if let Some(__e) = '__first_error: {
                     if let __Value::Array(arr) = instance {
@@ -11,7 +12,17 @@ match instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !(((idx < 1usize
-                                && eval_items_ref_0(instance, arr, idx, item)))
+                                && __ref_memo::item_evaluated::<
+                                    jsonschema::json::SerdeJson,
+                                    _,
+                                >(
+                                    eval_items_ref_0,
+                                    instance,
+                                    arr,
+                                    idx,
+                                    item,
+                                    __evaluation_scope(),
+                                )))
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {

@@ -3,7 +3,8 @@ source: crates/jsonschema-macros-core/src/tests.rs
 description: "{\"$defs\":{\"base\":{\"properties\":{\"a\":{}}}},\"$ref\":\"#/$defs/base\",\"type\":\"object\",\"unevaluatedProperties\":false}"
 expression: errors_body(schema)
 ---
-match instance {
+__ref_memo::clear_evaluated();
+        match instance {
             __Value::Object(obj) => {
                 if let Some(__e) = '__first_error: {
                     if let __Value::Object(obj) = instance {
@@ -12,7 +13,16 @@ match instance {
                         for (__key, __value) in obj.iter() {
                             let key_str = __key.as_str();
                             if !(((matches!(key_str, "a")
-                                && eval_ref_0(instance, obj, key_str)))
+                                && __ref_memo::key_evaluated::<
+                                    jsonschema::json::SerdeJson,
+                                    _,
+                                >(
+                                    eval_ref_0,
+                                    instance,
+                                    obj,
+                                    key_str,
+                                    __evaluation_scope(),
+                                )))
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {
