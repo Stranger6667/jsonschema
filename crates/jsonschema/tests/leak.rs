@@ -149,6 +149,40 @@ fn unevaluated_root_through_then_schema() -> Value {
     })
 }
 
+/// Definitions applying the next one in place under `unevaluatedProperties` or `unevaluatedItems`,
+/// the last applying `last`, so the build cuts the chain and compiles the rest after its referrers.
+fn unevaluated_chain(keyword: &str, last: &str) -> Value {
+    let (evaluates, condition) = if keyword == "unevaluatedItems" {
+        (
+            json!({"prefixItems": [{}]}),
+            json!({"leak-probe": true, "minItems": 3}),
+        )
+    } else {
+        (
+            json!({"properties": {"a": {}}}),
+            json!({"leak-probe": true, "required": ["z"]}),
+        )
+    };
+    let mut definitions = Map::new();
+    for idx in 0..CYCLE_LENGTH {
+        let next = if idx + 1 < CYCLE_LENGTH {
+            format!("#/$defs/C{}", idx + 1)
+        } else {
+            last.to_string()
+        };
+        let mut definition = evaluates.clone();
+        definition["if"] = condition.clone();
+        definition["then"] = json!({"$ref": next});
+        definitions.insert(format!("C{idx}"), definition);
+    }
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": definitions,
+        "$ref": "#/$defs/C0",
+        keyword: false
+    })
+}
+
 fn run_validator(probe: Arc<DropProbe>, schema: &Value, instance: &Value) {
     let validator = jsonschema::options()
         .with_keyword("leak-probe", move |_, _, _| {
@@ -214,6 +248,23 @@ fn ref_cycle_under_unevaluated_releases_tree_on_drop(schema: &Value, instance: &
     let weak: Weak<DropProbe> = Arc::downgrade(&probe);
 
     run_validator(probe, schema, instance);
+
+    assert!(weak.upgrade().is_none(), "`$ref` cycle leaked on drop");
+}
+
+#[test_case("unevaluatedProperties", "#/$defs/C0", &json!({"a": 1}); "unevaluatedProperties back to the start")]
+#[test_case("unevaluatedProperties", "#/$defs/C32", &json!({"a": 1}); "unevaluatedProperties back into the middle")]
+#[test_case("unevaluatedItems", "#/$defs/C0", &json!([1]); "unevaluatedItems back to the start")]
+#[test_case("unevaluatedItems", "#/$defs/C32", &json!([1]); "unevaluatedItems back into the middle")]
+fn long_ref_cycle_under_unevaluated_releases_tree_on_drop(
+    keyword: &str,
+    last: &str,
+    instance: &Value,
+) {
+    let probe = Arc::new(DropProbe);
+    let weak: Weak<DropProbe> = Arc::downgrade(&probe);
+
+    run_validator(probe, &unevaluated_chain(keyword, last), instance);
 
     assert!(weak.upgrade().is_none(), "`$ref` cycle leaked on drop");
 }

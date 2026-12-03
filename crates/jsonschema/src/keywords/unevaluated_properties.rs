@@ -486,6 +486,16 @@ pub(crate) struct PropertyValidators<F: Json = SerdeJson> {
     referenced: Option<PendingPropertyValidators<F>>,
 }
 
+impl<F: Json> Drop for PropertyValidators<F> {
+    fn drop(&mut self) {
+        unevaluated::drop_references([
+            self.ref_.take(),
+            self.dynamic_ref.take(),
+            self.recursive_ref.take(),
+        ]);
+    }
+}
+
 impl<F: Json> Clone for PropertyValidators<F> {
     fn clone(&self) -> Self {
         PropertyValidators {
@@ -1061,7 +1071,10 @@ fn compile_property_validators<'a, F: Json>(
     parent: &'a Map<String, Value>,
     root: bool,
 ) -> Result<PropertyValidators<F>, ValidationError<'a>> {
-    let pending = compile_pending_property_validators(ctx, parent, root)?;
+    let deferred = ctx.deferred_property_targets();
+    let pending = Arc::new(OnceLock::new());
+    fill_property_validators(ctx, parent, root, &pending)?;
+    ctx.compile_deferred_property_targets(deferred)?;
     // References back into this schema hold the cell weakly, so the copy keeps it for them
     if Arc::weak_count(&pending) > 0 {
         let mut validators = initialized(&pending).clone();
@@ -1074,16 +1087,25 @@ fn compile_property_validators<'a, F: Json>(
         .expect("pending node is initialized before it is returned"))
 }
 
-/// The same compilation, handing back the cell cyclic references share.
+/// The validators of the `$ref` target `parent`, into the cell references to it share.
+fn fill_target_property_validators<'a, F: Json>(
+    ctx: &compiler::Context<'a, F>,
+    parent: &'a Map<String, Value>,
+    pending: &PendingPropertyValidators<F>,
+) -> Result<(), ValidationError<'static>> {
+    fill_property_validators(ctx, parent, false, pending).map_err(ValidationError::to_owned)
+}
+
+/// The same compilation, into the cell cyclic references share.
 /// `root` is the schema with the keyword, the only one whose subschemas are checked: below it, a
 /// subschema that validates implies every one it applies in place.
-fn compile_pending_property_validators<'a, F: Json>(
+fn fill_property_validators<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
     root: bool,
-) -> Result<PendingPropertyValidators<F>, ValidationError<'a>> {
-    // Create a pending node and cache it before compiling to handle circular refs
-    let pending = Arc::new(OnceLock::new());
+    pending: &PendingPropertyValidators<F>,
+) -> Result<(), ValidationError<'a>> {
+    // Cache the cell before compiling to handle circular refs
     let shadowed = ctx.cache_pending_property_validators_for_schema(parent, pending.clone());
 
     let applicator = ctx.has_vocabulary(&Vocabulary::Applicator);
@@ -1143,7 +1165,7 @@ fn compile_pending_property_validators<'a, F: Json>(
     // Hand the entry back to an outer compilation of the same schema, if any
     ctx.restore_pending_property_validators_for_schema(parent, shadowed);
 
-    Ok(pending)
+    Ok(())
 }
 
 fn compile_properties<'a, F: Json>(
@@ -1387,10 +1409,8 @@ fn compile_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.property_validators_for_target(subschema, || {
-            compile_pending_property_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.property_validators_for_target(subschema, fill_target_property_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -1425,10 +1445,8 @@ fn compile_dynamic_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.property_validators_for_target(subschema, || {
-            compile_pending_property_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.property_validators_for_target(subschema, fill_target_property_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -1466,10 +1484,8 @@ fn compile_recursive_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.property_validators_for_target(subschema, || {
-            compile_pending_property_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.property_validators_for_target(subschema, fill_target_property_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -2598,7 +2614,10 @@ mod tests {
     }
 
     fn chain_to(definition: fn(&str) -> Value, last: Value) -> Value {
-        let levels = 32;
+        chain_of(32, definition, last)
+    }
+
+    fn chain_of(levels: usize, definition: fn(&str) -> Value, last: Value) -> Value {
         let mut definitions = Map::new();
         for level in 0..levels {
             definitions.insert(
@@ -2675,6 +2694,32 @@ mod tests {
                 "required": ["p"],
                 "properties": {"c": {"$ref": "#/$defs/d0", "unevaluatedProperties": false}}
             }),
+        ))
+        .expect("schema compiles");
+        assert_eq!(validator.is_valid(instance), expected);
+        assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    // Far more definitions than nested calls fit on the stack
+    #[test]
+    fn long_reference_chain() {
+        let schema = chain_of(
+            5000,
+            |next| json!({"$ref": next}),
+            json!({"properties": {"p": {}}}),
+        );
+        assert!(crate::validator_for(&schema).is_ok());
+    }
+
+    // Longer than the build compiles on the call stack, so later definitions compile after
+    // their referrers
+    #[test_case(&json!({"p": 1}), true; "evaluated")]
+    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
+    fn deferred_reference_chain(instance: &Value, expected: bool) {
+        let validator = crate::validator_for(&chain_of(
+            64,
+            |next| json!({"$ref": next}),
+            json!({"properties": {"p": {}}}),
         ))
         .expect("schema compiles");
         assert_eq!(validator.is_valid(instance), expected);

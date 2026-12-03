@@ -81,6 +81,16 @@ pub(crate) struct ItemsValidators<F: Json = SerdeJson> {
     referenced: Option<PendingItemsValidators<F>>,
 }
 
+impl<F: Json> Drop for ItemsValidators<F> {
+    fn drop(&mut self) {
+        unevaluated::drop_references([
+            self.ref_.take(),
+            self.dynamic_ref.take(),
+            self.recursive_ref.take(),
+        ]);
+    }
+}
+
 // Manual impls: derives would require `F: Clone` / `F: Debug` even though `F` is a marker type.
 impl<F: Json> Clone for ItemsValidators<F> {
     fn clone(&self) -> Self {
@@ -348,7 +358,10 @@ fn compile_items_validators<'a, F: Json>(
     parent: &'a Map<String, Value>,
     root: bool,
 ) -> Result<ItemsValidators<F>, ValidationError<'a>> {
-    let pending = compile_pending_items_validators(ctx, parent, root)?;
+    let deferred = ctx.deferred_items_targets();
+    let pending = Arc::new(OnceLock::new());
+    fill_items_validators(ctx, parent, root, &pending)?;
+    ctx.compile_deferred_items_targets(deferred)?;
     // References back into this schema hold the cell weakly, so the copy keeps it for them
     if Arc::weak_count(&pending) > 0 {
         let mut validators = initialized(&pending).clone();
@@ -361,16 +374,25 @@ fn compile_items_validators<'a, F: Json>(
         .expect("pending node is initialized before it is returned"))
 }
 
-/// The same compilation, handing back the cell cyclic references share.
+/// The validators of the `$ref` target `parent`, into the cell references to it share.
+fn fill_target_items_validators<'a, F: Json>(
+    ctx: &compiler::Context<'a, F>,
+    parent: &'a Map<String, Value>,
+    pending: &PendingItemsValidators<F>,
+) -> Result<(), ValidationError<'static>> {
+    fill_items_validators(ctx, parent, false, pending).map_err(ValidationError::to_owned)
+}
+
+/// The same compilation, into the cell cyclic references share.
 /// `root` is the schema with the keyword, the only one whose subschemas are checked: below it, a
 /// subschema that validates implies every one it applies in place.
-fn compile_pending_items_validators<'a, F: Json>(
+fn fill_items_validators<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
     root: bool,
-) -> Result<PendingItemsValidators<F>, ValidationError<'a>> {
-    // Create a pending node and cache it before compiling to handle circular refs
-    let pending = Arc::new(OnceLock::new());
+    pending: &PendingItemsValidators<F>,
+) -> Result<(), ValidationError<'a>> {
+    // Cache the cell before compiling to handle circular refs
     let shadowed = ctx.cache_pending_items_validators_for_schema(parent, pending.clone());
 
     let applicator = ctx.has_vocabulary(&Vocabulary::Applicator);
@@ -440,7 +462,7 @@ fn compile_pending_items_validators<'a, F: Json>(
         .expect("pending node should not be initialized yet");
     ctx.restore_pending_items_validators_for_schema(parent, shadowed);
 
-    Ok(pending)
+    Ok(())
 }
 
 fn compile_unevaluated<'a, F: Json>(
@@ -499,10 +521,8 @@ fn compile_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.items_validators_for_target(subschema, || {
-            compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.items_validators_for_target(subschema, fill_target_items_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -537,10 +557,8 @@ fn compile_dynamic_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.items_validators_for_target(subschema, || {
-            compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.items_validators_for_target(subschema, fill_target_items_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -578,10 +596,8 @@ fn compile_recursive_ref<'a, F: Json>(
         } else {
             None
         };
-        let validators = ref_ctx.items_validators_for_target(subschema, || {
-            compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)
-        })?;
+        let validators =
+            ref_ctx.items_validators_for_target(subschema, fill_target_items_validators)?;
         Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
@@ -1600,6 +1616,39 @@ mod tests {
             "unevaluatedItems": false
         }))
         .expect("schema compiles");
+        assert_eq!(validator.is_valid(instance), expected);
+        assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    fn reference_chain(levels: usize) -> Value {
+        let mut definitions = Map::new();
+        for level in 0..levels {
+            definitions.insert(
+                format!("d{level}"),
+                json!({"$ref": format!("#/$defs/d{}", level + 1)}),
+            );
+        }
+        definitions.insert(format!("d{levels}"), json!({"prefixItems": [{}]}));
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": definitions,
+            "$ref": "#/$defs/d0",
+            "unevaluatedItems": false
+        })
+    }
+
+    // Far more definitions than nested calls fit on the stack
+    #[test]
+    fn long_reference_chain() {
+        assert!(crate::validator_for(&reference_chain(5000)).is_ok());
+    }
+
+    // Longer than the build compiles on the call stack, so later definitions compile after
+    // their referrers
+    #[test_case(&json!([1]), true; "evaluated")]
+    #[test_case(&json!([1, 2]), false; "unevaluated")]
+    fn deferred_reference_chain(instance: &Value, expected: bool) {
+        let validator = crate::validator_for(&reference_chain(64)).expect("schema compiles");
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
     }
