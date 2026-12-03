@@ -1,9 +1,11 @@
 //! `unevaluatedItems`. Compilation builds an `ItemsValidators` tree; reference cycles share one
 //! `Arc<OnceLock>` cell.
+use ahash::AHashSet;
 use referencing::{Draft, Vocabulary};
 use serde_json::{Map, Value};
 use std::{
     fmt,
+    ops::{Deref, DerefMut},
     sync::{Arc, OnceLock},
 };
 
@@ -27,6 +29,36 @@ pub(crate) type PendingItemsValidators<F = SerdeJson> = Arc<OnceLock<ItemsValida
 
 /// A reference keyword and the validators of its target.
 type ItemsReference<F> = Checked<F, ReferenceTarget<ItemsValidators<F>>>;
+
+/// Items of one array already evaluated, by their position in it.
+struct EvaluatedIndexes {
+    indexes: Vec<bool>,
+    /// `$ref` targets already marked into this set: marking one again adds nothing.
+    marked: AHashSet<usize>,
+}
+
+impl EvaluatedIndexes {
+    fn new(items: usize) -> Self {
+        EvaluatedIndexes {
+            indexes: vec![false; items],
+            marked: AHashSet::new(),
+        }
+    }
+}
+
+impl Deref for EvaluatedIndexes {
+    type Target = Vec<bool>;
+
+    fn deref(&self) -> &Vec<bool> {
+        &self.indexes
+    }
+}
+
+impl DerefMut for EvaluatedIndexes {
+    fn deref_mut(&mut self) -> &mut Vec<bool> {
+        &mut self.indexes
+    }
+}
 
 /// Holds compiled validators for items evaluation in unevaluatedItems.
 pub(crate) struct ItemsValidators<F: Json = SerdeJson> {
@@ -113,7 +145,7 @@ impl<F: Json> ItemsValidators<F> {
     fn mark_evaluated_indexes_impl(
         &self,
         instance: &F::Node<'_>,
-        indexes: &mut Vec<bool>,
+        indexes: &mut EvaluatedIndexes,
         ctx: &mut ValidationContext,
         include_unevaluated: bool,
         marking: Marking,
@@ -134,7 +166,7 @@ impl<F: Json> ItemsValidators<F> {
     fn mark_evaluated_indexes_inner(
         &self,
         instance: &F::Node<'_>,
-        indexes: &mut Vec<bool>,
+        indexes: &mut EvaluatedIndexes,
         ctx: &mut ValidationContext,
         include_unevaluated: bool,
         marking: Marking,
@@ -153,12 +185,12 @@ impl<F: Json> ItemsValidators<F> {
             .flatten()
         {
             if reference.counts(instance, ctx, marking) {
-                reference.validators.get().mark_evaluated_indexes(
-                    instance,
-                    indexes,
-                    ctx,
-                    Marking::Verdict,
-                );
+                let target = reference.validators.get();
+                // A `$ref` target is reached along many paths, which would otherwise repeat its walk
+                // once per path
+                if indexes.marked.insert(std::ptr::from_ref(&*target) as usize) {
+                    target.mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
+                }
             }
         }
 
@@ -259,7 +291,7 @@ impl<F: Json> ItemsValidators<F> {
     fn mark_evaluated_indexes(
         &self,
         instance: &F::Node<'_>,
-        indexes: &mut Vec<bool>,
+        indexes: &mut EvaluatedIndexes,
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
@@ -273,7 +305,7 @@ impl<F: Json> ItemsValidators<F> {
     fn mark_evaluated_indexes_by_other_keywords(
         &self,
         instance: &F::Node<'_>,
-        indexes: &mut Vec<bool>,
+        indexes: &mut EvaluatedIndexes,
         ctx: &mut ValidationContext,
     ) {
         self.mark_evaluated_indexes_impl(instance, indexes, ctx, false, Marking::Report);
@@ -284,7 +316,7 @@ impl<F: Json> ConditionalValidators<F> {
     fn mark_evaluated_indexes(
         &self,
         instance: &F::Node<'_>,
-        indexes: &mut Vec<bool>,
+        indexes: &mut EvaluatedIndexes,
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
@@ -785,11 +817,11 @@ impl UnevaluatedItemsValidator {
 impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(array) = instance.as_array() {
-            let mut indexes = vec![false; array.len()];
+            let mut indexes = EvaluatedIndexes::new(array.len());
             self.validators
                 .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Verdict);
 
-            for (item, is_evaluated) in array.elements().zip(indexes) {
+            for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
                 if !is_evaluated {
                     if let Some(validator) = &self.validators.unevaluated {
                         if !validator.is_valid(&item, ctx) {
@@ -810,12 +842,12 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(array) = instance.as_array() {
-            let mut indexes = vec![false; array.len()];
+            let mut indexes = EvaluatedIndexes::new(array.len());
             self.validators
                 .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Report);
             let mut unevaluated = vec![];
 
-            for (item, is_evaluated) in array.elements().zip(indexes) {
+            for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
                 if !is_evaluated {
                     if let Some(validator) = &self.validators.unevaluated {
                         if !validator.is_valid(&item, ctx) {
@@ -846,7 +878,7 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         if let Some(array) = instance.as_array() {
-            let mut indexes = vec![false; array.len()];
+            let mut indexes = EvaluatedIndexes::new(array.len());
             self.validators
                 .mark_evaluated_indexes_by_other_keywords(instance, &mut indexes, ctx);
             let mut children = ChildList::default();
@@ -1545,5 +1577,30 @@ mod tests {
             "unevaluatedItems": false
         });
         assert!(crate::validator_for(&schema).is_ok());
+    }
+
+    // Every `anyOf` branch validates, so each path to a definition reaches it
+    #[test_case(&json!([1]), true; "evaluated")]
+    #[test_case(&json!([1, "s"]), false; "unevaluated")]
+    fn shared_reference_targets_in_any_of(instance: &Value, expected: bool) {
+        let levels = 32;
+        let mut definitions = Map::new();
+        for level in 0..levels {
+            let next = format!("#/$defs/d{}", level + 1);
+            definitions.insert(
+                format!("d{level}"),
+                json!({"anyOf": [{"$ref": next}, {"$ref": next}], "prefixItems": [{}]}),
+            );
+        }
+        definitions.insert(format!("d{levels}"), json!({"minItems": 1}));
+        let validator = crate::validator_for(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": definitions,
+            "$ref": "#/$defs/d0",
+            "unevaluatedItems": false
+        }))
+        .expect("schema compiles");
+        assert_eq!(validator.is_valid(instance), expected);
+        assert_eq!(validator.validate(instance).is_ok(), expected);
     }
 }

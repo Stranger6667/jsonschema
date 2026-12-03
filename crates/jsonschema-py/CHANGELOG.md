@@ -7,6 +7,7 @@
 - Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
 - Schema path in the error for a regex match that cannot finish behind a `$ref` under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
+- Exponential time with shared `$ref` targets in `anyOf` under `unevaluatedProperties` or `unevaluatedItems`.
 
 ### Performance
 
