@@ -927,6 +927,11 @@ impl<F: Json> SchemaNode<F> {
         &self.location
     }
 
+    /// Whether both nodes hold the same compiled validators, so they accept the same instances.
+    pub(crate) fn has_same_validators(&self, other: &SchemaNode<F>) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
     #[inline]
     fn schema_location(&self) -> &SchemaLocation {
         self.inner.schema_location.get_or_init(|| {

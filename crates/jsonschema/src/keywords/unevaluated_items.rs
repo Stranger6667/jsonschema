@@ -454,21 +454,16 @@ fn compile_ref<'a, F: Json>(
         let ref_ctx =
             ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
 
-        // Circular reference: the target is already being compiled - return its pending node.
         let check = if root {
             unevaluated::reference(ctx, parent, "$ref").map_err(ValidationError::to_owned)?
         } else {
             None
         };
-        if let Some(pending) = ref_ctx.get_pending_items_validators_for_schema(subschema) {
-            return Ok(Some(Checked::new(check, pending)));
-        }
-
-        Ok(Some(Checked::new(
-            check,
+        let validators = ref_ctx.items_validators_for_target(subschema, || {
             compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)?,
-        )))
+                .map_err(ValidationError::to_owned)
+        })?;
+        Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
     }
@@ -493,21 +488,16 @@ fn compile_dynamic_ref<'a, F: Json>(
         let ref_ctx =
             ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
 
-        // Circular reference: the target is already being compiled - return its pending node.
         let check = if root {
             unevaluated::reference(ctx, parent, "$dynamicRef").map_err(ValidationError::to_owned)?
         } else {
             None
         };
-        if let Some(pending) = ref_ctx.get_pending_items_validators_for_schema(subschema) {
-            return Ok(Some(Checked::new(check, pending)));
-        }
-
-        Ok(Some(Checked::new(
-            check,
+        let validators = ref_ctx.items_validators_for_target(subschema, || {
             compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)?,
-        )))
+                .map_err(ValidationError::to_owned)
+        })?;
+        Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
     }
@@ -534,23 +524,17 @@ fn compile_recursive_ref<'a, F: Json>(
         let ref_ctx =
             ctx.with_resolver_and_draft(resolver, draft, vocabularies, ctx.location().clone())?;
 
-        // Check if we're already compiling this schema (circular reference)
         let check = if root {
             unevaluated::reference(ctx, parent, "$recursiveRef")
                 .map_err(ValidationError::to_owned)?
         } else {
             None
         };
-        if let Some(pending) = ref_ctx.get_pending_items_validators_for_schema(subschema) {
-            return Ok(Some(Checked::new(check, pending)));
-        }
-
-        // Not circular, compile normally
-        Ok(Some(Checked::new(
-            check,
+        let validators = ref_ctx.items_validators_for_target(subschema, || {
             compile_pending_items_validators(&ref_ctx, subschema, false)
-                .map_err(ValidationError::to_owned)?,
-        )))
+                .map_err(ValidationError::to_owned)
+        })?;
+        Ok(Some(Checked::new(check, validators)))
     } else {
         Ok(None)
     }
@@ -914,7 +898,7 @@ pub(crate) fn compile<'a, F: Json>(
 mod tests {
     use crate::{error::ValidationErrorKind, tests_util};
     use referencing::{Draft, Retrieve, Uri};
-    use serde_json::{json, Value};
+    use serde_json::{json, Map, Value};
     use test_case::test_case;
 
     // A non-schema `items` is ignored, as is any `additionalItems` beside it, so neither
@@ -1522,5 +1506,28 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    // Each definition applies the next one twice, so a schema compiled once per path never finishes
+    #[test_case("$ref")]
+    #[test_case("$dynamicRef")]
+    fn shared_reference_targets(reference: &str) {
+        let levels = 32;
+        let mut definitions = Map::new();
+        for level in 0..levels {
+            let next = format!("#/$defs/d{}", level + 1);
+            definitions.insert(
+                format!("d{level}"),
+                json!({"allOf": [{reference: next}, {reference: next}], "prefixItems": [{}]}),
+            );
+        }
+        definitions.insert(format!("d{levels}"), json!({"minItems": 1}));
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": definitions,
+            reference: "#/$defs/d0",
+            "unevaluatedItems": false
+        });
+        assert!(crate::validator_for(&schema).is_ok());
     }
 }
