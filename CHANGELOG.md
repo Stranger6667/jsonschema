@@ -5,6 +5,7 @@
 ### Fixed
 
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
+- Exponential time in `#[validator]` with shared `$ref` targets under `unevaluatedProperties`.
 
 ### Performance
 

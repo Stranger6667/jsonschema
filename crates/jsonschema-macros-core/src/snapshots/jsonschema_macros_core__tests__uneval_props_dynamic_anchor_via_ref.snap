@@ -11,7 +11,8 @@ match instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (__key, __value) in obj.iter() {
                             let key_str = __key.as_str();
-                            if !((eval_ref_0(instance, obj, key_str))
+                            if !(((matches!(key_str, "a")
+                                && eval_ref_0(instance, obj, key_str)))
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {
