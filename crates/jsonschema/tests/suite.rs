@@ -5,9 +5,13 @@ mod tests {
     use jsonschema::json::JsonText;
     #[cfg(feature = "jsonb")]
     use jsonschema::json::Jsonb;
-    use jsonschema::{canonical::CanonicalKind, Draft, PatternOptions, Registry, Retrieve, Uri};
+    use jsonschema::{
+        canonical::CanonicalKind, uri, Draft, PatternOptions, Registry, Retrieve, Uri,
+    };
+    use jsonschema_graph::SchemaGraph;
     #[cfg(feature = "jsonb")]
     use jsonschema_value::jsonb::encode::encode;
+    use referencing::pointer;
     #[cfg(not(target_arch = "wasm32"))]
     use std::env;
     #[cfg(not(target_arch = "wasm32"))]
@@ -66,6 +70,7 @@ mod tests {
             .expect("Failed to add the test schema to the registry")
             .prepare()
             .expect("Failed to prepare the test schema registry");
+        check_schema_graph(&registry, root_uri, test);
         let mut options = jsonschema::options()
             .with_draft(draft)
             .with_registry(&registry);
@@ -489,6 +494,37 @@ mod tests {
                 .find(|(known, _)| *known == uri.as_str())
                 .map(|(_, schema)| schema.clone())
                 .ok_or_else(|| format!("Unknown remote: {uri}").into())
+        }
+    }
+
+    // Every subschema the graph holds sits at its resource and pointer.
+    fn check_schema_graph(registry: &Registry, root_uri: &str, test: &Test) {
+        let root = registry
+            .resolver(uri::from_str(root_uri).expect("Invalid root URI"))
+            .lookup("")
+            .expect("Failed to resolve the root");
+        let graph = SchemaGraph::build(root).unwrap_or_else(|error| {
+            panic!(
+                "Failed to build the schema graph: {error}\nCase: {}\nSchema: {}",
+                test.case,
+                pretty_json(&test.schema)
+            )
+        });
+        for node in graph.nodes() {
+            let node = graph.node(node);
+            let resource = registry
+                .resolver(node.resource().clone())
+                .lookup("")
+                .expect("Failed to resolve a resource");
+            let found = pointer(resource.contents(), node.pointer())
+                .unwrap_or_else(|| panic!("No value at {}#{}", node.resource(), node.pointer()));
+            assert!(
+                std::ptr::eq(found, node.contents()),
+                "Another value at {}#{}\nCase: {}",
+                node.resource(),
+                node.pointer(),
+                test.case,
+            );
         }
     }
 
