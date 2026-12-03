@@ -23,12 +23,15 @@ use crate::{
 use super::{
     pattern_properties::invalid_regex,
     properties::{checked_by_unevaluated, SmallPropertiesValidator},
-    unevaluated::{self, Checked, Marking},
+    unevaluated::{self, initialized, Checked, Marking, ReferenceTarget},
     CompilationResult,
 };
 
 /// The cell reference cycles share while their target compiles.
 pub(crate) type PendingPropertyValidators<F = SerdeJson> = Arc<OnceLock<PropertyValidators<F>>>;
+
+/// A reference keyword and the validators of its target.
+type PropertyReference<F> = Checked<F, ReferenceTarget<PropertyValidators<F>>>;
 
 /// Evaluated properties for a schema whose set cannot depend on the instance.
 #[derive(Default)]
@@ -468,12 +471,14 @@ pub(crate) struct PropertyValidators<F: Json = SerdeJson> {
     any_of: Vec<(SchemaNode<F>, PropertyValidators<F>)>,
     one_of: Vec<(SchemaNode<F>, PropertyValidators<F>)>,
     conditional: Option<Box<ConditionalValidators<F>>>,
-    ref_: Option<Checked<F, PendingPropertyValidators<F>>>,
-    dynamic_ref: Option<Checked<F, PendingPropertyValidators<F>>>,
-    recursive_ref: Option<Checked<F, PendingPropertyValidators<F>>>,
+    ref_: Option<PropertyReference<F>>,
+    dynamic_ref: Option<PropertyReference<F>>,
+    recursive_ref: Option<PropertyReference<F>>,
     /// Dependent schema validators from "dependentSchemas" keyword.
     /// `Arc` keeps this struct `Clone` for the pending cell: `F::PreparedKey` itself has no `Clone` bound.
     dependent: Vec<DependentEntry<F>>,
+    /// The cell references back into this schema point at, when this is a copy of it.
+    referenced: Option<PendingPropertyValidators<F>>,
 }
 
 impl<F: Json> Clone for PropertyValidators<F> {
@@ -491,6 +496,7 @@ impl<F: Json> Clone for PropertyValidators<F> {
             dynamic_ref: self.dynamic_ref.clone(),
             recursive_ref: self.recursive_ref.clone(),
             dependent: self.dependent.clone(),
+            referenced: self.referenced.clone(),
         }
     }
 }
@@ -650,16 +656,16 @@ impl<F: Json> PropertyValidators<F> {
             }
         }
         if let Some(ref_) = &self.ref_ {
-            let target = initialized(&ref_.validators);
+            let target = ref_.validators.get();
             let collected_all = match ref_.check().filter(|_| report) {
                 Some(check) => Self::collect_part(
-                    target,
+                    &target,
                     guarded(Condition::Valid(check.clone())),
                     collected,
                     walk,
                     Marking::Verdict,
                 ),
-                None if Arc::strong_count(&ref_.validators) > 1 => {
+                None if ref_.validators.is_shared() => {
                     target.collect_shared_contributions(out, conditions, collected, walk)
                 }
                 None => target.collect_contributions(
@@ -831,7 +837,7 @@ impl<F: Json> PropertyValidators<F> {
             }
         }
         match &self.ref_ {
-            Some(ref_) => initialized(&ref_.validators).collect_static(false, out, visited),
+            Some(ref_) => ref_.validators.get().collect_static(false, out, visited),
             None => true,
         }
     }
@@ -882,7 +888,7 @@ impl<F: Json> PropertyValidators<F> {
             .flatten()
         {
             if reference.counts(instance, ctx, marking) {
-                initialized(&reference.validators).mark_evaluated_properties(
+                reference.validators.get().mark_evaluated_properties(
                     instance,
                     properties,
                     ctx,
@@ -1047,13 +1053,16 @@ fn compile_property_validators<'a, F: Json>(
     root: bool,
 ) -> Result<PropertyValidators<F>, ValidationError<'a>> {
     let pending = compile_pending_property_validators(ctx, parent, root)?;
-    // Only a reference cycle through this node keeps another handle to the cell
-    Ok(match Arc::try_unwrap(pending) {
-        Ok(cell) => cell
-            .into_inner()
-            .expect("pending node is initialized before it is returned"),
-        Err(shared) => initialized(&shared).clone(),
-    })
+    // References back into this schema hold the cell weakly, so the copy keeps it for them
+    if Arc::weak_count(&pending) > 0 {
+        let mut validators = initialized(&pending).clone();
+        validators.referenced = Some(pending);
+        return Ok(validators);
+    }
+    Ok(Arc::try_unwrap(pending)
+        .ok()
+        .and_then(OnceLock::into_inner)
+        .expect("pending node is initialized before it is returned"))
 }
 
 /// The same compilation, handing back the cell cyclic references share.
@@ -1115,6 +1124,7 @@ fn compile_pending_property_validators<'a, F: Json>(
         } else {
             Vec::new()
         },
+        referenced: None,
     };
 
     pending
@@ -1125,13 +1135,6 @@ fn compile_pending_property_validators<'a, F: Json>(
     ctx.restore_pending_property_validators_for_schema(parent, shadowed);
 
     Ok(pending)
-}
-
-/// Every cell is initialized before compilation returns, so validation never sees an empty one.
-fn initialized<F: Json>(pending: &PendingPropertyValidators<F>) -> &PropertyValidators<F> {
-    pending
-        .get()
-        .expect("pending node is initialized before validation")
 }
 
 fn compile_properties<'a, F: Json>(
@@ -1353,7 +1356,7 @@ fn compile_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingPropertyValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
     let Some(Value::String(reference)) = parent.get("$ref") else {
         return Ok(None);
     };
@@ -1385,7 +1388,7 @@ fn compile_dynamic_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingPropertyValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
     let Some(Value::String(reference)) = parent.get("$dynamicRef") else {
         return Ok(None);
     };
@@ -1419,7 +1422,7 @@ fn compile_recursive_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingPropertyValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
     if !parent.contains_key("$recursiveRef") {
         return Ok(None);
     }

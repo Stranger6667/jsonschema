@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
 
 ### Performance

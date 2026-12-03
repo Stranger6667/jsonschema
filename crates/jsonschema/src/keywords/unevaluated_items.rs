@@ -17,20 +17,23 @@ use crate::{
 };
 
 use super::{
-    unevaluated::{self, Checked, Marking},
+    unevaluated::{self, initialized, Checked, Marking, ReferenceTarget},
     CompilationResult,
 };
 
 /// The cell reference cycles share while their target compiles.
 pub(crate) type PendingItemsValidators<F = SerdeJson> = Arc<OnceLock<ItemsValidators<F>>>;
 
+/// A reference keyword and the validators of its target.
+type ItemsReference<F> = Checked<F, ReferenceTarget<ItemsValidators<F>>>;
+
 /// Holds compiled validators for items evaluation in unevaluatedItems.
 pub(crate) struct ItemsValidators<F: Json = SerdeJson> {
     unevaluated: Option<SchemaNode<F>>,
     contains: Option<SchemaNode<F>>,
-    ref_: Option<Checked<F, PendingItemsValidators<F>>>,
-    dynamic_ref: Option<Checked<F, PendingItemsValidators<F>>>,
-    recursive_ref: Option<Checked<F, PendingItemsValidators<F>>>,
+    ref_: Option<ItemsReference<F>>,
+    dynamic_ref: Option<ItemsReference<F>>,
+    recursive_ref: Option<ItemsReference<F>>,
     /// Drafts up to 2019-09: `items` marks this many leading items.
     items_limit: Option<usize>,
     /// Items schema present - for Draft 2020-12+ "items" keyword
@@ -41,6 +44,8 @@ pub(crate) struct ItemsValidators<F: Json = SerdeJson> {
     all_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
     any_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
     one_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
+    /// The cell references back into this schema point at, when this is a copy of it.
+    referenced: Option<PendingItemsValidators<F>>,
 }
 
 // Manual impls: derives would require `F: Clone` / `F: Debug` even though `F` is a marker type.
@@ -59,6 +64,7 @@ impl<F: Json> Clone for ItemsValidators<F> {
             all_of: self.all_of.clone(),
             any_of: self.any_of.clone(),
             one_of: self.one_of.clone(),
+            referenced: self.referenced.clone(),
         }
     }
 }
@@ -146,7 +152,7 @@ impl<F: Json> ItemsValidators<F> {
             .flatten()
         {
             if reference.counts(instance, ctx, marking) {
-                initialized(&reference.validators).mark_evaluated_indexes(
+                reference.validators.get().mark_evaluated_indexes(
                     instance,
                     indexes,
                     ctx,
@@ -310,13 +316,16 @@ fn compile_items_validators<'a, F: Json>(
     root: bool,
 ) -> Result<ItemsValidators<F>, ValidationError<'a>> {
     let pending = compile_pending_items_validators(ctx, parent, root)?;
-    // Only a reference cycle through this node keeps another handle to the cell
-    Ok(match Arc::try_unwrap(pending) {
-        Ok(cell) => cell
-            .into_inner()
-            .expect("pending node is initialized before it is returned"),
-        Err(shared) => initialized(&shared).clone(),
-    })
+    // References back into this schema hold the cell weakly, so the copy keeps it for them
+    if Arc::weak_count(&pending) > 0 {
+        let mut validators = initialized(&pending).clone();
+        validators.referenced = Some(pending);
+        return Ok(validators);
+    }
+    Ok(Arc::try_unwrap(pending)
+        .ok()
+        .and_then(OnceLock::into_inner)
+        .expect("pending node is initialized before it is returned"))
 }
 
 /// The same compilation, handing back the cell cyclic references share.
@@ -390,6 +399,7 @@ fn compile_pending_items_validators<'a, F: Json>(
         all_of,
         any_of,
         one_of,
+        referenced: None,
     };
 
     pending
@@ -398,13 +408,6 @@ fn compile_pending_items_validators<'a, F: Json>(
     ctx.restore_pending_items_validators_for_schema(parent, shadowed);
 
     Ok(pending)
-}
-
-/// Every cell is initialized before compilation returns, so validation never sees an empty one.
-fn initialized<F: Json>(pending: &PendingItemsValidators<F>) -> &ItemsValidators<F> {
-    pending
-        .get()
-        .expect("pending node is initialized before validation")
 }
 
 fn compile_unevaluated<'a, F: Json>(
@@ -441,7 +444,7 @@ fn compile_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingItemsValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<ItemsReference<F>>, ValidationError<'a>> {
     let Some(Value::String(reference)) = parent.get("$ref") else {
         return Ok(None);
     };
@@ -473,7 +476,7 @@ fn compile_dynamic_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingItemsValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<ItemsReference<F>>, ValidationError<'a>> {
     let Some(Value::String(reference)) = parent.get("$dynamicRef") else {
         return Ok(None);
     };
@@ -507,7 +510,7 @@ fn compile_recursive_ref<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
     root: bool,
-) -> Result<Option<Checked<F, PendingItemsValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<ItemsReference<F>>, ValidationError<'a>> {
     if !parent.contains_key("$recursiveRef") {
         return Ok(None);
     }
