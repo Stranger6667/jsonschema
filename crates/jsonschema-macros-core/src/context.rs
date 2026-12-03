@@ -9,7 +9,7 @@ use proc_macro2::{Ident, Span, TokenStream};
 use quote::format_ident;
 use referencing::{write_escaped_str, Draft, Registry, Uri, VocabularySet};
 
-use crate::codegen::emit::ValueEmitter;
+use crate::codegen::{emit::ValueEmitter, EvaluatedBound};
 
 /// `Deref`/`DerefMut` to `CompileContext` for a scope guard holding `ctx: &mut CompileContext`.
 macro_rules! impl_scope_guard {
@@ -257,6 +257,10 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) key_eval_fns: FnTable,
     /// Per-subschema `unevaluatedItems` checks: is a given array index evaluated?
     pub(crate) item_eval_fns: FnTable,
+    /// What the `unevaluatedProperties` check of each `$ref` target can report as evaluated.
+    pub(crate) key_evaluated_bounds: HashMap<String, EvaluatedBound>,
+    /// What the `unevaluatedItems` check of each `$ref` target can report as evaluated.
+    pub(crate) item_evaluated_bounds: HashMap<String, EvaluatedBound>,
     /// Applicator branches emitted once as paired validity and error-collection helpers.
     pub(crate) branch_helpers: Vec<(TokenStream, TokenStream)>,
     /// Index into `branch_helpers`, keyed by the helper's code.
@@ -359,6 +363,8 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             is_valid_fns: FnTable::new("validate_ref"),
             key_eval_fns: FnTable::new("eval_ref"),
             item_eval_fns: FnTable::new("eval_items_ref"),
+            key_evaluated_bounds: HashMap::new(),
+            item_evaluated_bounds: HashMap::new(),
             branch_helpers: Vec::new(),
             branch_helper_ids: HashMap::new(),
             array_errors_helpers: IndexMap::new(),

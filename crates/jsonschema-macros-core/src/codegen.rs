@@ -40,6 +40,7 @@ mod stack_emit;
 
 pub(crate) use expr::CompiledExpr;
 pub(crate) use helpers::DynamicAnchorBinding;
+pub(crate) use keywords::unevaluated::EvaluatedBound;
 
 /// Entry point: generate validator impl methods from a `CodegenConfig`.
 ///
