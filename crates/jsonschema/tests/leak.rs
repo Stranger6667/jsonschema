@@ -106,6 +106,49 @@ fn into_subschema_schema() -> Value {
     json!({"$defs": ref_chain("C", "#/$defs/C0"), "$ref": entry})
 }
 
+/// A definition under `unevaluatedProperties` that applies itself through `then`.
+fn unevaluated_through_then_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "Node": {
+                "properties": {"a": {}},
+                "if": {"leak-probe": true, "required": ["z"]},
+                "then": {"$ref": "#/$defs/Node"}
+            }
+        },
+        "$ref": "#/$defs/Node",
+        "unevaluatedProperties": false
+    })
+}
+
+/// The same for `unevaluatedItems`.
+fn unevaluated_items_through_then_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "Node": {
+                "prefixItems": [{}],
+                "if": {"leak-probe": true, "minItems": 3},
+                "then": {"$ref": "#/$defs/Node"}
+            }
+        },
+        "$ref": "#/$defs/Node",
+        "unevaluatedItems": false
+    })
+}
+
+/// The schema with `unevaluatedProperties` applies itself through `then`.
+fn unevaluated_root_through_then_schema() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"a": {}},
+        "if": {"leak-probe": true, "required": ["z"]},
+        "then": {"$ref": "#"},
+        "unevaluatedProperties": false
+    })
+}
+
 fn run_validator(probe: Arc<DropProbe>, schema: &Value, instance: &Value) {
     let validator = jsonschema::options()
         .with_keyword("leak-probe", move |_, _, _| {
@@ -159,6 +202,18 @@ fn ref_cycle_through_deferred_target_releases_tree_on_drop(schema: &Value) {
     let weak: Weak<DropProbe> = Arc::downgrade(&probe);
 
     run_validator(probe, schema, &json!({"next": {"next": {}}}));
+
+    assert!(weak.upgrade().is_none(), "`$ref` cycle leaked on drop");
+}
+
+#[test_case(&unevaluated_through_then_schema(), &json!({"a": 1}); "unevaluatedProperties through then")]
+#[test_case(&unevaluated_items_through_then_schema(), &json!([1]); "unevaluatedItems through then")]
+#[test_case(&unevaluated_root_through_then_schema(), &json!({"a": 1}); "back to the schema with unevaluatedProperties")]
+fn ref_cycle_under_unevaluated_releases_tree_on_drop(schema: &Value, instance: &Value) {
+    let probe = Arc::new(DropProbe);
+    let weak: Weak<DropProbe> = Arc::downgrade(&probe);
+
+    run_validator(probe, schema, instance);
 
     assert!(weak.upgrade().is_none(), "`$ref` cycle leaked on drop");
 }

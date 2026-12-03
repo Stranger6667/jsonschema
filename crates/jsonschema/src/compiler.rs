@@ -6,8 +6,9 @@ use crate::{
         self,
         custom::{CustomKeyword, KeywordFactory},
         format::CustomFormat,
-        unevaluated_items::PendingItemsValidators,
-        unevaluated_properties::PendingPropertyValidators,
+        unevaluated::ReferenceTarget,
+        unevaluated_items::{ItemsValidators, PendingItemsValidators},
+        unevaluated_properties::{PendingPropertyValidators, PropertyValidators},
         BoxedValidator, BuiltinKeyword, Keyword,
     },
     node::{PendingSchemaNode, SchemaNode},
@@ -901,12 +902,13 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         schema: &Map<String, Value>,
         compile: impl FnOnce() -> Result<PendingPropertyValidators<F>, E>,
-    ) -> Result<PendingPropertyValidators<F>, E> {
+    ) -> Result<ReferenceTarget<PropertyValidators<F>>, E> {
         // A target compiling now is a reference cycle
         if let Some(pending) = self.get_pending_property_validators_for_schema(schema) {
-            return Ok(pending);
+            return Ok(ReferenceTarget::Cycle(Arc::downgrade(&pending)));
         }
         self.evaluated_target(&self.shared.property_validators_by_target, schema, compile)
+            .map(ReferenceTarget::Owned)
     }
 
     /// The validators of the `$ref` target `schema`, from `compile` on first use.
@@ -914,12 +916,13 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         schema: &Map<String, Value>,
         compile: impl FnOnce() -> Result<PendingItemsValidators<F>, E>,
-    ) -> Result<PendingItemsValidators<F>, E> {
+    ) -> Result<ReferenceTarget<ItemsValidators<F>>, E> {
         // A target compiling now is a reference cycle
         if let Some(pending) = self.get_pending_items_validators_for_schema(schema) {
-            return Ok(pending);
+            return Ok(ReferenceTarget::Cycle(Arc::downgrade(&pending)));
         }
         self.evaluated_target(&self.shared.items_validators_by_target, schema, compile)
+            .map(ReferenceTarget::Owned)
     }
 
     /// Reuse what `cache` holds for `schema`, or compile and keep it.

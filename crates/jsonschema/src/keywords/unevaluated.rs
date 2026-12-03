@@ -1,5 +1,10 @@
 //! What `unevaluatedProperties` and `unevaluatedItems` share: a subschema that fails evaluates
 //! nothing.
+use std::{
+    ops::Deref,
+    sync::{Arc, OnceLock, Weak},
+};
+
 use serde_json::{Map, Value};
 
 use crate::{
@@ -19,6 +24,65 @@ pub(crate) enum Marking {
     Verdict,
     /// Members as errors and `evaluate()` report them: a subschema counts only where it validates.
     Report,
+}
+
+/// The validators a reference target compiles to.
+pub(crate) enum ReferenceTarget<V> {
+    Owned(Arc<OnceLock<V>>),
+    /// A target still compiling when referenced, which owns this reference: owning it back would
+    /// close an `Arc` cycle that is never freed.
+    Cycle(Weak<OnceLock<V>>),
+}
+
+impl<V> Clone for ReferenceTarget<V> {
+    fn clone(&self) -> Self {
+        match self {
+            ReferenceTarget::Owned(cell) => ReferenceTarget::Owned(Arc::clone(cell)),
+            ReferenceTarget::Cycle(cell) => ReferenceTarget::Cycle(Weak::clone(cell)),
+        }
+    }
+}
+
+impl<V> ReferenceTarget<V> {
+    pub(crate) fn get(&self) -> TargetValidators<'_, V> {
+        match self {
+            ReferenceTarget::Owned(cell) => TargetValidators::Borrowed(initialized(cell)),
+            ReferenceTarget::Cycle(cell) => TargetValidators::Upgraded(
+                cell.upgrade()
+                    .expect("a schema outlives the references back into it"),
+            ),
+        }
+    }
+
+    /// Whether other references reach the same validators.
+    pub(crate) fn is_shared(&self) -> bool {
+        match self {
+            ReferenceTarget::Owned(cell) => Arc::strong_count(cell) + Arc::weak_count(cell) > 1,
+            ReferenceTarget::Cycle(_) => true,
+        }
+    }
+}
+
+pub(crate) enum TargetValidators<'a, V> {
+    Borrowed(&'a V),
+    Upgraded(Arc<OnceLock<V>>),
+}
+
+impl<V> Deref for TargetValidators<'_, V> {
+    type Target = V;
+
+    fn deref(&self) -> &V {
+        match self {
+            TargetValidators::Borrowed(validators) => validators,
+            TargetValidators::Upgraded(cell) => initialized(cell),
+        }
+    }
+}
+
+/// Every cell is initialized before compilation returns, so validation never sees an empty one.
+pub(crate) fn initialized<V>(cell: &OnceLock<V>) -> &V {
+    cell.get()
+        .expect("pending node is initialized before validation")
 }
 
 /// Members a subschema evaluates, and what must validate for them to count when reporting.
