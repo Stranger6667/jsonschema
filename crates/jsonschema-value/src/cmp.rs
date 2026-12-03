@@ -1,4 +1,4 @@
-use num_cmp::NumCmp;
+use crate::num_cmp::NumCmp;
 use serde_json::{Map, Value};
 
 macro_rules! num_cmp {

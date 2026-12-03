@@ -3,6 +3,7 @@
 pub mod cmp;
 #[cfg(feature = "conformance")]
 pub mod conformance;
+pub mod num_cmp;
 pub mod numeric;
 // The bound checks take a `serde_json::Number`, which only that feature makes a `JsonNumber`.
 #[cfg(feature = "serde_json")]

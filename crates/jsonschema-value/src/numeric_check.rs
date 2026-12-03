@@ -77,9 +77,9 @@ pub enum CompiledMultipleOf {
 fn check_primitive_bound<T>(op: BoundOp, value: &Number, limit: T) -> bool
 where
     T: Copy + num_traits::ToPrimitive,
-    u64: num_cmp::NumCmp<T>,
-    i64: num_cmp::NumCmp<T>,
-    f64: num_cmp::NumCmp<T>,
+    u64: crate::num_cmp::NumCmp<T>,
+    i64: crate::num_cmp::NumCmp<T>,
+    f64: crate::num_cmp::NumCmp<T>,
 {
     match op {
         BoundOp::Lt => numeric::lt(value, limit),

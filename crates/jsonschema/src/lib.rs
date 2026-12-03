@@ -3876,9 +3876,9 @@ pub mod __private {
         pub fn ge<T>(value: &serde_json::Number, limit: T) -> bool
         where
             T: Copy + num_traits::ToPrimitive,
-            u64: num_cmp::NumCmp<T>,
-            i64: num_cmp::NumCmp<T>,
-            f64: num_cmp::NumCmp<T>,
+            u64: jsonschema_value::num_cmp::NumCmp<T>,
+            i64: jsonschema_value::num_cmp::NumCmp<T>,
+            f64: jsonschema_value::num_cmp::NumCmp<T>,
         {
             crate::numeric::ge(value, limit)
         }
@@ -3887,9 +3887,9 @@ pub mod __private {
         pub fn le<T>(value: &serde_json::Number, limit: T) -> bool
         where
             T: Copy + num_traits::ToPrimitive,
-            u64: num_cmp::NumCmp<T>,
-            i64: num_cmp::NumCmp<T>,
-            f64: num_cmp::NumCmp<T>,
+            u64: jsonschema_value::num_cmp::NumCmp<T>,
+            i64: jsonschema_value::num_cmp::NumCmp<T>,
+            f64: jsonschema_value::num_cmp::NumCmp<T>,
         {
             crate::numeric::le(value, limit)
         }
@@ -3897,9 +3897,9 @@ pub mod __private {
         pub fn eq<T>(value: &serde_json::Number, limit: T) -> bool
         where
             T: Copy + num_traits::ToPrimitive,
-            u64: num_cmp::NumCmp<T>,
-            i64: num_cmp::NumCmp<T>,
-            f64: num_cmp::NumCmp<T>,
+            u64: jsonschema_value::num_cmp::NumCmp<T>,
+            i64: jsonschema_value::num_cmp::NumCmp<T>,
+            f64: jsonschema_value::num_cmp::NumCmp<T>,
         {
             crate::numeric::eq(value, limit)
         }
@@ -3908,9 +3908,9 @@ pub mod __private {
         pub fn gt<T>(value: &serde_json::Number, limit: T) -> bool
         where
             T: Copy + num_traits::ToPrimitive,
-            u64: num_cmp::NumCmp<T>,
-            i64: num_cmp::NumCmp<T>,
-            f64: num_cmp::NumCmp<T>,
+            u64: jsonschema_value::num_cmp::NumCmp<T>,
+            i64: jsonschema_value::num_cmp::NumCmp<T>,
+            f64: jsonschema_value::num_cmp::NumCmp<T>,
         {
             crate::numeric::gt(value, limit)
         }
@@ -3919,9 +3919,9 @@ pub mod __private {
         pub fn lt<T>(value: &serde_json::Number, limit: T) -> bool
         where
             T: Copy + num_traits::ToPrimitive,
-            u64: num_cmp::NumCmp<T>,
-            i64: num_cmp::NumCmp<T>,
-            f64: num_cmp::NumCmp<T>,
+            u64: jsonschema_value::num_cmp::NumCmp<T>,
+            i64: jsonschema_value::num_cmp::NumCmp<T>,
+            f64: jsonschema_value::num_cmp::NumCmp<T>,
         {
             crate::numeric::lt(value, limit)
         }

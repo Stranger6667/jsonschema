@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Replace the `num-cmp` dependency with an in-tree implementation of the same exact mixed integer and float comparisons.
+
 ### Fixed
 
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
