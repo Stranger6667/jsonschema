@@ -290,6 +290,8 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) uses_recursive_ref: bool,
     pub(crate) uses_dynamic_ref: bool,
     pub(crate) uses_ref_cycle: bool,
+    /// How many `unevaluated*` calls to `$ref` targets keep their results.
+    pub(crate) kept_evaluation_calls: usize,
     /// `$ref` targets in cycles one validation can take through the same instance more than once.
     pub(crate) revisited_ref_targets: HashSet<String>,
     /// For each target location, the target whose code first compiled it; `None` when the root's
@@ -342,6 +344,11 @@ fn undeclared_vocabulary(config: &CodegenConfig, vocabularies: &VocabularySet) -
 }
 
 impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
+    /// Whether the generated code keeps any results for the run.
+    pub(crate) fn uses_ref_memo(&self) -> bool {
+        self.keeps_ref_results() || self.kept_evaluation_calls > 0
+    }
+
     /// Whether the generated code keeps the results of `$ref` cycles for the run.
     pub(crate) fn keeps_ref_results(&self) -> bool {
         match self.ref_results_key {
@@ -385,6 +392,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             uses_recursive_ref: false,
             uses_dynamic_ref: false,
             uses_ref_cycle: false,
+            kept_evaluation_calls: 0,
             revisited_ref_targets: HashSet::new(),
             compiled_within: HashMap::new(),
             reentered_targets: HashSet::new(),

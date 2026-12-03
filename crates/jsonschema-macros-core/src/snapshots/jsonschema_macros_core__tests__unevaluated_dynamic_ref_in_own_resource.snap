@@ -3,7 +3,8 @@ source: crates/jsonschema-macros-core/src/tests.rs
 description: "{\"$defs\":{\"a\":{\"$dynamicAnchor\":\"a\",\"properties\":{\"p\":true}}},\"$id\":\"https://example.com/root\",\"allOf\":[{\"$dynamicRef\":\"#a\"},{\"$defs\":{\"a\":{\"$dynamicAnchor\":\"a\",\"properties\":{\"q\":true}}},\"$dynamicRef\":\"#a\",\"$id\":\"x\"}],\"unevaluatedProperties\":false}"
 expression: is_valid_body(schema)
 ---
-__JSONSCHEMA_DYNAMIC_STACK
+__ref_memo::clear_evaluated();
+        __JSONSCHEMA_DYNAMIC_STACK
             .with(|stack| {
                 stack.borrow_mut().push(("a", validate_ref_1));
             });
@@ -42,18 +43,25 @@ __JSONSCHEMA_DYNAMIC_STACK
                                         if __JSONSCHEMA_EVAL_MARK
                                             .with(|__marks| __marks.borrow().contains(&__mark))
                                         {
+                                            __ref_memo::cut();
                                             false
                                         } else {
                                             __JSONSCHEMA_EVAL_MARK
                                                 .with(|__marks| __marks.borrow_mut().push(__mark));
-                                            let __evaluated = target(instance, obj, key_str);
+                                            let __evaluated = __ref_memo::key_evaluated::<
+                                                jsonschema::json::SerdeJson,
+                                                _,
+                                            >(target, instance, obj, key_str, __evaluation_scope());
                                             __JSONSCHEMA_EVAL_MARK
                                                 .with(|__marks| __marks.borrow_mut().pop());
                                             __evaluated
                                         }
                                     }
                                 } else {
-                                    eval_ref_0(instance, obj, key_str)
+                                    __ref_memo::key_evaluated::<
+                                        jsonschema::json::SerdeJson,
+                                        _,
+                                    >(eval_ref_0, instance, obj, key_str, __evaluation_scope())
                                 }
                             }
                                 || {
@@ -82,18 +90,25 @@ __JSONSCHEMA_DYNAMIC_STACK
                                                 if __JSONSCHEMA_EVAL_MARK
                                                     .with(|__marks| __marks.borrow().contains(&__mark))
                                                 {
+                                                    __ref_memo::cut();
                                                     false
                                                 } else {
                                                     __JSONSCHEMA_EVAL_MARK
                                                         .with(|__marks| __marks.borrow_mut().push(__mark));
-                                                    let __evaluated = target(instance, obj, key_str);
+                                                    let __evaluated = __ref_memo::key_evaluated::<
+                                                        jsonschema::json::SerdeJson,
+                                                        _,
+                                                    >(target, instance, obj, key_str, __evaluation_scope());
                                                     __JSONSCHEMA_EVAL_MARK
                                                         .with(|__marks| __marks.borrow_mut().pop());
                                                     __evaluated
                                                 }
                                             }
                                         } else {
-                                            eval_ref_1(instance, obj, key_str)
+                                            __ref_memo::key_evaluated::<
+                                                jsonschema::json::SerdeJson,
+                                                _,
+                                            >(eval_ref_1, instance, obj, key_str, __evaluation_scope())
                                         }
                                     };
                                     __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK

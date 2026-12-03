@@ -30,6 +30,7 @@ fn cycle_guarded_dispatch(node_address: &TokenStream, call: &TokenStream) -> Tok
         {
             let __mark = (target as usize, #node_address);
             if __JSONSCHEMA_EVAL_MARK.with(|__marks| __marks.borrow().contains(&__mark)) {
+                __ref_memo::cut();
                 false
             } else {
                 __JSONSCHEMA_EVAL_MARK.with(|__marks| __marks.borrow_mut().push(__mark));
@@ -382,14 +383,6 @@ enum EvalKind {
 }
 
 impl EvalKind {
-    /// Arguments passed to an eval helper fn call.
-    fn call_args(self) -> TokenStream {
-        match self {
-            EvalKind::Key => quote! { instance, obj, key_str },
-            EvalKind::Item => quote! { instance, arr, idx, item },
-        }
-    }
-
     fn recursive_stack(self) -> proc_macro2::Ident {
         match self {
             EvalKind::Key => format_ident!("__JSONSCHEMA_RECURSIVE_KEY_EVAL_STACK"),
@@ -433,6 +426,25 @@ impl EvalKind {
         match self {
             EvalKind::Key => &mut ctx.key_evaluated_bounds,
             EvalKind::Item => &mut ctx.item_evaluated_bounds,
+        }
+    }
+
+    /// The call of the evaluation-tracking helper `target`. A target reached along many paths would
+    /// otherwise run once per path for each member or item none of them evaluates.
+    fn kept_call<E: ValueEmitter>(
+        self,
+        ctx: &mut CompileContext<'_, E>,
+        target: &TokenStream,
+    ) -> TokenStream {
+        ctx.kept_evaluation_calls += 1;
+        let json = E::json_representation();
+        match self {
+            EvalKind::Key => quote! {
+                __ref_memo::key_evaluated::<#json, _>(#target, instance, obj, key_str, __evaluation_scope())
+            },
+            EvalKind::Item => quote! {
+                __ref_memo::item_evaluated::<#json, _>(#target, instance, arr, idx, item, __evaluation_scope())
+            },
         }
     }
 
@@ -775,19 +787,16 @@ fn push_ref_dispatch<E: ValueEmitter>(
     kind: EvalKind,
     report: &mut Option<&mut ReportGuards>,
 ) {
-    let call_args = kind.call_args();
     if let Some(value @ Value::String(reference)) = schema.get("$ref") {
         if let Ok(resolved) = resolve_ref(ctx, reference) {
             if !kind.is_compiling(ctx, &resolved.location) {
                 let bound = evaluated_bound(ctx, &resolved, kind);
                 if !bound.is_nothing() {
                     let func_ident = kind.create_eval_fn(ctx, &resolved);
-                    parts.push(report_guarded(
-                        ctx,
-                        report,
-                        bound.filter(quote! { #func_ident(#call_args) }),
-                        |ctx| super::ref_::compile(ctx, value),
-                    ));
+                    let call = kind.kept_call(ctx, &quote! { #func_ident });
+                    parts.push(report_guarded(ctx, report, bound.filter(call), |ctx| {
+                        super::ref_::compile(ctx, value)
+                    }));
                 }
             }
         }
@@ -805,7 +814,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     quote! { false }
                 } else {
                     let func_ident = kind.create_eval_fn(ctx, &resolved);
-                    quote! { #func_ident(#call_args) }
+                    kind.kept_call(ctx, &quote! { #func_ident })
                 };
                 if target_has_recursive_anchor {
                     // Ensure the recursive stack infrastructure is emitted even if
@@ -813,10 +822,9 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     ctx.uses_recursive_ref = true;
                     let stack = kind.recursive_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
-                    let guarded = cycle_guarded_dispatch(
-                        &E::node_address(format_ident!("instance")),
-                        &quote! { target(#call_args) },
-                    );
+                    let call = kind.kept_call(ctx, &quote! { target });
+                    let guarded =
+                        cycle_guarded_dispatch(&E::node_address(format_ident!("instance")), &call);
                     let eval = quote! {
                         {
                             let __recursive_target = #stack.with(|stack| {
@@ -855,16 +863,15 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     quote! { false }
                 } else {
                     let func_ident = kind.create_eval_fn(ctx, &resolved);
-                    quote! { #func_ident(#call_args) }
+                    kind.kept_call(ctx, &quote! { #func_ident })
                 };
                 if let Some(anchor_name) = dynamic_ref_anchor_name(reference, resolved.schema) {
                     ctx.uses_dynamic_ref = true;
                     let stack = kind.dynamic_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
-                    let guarded = cycle_guarded_dispatch(
-                        &E::node_address(format_ident!("instance")),
-                        &quote! { target(#call_args) },
-                    );
+                    let call = kind.kept_call(ctx, &quote! { target });
+                    let guarded =
+                        cycle_guarded_dispatch(&E::node_address(format_ident!("instance")), &call);
                     let eval = quote! {
                         {
                             let __dynamic_target = #stack.with(|stack| {

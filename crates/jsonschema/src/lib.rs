@@ -3623,7 +3623,10 @@ pub mod __private {
             validator::MEMO_MIN_VISITS,
         };
 
-        type Results<K> = RefCell<Option<AHashMap<K, bool>>>;
+        type Kept<K, V> = RefCell<Option<AHashMap<K, V>>>;
+        type Results<K> = Kept<K, bool>;
+        /// Results by member name.
+        type ByName = AHashMap<Box<str>, bool>;
 
         std::thread_local! {
             /// Targets computed so far; a call's share of it decides whether its result is kept.
@@ -3635,6 +3638,15 @@ pub mod __private {
             /// The dynamic scopes seen on this thread. Code addresses stay fixed, so an identity
             /// holds across runs.
             static SCOPES: RefCell<Option<Scopes>> = const { RefCell::new(None) };
+            /// Whether `unevaluatedProperties` checks evaluated a member, by its name.
+            static KEY_RESULTS: Kept<(usize, usize, NodeIdentity), ByName> =
+                const { RefCell::new(None) };
+            /// Whether `unevaluatedItems` checks evaluated an item, by its index.
+            static ITEM_RESULTS: Results<(usize, usize, NodeIdentity, usize)> =
+                const { RefCell::new(None) };
+            /// Re-entries cut short so far. A check that cut one evaluated less than it would on
+            /// another path to it, so its result is not kept.
+            static CUTS: Cell<u32> = const { Cell::new(0) };
         }
 
         /// Each dynamic scope's identity, by the code it binds the looked-up names to.
@@ -3657,6 +3669,103 @@ pub mod __private {
         #[inline]
         pub fn clear_in_scope() {
             SCOPED_RESULTS.with_borrow_mut(Option::take);
+        }
+
+        /// Drops the results [`key_evaluated`] and [`item_evaluated`] kept in the previous run on
+        /// this thread.
+        #[inline]
+        pub fn clear_evaluated() {
+            KEY_RESULTS.with_borrow_mut(Option::take);
+            ITEM_RESULTS.with_borrow_mut(Option::take);
+        }
+
+        /// Records a re-entry an evaluation check cut short.
+        #[inline]
+        pub fn cut() {
+            CUTS.set(CUTS.get().wrapping_add(1));
+        }
+
+        /// `target(instance, object, key)`: whether the `$ref` target that `target` checks
+        /// evaluates the member `key` of `instance`. Computed once per member and dynamic `scope`,
+        /// once it costs enough to keep.
+        #[inline]
+        pub fn key_evaluated<'a, F: Json, M>(
+            target: fn(F::Node<'a>, M, &str) -> bool,
+            instance: F::Node<'a>,
+            object: M,
+            key: &str,
+            scope: usize,
+        ) -> bool {
+            let Some(identity) = instance.container_identity() else {
+                return target(instance, object, key);
+            };
+            let entry = (target as usize, scope, identity);
+            if let Some(evaluated) =
+                KEY_RESULTS.with_borrow(|results| results.as_ref()?.get(&entry)?.get(key).copied())
+            {
+                return evaluated;
+            }
+            let evaluated = counted(|| target(instance, object, key));
+            if let Some(evaluated) = evaluated.kept {
+                KEY_RESULTS.with_borrow_mut(|results| {
+                    results
+                        .get_or_insert_with(AHashMap::new)
+                        .entry(entry)
+                        .or_default()
+                        .insert(key.into(), evaluated);
+                });
+            }
+            evaluated.value
+        }
+
+        /// `target(instance, array, index, item)`: [`key_evaluated`] for the item at `index`.
+        #[inline]
+        pub fn item_evaluated<'a, F: Json, A>(
+            target: fn(F::Node<'a>, A, usize, F::Node<'a>) -> bool,
+            instance: F::Node<'a>,
+            array: A,
+            index: usize,
+            item: F::Node<'a>,
+            scope: usize,
+        ) -> bool {
+            let Some(identity) = instance.container_identity() else {
+                return target(instance, array, index, item);
+            };
+            let key = (target as usize, scope, identity, index);
+            if let Some(evaluated) =
+                ITEM_RESULTS.with_borrow(|results| results.as_ref()?.get(&key).copied())
+            {
+                return evaluated;
+            }
+            let evaluated = counted(|| target(instance, array, index, item));
+            if let Some(evaluated) = evaluated.kept {
+                ITEM_RESULTS.with_borrow_mut(|results| {
+                    results
+                        .get_or_insert_with(AHashMap::new)
+                        .insert(key, evaluated);
+                });
+            }
+            evaluated.value
+        }
+
+        /// A computed evaluation check.
+        struct Counted {
+            value: bool,
+            /// `value`, when it costs enough to keep and no re-entry was cut short computing it.
+            kept: Option<bool>,
+        }
+
+        #[inline]
+        fn counted(compute: impl FnOnce() -> bool) -> Counted {
+            let visit = VISITS.get();
+            VISITS.set(visit.wrapping_add(1));
+            let cuts = CUTS.get();
+            let value = compute();
+            let keep = VISITS.get().wrapping_sub(visit) >= MEMO_MIN_VISITS && CUTS.get() == cuts;
+            Counted {
+                value,
+                kept: keep.then_some(value),
+            }
         }
 
         /// `target(instance)`, computed once per container once it costs enough to keep.
