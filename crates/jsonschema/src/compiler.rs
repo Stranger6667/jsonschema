@@ -156,10 +156,13 @@ pub(crate) struct NodeCacheKey {
     schema_ptr: usize,
 }
 
-/// The schema address almost always tells keys apart on its own; equality compares the rest.
+/// Hashes the schema address and the location. One subschema compiles at every location that
+/// reaches it, and keys hashed by the address alone would share one bucket, making each lookup
+/// linear in those locations. Equality compares the rest.
 impl std::hash::Hash for NodeCacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.schema_ptr.hash(state);
+        self.location.location.hash(state);
     }
 }
 
@@ -2364,4 +2367,35 @@ pub(crate) async fn build_validator_map_async<F: Json>(
 
     let (registry, _) = build_registry_async(config, draft, resource, resource.id()).await?;
     build_validator_map_with_registry(config, schema, draft, resource, &registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LocationCacheKey, NodeCacheKey};
+    use referencing::{uri, SPECIFICATIONS};
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+        sync::Arc,
+    };
+
+    fn hash_at(location: &str) -> u64 {
+        let base_uri = uri::from_str("json-schema:///").expect("Valid URI");
+        let key = NodeCacheKey {
+            location: LocationCacheKey {
+                dynamic_scope: SPECIFICATIONS.resolver(base_uri.clone()).dynamic_scope(),
+                base_uri: Arc::new(base_uri),
+                location: Arc::from(location),
+            },
+            schema_ptr: 1,
+        };
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    #[test]
+    fn node_cache_key_hash_tells_locations_of_one_schema_apart() {
+        assert_ne!(hash_at("/allOf/0/$ref"), hash_at("/allOf/1/$ref"));
+    }
 }
