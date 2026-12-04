@@ -63,6 +63,10 @@ impl AnyOfValidator<SerdeJson> {
 }
 
 impl<F: Json, D: Dispatch<F>> Validate<F> for AnyOfValidator<F, D> {
+    fn object_candidates(&self) -> Option<Vec<&[usize]>> {
+        self.dispatch.object_candidates()
+    }
+
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         match self.dispatch.candidates(instance) {
             Candidates::All => self.schemas.iter().any(|s| s.is_valid_child(instance, ctx)),
@@ -136,12 +140,20 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for AnyOfValidator<F, D> {
         // Per spec §10.2.1.2, annotations must be collected from ALL valid branches.
         // First detect all valid branches cheaply, then evaluate only those branches to avoid
         // constructing dropped error trees for invalid branches in the common case.
-        let valid_indices: Vec<_> = self
-            .schemas
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, node)| node.is_valid(instance, ctx).then_some(idx))
-            .collect();
+        // A branch outside the candidates rejects the instance.
+        let valid_indices: Vec<_> = match self.dispatch.candidates(instance) {
+            Candidates::All => self
+                .schemas
+                .iter()
+                .enumerate()
+                .filter_map(|(idx, node)| node.is_valid(instance, ctx).then_some(idx))
+                .collect(),
+            Candidates::Only(branches) => branches
+                .iter()
+                .copied()
+                .filter(|&idx| self.schemas[idx].is_valid(instance, ctx))
+                .collect(),
+        };
 
         if valid_indices.is_empty() {
             // No valid schemas - evaluate all for error output.

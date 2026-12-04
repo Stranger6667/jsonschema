@@ -107,16 +107,15 @@ pub(crate) fn compile<E: ValueEmitter>(
 
 /// The call validating `instance` against the target `func_ident` names, at `location`.
 ///
-/// Keywords reaching one instance through a cycle at every level would otherwise validate it once
-/// per path to it, so a cycle's results are kept for the run. Under a dynamic scope a result
-/// depends on what the scope binds, so each is kept for the scope it was computed in.
+/// Keywords reaching one instance along several paths at every level would otherwise validate it
+/// once per path to it, so such a target's results are kept for the run. Under a dynamic scope a
+/// result depends on what the scope binds, so each is kept for the scope it was computed in.
 fn ref_call<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     func_ident: &proc_macro2::Ident,
-    cycle: bool,
     location: &str,
 ) -> TokenStream {
-    if !cycle || !ctx.revisited_ref_targets.contains(location) {
+    if !ctx.revisited_ref_targets.contains(location) {
         return quote! { #func_ident(instance) };
     }
     let json = E::json_representation();
@@ -219,7 +218,7 @@ fn compile_at<E: ValueEmitter>(
     if same_instance_cycle {
         ctx.uses_ref_cycle = true;
     }
-    let call = ref_call(ctx, &func_ident, cycle, &resolved.location);
+    let call = ref_call(ctx, &func_ident, &resolved.location);
     if ctx.uses_dynamic_ref && !call_scope_bindings.is_empty() {
         let CallScope {
             pushes: call_scope_pushes,
@@ -287,11 +286,7 @@ fn compile_at<E: ValueEmitter>(
             )
             .with_ref_errors(RefErrors::Call(func_name, keyword))
         } else {
-            CompiledExpr::from_bool_expr(
-                quote! { #func_ident(instance) },
-                &schema_path,
-                &err_instance,
-            )
+            CompiledExpr::from_bool_expr(is_valid, &schema_path, &err_instance)
         }
     }
 }

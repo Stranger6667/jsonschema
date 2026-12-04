@@ -4,12 +4,13 @@ use std::borrow::Cow;
 use crate::{
     compiler::{self, CachedTarget, TargetIdentity, TargetNode},
     keywords::{BoxedValidator, CompilationResult},
-    node::{PendingSchemaNode, SchemaNode},
+    node::{PendingSchemaNode, ReferenceTarget, SchemaNode},
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, ValidationError,
 };
+use jsonschema_graph::Keyword as EdgeKeyword;
 use referencing::{unescape_segment, uri, Resolved, Uri};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -100,7 +101,7 @@ struct DirectRefValidator<T> {
     target_location: Option<Arc<Uri<String>>>,
 }
 
-impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
+impl<F: Json, T: ReferenceTarget<F>> Validate<F> for DirectRefValidator<T> {
     fn owned_ref_target(&self) -> Option<&crate::node::SchemaNode<F>> {
         self.inner.as_owned_node()
     }
@@ -110,7 +111,7 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
     }
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        self.inner.is_valid(instance, ctx)
+        self.inner.is_valid_by_reference(instance, ctx)
     }
 
     fn validate<'i>(
@@ -122,7 +123,7 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
     ) -> Result<(), ValidationError<'i>> {
         let child_tracker = RefTracker::new(&self.ref_location, &self.ref_target_base, tracker);
         self.inner
-            .validate(instance, location, Some(&child_tracker), ctx)
+            .validate_by_reference(instance, location, Some(&child_tracker), ctx)
     }
 
     fn collect_errors<'i>(
@@ -134,8 +135,13 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         let child_tracker = RefTracker::new(&self.ref_location, &self.ref_target_base, tracker);
-        self.inner
-            .collect_errors(instance, location, Some(&child_tracker), ctx, errors);
+        self.inner.collect_errors_by_reference(
+            instance,
+            location,
+            Some(&child_tracker),
+            ctx,
+            errors,
+        );
     }
 
     fn evaluate_with_location(
@@ -389,7 +395,13 @@ fn compile_reference_validator<'a, F: Json>(
     // Every reference naming this schema shares its node; a `$dynamicRef` names the schema it
     // lands on in this dynamic scope.
     let identity = TargetIdentity::new(resolved.contents(), ref_target_base.clone());
-    if let Some(target) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
+    let edge_keyword = if dynamic {
+        EdgeKeyword::DynamicRef
+    } else {
+        EdgeKeyword::Ref
+    };
+    if let Some((target, recorded)) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
+        ctx.record_reference(edge_keyword, recorded);
         let target = match target {
             CachedTarget::Node(TargetNode::Owned(node)) => RefTarget::Node(node),
             CachedTarget::Node(TargetNode::Shared(node)) => {
@@ -407,7 +419,8 @@ fn compile_reference_validator<'a, F: Json>(
     ctx.mark_seen(&identity);
 
     if ctx.defers_ref_target(&resolved, &identity) {
-        let placeholder = ctx.defer_ref_target(resolved, ref_target_base.clone(), identity);
+        let placeholder =
+            ctx.defer_ref_target(resolved, ref_target_base.clone(), identity, edge_keyword);
         return Some(Ok(Box::new(DirectRefValidator {
             inner: placeholder,
             ref_location,
@@ -428,9 +441,10 @@ fn compile_reference_validator<'a, F: Json>(
         Ok(inner_ctx) => inner_ctx.with_resource_start(resource_start),
         Err(error) => return Some(Err(error)),
     };
+    ctx.expect_reference(edge_keyword);
     Some(
         ctx.compile_ref_target(|| {
-            compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
+            compiler::compile_with_identity(inner_ctx, resource_ref, &identity)
         })
         .map(|target| {
             let target = match target {
@@ -465,7 +479,7 @@ pub(crate) fn compile_pointer_target<F: Json>(
     let inner_ctx = ctx
         .with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?
         .with_resource_start(resource_start);
-    compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
+    compiler::compile_with_identity(inner_ctx, resource_ref, &identity)
         .map(TargetNode::into_node)
         .map_err(ValidationError::to_owned)
 }
@@ -502,7 +516,8 @@ fn compile_recursive_validator<'a, F: Json>(
     let target_base = ref_target_base.clone();
     let inner_ctx =
         ctx.with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?;
-    compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
+    ctx.expect_reference(EdgeKeyword::RecursiveRef);
+    compiler::compile_with_identity(inner_ctx, resource_ref, &identity)
         .map(|target| {
             Box::new(RefValidator {
                 inner: target.into_validator(),

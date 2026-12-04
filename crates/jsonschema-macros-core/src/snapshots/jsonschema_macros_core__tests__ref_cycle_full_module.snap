@@ -258,7 +258,7 @@ mod __validator_impl {
     }
     pub(super) fn is_valid(instance: &__Value) -> bool {
         __ref_memo::clear();
-        validate_ref_0(instance)
+        __ref_memo::is_valid::<jsonschema::json::SerdeJson>(validate_ref_0, instance)
     }
     pub(super) fn errors<'__i>(
         instance: &'__i __Value,

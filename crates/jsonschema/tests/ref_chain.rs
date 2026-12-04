@@ -5,7 +5,7 @@ use std::sync::{
     Arc,
 };
 
-use jsonschema::{Keyword, ValidationError, Validator};
+use jsonschema::{Keyword, ValidationError, ValidationOptions, Validator};
 use serde_json::{json, Map, Value};
 use test_case::test_case;
 
@@ -222,15 +222,18 @@ fn nested(depth: usize, innermost: Value) -> Value {
     instance
 }
 
-fn counted_validator(schema: &Value, budget: usize) -> Validator {
+fn counted_options(budget: usize) -> ValidationOptions<'static> {
     let walks = Arc::new(AtomicUsize::new(0));
-    jsonschema::options()
-        .with_keyword("counted", move |_, _, _| {
-            Ok(Box::new(CountedWalks {
-                walks: Arc::clone(&walks),
-                budget,
-            }))
-        })
+    jsonschema::options().with_keyword("counted", move |_, _, _| {
+        Ok(Box::new(CountedWalks {
+            walks: Arc::clone(&walks),
+            budget,
+        }))
+    })
+}
+
+fn counted_validator(schema: &Value, budget: usize) -> Validator {
+    counted_options(budget)
         .build(schema)
         .expect("the tree compiles")
 }
@@ -365,6 +368,269 @@ fn invalid_tree_reached_by_two_keywords_keeps_every_error(
             .map_err(|error| describe_with_locations(&error)),
         Err(expected[0].clone())
     );
+}
+
+// Definitions `D0` to `D{TREE_DEPTH - 1}` each count a walk, then apply the next one twice under
+// `keyword`; the last requires `p`. Every level reaches the next definition twice at the same
+// instance.
+fn shared_definition_chain(keyword: &str) -> Value {
+    let mut schema = shared_definitions(keyword, json!({"required": ["p"]}));
+    schema["$ref"] = json!("#/$defs/D0");
+    schema
+}
+
+// `shared_definition_chain` ending at `last`, with no root `$ref`.
+fn shared_definitions(keyword: &str, last: Value) -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        definitions.insert(
+            format!("D{idx}"),
+            json!({"allOf": [{"counted": true}, {keyword: [next, next]}]}),
+        );
+    }
+    definitions.insert(format!("D{TREE_DEPTH}"), last);
+    json!({"$defs": definitions})
+}
+
+#[test_case("allOf", &json!({"p": 1}), Mode::IsValid, true; "allOf is_valid")]
+#[test_case("allOf", &json!({"p": 1}), Mode::Validate, true; "allOf validate")]
+#[test_case("allOf", &json!({"p": 1}), Mode::IterErrors, true; "allOf iter_errors")]
+#[test_case("anyOf", &json!({}), Mode::IsValid, false; "anyOf is_valid")]
+#[test_case("oneOf", &json!({}), Mode::IsValid, false; "oneOf is_valid")]
+#[test_case("allOf", &json!(1), Mode::IsValid, true; "allOf is_valid on a number")]
+#[test_case("allOf", &json!("x"), Mode::Validate, true; "allOf validate on a string")]
+#[test_case("allOf", &json!(null), Mode::IterErrors, true; "allOf iter_errors on null")]
+fn shared_definition_reached_twice_per_level_stays_linear(
+    keyword: &str,
+    instance: &Value,
+    mode: Mode,
+    expected: bool,
+) {
+    let validator = counted_validator(&shared_definition_chain(keyword), WALK_BUDGET);
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(instance),
+        Mode::Validate => validator.validate(instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(instance).next().is_none(),
+    };
+    assert_eq!(valid, expected);
+}
+
+// Each level reaches the next two `$ref`s through `not`, which takes a single subschema.
+#[test]
+fn shared_definition_reached_through_negation_stays_linear() {
+    let mut schema = shared_definition_chain("allOf");
+    for idx in 0..TREE_DEPTH {
+        let level = &mut schema["$defs"][format!("D{idx}")]["allOf"][1];
+        *level = json!({"not": {"not": level.take()}});
+    }
+    let validator = counted_validator(&schema, WALK_BUDGET);
+    assert!(validator.is_valid(&json!({"p": 1})));
+}
+
+#[test]
+fn shared_definition_chain_from_a_map_entry_stays_linear() {
+    let map = counted_options(WALK_BUDGET)
+        .build_map(&shared_definition_chain("allOf"))
+        .expect("the chain compiles");
+    let entry = map.get("#/$defs/D0").expect("every definition is an entry");
+    assert!(entry.is_valid(&json!({"p": 1})));
+}
+
+// Every property name runs through the chain; names are checked one after another, and each gets
+// its own answer.
+#[test_case(&json!({"a": 1}), Mode::IsValid, true; "accepted is_valid")]
+#[test_case(&json!({"a": 1, "b": 2}), Mode::IsValid, false; "rejected is_valid")]
+#[test_case(&json!({"a": 1, "b": 2}), Mode::Validate, false; "rejected validate")]
+fn shared_definition_chain_under_property_names(instance: &Value, mode: Mode, expected: bool) {
+    let mut schema = shared_definitions("allOf", json!({"const": "a"}));
+    schema["propertyNames"] = json!({"$ref": "#/$defs/D0"});
+    let validator = counted_validator(&schema, 2 * WALK_BUDGET);
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(instance),
+        Mode::Validate => validator.validate(instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(instance).next().is_none(),
+    };
+    assert_eq!(valid, expected);
+}
+
+// `Node` applies itself to its `child` member and the chain to every instance; each level of the
+// chain also applies a negation of a target that rejects every instance here.
+#[test_case(Mode::IsValid; "is_valid")]
+#[test_case(Mode::Validate; "validate")]
+#[test_case(Mode::IterErrors; "iter_errors")]
+fn shared_definition_chain_with_negation_under_recursion_stays_linear(mode: Mode) {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        definitions.insert(
+            format!("D{idx}"),
+            json!({"allOf": [{"counted": true}, next, next], "not": {"$ref": "#/$defs/never"}}),
+        );
+    }
+    definitions.insert(format!("D{TREE_DEPTH}"), json!({"required": ["p"]}));
+    definitions.insert(
+        "never".to_string(),
+        json!({"allOf": [{"$ref": "#/$defs/missing"}, {"$ref": "#/$defs/missing"}]}),
+    );
+    definitions.insert("missing".to_string(), json!({"required": ["absent"]}));
+    definitions.insert(
+        "Node".to_string(),
+        json!({"properties": {"child": {"$ref": "#/$defs/Node"}}, "allOf": [{"$ref": "#/$defs/D0"}]}),
+    );
+    let schema = json!({"$defs": definitions, "$ref": "#/$defs/Node"});
+    let instance = json!({"p": 1, "child": {"p": 1}});
+    let validator = counted_validator(&schema, 4 * WALK_BUDGET);
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(&instance),
+        Mode::Validate => validator.validate(&instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(&instance).next().is_none(),
+    };
+    assert!(valid);
+}
+
+#[derive(Clone, Copy)]
+enum TwoPaths {
+    // `$ref` and `$dynamicRef` name the next definition.
+    RefAndDynamicRef,
+    // `$ref` names the definition's own `allOf` branch, which names the next definition.
+    OwnBranch,
+}
+
+// Definitions `D0` to `D{TREE_DEPTH - 1}` each count a walk, then reach the next one along two
+// paths through one subschema; the last requires `p`.
+fn definition_chain_through_one_subschema(paths: TwoPaths) -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = format!("#/$defs/D{}", idx + 1);
+        let definition = match paths {
+            TwoPaths::RefAndDynamicRef => {
+                json!({"allOf": [{"counted": true}], "$ref": next, "$dynamicRef": next})
+            }
+            TwoPaths::OwnBranch => json!({
+                "$ref": format!("#/$defs/D{idx}/allOf/0"),
+                "allOf": [{"$ref": next}, {"counted": true}]
+            }),
+        };
+        definitions.insert(format!("D{idx}"), definition);
+    }
+    definitions.insert(format!("D{TREE_DEPTH}"), json!({"required": ["p"]}));
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+#[test_case(TwoPaths::RefAndDynamicRef; "$ref and $dynamicRef")]
+#[test_case(TwoPaths::OwnBranch; "own allOf branch")]
+fn definition_reached_through_one_subschema_twice_stays_linear(paths: TwoPaths) {
+    let validator = counted_validator(&definition_chain_through_one_subschema(paths), WALK_BUDGET);
+    assert!(validator.is_valid(&json!({"p": 1})));
+}
+
+/// Definitions in a chain deep enough that later rounds compile its `$ref` targets.
+const DEFERRED_DEPTH: usize = 16;
+
+// Definitions `B0` to `B{DEFERRED_DEPTH - 1}` each count a walk and apply the next one's `allOf`
+// branch twice. The last applies `Tail`, which applies every definition, so later rounds compile
+// those branches again at their own locations.
+fn chain_compiled_again_at_its_locations() -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..DEFERRED_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/B{}/allOf/0", idx + 1)});
+        definitions.insert(
+            format!("B{idx}"),
+            json!({"allOf": [{"allOf": [next, next], "counted": true}]}),
+        );
+    }
+    definitions.insert(
+        format!("B{DEFERRED_DEPTH}"),
+        json!({"allOf": [{"$ref": "#/$defs/Tail"}]}),
+    );
+    let every: Vec<Value> = (0..=DEFERRED_DEPTH)
+        .map(|idx| json!({"$ref": format!("#/$defs/B{idx}")}))
+        .collect();
+    definitions.insert("Tail".to_string(), json!({"allOf": every}));
+    json!({"$defs": definitions, "$ref": "#/$defs/B0/allOf/0"})
+}
+
+// `Tail` walks each definition's chain again through the copies compiled later, so the walks grow
+// with the square of the depth, not exponentially.
+#[test]
+fn chain_compiled_again_at_its_locations_stays_polynomial() {
+    let validator = counted_validator(
+        &chain_compiled_again_at_its_locations(),
+        2 * DEFERRED_DEPTH * DEFERRED_DEPTH,
+    );
+    assert!(validator.is_valid(&json!({})));
+}
+
+// Definitions `D0` to `D{TREE_DEPTH - 1}` each count a walk, then apply the next one to the `child`
+// member from each of three `keyword` branches told apart by `kind`; the last accepts objects with
+// `p`. `child` comes before `kind`, so a branch walks it before `kind` rejects the object.
+fn discriminated_definition_chain(keyword: &str) -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        let branch = |kind: &str| {
+            json!({
+                "properties": {"child": next, "kind": {"const": kind}},
+                "required": ["kind"]
+            })
+        };
+        definitions.insert(
+            format!("D{idx}"),
+            json!({"allOf": [{"counted": true}, {keyword: [branch("a"), branch("b"), branch("c")]}]}),
+        );
+    }
+    definitions.insert(
+        format!("D{TREE_DEPTH}"),
+        json!({"type": "object", "required": ["p"]}),
+    );
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+// Objects of one `kind`, each holding the next one as `child`; the innermost has `p`.
+fn kinds(kind: &Value) -> Value {
+    let mut instance = json!({"kind": kind, "p": 1});
+    for _ in 0..TREE_DEPTH {
+        instance = json!({"child": instance, "kind": kind});
+    }
+    instance
+}
+
+#[test_case("oneOf", &json!("a"), true; "oneOf listed kind")]
+#[test_case("anyOf", &json!("a"), true; "anyOf listed kind")]
+#[test_case("oneOf", &json!(1.5), false; "oneOf unlisted number")]
+#[test_case("anyOf", &json!(1.5), false; "anyOf unlisted number")]
+fn discriminated_definition_chain_is_valid_stays_linear(
+    keyword: &str,
+    kind: &Value,
+    expected: bool,
+) {
+    let validator = counted_validator(&discriminated_definition_chain(keyword), WALK_BUDGET);
+    assert_eq!(validator.is_valid(&kinds(kind)), expected);
+}
+
+// `unevaluatedProperties` checks every branch, not only those the discriminator picks.
+#[test_case("oneOf"; "oneOf")]
+#[test_case("anyOf"; "anyOf")]
+fn discriminated_definition_chain_under_unevaluated_properties_stays_linear(keyword: &str) {
+    let mut schema = discriminated_definition_chain(keyword);
+    for idx in 0..TREE_DEPTH {
+        schema["$defs"][format!("D{idx}")]["unevaluatedProperties"] = json!(false);
+    }
+    let validator = counted_validator(&schema, WALK_BUDGET);
+    assert!(validator.is_valid(&kinds(&json!("a"))));
+}
+
+// `evaluate` checks a branch with `is_valid` before evaluating it, so each level walks the levels
+// below it again: the walks grow with the square of the depth, not exponentially.
+#[test_case("oneOf"; "oneOf")]
+#[test_case("anyOf"; "anyOf")]
+fn discriminated_definition_chain_evaluate_stays_polynomial(keyword: &str) {
+    let validator = counted_validator(
+        &discriminated_definition_chain(keyword),
+        TREE_DEPTH * TREE_DEPTH,
+    );
+    assert!(validator.evaluate(&kinds(&json!("a"))).flag().valid);
 }
 
 // Invalid only at `/cx/cy/cz`, which only `patternProperties` reaches; every `c` member is a valid

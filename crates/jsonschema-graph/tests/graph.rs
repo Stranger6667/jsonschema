@@ -1,4 +1,6 @@
-use jsonschema_graph::{Edge, Keyword, NodeId, Position, SchemaGraph};
+use jsonschema_graph::{
+    Edge, ExclusiveEdges, Keyword, NodeId, Position, SchemaGraph, SharedInstances,
+};
 use referencing::{Draft, Registry};
 use serde_json::{json, Map, Value};
 use test_case::test_case;
@@ -148,6 +150,24 @@ fn unresolvable_reference_fails() {
     assert!(SchemaGraph::build(root).is_err());
 }
 
+// Both branches carry one `$id`: each is the root of its own resource all the same.
+#[test]
+fn embedded_resources_sharing_a_uri() {
+    let schema = json!({
+        "allOf": [
+            {"$id": "https://example.com/a", "minLength": 1},
+            {"$id": "https://example.com/a", "maxLength": 3}
+        ]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        let pointers: Vec<&str> = graph
+            .nodes()
+            .map(|node| graph.node(node).pointer())
+            .collect();
+        assert_eq!(pointers, ["", "", ""]);
+    });
+}
+
 // `a` reaches `b` through its `next` member, and `b` reaches `a` through its first `allOf` branch;
 // the root and `leaf` are on no cycle.
 #[test]
@@ -197,6 +217,153 @@ fn components_over_some_edges() {
         assert!(graph
             .components()
             .is_cyclic(graph.components().of(node_at(graph, "/$defs/b"))));
+    });
+}
+
+fn memo_point_pointers(
+    graph: &SchemaGraph<'_>,
+    exclusive: impl FnMut(NodeId) -> Vec<ExclusiveEdges>,
+) -> Vec<String> {
+    graph
+        .memo_points(exclusive)
+        .into_iter()
+        .map(|node| graph.node(node).pointer().to_string())
+        .collect()
+}
+
+// The root applies `p` twice, and `p` applies `{split}` once more, where `x` is reached along two
+// paths: that pair runs once per run of `p`, so the work on `x` multiplies. `x` applies `y` twice,
+// so keeping its results saves more than one run.
+#[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}, {"$ref": "#/$defs/x"}]}), &["/$defs/x"]; "allOf branches")]
+#[test_case(&json!({"anyOf": [{"$ref": "#/$defs/x"}], "not": {"$ref": "#/$defs/x"}}), &["/$defs/x"]; "anyOf and not")]
+#[test_case(&json!({"$ref": "#/$defs/x", "allOf": [{"$ref": "#/$defs/x"}]}), &["/$defs/x"]; "ref beside allOf")]
+#[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "patternProperties": {"^a": {"$ref": "#/$defs/x"}}}), &["/$defs/x"]; "property and pattern")]
+#[test_case(&json!({"items": {"$ref": "#/$defs/x"}, "contains": {"$ref": "#/$defs/x"}}), &["/$defs/x"]; "items and contains")]
+#[test_case(&json!({"allOf": [{"properties": {"a": {"$ref": "#/$defs/x"}}}, {"properties": {"a": {"$ref": "#/$defs/x"}}}]}), &["/$defs/x"]; "one member through two branches")]
+#[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}, "b": {"$ref": "#/$defs/x"}}}), &[]; "different members")]
+#[test_case(&json!({"if": true, "then": {"$ref": "#/$defs/x"}, "else": {"$ref": "#/$defs/x"}}), &[]; "then and else")]
+#[test_case(&json!({"anyOf": [{"type": "string", "allOf": [{"$ref": "#/$defs/x"}]}, {"type": "object", "allOf": [{"$ref": "#/$defs/x"}]}]}), &[]; "branches of disjoint types")]
+#[test_case(&json!({"anyOf": [{"$ref": "#/$defs/x", "type": "string"}, {"$ref": "#/$defs/x", "type": "object"}]}), &[]; "references beside disjoint types")]
+#[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), &[]; "one path")]
+fn memo_points(split: &Value, expected: &[&str]) {
+    let schema = json!({
+        "$defs": {"x": shared_target(), "y": {"required": ["a"]}, "p": split},
+        "allOf": [{"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(memo_point_pointers(graph, |_| Vec::new()), expected);
+    });
+}
+
+fn shared_target() -> Value {
+    json!({"type": "object", "allOf": [{"$ref": "#/$defs/y"}, {"$ref": "#/$defs/y"}]})
+}
+
+// `x` is reached along two paths on each run of `p`, but applies nothing: running it again costs
+// no more than looking up its result.
+#[test]
+fn memo_points_skip_a_target_that_leads_nowhere() {
+    let schema = json!({
+        "$defs": {
+            "x": {"type": "object"},
+            "p": {"allOf": [{"$ref": "#/$defs/x"}, {"$ref": "#/$defs/x"}]}
+        },
+        "allOf": [{"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(
+            memo_point_pointers(graph, |_| Vec::new()),
+            Vec::<String>::new()
+        );
+    });
+}
+
+// The root reaches `x` along two paths: it runs twice, and nothing below multiplies that.
+#[test]
+fn memo_points_skip_a_target_reached_twice_only_from_the_root() {
+    let schema = json!({
+        "$defs": {"x": {"properties": {"next": {"$ref": "#/$defs/x"}}}},
+        "allOf": [{"$ref": "#/$defs/x"}, {"$ref": "#/$defs/x"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(
+            memo_point_pointers(graph, |_| Vec::new()),
+            Vec::<String>::new()
+        );
+    });
+}
+
+// The root applies `a` and `b`, two members of one cycle, to its instance; each leads back to
+// the root only through its own keyword, so the cycle runs once per instance.
+#[test]
+fn memo_points_skip_two_members_of_a_cycle_on_one_instance() {
+    let schema = json!({
+        "$defs": {
+            "a": {"properties": {"x": {"$ref": "#"}}},
+            "b": {"items": {"$ref": "#"}}
+        },
+        "allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(
+            memo_point_pointers(graph, |_| Vec::new()),
+            Vec::<String>::new()
+        );
+    });
+}
+
+// The two `oneOf` branches of `p` are copies of `branch`; `p` runs twice on one instance.
+#[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), SharedInstances::All, &["/$defs/x"]; "together on every value")]
+#[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), SharedInstances::NonObjects, &["/$defs/x"]; "same value, together on non-objects")]
+#[test_case(&json!({"items": {"$ref": "#/$defs/x"}}), SharedInstances::NonObjects, &["/$defs/x"]; "item, together on non-objects")]
+#[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}}), SharedInstances::NonObjects, &[]; "member, together on non-objects")]
+#[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), SharedInstances::None, &[]; "never together")]
+fn memo_points_where_branches_run_together(
+    branch: &Value,
+    shared: SharedInstances,
+    expected: &[&str],
+) {
+    let schema = json!({
+        "$defs": {"x": shared_target(), "y": {"required": ["a"]}, "p": {"oneOf": [branch, branch]}},
+        "allOf": [{"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        // The `oneOf` edges run together only on `shared`
+        let exclusive = |node| {
+            let positions: Vec<usize> = graph
+                .edges(node)
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| edge.keyword == Keyword::OneOf)
+                .map(|(position, _)| position)
+                .collect();
+            vec![ExclusiveEdges {
+                positions,
+                lists: Vec::new(),
+                apart: shared,
+            }]
+        };
+        assert_eq!(memo_point_pointers(graph, exclusive), expected);
+    });
+}
+
+// `node` applies itself to its `next` member through two `allOf` branches, so one validation
+// walks each nested `next` once per path to it.
+#[test]
+fn memo_points_on_a_cycle() {
+    let schema = json!({
+        "$defs": {
+            "node": {"allOf": [
+                {"properties": {"next": {"$ref": "#/$defs/node"}}},
+                {"properties": {"next": {"$ref": "#/$defs/node"}}}
+            ]},
+            "list": {"properties": {"next": {"$ref": "#/$defs/list"}}}
+        },
+        "anyOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/list"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        let points = memo_point_pointers(graph, |_| Vec::new());
+        assert_eq!(points, vec!["/$defs/node".to_string()]);
     });
 }
 
