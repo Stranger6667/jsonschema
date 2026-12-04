@@ -81,6 +81,13 @@ release-rust VERSION:
   git push origin master
   git push origin "rust-v${VERSION}"
 
+release-cli:
+  #!/usr/bin/env bash
+  set -euo pipefail
+  VERSION=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' crates/jsonschema-cli/Cargo.toml)
+  git tag "cli-v${VERSION}" "rust-v${VERSION}^{commit}"
+  git push origin "cli-v${VERSION}"
+
 release-python VERSION:
   #!/usr/bin/env bash
   set -euo pipefail
