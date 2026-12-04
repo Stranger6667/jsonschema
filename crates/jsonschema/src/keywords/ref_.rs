@@ -4,12 +4,14 @@ use std::borrow::Cow;
 use crate::{
     compiler::{self, CachedTarget, TargetIdentity, TargetNode},
     keywords::{BoxedValidator, CompilationResult},
-    node::{PendingSchemaNode, SchemaNode},
+    memo::Incoming,
+    node::{PendingSchemaNode, ReferenceTarget, SchemaNode},
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, ValidationError,
 };
+use jsonschema_graph::Keyword as EdgeKeyword;
 use referencing::{unescape_segment, uri, Resolved, Uri};
 use serde_json::{Map, Value};
 use std::sync::Arc;
@@ -100,7 +102,7 @@ struct DirectRefValidator<T> {
     target_location: Option<Arc<Uri<String>>>,
 }
 
-impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
+impl<F: Json, T: ReferenceTarget<F>> Validate<F> for DirectRefValidator<T> {
     fn owned_ref_target(&self) -> Option<&crate::node::SchemaNode<F>> {
         self.inner.as_owned_node()
     }
@@ -110,7 +112,7 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
     }
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        self.inner.is_valid(instance, ctx)
+        self.inner.is_valid_by_reference(instance, ctx)
     }
 
     fn validate<'i>(
@@ -122,7 +124,7 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
     ) -> Result<(), ValidationError<'i>> {
         let child_tracker = RefTracker::new(&self.ref_location, &self.ref_target_base, tracker);
         self.inner
-            .validate(instance, location, Some(&child_tracker), ctx)
+            .validate_by_reference(instance, location, Some(&child_tracker), ctx)
     }
 
     fn collect_errors<'i>(
@@ -134,8 +136,13 @@ impl<F: Json, T: Validate<F>> Validate<F> for DirectRefValidator<T> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         let child_tracker = RefTracker::new(&self.ref_location, &self.ref_target_base, tracker);
-        self.inner
-            .collect_errors(instance, location, Some(&child_tracker), ctx, errors);
+        self.inner.collect_errors_by_reference(
+            instance,
+            location,
+            Some(&child_tracker),
+            ctx,
+            errors,
+        );
     }
 
     fn evaluate_with_location(
@@ -389,7 +396,13 @@ fn compile_reference_validator<'a, F: Json>(
     // Every reference naming this schema shares its node; a `$dynamicRef` names the schema it
     // lands on in this dynamic scope.
     let identity = TargetIdentity::new(resolved.contents(), ref_target_base.clone());
-    if let Some(target) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
+    let edge_keyword = if dynamic {
+        EdgeKeyword::DynamicRef
+    } else {
+        EdgeKeyword::Ref
+    };
+    if let Some((target, recorded)) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
+        ctx.record_reference(edge_keyword, recorded);
         let target = match target {
             CachedTarget::Node(TargetNode::Owned(node)) => RefTarget::Node(node),
             CachedTarget::Node(TargetNode::Shared(node)) => {
@@ -407,7 +420,8 @@ fn compile_reference_validator<'a, F: Json>(
     ctx.mark_seen(&identity);
 
     if ctx.defers_ref_target(&resolved, &identity) {
-        let placeholder = ctx.defer_ref_target(resolved, ref_target_base.clone(), identity);
+        let placeholder =
+            ctx.defer_ref_target(resolved, ref_target_base.clone(), identity, edge_keyword);
         return Some(Ok(Box::new(DirectRefValidator {
             inner: placeholder,
             ref_location,
@@ -430,7 +444,12 @@ fn compile_reference_validator<'a, F: Json>(
     };
     Some(
         ctx.compile_ref_target(|| {
-            compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
+            compiler::compile_with_identity(
+                inner_ctx,
+                resource_ref,
+                &identity,
+                Incoming::Reference(edge_keyword),
+            )
         })
         .map(|target| {
             let target = match target {
@@ -465,7 +484,7 @@ pub(crate) fn compile_pointer_target<F: Json>(
     let inner_ctx = ctx
         .with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?
         .with_resource_start(resource_start);
-    compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
+    compiler::compile_with_identity(inner_ctx, resource_ref, &identity, Incoming::Written)
         .map(TargetNode::into_node)
         .map_err(ValidationError::to_owned)
 }
@@ -502,16 +521,21 @@ fn compile_recursive_validator<'a, F: Json>(
     let target_base = ref_target_base.clone();
     let inner_ctx =
         ctx.with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?;
-    compiler::compile_with_identity(&inner_ctx, resource_ref, &identity)
-        .map(|target| {
-            Box::new(RefValidator {
-                inner: target.into_validator(),
-                ref_location,
-                ref_target_base,
-                target_location,
-            }) as Box<dyn Validate<F>>
-        })
-        .map_err(ValidationError::to_owned)
+    compiler::compile_with_identity(
+        inner_ctx,
+        resource_ref,
+        &identity,
+        Incoming::Reference(EdgeKeyword::RecursiveRef),
+    )
+    .map(|target| {
+        Box::new(RefValidator {
+            inner: target.into_validator(),
+            ref_location,
+            ref_target_base,
+            target_location,
+        }) as Box<dyn Validate<F>>
+    })
+    .map_err(ValidationError::to_owned)
 }
 
 fn invalid_reference<'a, F: Json>(
@@ -645,6 +669,79 @@ mod tests {
     fn self_reference_under_not_agrees_across_modes() {
         let schema = json!({"allOf": [{"not": {"$ref": "#"}}, {"$ref": "#"}]});
         tests_util::is_not_valid(&schema, &json!([]));
+    }
+
+    // A cycle that applies `D3` or `D4` to its own instance again, while each is also reached on
+    // other paths: a result kept while the cycle is cut short holds only where it was computed.
+    #[test_case(
+        &json!({"$defs": {
+            "D0": {"allOf": [{"$ref": "#/$defs/D4"}]},
+            "D2": {"allOf": [{"$ref": "#/$defs/D4"}], "anyOf": [{"$ref": "#/$defs/D0"}, true]},
+            "D3": {"not": {"$ref": "#/$defs/D3"}, "oneOf": [{"$ref": "#/$defs/D2"}, true]},
+            "D4": {"allOf": [{"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D4"}]}
+        }, "$ref": "#/$defs/D0"}),
+        &json!(1),
+        false;
+        "under oneOf"
+    )]
+    #[test_case(
+        &json!({"$defs": {
+            "D0": {"not": {"$ref": "#/$defs/D3"}},
+            "D1": {"oneOf": [{"$ref": "#/$defs/D2"}, {"$ref": "#/$defs/D1"}]},
+            "D2": {"allOf": [{"$ref": "#/$defs/D4"}]},
+            "D3": {"anyOf": [{"$ref": "#/$defs/D1"}]},
+            "D4": {"allOf": [{"$ref": "#/$defs/D3"}], "anyOf": [{"$ref": "#/$defs/D4"}]}
+        }, "$ref": "#/$defs/D0"}),
+        &json!(2),
+        true;
+        "under not"
+    )]
+    fn shared_target_on_a_cycle_on_one_instance_agrees_across_modes(
+        schema: &Value,
+        instance: &Value,
+        valid: bool,
+    ) {
+        if valid {
+            tests_util::is_valid(schema, instance);
+        } else {
+            tests_util::is_not_valid(schema, instance);
+        }
+    }
+
+    // `D6` leads into a cycle that applies `D3` and `D4` to their own instance again: a result kept
+    // for `D6` while that cycle is cut short would hide the `anyOf` error.
+    #[test]
+    fn shared_target_reaching_a_cycle_on_one_instance_keeps_every_error() {
+        let schema = json!({"$defs": {
+            "D0": {"allOf": [{"$ref": "#/$defs/D2"}], "properties": {"a": {"$ref": "#/$defs/D6"}, "b": {"$ref": "#/$defs/D3"}}},
+            "D1": {"allOf": [{"$ref": "#/$defs/D5"}, {"$ref": "#/$defs/D3"}], "properties": {"a": {"$ref": "#/$defs/D1"}, "b": {"$ref": "#/$defs/D6"}}},
+            "D2": {"allOf": [{"$ref": "#/$defs/D6"}, {"$ref": "#/$defs/D1"}], "properties": {"a": {"$ref": "#/$defs/D2"}, "b": {"required": ["a"]}}},
+            "D3": {"allOf": [{"$ref": "#/$defs/D5"}, {"$ref": "#/$defs/D4"}]},
+            "D4": {"anyOf": [{"const": 1}, {"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D6"}], "items": {"$ref": "#/$defs/D2"}},
+            "D5": {"properties": {"a": {"$ref": "#/$defs/D0"}}},
+            "D6": {"oneOf": [{"$ref": "#/$defs/D2"}, {"$ref": "#/$defs/D1"}, {"$ref": "#/$defs/D5"}]}
+        }, "$ref": "#/$defs/D0"});
+        let validator = crate::validator_for(&schema).expect("Invalid schema");
+        let mut errors: Vec<(String, String)> = validator
+            .iter_errors(&json!({"a": 1}))
+            .map(|error| {
+                (
+                    error.instance_path().as_str().to_owned(),
+                    error.schema_path().as_str().to_owned(),
+                )
+            })
+            .collect();
+        errors.sort();
+        errors.dedup();
+        assert_eq!(
+            errors,
+            [
+                ("", "/$defs/D4/anyOf"),
+                ("", "/$defs/D6/oneOf"),
+                ("/a", "/$defs/D6/oneOf")
+            ]
+            .map(|(instance, schema)| (instance.to_owned(), schema.to_owned()))
+        );
     }
 
     #[test]

@@ -4,13 +4,16 @@ use crate::{
     keywords::{items::AbsorbedKeywords, BoxedValidator, BuiltinKeyword, Keyword},
     paths::{LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
-    validator::{EvaluationResult, Validate, ValidationContext},
+    validator::{EvaluationResult, MemoScope, Validate, ValidationContext},
     Array, Json, Node, SerdeJson, ValidationError,
 };
 use referencing::Uri;
 use std::{
     fmt,
-    sync::{Arc, OnceLock, Weak},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock, Weak,
+    },
 };
 
 struct SchemaNodeInner<F: Json> {
@@ -21,6 +24,9 @@ struct SchemaNodeInner<F: Json> {
     /// What this node's absolute locations resolve against; `None` without a base URI.
     absolute_base: Option<DeferredAbsoluteLocation>,
     schema_location: OnceLock<SchemaLocation>,
+    /// One validation can reach this `$ref` target more than once on one instance, so `$ref`s
+    /// keep its results for the run. Set once the whole schema is compiled.
+    memoized: AtomicBool,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -370,6 +376,172 @@ impl<F: Json> WeakTarget<F> {
     }
 }
 
+/// `is_valid` of a memoized target, through the results kept for the run. A memoized target
+/// neither sits on nor leads to a cycle that stays on one instance, so where no value contains
+/// itself, no cycle guard cuts its walk short, and its results do not depend on where it is
+/// entered from.
+#[inline(never)]
+fn memoized_is_valid<F: Json>(
+    node: &SchemaNode<F>,
+    instance: &F::Node<'_>,
+    ctx: &mut ValidationContext,
+) -> bool {
+    let node_id = node.node_id();
+    let scope = ctx.start_memo_scope::<F>(instance);
+    let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
+        cached
+    } else {
+        let visit = ctx.start_ref_visit();
+        let computed = node.is_valid(instance, ctx);
+        ctx.cache_result(node_id, scope.key, computed, visit);
+        computed
+    };
+    ctx.end_memo_scope(scope);
+    result
+}
+
+#[inline(never)]
+fn memoized_validate<'i, F: Json>(
+    node: &SchemaNode<F>,
+    instance: &F::Node<'i>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+    ctx: &mut ValidationContext,
+) -> Result<(), ValidationError<'i>> {
+    let node_id = node.node_id();
+    let scope = ctx.start_memo_scope::<F>(instance);
+    let result = match scope.key.filter(|_| F::ACYCLIC) {
+        Some(key) if ctx.reports_nothing(node_id, key) => Ok(()),
+        Some(key) => {
+            let visit = ctx.start_errors_visit();
+            let result = node.validate(instance, location, tracker, ctx);
+            ctx.finish_errors_visit(visit, node_id, key, result.is_ok());
+            result
+        }
+        None => node.validate(instance, location, tracker, ctx),
+    };
+    ctx.end_memo_scope(scope);
+    result
+}
+
+#[inline(never)]
+fn memoized_collect_errors<'i, F: Json>(
+    node: &SchemaNode<F>,
+    instance: &F::Node<'i>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+    ctx: &mut ValidationContext,
+    errors: &mut Vec<ValidationError<'i>>,
+) {
+    let node_id = node.node_id();
+    let scope = ctx.start_memo_scope::<F>(instance);
+    match scope.key.filter(|_| F::ACYCLIC) {
+        Some(key) if ctx.reports_nothing(node_id, key) => {}
+        Some(key) => {
+            let visit = ctx.start_errors_visit();
+            let reported = errors.len();
+            node.collect_errors(instance, location, tracker, ctx, errors);
+            ctx.finish_errors_visit(visit, node_id, key, errors.len() == reported);
+        }
+        None => node.collect_errors(instance, location, tracker, ctx, errors),
+    }
+    ctx.end_memo_scope(scope);
+}
+
+/// What a `$ref` validates through: its target node, or a node pointing at it.
+pub(crate) trait ReferenceTarget<F: Json>: Validate<F> {
+    fn is_valid_by_reference(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool;
+
+    fn validate_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>>;
+
+    fn collect_errors_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+        errors: &mut Vec<ValidationError<'i>>,
+    );
+}
+
+impl<F: Json> ReferenceTarget<F> for SchemaNode<F> {
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn is_valid_by_reference(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
+        if self.is_memoized() {
+            return memoized_is_valid(self, instance, ctx);
+        }
+        self.is_valid(instance, ctx)
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn validate_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        if self.is_memoized() {
+            return memoized_validate(self, instance, location, tracker, ctx);
+        }
+        self.validate(instance, location, tracker, ctx)
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn collect_errors_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+        errors: &mut Vec<ValidationError<'i>>,
+    ) {
+        if self.is_memoized() {
+            return memoized_collect_errors(self, instance, location, tracker, ctx, errors);
+        }
+        self.collect_errors(instance, location, tracker, ctx, errors);
+    }
+}
+
+impl<F: Json> ReferenceTarget<F> for PendingSchemaNode<F> {
+    #[inline]
+    fn is_valid_by_reference(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
+        self.is_valid(instance, ctx)
+    }
+
+    #[inline]
+    fn validate_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        self.validate(instance, location, tracker, ctx)
+    }
+
+    #[inline]
+    fn collect_errors_by_reference<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+        errors: &mut Vec<ValidationError<'i>>,
+    ) {
+        self.collect_errors(instance, location, tracker, ctx, errors);
+    }
+}
+
 /// A `Strong` target validates as a direct child. Every `$ref` cycle passes a `Weak` target,
 /// whose guard stops re-entry.
 impl<F: Json> Validate<F> for PendingSchemaNode<F> {
@@ -386,7 +558,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         let target = match self.target() {
-            PendingTarget::Strong(node) => return node.is_valid(instance, ctx),
+            PendingTarget::Strong(node) => return node.is_valid_by_reference(instance, ctx),
             PendingTarget::Weak(target) => target,
         };
         let node_id = target.node_id();
@@ -396,9 +568,8 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         if ctx.enter::<F>(node_id, identity) {
             return true; // Cycle detected
         }
-        // Check memoization cache (only for arrays/objects)
-        let container_identity = instance.container_identity();
-        let result = if let Some(cached) = ctx.get_cached_result(node_id, container_identity) {
+        let scope = MemoScope::container::<F>(instance);
+        let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
             cached
         } else {
             let visit = ctx.start_ref_visit();
@@ -408,9 +579,10 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
                 .upgrade()
                 .expect("pending schema target dropped");
             let computed = inner.validators.is_valid(instance, ctx);
-            ctx.cache_result(node_id, container_identity, computed, visit);
+            ctx.cache_result(node_id, scope.key, computed, visit);
             computed
         };
+        ctx.end_memo_scope(scope);
         ctx.exit::<F>(node_id, identity);
         result
     }
@@ -423,7 +595,9 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         let target = match self.target() {
-            PendingTarget::Strong(node) => return node.validate(instance, location, tracker, ctx),
+            PendingTarget::Strong(node) => {
+                return node.validate_by_reference(instance, location, tracker, ctx)
+            }
             PendingTarget::Weak(target) => target,
         };
         let node_id = target.node_id();
@@ -431,16 +605,17 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         if ctx.enter::<F>(node_id, identity) {
             return Ok(());
         }
-        let result = match instance.container_identity().filter(|_| F::ACYCLIC) {
-            Some(container) => {
-                if ctx.reports_nothing(node_id, container) {
+        let scope = MemoScope::container::<F>(instance);
+        let result = match scope.key.filter(|_| F::ACYCLIC) {
+            Some(key) => {
+                if ctx.reports_nothing(node_id, key) {
                     Ok(())
                 } else {
                     let visit = ctx.start_errors_visit();
                     let result = target
                         .materialize()
                         .validate(instance, location, tracker, ctx);
-                    ctx.finish_errors_visit(visit, node_id, container, result.is_ok());
+                    ctx.finish_errors_visit(visit, node_id, key, result.is_ok());
                     result
                 }
             }
@@ -448,6 +623,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
                 .materialize()
                 .validate(instance, location, tracker, ctx),
         };
+        ctx.end_memo_scope(scope);
         ctx.exit::<F>(node_id, identity);
         result
     }
@@ -462,7 +638,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
     ) {
         let target = match self.target() {
             PendingTarget::Strong(node) => {
-                return node.collect_errors(instance, location, tracker, ctx, errors)
+                return node.collect_errors_by_reference(instance, location, tracker, ctx, errors)
             }
             PendingTarget::Weak(target) => target,
         };
@@ -471,21 +647,23 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         if ctx.enter::<F>(node_id, identity) {
             return;
         }
-        match instance.container_identity().filter(|_| F::ACYCLIC) {
-            Some(container) => {
-                if !ctx.reports_nothing(node_id, container) {
+        let scope = MemoScope::container::<F>(instance);
+        match scope.key.filter(|_| F::ACYCLIC) {
+            Some(key) => {
+                if !ctx.reports_nothing(node_id, key) {
                     let visit = ctx.start_errors_visit();
                     let reported = errors.len();
                     target
                         .materialize()
                         .collect_errors(instance, location, tracker, ctx, errors);
-                    ctx.finish_errors_visit(visit, node_id, container, errors.len() == reported);
+                    ctx.finish_errors_visit(visit, node_id, key, errors.len() == reported);
                 }
             }
             None => target
                 .materialize()
                 .collect_errors(instance, location, tracker, ctx, errors),
         }
+        ctx.end_memo_scope(scope);
         ctx.exit::<F>(node_id, identity);
     }
 
@@ -526,6 +704,61 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
 }
 
 impl<F: Json> SchemaNode<F> {
+    /// The node's address: the key its kept results are stored under.
+    #[inline]
+    fn node_id(&self) -> usize {
+        Arc::as_ptr(&self.inner) as usize
+    }
+
+    #[inline]
+    fn is_memoized(&self) -> bool {
+        self.inner.memoized.load(Ordering::Relaxed)
+    }
+
+    /// Keep this `$ref` target's results for each validation run.
+    pub(crate) fn memoize(&self) {
+        self.inner.memoized.store(true, Ordering::Relaxed);
+    }
+
+    /// The validator of `keyword` in this node.
+    pub(crate) fn keyword_validator(&self, keyword: &BuiltinKeyword) -> Option<&BoxedValidator<F>> {
+        let NodeValidators::Keyword(keyword_validators) = &self.inner.validators else {
+            return None;
+        };
+        keyword_validators
+            .validators
+            .as_slice()
+            .iter()
+            .zip(&keyword_validators.metadata)
+            .find(|(_, metadata)| metadata.keyword.as_str() == keyword.as_str())
+            .map(|(entry, _)| &entry.validator)
+    }
+
+    /// The instance types this node accepts, from its `type` or through a `$ref` it holds alone.
+    pub(crate) fn accepted_instance_types(&self) -> JsonTypeSet {
+        let mut node = self;
+        // A `$ref` owns only a target compiled before it, so the chain ends
+        loop {
+            match &node.inner.validators {
+                NodeValidators::Boolean { validator: Some(_) } => return JsonTypeSet::empty(),
+                NodeValidators::Keyword(KeywordValidators {
+                    validators: KeywordList::One(entry),
+                    ..
+                }) => {
+                    if let Some(target) = entry.validator.owned_ref_target() {
+                        node = target;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            break;
+        }
+        node.keyword_validator(&BuiltinKeyword::Type)
+            .and_then(|validator| validator.accepted_types())
+            .unwrap_or(JsonTypeSet::all())
+    }
+
     pub(crate) fn from_boolean(
         ctx: &Context<'_, F>,
         validator: Option<BoxedValidator<F>>,
@@ -536,6 +769,7 @@ impl<F: Json> SchemaNode<F> {
                 validators: NodeValidators::Boolean { validator },
                 absolute_base: ctx.deferred_absolute_location(),
                 schema_location: OnceLock::new(),
+                memoized: AtomicBool::new(false),
             }),
             location: ctx.location().clone(),
         }
@@ -623,6 +857,7 @@ impl<F: Json> SchemaNode<F> {
                 }),
                 absolute_base: ctx.deferred_absolute_location(),
                 schema_location: OnceLock::new(),
+                memoized: AtomicBool::new(false),
             }),
             location: ctx.location().clone(),
         }
@@ -647,6 +882,7 @@ impl<F: Json> SchemaNode<F> {
                 validators: NodeValidators::Array { validators },
                 absolute_base: ctx.deferred_absolute_location(),
                 schema_location: OnceLock::new(),
+                memoized: AtomicBool::new(false),
             }),
             location: ctx.location().clone(),
         }

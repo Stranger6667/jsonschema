@@ -1865,10 +1865,12 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    match schema.as_bool() {
-        Some(true) => None, // unevaluatedProperties: true is a no-op
-        _ => Some(UnevaluatedPropertiesValidator::compile(ctx, parent)),
+    // unevaluatedProperties: true is a no-op
+    if let Some(true) = schema.as_bool() {
+        return None;
     }
+    ctx.record_unevaluated();
+    Some(UnevaluatedPropertiesValidator::compile(ctx, parent))
 }
 
 #[cfg(test)]

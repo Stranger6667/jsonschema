@@ -185,6 +185,10 @@ impl<F: Json> Validate<F> for SingleOneOfValidator<F> {
 }
 
 impl<F: Json, D: Dispatch<F>> Validate<F> for OneOfValidator<F, D> {
+    fn object_candidates(&self) -> Option<Vec<&[usize]>> {
+        self.dispatch.object_candidates()
+    }
+
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         let candidates = self.candidates(instance);
         let first_valid_idx = self.get_first_valid(instance, candidates, ctx);
@@ -265,7 +269,12 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for OneOfValidator<F, D> {
         if self.are_others_valid(instance, candidates, first_idx, ctx) {
             let mut successes = ChildList::default();
             for (idx, node) in self.schemas.iter().enumerate() {
-                if idx == first_idx || node.is_valid(instance, ctx) {
+                // A branch outside the candidates rejects the instance
+                let candidate = match candidates {
+                    Candidates::All => true,
+                    Candidates::Only(branches) => branches.binary_search(&idx).is_ok(),
+                };
+                if idx == first_idx || (candidate && node.is_valid(instance, ctx)) {
                     let child = node.evaluate_instance_at(
                         instance,
                         location,

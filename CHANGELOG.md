@@ -14,6 +14,7 @@
 - Schema path in the error for a regex match that cannot finish behind a `$ref` under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets in `anyOf` under `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential time with chains of `$ref` targets that each apply the next one twice to the same value, as through two `allOf` branches.
 - Exponential time in `#[validator]` with shared `$ref` targets under `unevaluatedProperties`.
 - Exponential time in `#[validator]` for members or items no shared `$ref` target evaluates under `unevaluatedProperties` or `unevaluatedItems`.
 - Quadratic build time with `$ref`s reaching one schema through many resources with `$id`.

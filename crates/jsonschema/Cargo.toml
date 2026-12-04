@@ -82,6 +82,7 @@ num-traits = "0.2.19"
 percent-encoding = "2.3"
 magnus = { version = "0.9", optional = true, features = ["rb-sys"] }
 pyo3 = { version = "0.30", optional = true }
+jsonschema-graph = { version = "0.64.1", path = "../jsonschema-graph" }
 referencing = { version = "0.64.1", path = "../jsonschema-referencing" }
 regex = "1.13.2"
 serde.workspace = true
@@ -95,7 +96,6 @@ uuid-simd = { version = "0.8", default-features = false, features = ["std", "det
 [dev-dependencies]
 test-case = "3"
 futures = { version = "0.3", default-features = false, features = ["std"] }
-jsonschema-graph = { path = "../jsonschema-graph" }
 testsuite = { package = "jsonschema-testsuite", path = "../jsonschema-testsuite" }
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]

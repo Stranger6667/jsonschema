@@ -1,4 +1,11 @@
 //! One node per subschema a schema applies, and one edge per keyword that applies one.
+mod memo;
+
+pub use memo::{
+    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, FoldedEdges, MemoNode, MemoNodes,
+    RepeatedEdges, SharedInstances,
+};
+
 use std::sync::Arc;
 
 use ahash::AHashMap;
@@ -115,6 +122,7 @@ impl<'r> SchemaGraph<'r> {
         let draft = draft.detect(contents);
         let resolver = resolver.in_subresource(draft.create_resource_ref(contents))?;
         let vocabularies = resolver.find_vocabularies(draft, contents);
+        let root = resource_root(&resolver, draft, contents)?;
         let mut builder = Builder {
             graph: SchemaGraph {
                 nodes: Vec::new(),
@@ -124,7 +132,7 @@ impl<'r> SchemaGraph<'r> {
             pointers: AHashMap::new(),
             pending: Vec::new(),
         };
-        builder.add(contents, draft, resolver, vocabularies)?;
+        builder.add(contents, draft, resolver, vocabularies, root);
         while let Some(pending) = builder.pending.pop() {
             builder.walk(pending)?;
         }
@@ -246,14 +254,17 @@ struct Pending<'r> {
     node: NodeId,
     resolver: Resolver<'r>,
     vocabularies: VocabularySet,
+    /// The root of the resource the node is in.
+    root: &'r Value,
 }
 
 struct Builder<'r> {
     graph: SchemaGraph<'r>,
     /// Nodes by the address of their schema, so every name of one subschema is one node.
     by_address: AHashMap<usize, NodeId>,
-    /// JSON Pointers to the subschemas of each resource, by their address, from its root.
-    pointers: AHashMap<Arc<Uri<String>>, AHashMap<usize, String>>,
+    /// JSON Pointers to the subschemas of each resource, by their address, from its root; by the
+    /// root's address, as two resources can share a URI.
+    pointers: AHashMap<usize, AHashMap<usize, String>>,
     pending: Vec<Pending<'r>>,
 }
 
@@ -264,13 +275,14 @@ impl<'r> Builder<'r> {
         draft: Draft,
         resolver: Resolver<'r>,
         vocabularies: VocabularySet,
-    ) -> Result<NodeId, Error> {
+        root: &'r Value,
+    ) -> NodeId {
         let address = std::ptr::from_ref(contents) as usize;
         if let Some(&node) = self.by_address.get(&address) {
-            return Ok(node);
+            return node;
         }
         let resource = resolver.base_uri();
-        let pointer = self.pointer(&resolver, &resource, address)?;
+        let pointer = self.pointer(root, address);
         let node = NodeId::from_index(self.graph.nodes.len());
         self.graph.nodes.push(Node {
             contents,
@@ -284,26 +296,19 @@ impl<'r> Builder<'r> {
             node,
             resolver,
             vocabularies,
+            root,
         });
-        Ok(node)
+        node
     }
 
-    /// The JSON Pointer to the value at `address` from the root of `resource`.
-    fn pointer(
-        &mut self,
-        resolver: &Resolver<'r>,
-        resource: &Arc<Uri<String>>,
-        address: usize,
-    ) -> Result<String, Error> {
-        if !self.pointers.contains_key(resource) {
-            let root = resolver.lookup("")?.contents();
-            self.pointers
-                .insert(Arc::clone(resource), index_pointers(root));
-        }
-        Ok(self.pointers[resource]
+    /// The JSON Pointer to the value at `address` from `root`.
+    fn pointer(&mut self, root: &'r Value, address: usize) -> String {
+        self.pointers
+            .entry(std::ptr::from_ref(root) as usize)
+            .or_insert_with(|| index_pointers(root))
             .get(&address)
             .cloned()
-            .expect("a subschema sits in the resource its resolver is based at"))
+            .expect("a subschema sits in the resource it was found in")
     }
 
     fn walk(&mut self, pending: Pending<'r>) -> Result<(), Error> {
@@ -311,6 +316,7 @@ impl<'r> Builder<'r> {
             node,
             resolver,
             vocabularies,
+            root,
         } = pending;
         let draft = self.graph.nodes[node.index()].draft;
         let Value::Object(schema) = self.graph.nodes[node.index()].contents else {
@@ -421,7 +427,7 @@ impl<'r> Builder<'r> {
                 if !matches!(child, Value::Object(_) | Value::Bool(_)) {
                     continue;
                 }
-                let target = self.child(&resolver, draft, &vocabularies, child)?;
+                let target = self.child(&resolver, draft, &vocabularies, root, child)?;
                 edges.push(Edge {
                     keyword,
                     position,
@@ -439,10 +445,17 @@ impl<'r> Builder<'r> {
         resolver: &Resolver<'r>,
         draft: Draft,
         vocabularies: &VocabularySet,
+        root: &'r Value,
         contents: &'r Value,
     ) -> Result<NodeId, Error> {
         let child_draft = draft.detect(contents);
         let resource = child_draft.create_resource_ref(contents);
+        // A subschema with its own identifier starts a resource
+        let root = if resource.id().is_some() {
+            contents
+        } else {
+            root
+        };
         let resolver = resolver.in_subresource(resource)?;
         // A `$schema` below the root switches the draft, and its vocabularies with it
         let vocabularies = if child_draft == draft {
@@ -450,7 +463,7 @@ impl<'r> Builder<'r> {
         } else {
             resolver.find_vocabularies(child_draft, contents)
         };
-        self.add(contents, child_draft, resolver, vocabularies)
+        Ok(self.add(contents, child_draft, resolver, vocabularies, root))
     }
 
     fn reference(
@@ -465,13 +478,27 @@ impl<'r> Builder<'r> {
         };
         let (contents, resolver, draft) = resolver.lookup(reference)?.into_inner();
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let target = self.add(contents, draft, resolver, vocabularies)?;
+        let root = resource_root(&resolver, draft, contents)?;
+        let target = self.add(contents, draft, resolver, vocabularies, root);
         edges.push(Edge {
             keyword,
             position: Position::Instance,
             target,
         });
         Ok(())
+    }
+}
+
+/// The root of the resource `contents` is in, for a schema `resolver` found.
+fn resource_root<'r>(
+    resolver: &Resolver<'r>,
+    draft: Draft,
+    contents: &'r Value,
+) -> Result<&'r Value, Error> {
+    if draft.create_resource_ref(contents).id().is_some() {
+        Ok(contents)
+    } else {
+        Ok(resolver.lookup("")?.contents())
     }
 }
 

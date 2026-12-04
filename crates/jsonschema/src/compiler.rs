@@ -11,6 +11,7 @@ use crate::{
         unevaluated_properties::{PendingPropertyValidators, PropertyValidators},
         BoxedValidator, BuiltinKeyword, Keyword,
     },
+    memo::{Incoming, LocationBelowNode, Recording},
     node::{PendingSchemaNode, SchemaNode},
     options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
     paths::{Location, LocationSegment},
@@ -20,6 +21,7 @@ use crate::{
     Json, LazyInstance, SerdeJson, ValidationError, Validator, ValidatorMap,
 };
 use ahash::{AHashMap, AHashSet};
+use jsonschema_graph::{Keyword as EdgeKeyword, MemoNode};
 use referencing::{
     uri, write_escaped_str, Draft, List, Registry, Resolved, Resolver, ResourceRef, Target, Uri,
     Vocabulary, VocabularySet,
@@ -341,6 +343,7 @@ struct DeferredTarget<'a, F: Json> {
     identity: TargetIdentity,
     key: TargetCacheKey,
     placeholder: PendingSchemaNode<F>,
+    recorded: MemoNode,
     /// Placeholders in progress when this target was deferred, restored while it compiles so cycles
     /// through them close as on the call stack.
     in_progress: AHashMap<TargetIdentity, InProgressTarget<F>>,
@@ -352,6 +355,7 @@ struct InProgressTarget<F: Json> {
     /// The dynamic scope the target compiles in.
     dynamic_scope: List<Uri<String>>,
     placeholder: PendingSchemaNode<F>,
+    recorded: MemoNode,
     shadowed: Option<Box<InProgressTarget<F>>>,
 }
 
@@ -360,6 +364,7 @@ impl<F: Json> Clone for InProgressTarget<F> {
         InProgressTarget {
             dynamic_scope: self.dynamic_scope.clone(),
             placeholder: self.placeholder.clone(),
+            recorded: self.recorded,
             shadowed: self.shadowed.clone(),
         }
     }
@@ -375,6 +380,8 @@ struct CachedNode<F: Json> {
     node: SchemaNode<F>,
     round: usize,
     settled: bool,
+    /// The node in the [`Recording`].
+    recorded: MemoNode,
 }
 
 impl<F: Json> Clone for CachedNode<F> {
@@ -383,6 +390,7 @@ impl<F: Json> Clone for CachedNode<F> {
             node: self.node.clone(),
             round: self.round,
             settled: self.settled,
+            recorded: self.recorded,
         }
     }
 }
@@ -433,7 +441,7 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
     target_nodes: SharedCache<TargetCacheKey, CachedNode<F>>,
     target_placeholders: SharedCache<TargetIdentity, InProgressTarget<F>>,
     /// Deferred targets whose round has not started, one per dynamic scope.
-    deferred_placeholders: SharedCache<TargetCacheKey, PendingSchemaNode<F>>,
+    deferred_placeholders: SharedCache<TargetCacheKey, (PendingSchemaNode<F>, MemoNode)>,
     pending_property_validators_by_schema:
         SharedCache<PropertyValidatorsPendingKey, PendingPropertyValidators<F>>,
     pending_items_validators_by_schema:
@@ -462,6 +470,13 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
     round: Cell<usize>,
     /// The node compiling now reaches a node not yet compiled or a deferred target.
     reaches_unsettled: Cell<bool>,
+    /// A compiled node was reached again, through the target or the location cache. Without
+    /// that, no validation reaches one node twice on one instance.
+    revisits: Cell<bool>,
+    recording: RefCell<Recording>,
+    /// Nodes a later compilation at the same location replaced in `location_nodes`; `$ref`s may
+    /// still apply them.
+    replaced_nodes: RefCell<Vec<CachedNode<F>>>,
 }
 
 impl<F: Json> fmt::Debug for SharedContextState<'_, F> {
@@ -503,6 +518,9 @@ impl<F: Json> SharedContextState<'_, F> {
             deferred_targets: RefCell::new(VecDeque::new()),
             round: Cell::new(0),
             reaches_unsettled: Cell::new(false),
+            revisits: Cell::new(false),
+            recording: RefCell::new(Recording::with_capacity(capacity)),
+            replaced_nodes: RefCell::new(Vec::new()),
         }
     }
 }
@@ -519,6 +537,8 @@ pub(crate) struct Context<'a, F: Json = SerdeJson> {
     /// subschema declaring its own `$id` moves below the document root.
     resource_start: usize,
     pub(crate) draft: Draft,
+    /// Where `location` sits below the recorded subschema it was derived from.
+    below_node: LocationBelowNode,
     shared: Rc<SharedContextState<'a, F>>,
 }
 
@@ -531,6 +551,7 @@ impl<F: Json> Clone for Context<'_, F> {
             location: self.location.clone(),
             resource_start: self.resource_start,
             draft: self.draft,
+            below_node: self.below_node,
             shared: Rc::clone(&self.shared),
         }
     }
@@ -552,12 +573,42 @@ impl<'a, F: Json> Context<'a, F> {
             location,
             vocabularies,
             draft,
+            below_node: LocationBelowNode::UNKNOWN,
             shared: Rc::new(SharedContextState::new(capacity)),
         }
     }
     pub(crate) fn draft(&self) -> Draft {
         self.draft
     }
+
+    /// Keep the results of the compiled `$ref` targets one validation can reach more than once on
+    /// one instance.
+    fn memoize_revisited_targets(&self) {
+        if !self.shared.revisits.get() {
+            return;
+        }
+        let nodes = self.shared.location_nodes.borrow();
+        let replaced = self.shared.replaced_nodes.borrow();
+        let compiled = nodes
+            .values()
+            .chain(replaced.iter())
+            .map(|cached| (cached.recorded, &cached.node));
+        self.shared.recording.borrow_mut().memoize(compiled);
+    }
+
+    /// Record the edge from the subschema compiling now to the `keyword` target `recorded`.
+    pub(crate) fn record_reference(&self, keyword: EdgeKeyword, recorded: MemoNode) {
+        self.shared
+            .recording
+            .borrow_mut()
+            .reference(recorded, keyword);
+    }
+
+    /// An `unevaluatedProperties` or `unevaluatedItems` keyword compiled.
+    pub(crate) fn record_unevaluated(&self) {
+        self.shared.recording.borrow_mut().unevaluated();
+    }
+
     pub(crate) fn resolver(&self) -> &Resolver<'a> {
         &self.resolver
     }
@@ -607,6 +658,7 @@ impl<'a, F: Json> Context<'a, F> {
             draft,
             resource_start,
             location: self.location.clone(),
+            below_node: self.below_node,
             shared: Rc::clone(&self.shared),
         })
     }
@@ -627,6 +679,7 @@ impl<'a, F: Json> Context<'a, F> {
             resolver: self.resolver.clone(),
             vocabularies: self.vocabularies.clone(),
             resource_start: self.resource_start,
+            below_node: self.below_node.joined(location.as_str()),
             location,
             draft: self.draft,
             shared: Rc::clone(&self.shared),
@@ -751,6 +804,7 @@ impl<'a, F: Json> Context<'a, F> {
             vocabularies,
             location: resource_base,
             resource_start: 0,
+            below_node: LocationBelowNode::UNKNOWN,
             shared: Rc::clone(&self.shared),
         })
     }
@@ -938,7 +992,15 @@ impl<'a, F: Json> Context<'a, F> {
     }
 
     fn cache_location_node(&self, key: NodeCacheKey, node: CachedNode<F>) {
-        self.shared.location_nodes.borrow_mut().insert(key, node);
+        match self.shared.location_nodes.borrow_mut().entry(key) {
+            Entry::Occupied(mut entry) => {
+                let replaced = entry.insert(node);
+                self.shared.replaced_nodes.borrow_mut().push(replaced);
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(node);
+            }
+        }
     }
 
     fn cached_target_node(&self, key: &TargetCacheKey) -> Option<CachedNode<F>> {
@@ -1158,6 +1220,7 @@ impl<'a, F: Json> Context<'a, F> {
             location: parts.location,
             resource_start: parts.resource_start,
             draft: parts.draft,
+            below_node: LocationBelowNode::UNKNOWN,
             shared: Rc::clone(&self.shared),
         }
     }
@@ -1274,12 +1337,12 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         identity: &TargetIdentity,
         target: &Resolver<'_>,
-    ) -> Option<PendingSchemaNode<F>> {
+    ) -> Option<(PendingSchemaNode<F>, MemoNode)> {
         let placeholders = self.shared.target_placeholders.borrow();
         let mut in_progress = placeholders.get(identity);
         while let Some(compiling) = in_progress {
             if target.binds_dynamic_anchors_like(&compiling.dynamic_scope) {
-                return Some(compiling.placeholder.clone());
+                return Some((compiling.placeholder.clone(), compiling.recorded));
             }
             in_progress = compiling.shadowed.as_deref();
         }
@@ -1287,10 +1350,16 @@ impl<'a, F: Json> Context<'a, F> {
     }
 
     /// Register `placeholder` for `identity` compiling under this context's dynamic scope.
-    fn set_target_placeholder(&self, identity: &TargetIdentity, placeholder: PendingSchemaNode<F>) {
+    fn set_target_placeholder(
+        &self,
+        identity: &TargetIdentity,
+        placeholder: PendingSchemaNode<F>,
+        recorded: MemoNode,
+    ) {
         let compiling = InProgressTarget {
             dynamic_scope: self.resolver.dynamic_scope(),
             placeholder,
+            recorded,
             shadowed: None,
         };
         match self
@@ -1312,13 +1381,19 @@ impl<'a, F: Json> Context<'a, F> {
     /// Make `placeholder` the target of `$ref`s naming the root by `identity` in this context's
     /// dynamic scope while the root compiles. Kept apart from the helpers every `$ref` target
     /// compiles through, which stay inlined there.
-    fn start_root(&self, identity: &TargetIdentity, placeholder: PendingSchemaNode<F>) {
+    fn start_root(
+        &self,
+        identity: &TargetIdentity,
+        placeholder: PendingSchemaNode<F>,
+        recorded: MemoNode,
+    ) {
         self.shared.seen.borrow_mut().insert(identity.clone());
         self.shared.target_placeholders.borrow_mut().insert(
             identity.clone(),
             InProgressTarget {
                 dynamic_scope: self.resolver.dynamic_scope(),
                 placeholder,
+                recorded,
                 shadowed: None,
             },
         );
@@ -1326,7 +1401,13 @@ impl<'a, F: Json> Context<'a, F> {
 
     /// Make the compiled root `node` the target of `$ref`s naming it by `identity` in this
     /// context's dynamic scope.
-    fn finish_root(&self, identity: TargetIdentity, node: &SchemaNode<F>, settled: bool) {
+    fn finish_root(
+        &self,
+        identity: TargetIdentity,
+        node: &SchemaNode<F>,
+        settled: bool,
+        recorded: MemoNode,
+    ) {
         self.shared
             .target_placeholders
             .borrow_mut()
@@ -1340,6 +1421,7 @@ impl<'a, F: Json> Context<'a, F> {
                 node: node.clone(),
                 round: self.shared.round.get(),
                 settled,
+                recorded,
             },
         );
     }
@@ -1521,9 +1603,12 @@ impl<'a, F: Json> Context<'a, F> {
         target: &Resolver<'_>,
     ) -> Option<Box<dyn Validate<F>>> {
         self.lookup_cached_target(identity, target)
-            .map(|target| match target {
-                CachedTarget::Node(node) => node.into_validator(),
-                CachedTarget::Placeholder(placeholder) => Box::new(placeholder),
+            .map(|(target, recorded)| {
+                self.record_reference(EdgeKeyword::RecursiveRef, recorded);
+                match target {
+                    CachedTarget::Node(node) => node.into_validator(),
+                    CachedTarget::Placeholder(placeholder) => Box::new(placeholder),
+                }
             })
     }
 
@@ -1532,18 +1617,21 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         identity: &TargetIdentity,
         target: &Resolver<'_>,
-    ) -> Option<CachedTarget<F>> {
+    ) -> Option<(CachedTarget<F>, MemoNode)> {
         if self.shared.seen.borrow().contains(identity) {
             let key = TargetCacheKey {
                 identity: identity.clone(),
                 dynamic_scope: target.dynamic_scope(),
             };
             if let Some(node) = self.cached_target_node(&key) {
-                return Some(CachedTarget::Node(self.reuse(node)));
+                self.shared.revisits.set(true);
+                let recorded = node.recorded;
+                return Some((CachedTarget::Node(self.reuse(node)), recorded));
             }
-            if let Some(node) = self.in_progress_placeholder(identity, target) {
+            if let Some((node, recorded)) = self.in_progress_placeholder(identity, target) {
+                self.shared.revisits.set(true);
                 self.reach_unsettled();
-                return Some(CachedTarget::Placeholder(node));
+                return Some((CachedTarget::Placeholder(node), recorded));
             }
         }
         None
@@ -1578,6 +1666,7 @@ impl<'a, F: Json> Context<'a, F> {
         resolved: Resolved<'a>,
         resource_base: Location,
         identity: TargetIdentity,
+        keyword: EdgeKeyword,
     ) -> PendingSchemaNode<F> {
         self.reach_unsettled();
         let key = deferred_key(&resolved, &identity);
@@ -1587,15 +1676,19 @@ impl<'a, F: Json> Context<'a, F> {
             .borrow()
             .get(&key)
             .cloned();
-        if let Some(placeholder) = existing {
+        if let Some((placeholder, recorded)) = existing {
+            self.shared.revisits.set(true);
+            self.record_reference(keyword, recorded);
             return placeholder;
         }
         let (contents, resolver, draft) = resolved.into_inner();
         let placeholder = PendingSchemaNode::new();
+        let recorded = self.shared.recording.borrow_mut().new_node();
+        self.record_reference(keyword, recorded);
         self.shared
             .deferred_placeholders
             .borrow_mut()
-            .insert(key.clone(), placeholder.clone());
+            .insert(key.clone(), (placeholder.clone(), recorded));
         let in_progress = self.shared.target_placeholders.borrow().clone();
         self.shared
             .deferred_targets
@@ -1608,6 +1701,7 @@ impl<'a, F: Json> Context<'a, F> {
                 identity,
                 key,
                 placeholder: placeholder.clone(),
+                recorded,
                 in_progress,
             });
         placeholder
@@ -1799,6 +1893,7 @@ fn compile_validator<F: Json>(
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let root = compile_root(ctx, resource).map_err(ValidationError::into_build_error)?;
     let targets = compile_deferred_targets(ctx)?;
+    ctx.memoize_revisited_targets();
     Ok(Validator {
         root,
         targets,
@@ -1828,8 +1923,13 @@ fn compile_deferred_targets<F: Json>(
                 target.resource_base,
             )
             .map_err(ValidationError::into_build_error)?;
-        match compile_with_identity(&target_ctx, resource, &target.identity)
-            .map_err(ValidationError::into_build_error)?
+        match compile_with_identity(
+            target_ctx,
+            resource,
+            &target.identity,
+            Incoming::Recorded(target.recorded),
+        )
+        .map_err(ValidationError::into_build_error)?
         {
             TargetNode::Owned(node) => {
                 target.placeholder.initialize_owned(node.clone());
@@ -2040,8 +2140,8 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &Context<F>,
     resource: ResourceRef<'a>,
 ) -> Result<SchemaNode<F>, ValidationError<'a>> {
-    let ctx = ctx.in_subresource(resource)?;
-    compile_with_internal(&ctx, resource, None).map(TargetNode::into_node)
+    let mut ctx = ctx.in_subresource(resource)?;
+    compile_with_internal(&mut ctx, resource, None, Incoming::Written).map(TargetNode::into_node)
 }
 
 /// Compile the root as the target of a `$ref` naming it by `#`, so such a reference in it closes a
@@ -2053,26 +2153,29 @@ fn compile_root<'a, F: Json>(
     ctx: &Context<F>,
     resource: ResourceRef<'a>,
 ) -> Result<SchemaNode<F>, ValidationError<'a>> {
-    let ctx = ctx.at_root(resource)?;
+    let mut ctx = ctx.at_root(resource)?;
     let referenced = ctx.clone().in_dynamic_scope();
     let identity = TargetIdentity::new(resource.contents(), Location::new());
     let placeholder = PendingSchemaNode::new();
-    referenced.start_root(&identity, placeholder.clone());
+    let recorded = ctx.shared.recording.borrow_mut().new_node();
+    referenced.start_root(&identity, placeholder.clone(), recorded);
     let outer = ctx.start_node();
-    let node = compile_with_internal(&ctx, resource, None)?.into_node();
+    let node =
+        compile_with_internal(&mut ctx, resource, None, Incoming::Recorded(recorded))?.into_node();
     let settled = ctx.finish_node(outer);
     placeholder.initialize(&node);
-    referenced.finish_root(identity, &node, settled);
+    referenced.finish_root(identity, &node, settled, recorded);
     Ok(node)
 }
 
 /// Compile the `$ref` target `identity` names, or reuse the compiled one.
 pub(crate) fn compile_with_identity<'a, F: Json>(
-    ctx: &Context<F>,
+    mut ctx: Context<F>,
     resource: ResourceRef<'a>,
     identity: &TargetIdentity,
+    incoming: Incoming,
 ) -> Result<TargetNode<F>, ValidationError<'a>> {
-    compile_with_internal(ctx, resource, Some(identity))
+    compile_with_internal(&mut ctx, resource, Some(identity), incoming)
 }
 
 /// The cached node for `resource`, or the key to cache a new one under.
@@ -2082,7 +2185,7 @@ fn find_compiled<F: Json>(
     ctx: &Context<F>,
     resource: ResourceRef<'_>,
     is_ref_target: bool,
-) -> Result<TargetNode<F>, NodeCacheKey> {
+) -> Result<(TargetNode<F>, MemoNode), NodeCacheKey> {
     let key = NodeCacheKey {
         location: ctx.location_cache_key(),
         schema_ptr: std::ptr::from_ref(resource.contents()) as usize,
@@ -2090,16 +2193,22 @@ fn find_compiled<F: Json>(
     if let Some(existing) = ctx.cached_location_node(&key) {
         // Outside a `$ref`, a node this round may not own compiles again instead of being shared.
         if is_ref_target || ctx.may_own(&existing) {
-            return Ok(ctx.reuse(existing));
+            ctx.shared.revisits.set(true);
+            let recorded = existing.recorded;
+            return Ok((ctx.reuse(existing), recorded));
         }
     }
     Err(key)
 }
 
 /// The placeholder `$ref` cycles to `identity` use until its node compiles.
-fn start_compiling<F: Json>(ctx: &Context<F>, identity: &TargetIdentity) -> PendingSchemaNode<F> {
+fn start_compiling<F: Json>(
+    ctx: &Context<F>,
+    identity: &TargetIdentity,
+    recorded: MemoNode,
+) -> PendingSchemaNode<F> {
     let placeholder = PendingSchemaNode::new();
-    ctx.set_target_placeholder(identity, placeholder.clone());
+    ctx.set_target_placeholder(identity, placeholder.clone(), recorded);
     placeholder
 }
 
@@ -2110,11 +2219,13 @@ fn finish_compiling<F: Json>(
     target: Option<(&TargetIdentity, PendingSchemaNode<F>)>,
     node: &SchemaNode<F>,
     settled: bool,
+    recorded: MemoNode,
 ) {
     let cached = CachedNode {
         node: node.clone(),
         round: ctx.shared.round.get(),
         settled,
+        recorded,
     };
     if let Some((identity, placeholder)) = target {
         placeholder.initialize(node);
@@ -2126,20 +2237,44 @@ fn finish_compiling<F: Json>(
 
 /// Lookups and bookkeeping live in separate functions to keep each nested frame small.
 fn compile_with_internal<'a, F: Json>(
-    ctx: &Context<F>,
+    ctx: &mut Context<F>,
     resource: ResourceRef<'a>,
     identity: Option<&TargetIdentity>,
+    incoming: Incoming,
 ) -> Result<TargetNode<F>, ValidationError<'a>> {
     let key = match find_compiled(ctx, resource, identity.is_some()) {
-        Ok(existing) => return Ok(existing),
+        Ok((existing, recorded)) => {
+            ctx.shared.recording.borrow_mut().edge(
+                recorded,
+                incoming,
+                ctx.location.as_str(),
+                &ctx.below_node,
+            );
+            return Ok(existing);
+        }
         Err(key) => key,
     };
+    let recorded = {
+        let mut recording = ctx.shared.recording.borrow_mut();
+        let recorded = match incoming {
+            Incoming::Recorded(node) => node,
+            Incoming::Written | Incoming::Reference(_) => {
+                let node = recording.new_node();
+                recording.edge(node, incoming, ctx.location.as_str(), &ctx.below_node);
+                node
+            }
+        };
+        recording.enter(recorded);
+        recorded
+    };
+    ctx.below_node = LocationBelowNode::at(recorded, ctx.location.as_str());
     let outer = ctx.start_node();
-    let target = identity.map(|identity| (identity, start_compiling(ctx, identity)));
+    let target = identity.map(|identity| (identity, start_compiling(ctx, identity, recorded)));
     let node = compile_without_cache(ctx, resource);
     let settled = ctx.finish_node(outer);
+    ctx.shared.recording.borrow_mut().leave();
     let node = node?;
-    finish_compiling(ctx, key, target, &node, settled);
+    finish_compiling(ctx, key, target, &node, settled, recorded);
     Ok(TargetNode::Owned(node))
 }
 
@@ -2303,6 +2438,7 @@ fn compile_entry<F: Json>(
     let at_root = ctx.at_root(document)?;
     let root = keywords::ref_::compile_pointer_target(&at_root, pointer)?;
     let targets = compile_deferred_targets(ctx)?;
+    ctx.memoize_revisited_targets();
     Ok(Validator {
         root,
         targets,
