@@ -12,7 +12,6 @@ use jsonschema_value::JsonNumber;
 use serde_json::{Map, Number, Value};
 use strum::VariantArray;
 use unicode_general_category::{get_general_category, GeneralCategory};
-use uuid_simd::{parse_hyphenated, Out};
 
 use crate::{
     compiler,
@@ -1057,8 +1056,23 @@ pub fn is_valid_uri_reference(uri_reference: &str) -> bool {
 
 #[must_use]
 pub fn is_valid_uuid(uuid: &str) -> bool {
-    let mut out = [0; 16];
-    parse_hyphenated(uuid.as_bytes(), Out::from_mut(&mut out)).is_ok()
+    let Ok(bytes): Result<&[u8; 36], _> = uuid.as_bytes().try_into() else {
+        return false;
+    };
+    if [bytes[8], bytes[13], bytes[18], bytes[23]] != [b'-'; 4] {
+        return false;
+    }
+
+    // Collect the digits so the compiler can vectorize the ASCII check.
+    let mut digits = [0; 32];
+    digits[..8].copy_from_slice(&bytes[..8]);
+    digits[8..12].copy_from_slice(&bytes[9..13]);
+    digits[12..16].copy_from_slice(&bytes[14..18]);
+    digits[16..20].copy_from_slice(&bytes[19..23]);
+    digits[20..].copy_from_slice(&bytes[24..]);
+    !digits
+        .iter()
+        .fold(false, |invalid, byte| invalid | !byte.is_ascii_hexdigit())
 }
 
 /// The latest checks of one thread, so a repeated string is not parsed again.
@@ -2138,6 +2152,15 @@ mod tests {
 
         assert!(validator.is_valid(&passing_instance));
         assert!(!validator.is_valid(&failing_instance));
+        assert!(validator.is_valid(&json!("FFFFFFFF-ffff-0000-0000-FFFFFFFFFFFF")));
+        for invalid in [
+            "f308a72cfa8411eb9a030242ac130003",
+            "urn:uuid:f308a72c-fa84-11eb-9a03-0242ac130003",
+            "f308a72c_fa84-11eb-9a03-0242ac130003",
+            "f308a72c-fa84-11eb-9a03-0242ac13000g",
+        ] {
+            assert!(!validator.is_valid(&json!(invalid)));
+        }
     }
 
     #[test]
