@@ -952,10 +952,11 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    match schema.as_bool() {
-        Some(true) => None,
-        _ => Some(UnevaluatedItemsValidator::compile(ctx, parent)),
+    if let Some(true) = schema.as_bool() {
+        return None;
     }
+    ctx.record_unevaluated();
+    Some(UnevaluatedItemsValidator::compile(ctx, parent))
 }
 
 #[cfg(test)]

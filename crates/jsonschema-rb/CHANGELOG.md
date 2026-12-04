@@ -14,6 +14,7 @@
 - `pattern` and `patternProperties` rejecting the ECMA 262 escapes `\0` and `[\b]` as invalid regular expressions.
 - `CanonicalSchema#covers` returning `:unknown` for schemas that reach equal `$ref` targets under different names, such as one component under two base URIs.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:no` when one object restriction rules the coverage out next to a part it cannot decide.
+- Exponential time with chains of `$ref` targets that each apply the next one twice to the same value, as through two `allOf` branches.
 
 ### Performance
 

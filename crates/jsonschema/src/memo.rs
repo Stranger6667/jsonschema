@@ -1,0 +1,396 @@
+//! `$ref` targets one validation can reach more than once on one instance, from the subschemas
+//! the compiler records as it compiles them.
+use jsonschema_graph::{
+    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, FoldedEdges, Keyword, MemoNode, MemoNodes,
+    Position, RepeatedEdges, SharedInstances,
+};
+
+use crate::{keywords::BuiltinKeyword, node::SchemaNode, types::JsonTypeSet, Json};
+
+/// The subschemas compiled so far, by the order they started compiling in, and the keywords that
+/// apply them.
+#[derive(Default)]
+pub(crate) struct Recording {
+    nodes: u32,
+    /// The subschema compiling on the call stack, innermost last.
+    stack: Vec<MemoNode>,
+    edges: Vec<AppliedEdge>,
+    /// Edges in `edges` whose kind only the locations of both subschemas tell.
+    unclassified: Vec<usize>,
+    /// Whether an `unevaluatedProperties` or `unevaluatedItems` compiled. Those run every `oneOf`
+    /// and `anyOf` branch, whatever the discriminator picks.
+    unevaluated: bool,
+    /// Whether a reference edge was recorded. Without one, no subschema is a reference target.
+    references: bool,
+}
+
+/// How the subschema compiling next is reached.
+#[derive(Clone, Copy)]
+pub(crate) enum Incoming {
+    /// It is written in the subschema compiling now.
+    Written,
+    /// It is the target of a reference keyword of the subschema compiling now.
+    Reference(Keyword),
+    /// It is recorded already, with the edges leading to it: the root or a deferred `$ref` target.
+    Recorded(MemoNode),
+}
+
+/// How far a location sits below the location of a recorded subschema.
+#[derive(Clone, Copy)]
+pub(crate) struct LocationBelowNode {
+    /// The recorded subschema, if the location is known to be below one.
+    node: Option<MemoNode>,
+    /// Length of the subschema's location.
+    node_end: usize,
+    /// Length of the location through its first segment below the subschema's.
+    keyword_end: usize,
+    /// Segments below the subschema's location, counted up to three.
+    segments: u8,
+}
+
+impl LocationBelowNode {
+    pub(crate) const UNKNOWN: LocationBelowNode = LocationBelowNode {
+        node: None,
+        node_end: 0,
+        keyword_end: 0,
+        segments: 0,
+    };
+
+    /// `location` is where `node` compiles.
+    pub(crate) fn at(node: MemoNode, location: &str) -> LocationBelowNode {
+        LocationBelowNode {
+            node: Some(node),
+            node_end: location.len(),
+            keyword_end: 0,
+            segments: 0,
+        }
+    }
+
+    /// `location` is this one with a segment appended.
+    #[inline]
+    pub(crate) fn joined(self, location: &str) -> LocationBelowNode {
+        LocationBelowNode {
+            keyword_end: if self.segments == 0 {
+                location.len()
+            } else {
+                self.keyword_end
+            },
+            segments: (self.segments + 1).min(3),
+            ..self
+        }
+    }
+}
+
+impl Recording {
+    /// A recording with room for the edges of `subschemas` subschemas: one to each, and one
+    /// reference from each.
+    pub(crate) fn with_capacity(subschemas: usize) -> Recording {
+        Recording {
+            edges: Vec::with_capacity(subschemas.saturating_mul(2)),
+            ..Recording::default()
+        }
+    }
+
+    pub(crate) fn new_node(&mut self) -> MemoNode {
+        let node = MemoNode::new(self.nodes);
+        self.nodes += 1;
+        node
+    }
+
+    /// The edge to `to`, which compiles at `location` and is reached as `incoming` says.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn edge(
+        &mut self,
+        to: MemoNode,
+        incoming: Incoming,
+        location: &str,
+        below: &LocationBelowNode,
+    ) {
+        match incoming {
+            Incoming::Written => {}
+            Incoming::Reference(keyword) => return self.reference(to, keyword),
+            Incoming::Recorded(alias) => return self.alias(alias, to),
+        }
+        let Some(&from) = self.stack.last() else {
+            return;
+        };
+        let kind = if below.node == Some(from) {
+            match below.segments {
+                0 => edge!(AllOf, Position::Instance),
+                1 => written_edge(location, below.node_end, 0),
+                2 => written_edge(location, below.node_end, below.keyword_end),
+                // Deeper than the keywords of the subschema compiling now
+                _ => return,
+            }
+        } else {
+            self.unclassified.push(self.edges.len());
+            edge!(AllOf, Position::Instance)
+        };
+        self.edges.push(AppliedEdge { from, to, kind });
+    }
+
+    /// An edge from the subschema compiling now to `to`, the target of `keyword`.
+    pub(crate) fn reference(&mut self, to: MemoNode, keyword: Keyword) {
+        self.references = true;
+        if let Some(&from) = self.stack.last() {
+            self.edges.push(AppliedEdge {
+                from,
+                to,
+                kind: EdgeKind::new(keyword, Position::Instance),
+            });
+        }
+    }
+
+    /// `alias` stands for `node`, compiled before.
+    fn alias(&mut self, alias: MemoNode, node: MemoNode) {
+        self.references = true;
+        self.edges.push(AppliedEdge {
+            from: alias,
+            to: node,
+            kind: edge!(Ref, Position::Instance),
+        });
+    }
+
+    pub(crate) fn enter(&mut self, node: MemoNode) {
+        self.stack.push(node);
+    }
+
+    pub(crate) fn leave(&mut self) {
+        self.stack.pop();
+    }
+
+    pub(crate) fn unevaluated(&mut self) {
+        self.unevaluated = true;
+    }
+
+    /// Gives the edges in `unclassified` the kind the locations of their subschemas tell, and
+    /// drops those to a subschema deeper than the keywords of the one they start from.
+    fn classify<F: Json>(&mut self, nodes: &[Option<&SchemaNode<F>>]) {
+        // Ascending, as `unclassified` is
+        let mut deeper = Vec::new();
+        for index in self.unclassified.drain(..) {
+            let edge = &mut self.edges[index];
+            let (Some(parent), Some(child)) = (nodes[edge.from.index()], nodes[edge.to.index()])
+            else {
+                continue;
+            };
+            if let Some(kind) = inline_edge(parent.location().as_str(), child.location().as_str()) {
+                edge.kind = kind;
+            } else {
+                deeper.push(index);
+            }
+        }
+        if !deeper.is_empty() {
+            let mut deeper = deeper.into_iter().peekable();
+            let mut index = 0;
+            self.edges.retain(|_| {
+                let dropped = deeper.next_if_eq(&index).is_some();
+                index += 1;
+                !dropped
+            });
+        }
+    }
+
+    /// Keeps the results of the compiled nodes one validation can reach more than once on one
+    /// instance, given each compiled node.
+    pub(crate) fn memoize<'r, F: Json>(
+        &mut self,
+        compiled: impl Iterator<Item = (MemoNode, &'r SchemaNode<F>)>,
+    ) {
+        if !self.references {
+            return;
+        }
+        let count = self.nodes as usize;
+        let mut nodes = vec![None; count];
+        // Nodes a later compilation of the same recorded node replaced
+        let mut replaced = Vec::new();
+        for (id, node) in compiled {
+            if let Some(previous) = nodes[id.index()].replace(node) {
+                replaced.push((id, previous));
+            }
+        }
+        self.classify(&nodes);
+        let edges = FoldedEdges::new(count, &self.edges, RepeatedEdges::Merged);
+        let mut graph = RecordedGraph {
+            nodes: &nodes,
+            edges: &edges,
+            unevaluated: self.unevaluated,
+        };
+        let points = memo_points(&edges, &mut graph);
+        if points.is_empty() {
+            return;
+        }
+        // The cycle guard cuts short a walk that comes back to a node on its instance, so through a
+        // cycle that stays on one instance, a walk's result depends on where it entered the cycle
+        let cut_short = edges.reaching_same_instance_cycles();
+        let mut reached = vec![false; count];
+        for point in points.into_iter().filter(|point| !cut_short[point.index()]) {
+            reached[point.index()] = true;
+            if let Some(node) = nodes[point.index()] {
+                node.memoize();
+            }
+        }
+        for (id, node) in replaced {
+            if reached[id.index()] {
+                node.memoize();
+            }
+        }
+    }
+}
+
+struct RecordedGraph<'g, 'r, F: Json> {
+    nodes: &'g [Option<&'r SchemaNode<F>>],
+    edges: &'g FoldedEdges,
+    /// See [`Recording::unevaluated`].
+    unevaluated: bool,
+}
+
+impl<F: Json> MemoNodes for RecordedGraph<'_, '_, F> {
+    /// For an object, `oneOf` and `anyOf` run only the branches their discriminator names.
+    fn exclusive_edges(&mut self, node: MemoNode) -> Vec<ExclusiveEdges> {
+        if self.unevaluated {
+            return Vec::new();
+        }
+        let keywords = self.edges.keywords(node);
+        let Some(compiled) = self.nodes[node.index()].filter(|_| {
+            keywords
+                .iter()
+                .any(|&keyword| matches!(keyword, Keyword::OneOf | Keyword::AnyOf))
+        }) else {
+            return Vec::new();
+        };
+        [
+            (Keyword::OneOf, BuiltinKeyword::OneOf),
+            (Keyword::AnyOf, BuiltinKeyword::AnyOf),
+        ]
+        .into_iter()
+        .filter_map(|(keyword, builtin)| {
+            let lists = compiled.keyword_validator(&builtin)?.object_candidates()?;
+            // A node's branches are its edges of that keyword, in order
+            let positions: Vec<usize> = keywords
+                .iter()
+                .enumerate()
+                .filter(|&(_, &edge)| edge == keyword)
+                .map(|(position, _)| position)
+                .collect();
+            let lists = lists
+                .into_iter()
+                .map(|branches| {
+                    branches
+                        .iter()
+                        .filter_map(|&branch| {
+                            debug_assert!(
+                                branch < positions.len(),
+                                "every `{keyword:?}` branch has a recorded edge"
+                            );
+                            positions.get(branch).copied()
+                        })
+                        .collect()
+                })
+                .collect();
+            Some(ExclusiveEdges {
+                positions,
+                lists,
+                apart: SharedInstances::NonObjects,
+            })
+        })
+        .collect()
+    }
+
+    fn accepted_types(&self, node: MemoNode) -> JsonTypeSet {
+        self.nodes[node.index()].map_or(JsonTypeSet::all(), SchemaNode::accepted_instance_types)
+    }
+
+    fn property_name(&self, node: MemoNode, position: usize) -> &str {
+        let target = self.edges.target(node, position);
+        // A property's subschema sits at `.../properties/<name>`
+        let location = self.nodes[target.index()].map_or("", |node| node.location().as_str());
+        location.rsplit_once('/').map_or(location, |(_, name)| name)
+    }
+}
+
+/// The kind of the edges a keyword applies, computed at compile time.
+macro_rules! edge {
+    ($keyword:ident, $position:expr) => {
+        const { EdgeKind::new(Keyword::$keyword, $position) }
+    };
+}
+use edge;
+
+/// The kind of the edge to a subschema at `child`, written directly in the schema at `parent`.
+/// `None` for one deeper in it.
+fn inline_edge(parent: &str, child: &str) -> Option<EdgeKind> {
+    let Some(suffix) = child
+        .strip_prefix(parent)
+        .and_then(|suffix| suffix.strip_prefix('/'))
+    else {
+        return Some(edge!(AllOf, Position::Instance));
+    };
+    let (keyword, argument) = match suffix.split_once('/') {
+        None => (suffix, None),
+        Some((_, argument)) if argument.contains('/') => return None,
+        Some((keyword, argument)) => (keyword, Some(argument)),
+    };
+    Some(keyword_edge(keyword.as_bytes(), argument))
+}
+
+/// The kind of the edge to a subschema at `location`, written in a schema whose location is
+/// `node_end` long. The keyword ends at `keyword_end`, or ends the location when that is 0.
+#[inline]
+fn written_edge(location: &str, node_end: usize, keyword_end: usize) -> EdgeKind {
+    let keyword_start = node_end + 1;
+    if keyword_end == 0 {
+        keyword_edge(&location.as_bytes()[keyword_start..], None)
+    } else {
+        keyword_edge(
+            &location.as_bytes()[keyword_start..keyword_end],
+            Some(&location[keyword_end + 1..]),
+        )
+    }
+}
+
+/// The kind of the edge `keyword` applies: the first location segment below a schema, with the
+/// segment after it.
+fn keyword_edge(keyword: &[u8], argument: Option<&str>) -> EdgeKind {
+    let item = |keyword, index: &str| match (keyword, index.parse::<usize>().is_ok()) {
+        (Keyword::PrefixItems, true) => edge!(PrefixItems, Position::Item(0)),
+        (Keyword::PrefixItems, false) => edge!(PrefixItems, Position::AnyItem),
+        (_, true) => edge!(Items, Position::Item(0)),
+        (_, false) => edge!(Items, Position::AnyItem),
+    };
+    // The length picks the keywords to compare with
+    match (keyword.len(), argument) {
+        (2, None) if keyword == b"if" => edge!(If, Position::Instance),
+        (3, None) if keyword == b"not" => edge!(Not, Position::Instance),
+        (4, None) if keyword == b"then" => edge!(Then, Position::Instance),
+        (4, None) if keyword == b"else" => edge!(Else, Position::Instance),
+        (5, Some(_)) if keyword == b"anyOf" => edge!(AnyOf, Position::Instance),
+        (5, Some(_)) if keyword == b"oneOf" => edge!(OneOf, Position::Instance),
+        (5, Some(index)) if keyword == b"items" => item(Keyword::Items, index),
+        (5, None) if keyword == b"items" => edge!(Items, Position::AnyItem),
+        (8, None) if keyword == b"contains" => edge!(Contains, Position::AnyItem),
+        (10, Some(_)) if keyword == b"properties" => edge!(Properties, Position::Member("")),
+        (11, Some(index)) if keyword == b"prefixItems" => item(Keyword::PrefixItems, index),
+        (12, Some(_)) if keyword == b"dependencies" => edge!(Dependencies, Position::Instance),
+        (13, None) if keyword == b"propertyNames" => edge!(PropertyNames, Position::MemberName),
+        (15, None) if keyword == b"additionalItems" => edge!(AdditionalItems, Position::AnyItem),
+        (16, Some(_)) if keyword == b"dependentSchemas" => {
+            edge!(DependentSchemas, Position::Instance)
+        }
+        (16, None) if keyword == b"unevaluatedItems" => {
+            edge!(UnevaluatedItems, Position::AnyItem)
+        }
+        (17, Some(_)) if keyword == b"patternProperties" => {
+            edge!(PatternProperties, Position::AnyMember)
+        }
+        (20, None) if keyword == b"additionalProperties" => {
+            edge!(AdditionalProperties, Position::AnyMember)
+        }
+        (21, None) if keyword == b"unevaluatedProperties" => {
+            edge!(UnevaluatedProperties, Position::AnyMember)
+        }
+        // `allOf` and keywords that run their subschema on the same instance
+        _ => edge!(AllOf, Position::Instance),
+    }
+}
