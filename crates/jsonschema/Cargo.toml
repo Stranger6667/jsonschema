@@ -90,7 +90,6 @@ serde_json = { workspace = true, features = ["float_roundtrip"] }
 strum = { version = "0.28.0", features = ["derive"] }
 tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
 unicode-general-category = "1.1"
-uuid-simd = { version = "0.8", default-features = false, features = ["std", "detect"] }
 
 [dev-dependencies]
 test-case = "3"
