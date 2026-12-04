@@ -41,6 +41,11 @@ tar xzf jsonschema-cli-x86_64-unknown-linux-gnu.tar.gz
 sudo mv jsonschema-cli /usr/local/bin/
 ```
 
+Or with [cargo-binstall](https://github.com/cargo-bins/cargo-binstall):
+```bash
+cargo binstall jsonschema-cli
+```
+
 ### From Source (requires Rust)
 
 ```bash

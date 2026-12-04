@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CLI**: Installing prebuilt binaries with `cargo binstall jsonschema-cli`.
+
 ### Fixed
 
 - Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
