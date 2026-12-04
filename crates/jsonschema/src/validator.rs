@@ -74,6 +74,8 @@ pub struct ValidationContext {
     is_valid_cache: Option<AHashMap<(usize, NodeIdentity), bool>>,
     /// Visits to `$ref` targets so far; a visit's share of it decides whether its result is cached.
     ref_visits: u32,
+    /// Targets entered under the cycle guard so far.
+    guarded_entries: u32,
     /// The lowest guard entry whose walk depends on more than its target and instance, among the
     /// entries above the innermost errors-path visit, which starts it at `usize::MAX`.
     lowest_entangled: usize,
@@ -89,14 +91,90 @@ pub struct ValidationContext {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<ValidationContext>() == 152);
+const _: () = assert!(std::mem::size_of::<ValidationContext>() == 160);
 
 /// An errors-path visit of a `$ref` target, from [`ValidationContext::start_errors_visit`] to
 /// [`ValidationContext::finish_errors_visit`].
 #[derive(Clone, Copy)]
 pub(crate) struct ErrorsVisit {
-    visit: u32,
+    visit: RefVisit,
     outer_entangled: usize,
+}
+
+/// A visit to a `$ref` target, from [`ValidationContext::start_ref_visit`] to
+/// [`ValidationContext::cache_result`].
+#[derive(Clone, Copy)]
+pub(crate) struct RefVisit {
+    visits: u32,
+    guarded_entries: u32,
+}
+
+/// What a `$ref` target's results for one instance are kept under.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum MemoKey {
+    /// A container, for the whole run.
+    Container(NodeIdentity),
+    /// A scalar, while the outermost walk of a kept target on it runs: scalars built during the
+    /// run, such as property names, reuse one address for different values.
+    Scalar(u64),
+}
+
+/// The scalars that the outermost walks of kept `$ref` targets running are on, with their keys.
+///
+/// Nodes alive at once never share an identity, so while the outermost walk on a scalar runs,
+/// every walk on its identity is on it.
+#[derive(Default)]
+pub(crate) struct ScalarScopes {
+    open: Vec<(NodeIdentity, u64)>,
+    opened: u64,
+}
+
+impl ScalarScopes {
+    /// The key of `identity`'s results, and whether this walk is the outermost one on it, which
+    /// then ends with [`Self::end`].
+    #[inline]
+    pub(crate) fn start(&mut self, identity: NodeIdentity) -> (MemoKey, bool) {
+        if let Some(&(scalar, scope)) = self.open.last() {
+            if scalar == identity {
+                return (MemoKey::Scalar(scope), false);
+            }
+        }
+        self.opened += 1;
+        self.open.push((identity, self.opened));
+        (MemoKey::Scalar(self.opened), true)
+    }
+
+    #[inline]
+    pub(crate) fn end(&mut self) {
+        self.open.pop();
+    }
+
+    /// Drops the scopes a run left open when it unwound.
+    #[cfg(feature = "macros")]
+    #[inline]
+    pub(crate) fn clear(&mut self) {
+        self.open.clear();
+    }
+}
+
+/// The key of a walk of a kept `$ref` target, from [`ValidationContext::start_memo_scope`] to
+/// [`ValidationContext::end_memo_scope`].
+#[derive(Clone, Copy)]
+pub(crate) struct MemoScope {
+    pub(crate) key: Option<MemoKey>,
+    opened: bool,
+}
+
+impl MemoScope {
+    /// [`ValidationContext::start_memo_scope`] for containers only: walks entered under the cycle
+    /// guard keep no results for scalars.
+    #[inline]
+    pub(crate) fn container<F: Json>(instance: &F::Node<'_>) -> MemoScope {
+        MemoScope {
+            key: instance.container_identity().map(MemoKey::Container),
+            opened: false,
+        }
+    }
 }
 
 /// Checks for the state inline when dropped: the drop glue of a plain `Option<Box<_>>` is an
@@ -131,7 +209,10 @@ struct LazyState {
     guarded_instances: Option<AHashMap<NodeIdentity, u32>>,
     /// `$ref` targets and containers for which `validate` and `iter_errors` report nothing,
     /// wherever the target is entered from.
-    reports_nothing: Option<AHashSet<(usize, NodeIdentity)>>,
+    reports_nothing: Option<AHashSet<(usize, MemoKey)>>,
+    /// `is_valid_cache` for scalars, by the scope of each.
+    scalar_results: Option<AHashMap<(usize, u64), bool>>,
+    scalar_scopes: ScalarScopes,
 }
 
 /// Runs `run` in a fresh context that assumes the outcomes in `matches`.
@@ -295,6 +376,7 @@ impl ValidationContext {
         let Some(identity) = instance_identity else {
             return false;
         };
+        self.guarded_entries = self.guarded_entries.wrapping_add(1);
         let key = (node_id, identity);
         if F::ACYCLIC {
             // Validation only descends, so the entries for this instance are the topmost.
@@ -459,59 +541,124 @@ impl ValidationContext {
         self.marking.pop();
     }
 
-    /// Containers only: the cache outlives them, and only they promise an identity no later node
-    /// reuses.
+    /// The key `instance`'s results are kept under while a kept target walks it; the scope ends
+    /// with [`Self::end_memo_scope`].
     #[inline]
-    pub(crate) fn get_cached_result(
-        &self,
-        node_id: usize,
-        identity: Option<NodeIdentity>,
-    ) -> Option<bool> {
-        let cache = self.is_valid_cache.as_ref()?;
-        cache.get(&(node_id, identity?)).copied()
+    pub(crate) fn start_memo_scope<F: Json>(&mut self, instance: &F::Node<'_>) -> MemoScope {
+        if let Some(identity) = instance.container_identity() {
+            return MemoScope {
+                key: Some(MemoKey::Container(identity)),
+                opened: false,
+            };
+        }
+        match instance.identity() {
+            Some(identity) => self.start_scalar_scope(identity),
+            None => MemoScope {
+                key: None,
+                opened: false,
+            },
+        }
+    }
+
+    #[inline(never)]
+    fn start_scalar_scope(&mut self, identity: NodeIdentity) -> MemoScope {
+        let (key, opened) = self.lazy().scalar_scopes.start(identity);
+        MemoScope {
+            key: Some(key),
+            opened,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn end_memo_scope(&mut self, scope: MemoScope) {
+        if scope.opened {
+            self.lazy().scalar_scopes.end();
+        }
+    }
+
+    // With `#[inline]` alone it stays a call on the `$ref` cycle path.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn get_cached_result(&self, node_id: usize, key: Option<MemoKey>) -> Option<bool> {
+        match key? {
+            MemoKey::Container(identity) => {
+                let cache = self.is_valid_cache.as_ref()?;
+                cache.get(&(node_id, identity)).copied()
+            }
+            MemoKey::Scalar(scope) => self.cached_scalar_result(node_id, scope),
+        }
+    }
+
+    #[inline(never)]
+    fn cached_scalar_result(&self, node_id: usize, scope: u64) -> Option<bool> {
+        let state = self.lazy.0.as_ref()?;
+        state
+            .scalar_results
+            .as_ref()?
+            .get(&(node_id, scope))
+            .copied()
     }
 
     /// Counts a visit to a `$ref` target; the returned mark goes to `cache_result`.
     #[inline]
-    pub(crate) fn start_ref_visit(&mut self) -> u32 {
-        let mark = self.ref_visits;
-        self.ref_visits = mark.wrapping_add(1);
-        mark
+    pub(crate) fn start_ref_visit(&mut self) -> RefVisit {
+        let visits = self.ref_visits;
+        self.ref_visits = visits.wrapping_add(1);
+        RefVisit {
+            visits,
+            guarded_entries: self.guarded_entries,
+        }
     }
 
-    /// Containers only: the cache outlives them, and only they promise an identity no later node
-    /// reuses.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn cache_result(
         &mut self,
         node_id: usize,
-        identity: Option<NodeIdentity>,
+        key: Option<MemoKey>,
         result: bool,
-        visit: u32,
+        visit: RefVisit,
     ) {
-        let Some(identity) = identity else {
+        let Some(key) = key else {
             return;
         };
-        if self.ref_visits.wrapping_sub(visit) < MEMO_MIN_VISITS {
-            // Another context may cache this result later, and a repeated walk would read that
-            // one instead, so no errors-path visit around this one records.
-            self.lowest_entangled = 0;
+        if self.ref_visits.wrapping_sub(visit.visits) < MEMO_MIN_VISITS {
+            // A walk that entered no target under the cycle guard cut no cycle short, so walking
+            // it again anywhere gives the same result.
+            if self.guarded_entries != visit.guarded_entries {
+                // Another context may cache this result later, and a repeated walk would read
+                // that one instead, so no errors-path visit around this one records.
+                self.lowest_entangled = 0;
+            }
             return;
         }
-        self.is_valid_cache
+        match key {
+            MemoKey::Container(identity) => {
+                self.is_valid_cache
+                    .get_or_insert_with(AHashMap::new)
+                    .insert((node_id, identity), result);
+            }
+            MemoKey::Scalar(scope) => self.cache_scalar_result(node_id, scope, result),
+        }
+    }
+
+    #[inline(never)]
+    fn cache_scalar_result(&mut self, node_id: usize, scope: u64, result: bool) {
+        self.lazy()
+            .scalar_results
             .get_or_insert_with(AHashMap::new)
-            .insert((node_id, identity), result);
+            .insert((node_id, scope), result);
     }
 
     /// Whether an earlier errors-path visit of `node_id` showed it reports nothing for the
-    /// container, wherever it is entered from.
+    /// instance, wherever it is entered from.
     #[inline]
-    pub(crate) fn reports_nothing(&self, node_id: usize, identity: NodeIdentity) -> bool {
+    pub(crate) fn reports_nothing(&self, node_id: usize, key: MemoKey) -> bool {
         self.lazy
             .0
             .as_ref()
             .and_then(|state| state.reports_nothing.as_ref())
-            .is_some_and(|targets| targets.contains(&(node_id, identity)))
+            .is_some_and(|targets| targets.contains(&(node_id, key)))
     }
 
     /// Starts an errors-path visit of a `$ref` target whose guard entry is on top.
@@ -535,19 +682,19 @@ impl ValidationContext {
         &mut self,
         visit: ErrorsVisit,
         node_id: usize,
-        identity: NodeIdentity,
+        key: MemoKey,
         reported_nothing: bool,
     ) {
         let isolated = self.lowest_entangled >= self.validating.len();
         self.lowest_entangled = visit.outer_entangled;
         if reported_nothing
             && isolated
-            && self.ref_visits.wrapping_sub(visit.visit) >= MEMO_MIN_VISITS
+            && self.ref_visits.wrapping_sub(visit.visit.visits) >= MEMO_MIN_VISITS
         {
             self.lazy()
                 .reports_nothing
                 .get_or_insert_with(AHashSet::default)
-                .insert((node_id, identity));
+                .insert((node_id, key));
         }
     }
     /// Evaluation path for `location` under `tracker`, cached across instance nodes.
@@ -707,6 +854,12 @@ pub(crate) trait Validate<F: Json = SerdeJson>: Send + Sync {
 
     /// The types this validator accepts when all it checks is `type`.
     fn accepted_types(&self) -> Option<crate::types::JsonTypeSet> {
+        None
+    }
+
+    /// Every set of `oneOf` or `anyOf` branches that run together on some object; `None` when
+    /// they all run on every object.
+    fn object_candidates(&self) -> Option<Vec<&[usize]>> {
         None
     }
 

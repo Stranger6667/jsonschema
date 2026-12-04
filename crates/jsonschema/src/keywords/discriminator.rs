@@ -151,6 +151,17 @@ impl<F: Json> Discriminator<F> {
         })
     }
 
+    /// Every set of branches that are candidates together for some object.
+    pub(crate) fn object_candidates(&self) -> Vec<&[usize]> {
+        let mut lists = vec![&*self.absent, &*self.open];
+        if !self.integers.is_empty() {
+            lists.push(&self.objects);
+        }
+        lists.extend(self.strings.values().map(|branches| &**branches));
+        lists.extend(self.integers.values().map(|branches| &**branches));
+        lists
+    }
+
     #[inline]
     pub(crate) fn candidates(&self, instance: &F::Node<'_>) -> Candidates<'_> {
         // `properties` and `type` are what tell the branches apart, and only for objects.
@@ -164,8 +175,11 @@ impl<F: Json> Discriminator<F> {
             self.strings.get(string.as_ref())
         } else if let Some(number) = value.as_number() {
             // `3.0` equals a pinned `3`; without an `as_i64` for it, every branch accepting
-            // objects stays a candidate.
+            // objects stays a candidate, unless no branch pins an integer.
             let Some(integer) = number.as_i64() else {
+                if self.integers.is_empty() {
+                    return Candidates::Only(&self.open);
+                }
                 return Candidates::Only(&self.objects);
             };
             self.integers.get(&integer)
@@ -179,6 +193,10 @@ impl<F: Json> Discriminator<F> {
 /// Narrows the branches of `oneOf` / `anyOf` that can accept an instance.
 pub(crate) trait Dispatch<F: Json>: Send + Sync {
     fn candidates(&self, instance: &F::Node<'_>) -> Candidates<'_>;
+
+    /// Every set of branches that are candidates together for some object; `None` when every
+    /// branch is a candidate for every object.
+    fn object_candidates(&self) -> Option<Vec<&[usize]>>;
 }
 
 /// Every branch stays a candidate; compiles down to the plain loop.
@@ -189,12 +207,20 @@ impl<F: Json> Dispatch<F> for NoDispatch {
     fn candidates(&self, _: &F::Node<'_>) -> Candidates<'_> {
         Candidates::All
     }
+
+    fn object_candidates(&self) -> Option<Vec<&[usize]>> {
+        None
+    }
 }
 
 impl<F: Json> Dispatch<F> for Discriminator<F> {
     #[inline]
     fn candidates(&self, instance: &F::Node<'_>) -> Candidates<'_> {
         Discriminator::candidates(self, instance)
+    }
+
+    fn object_candidates(&self) -> Option<Vec<&[usize]>> {
+        Some(Discriminator::object_candidates(self))
     }
 }
 

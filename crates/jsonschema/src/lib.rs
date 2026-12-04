@@ -1294,6 +1294,7 @@ pub mod json {
 }
 mod http;
 mod keywords;
+mod memo;
 #[cfg(all(feature = "macros", not(target_family = "wasm")))]
 mod meta_codegen;
 mod node;
@@ -3620,7 +3621,7 @@ pub mod __private {
 
         use crate::{
             json::{Json, Node, NodeIdentity},
-            validator::MEMO_MIN_VISITS,
+            validator::{MemoKey, ScalarScopes, MEMO_MIN_VISITS},
         };
 
         type Kept<K, V> = RefCell<Option<AHashMap<K, V>>>;
@@ -3631,10 +3632,11 @@ pub mod __private {
         std::thread_local! {
             /// Targets computed so far; a call's share of it decides whether its result is kept.
             static VISITS: Cell<u32> = const { Cell::new(0) };
-            static RESULTS: Results<(usize, NodeIdentity)> = const { RefCell::new(None) };
+            static RESULTS: Results<(usize, MemoKey)> = const { RefCell::new(None) };
             /// Results under a dynamic scope, by the scope's entry in `SCOPES`.
-            static SCOPED_RESULTS: Results<(usize, usize, NodeIdentity)> =
+            static SCOPED_RESULTS: Results<(usize, usize, MemoKey)> =
                 const { RefCell::new(None) };
+            static SCALAR_SCOPES: RefCell<Option<ScalarScopes>> = const { RefCell::new(None) };
             /// The dynamic scopes seen on this thread. Code addresses stay fixed, so an identity
             /// holds across runs.
             static SCOPES: RefCell<Option<Scopes>> = const { RefCell::new(None) };
@@ -3663,12 +3665,47 @@ pub mod __private {
         #[inline]
         pub fn clear() {
             RESULTS.with_borrow_mut(Option::take);
+            clear_scalar_scopes();
         }
 
         /// Drops the results [`is_valid_in_scope`] kept in the previous run on this thread.
         #[inline]
         pub fn clear_in_scope() {
             SCOPED_RESULTS.with_borrow_mut(Option::take);
+            clear_scalar_scopes();
+        }
+
+        #[inline]
+        fn clear_scalar_scopes() {
+            SCALAR_SCOPES.with_borrow_mut(|scopes| {
+                if let Some(scopes) = scopes {
+                    scopes.clear();
+                }
+            });
+        }
+
+        /// The key of `instance`'s kept results, and whether the walk on it starts a scalar's
+        /// scope, which then ends with [`end_scalar_scope`].
+        #[inline]
+        fn memo_key<F: Json>(instance: &F::Node<'_>) -> Option<(MemoKey, bool)> {
+            if let Some(identity) = instance.container_identity() {
+                return Some((MemoKey::Container(identity), false));
+            }
+            let identity = instance.identity()?;
+            Some(SCALAR_SCOPES.with_borrow_mut(|scopes| {
+                scopes
+                    .get_or_insert_with(ScalarScopes::default)
+                    .start(identity)
+            }))
+        }
+
+        #[inline]
+        fn end_scalar_scope() {
+            SCALAR_SCOPES.with_borrow_mut(|scopes| {
+                if let Some(scopes) = scopes {
+                    scopes.end();
+                }
+            });
         }
 
         /// Drops the results [`key_evaluated`] and [`item_evaluated`] kept in the previous run on
@@ -3774,10 +3811,14 @@ pub mod __private {
             target: fn(F::Node<'a>) -> bool,
             instance: F::Node<'a>,
         ) -> bool {
-            let Some(identity) = instance.container_identity() else {
+            let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
-            kept(&RESULTS, (target as usize, identity), || target(instance))
+            let valid = kept(&RESULTS, (target as usize, key), || target(instance));
+            if opened {
+                end_scalar_scope();
+            }
+            valid
         }
 
         /// [`is_valid`] for a target whose result depends on the dynamic scope: `scope` gives the
@@ -3788,14 +3829,16 @@ pub mod __private {
             instance: F::Node<'a>,
             scope: fn() -> usize,
         ) -> bool {
-            let Some(identity) = instance.container_identity() else {
+            let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
-            kept(
-                &SCOPED_RESULTS,
-                (target as usize, scope(), identity),
-                || target(instance),
-            )
+            let valid = kept(&SCOPED_RESULTS, (target as usize, scope(), key), || {
+                target(instance)
+            });
+            if opened {
+                end_scalar_scope();
+            }
+            valid
         }
 
         /// The identity of the dynamic scope given by `bindings`: for each name a dynamic
