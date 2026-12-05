@@ -9,6 +9,7 @@
 - Schema path in the error for a regex match that cannot finish behind a `$ref` under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets in `anyOf` under `unevaluatedProperties` or `unevaluatedItems`.
+- Quadratic build time when one subschema compiles at many locations or in many dynamic scopes.
 
 ### Performance
 

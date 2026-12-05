@@ -156,10 +156,15 @@ pub(crate) struct NodeCacheKey {
     schema_ptr: usize,
 }
 
-/// The schema address almost always tells keys apart on its own; equality compares the rest.
+/// Hashes everything equality compares. One subschema compiles at every location and in every
+/// dynamic scope that reaches it, and keys hashed by its address alone would share one bucket,
+/// making each lookup linear in those compilations.
 impl std::hash::Hash for NodeCacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.schema_ptr.hash(state);
+        self.location.base_uri.hash(state);
+        self.location.location.hash(state);
+        self.location.dynamic_scope.hash(state);
     }
 }
 
@@ -199,10 +204,13 @@ struct EvaluatedTargetKey {
     dynamic_scope: List<Uri<String>>,
 }
 
-/// The schema address almost always tells keys apart on its own; equality compares the rest.
+/// Hashes everything equality compares: one target is compiled again in every dynamic scope that
+/// reaches it.
 impl std::hash::Hash for EvaluatedTargetKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.schema_ptr.hash(state);
+        self.base_uri.hash(state);
+        self.dynamic_scope.hash(state);
     }
 }
 
@@ -246,10 +254,12 @@ pub(crate) struct TargetCacheKey {
     dynamic_scope: List<Uri<String>>,
 }
 
-/// Keys for one target differ only by dynamic scope, which equality compares.
+/// Hashes the dynamic scope too: one target is compiled again in every dynamic scope that reaches
+/// it, and keys hashed by the target alone would share one bucket.
 impl std::hash::Hash for TargetCacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.identity.hash(state);
+        self.dynamic_scope.hash(state);
     }
 }
 
@@ -2364,4 +2374,85 @@ pub(crate) async fn build_validator_map_async<F: Json>(
 
     let (registry, _) = build_registry_async(config, draft, resource, resource.id()).await?;
     build_validator_map_with_registry(config, schema, draft, resource, &registry)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        BaseUriKey, EvaluatedTargetKey, LocationCacheKey, NodeCacheKey, TargetCacheKey,
+        TargetIdentity,
+    };
+    use crate::paths::Location;
+    use referencing::{uri, List, Uri, SPECIFICATIONS};
+    use serde_json::json;
+    use std::{
+        collections::hash_map::DefaultHasher,
+        hash::{Hash, Hasher},
+        sync::Arc,
+    };
+
+    const A: &str = "https://example.com/a";
+    const B: &str = "https://example.com/b";
+
+    fn hash(key: &impl Hash) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        key.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    fn base_uri() -> Uri<String> {
+        uri::from_str("json-schema:///").expect("Valid URI")
+    }
+
+    /// The dynamic scope after `$ref`s left `resources`, in order.
+    fn scope(resources: &[&str]) -> List<Uri<String>> {
+        resources.iter().fold(
+            SPECIFICATIONS.resolver(base_uri()).dynamic_scope(),
+            |scope, resource| {
+                scope.push_front(Arc::new(uri::from_str(resource).expect("Valid URI")))
+            },
+        )
+    }
+
+    fn node_key(location: &str, resources: &[&str]) -> NodeCacheKey {
+        NodeCacheKey {
+            location: LocationCacheKey {
+                base_uri: Arc::new(base_uri()),
+                location: Arc::from(location),
+                dynamic_scope: scope(resources),
+            },
+            schema_ptr: 1,
+        }
+    }
+
+    #[test]
+    fn node_cache_key_hash_tells_locations_of_one_schema_apart() {
+        assert_ne!(
+            hash(&node_key("/allOf/0", &[])),
+            hash(&node_key("/allOf/1", &[]))
+        );
+    }
+
+    #[test]
+    fn cache_key_hashes_tell_dynamic_scopes_of_one_schema_apart() {
+        assert_ne!(
+            hash(&node_key("/allOf/0", &[A])),
+            hash(&node_key("/allOf/0", &[B]))
+        );
+
+        let schema = json!({});
+        let target = |resources: &[&str]| TargetCacheKey {
+            identity: TargetIdentity::new(&schema, Location::new()),
+            dynamic_scope: scope(resources),
+        };
+        assert_ne!(hash(&target(&[A])), hash(&target(&[B])));
+
+        let base = BaseUriKey(Arc::new(base_uri()));
+        let evaluated = |resources: &[&str]| EvaluatedTargetKey {
+            schema_ptr: 1,
+            base_uri: base.clone(),
+            dynamic_scope: scope(resources),
+        };
+        assert_ne!(hash(&evaluated(&[A])), hash(&evaluated(&[B])));
+    }
 }
