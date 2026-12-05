@@ -1,4 +1,10 @@
-use std::sync::Arc;
+use std::{
+    hash::{Hash, Hasher},
+    sync::{Arc, LazyLock},
+};
+
+/// Keys the hash each node keeps of its value and every value after it.
+static NODE_HASHER: LazyLock<ahash::RandomState> = LazyLock::new(ahash::RandomState::new);
 
 /// An immutable singly-linked list.
 pub struct List<T> {
@@ -31,11 +37,9 @@ impl<T: PartialEq> PartialEq for List<T> {
 
 impl<T: Eq> Eq for List<T> {}
 
-impl<T: std::hash::Hash> std::hash::Hash for List<T> {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        for item in self {
-            item.hash(state);
-        }
+impl<T: Hash> Hash for List<T> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.head.as_ref().map(|node| node.hash).hash(state);
     }
 }
 
@@ -60,16 +64,6 @@ impl<T> List<T> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.head.is_none()
-    }
-    /// Creates a new list with the given value at the front, sharing the rest of the nodes.
-    #[must_use]
-    pub fn push_front(&self, value: Arc<T>) -> Self {
-        List {
-            head: Some(Arc::new(Node {
-                value,
-                next: self.head.clone(),
-            })),
-        }
     }
     /// Returns an iterator over references to the list elements.
     #[must_use]
@@ -111,10 +105,24 @@ impl<T> List<T> {
     }
 }
 
+impl<T: Hash> List<T> {
+    /// Creates a new list with the given value at the front, sharing the rest of the nodes.
+    #[must_use]
+    pub fn push_front(&self, value: Arc<T>) -> Self {
+        let next = self.head.clone();
+        let hash = NODE_HASHER.hash_one((next.as_ref().map(|node| node.hash), &*value));
+        List {
+            head: Some(Arc::new(Node { value, next, hash })),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct Node<T> {
     value: Arc<T>,
     next: Option<Arc<Node<T>>>,
+    /// Hash of `value` and every value after it, so hashing a list takes constant time.
+    hash: u64,
 }
 
 /// Iterator over references to elements in a `List`.
