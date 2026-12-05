@@ -16,6 +16,7 @@
 - Exponential time in `#[validator]` with shared `$ref` targets under `unevaluatedProperties`.
 - Exponential time in `#[validator]` for members or items no shared `$ref` target evaluates under `unevaluatedProperties` or `unevaluatedItems`.
 - Quadratic build time when one subschema compiles at many locations or in many dynamic scopes.
+- `pattern` and `patternProperties` rejecting the ECMA 262 escapes `\0` and `[\b]` as invalid regular expressions.
 
 ### Performance
 

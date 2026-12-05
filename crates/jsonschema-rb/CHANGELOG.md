@@ -10,6 +10,7 @@
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets in `anyOf` under `unevaluatedProperties` or `unevaluatedItems`.
 - Quadratic build time when one subschema compiles at many locations or in many dynamic scopes.
+- `pattern` and `patternProperties` rejecting the ECMA 262 escapes `\0` and `[\b]` as invalid regular expressions.
 
 ### Performance
 
