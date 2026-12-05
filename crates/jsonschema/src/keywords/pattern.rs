@@ -504,6 +504,11 @@ mod tests {
     #[test_case(r"^.$", "\u{2029}", false; "dot paragraph separator")]
     #[test_case(r"^a.b$", "a\u{85}b", true; "dot next line")]
     #[test_case(r"^[.]$", "\r", false; "dot in set is literal")]
+    #[test_case(r"^\0$", "\0", true; "nul escape")]
+    #[test_case(r"^\0$", "0", false; "nul escape is not a digit")]
+    #[test_case(r"^[\0-\x1f]+$", "\0\x1f", true; "nul escape in a class range")]
+    #[test_case(r"^[\b]$", "\x08", true; "backspace escape in a class")]
+    #[test_case(r"^[\b]$", "b", false; "backspace escape in a class is not a letter")]
     fn unicode_classes(pattern: &str, text: &str, is_matching: bool) {
         let schema = json!({"pattern": pattern});
         let text = json!(text);

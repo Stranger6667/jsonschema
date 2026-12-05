@@ -41,7 +41,7 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
             Ok(ast) => break ast,
             Err(error) => error,
         };
-        if let Some((span, control)) = control_escape(&error) {
+        if let Some((span, control)) = character_escape(&error) {
             match pattern {
                 Cow::Borrowed(source) => {
                     let prefix = &source[..span.start];
@@ -75,21 +75,29 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     ast::visit(&ast, Ecma262Translator::new(pattern, edits)).map_err(|_| ())
 }
 
-/// The bytes of a `\cX` control escape the parser rejects, and the character it stands for.
-fn control_escape(error: &ast::Error) -> Option<(Range<usize>, char)> {
-    if *error.kind() != ErrorKind::EscapeUnrecognized {
-        return None;
-    }
+/// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands
+/// for: a `\cX` control escape, `\0` not followed by a digit, or `\b` (backspace) in a class.
+fn character_escape(error: &ast::Error) -> Option<(Range<usize>, char)> {
     let Span { start, end } = error.span();
     let source = error.pattern();
-    if &source[start.offset..end.offset] != r"\c" {
-        return None;
+    match (error.kind(), &source[start.offset..end.offset]) {
+        (ErrorKind::EscapeUnrecognized, r"\c") => {
+            let letter = source[end.offset..]
+                .chars()
+                .next()
+                .filter(char::is_ascii_alphabetic)?;
+            Some((start.offset..end.offset + 1, ((letter as u8) % 32) as char))
+        }
+        // The parser reads `\0` as the start of an octal escape, which ECMA 262 does not have:
+        // there `\0` followed by a digit is an error.
+        (ErrorKind::UnsupportedBackreference, r"\0")
+            if !source[end.offset..].starts_with(|c: char| c.is_ascii_digit()) =>
+        {
+            Some((start.offset..end.offset, '\0'))
+        }
+        (ErrorKind::ClassEscapeInvalid, r"\b") => Some((start.offset..end.offset, '\x08')),
+        _ => None,
     }
-    let letter = source[end.offset..]
-        .chars()
-        .next()
-        .filter(char::is_ascii_alphabetic)?;
-    Some((start.offset..end.offset + 1, ((letter as u8) % 32) as char))
 }
 
 /// A pattern holding lookarounds, named groups or backreferences, which the regex parser rejects
@@ -703,6 +711,10 @@ mod tests {
     #[test_case(r"\cA\cB\cC", "\x01\x02\x03"; "multiple control characters")]
     #[test_case(r"foo\cIbar\cXbaz", "foo\x09bar\x18baz"; "control characters mixed with text")]
     #[test_case(r"\ca\cb\cc", "\x01\x02\x03"; "lowercase control characters")]
+    #[test_case(r"^\0$", "^\0$"; "nul escape")]
+    #[test_case(r"[\0-\x1f]", "[\0-\\x1f]"; "nul escape in a class range")]
+    #[test_case(r"^[\b]$", "^[\x08]$"; "backspace escape in a class")]
+    #[test_case(r"\b[\b]\b", "\\b[\x08]\\b"; "backspace in a class between word boundaries")]
     #[test_case(r"^[a-z&&^b]+$", r"^[a-z\&\&^b]+$"; "class intersection syntax is literal")]
     #[test_case(r"^[a-z--b]$", r"^[a-z\--b]$"; "class difference syntax preserves ranges")]
     #[test_case(r"^[\w--z]$", r"^[[A-Za-z0-9_]\-\-z]$"; "word class escape before doubled hyphen")]
