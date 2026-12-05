@@ -504,6 +504,12 @@ mod tests {
     #[test_case(r"^.$", "\u{2029}", false; "dot paragraph separator")]
     #[test_case(r"^a.b$", "a\u{85}b", true; "dot next line")]
     #[test_case(r"^[.]$", "\r", false; "dot in set is literal")]
+    #[test_case(r"^\0$", "\0", true; "nul escape")]
+    #[test_case(r"^\0$", "0", false; "nul escape is not a digit")]
+    #[test_case(r"^[\0-\x1f]+$", "\0\x1f", true; "nul escape in a class range")]
+    #[test_case(r"^[\b]$", "\x08", true; "backspace escape in a class")]
+    #[test_case(r"^[\b]$", "b", false; "backspace escape in a class is not a letter")]
+    #[test_case(r"^[\0-\b]+$", "\0\x08", true; "backspace escape as a range end")]
     fn unicode_classes(pattern: &str, text: &str, is_matching: bool) {
         let schema = json!({"pattern": pattern});
         let text = json!(text);
@@ -560,6 +566,20 @@ mod tests {
     #[test_case(r"^[\p{Lettr}]{0,64}"; "unknown property in a class")]
     #[test_case(r"x\p{Bogus}{0,3}"; "unknown property")]
     fn unknown_property_under_a_zero_minimum(pattern: &str) {
+        let schema = json!({"pattern": pattern});
+        assert!(crate::options()
+            .with_pattern_options(PatternOptions::fancy_regex())
+            .build(&schema)
+            .is_err());
+        assert!(crate::options()
+            .with_pattern_options(PatternOptions::regex())
+            .build(&schema)
+            .is_err());
+    }
+
+    #[test_case(r"^\01$"; "outside a class")]
+    #[test_case(r"^[\08]$"; "in a class")]
+    fn nul_escape_followed_by_a_digit(pattern: &str) {
         let schema = json!({"pattern": pattern});
         assert!(crate::options()
             .with_pattern_options(PatternOptions::fancy_regex())
