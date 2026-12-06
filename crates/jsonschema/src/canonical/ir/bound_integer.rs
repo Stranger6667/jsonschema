@@ -36,7 +36,11 @@ impl BoundInteger {
         {
             match num_traits::ToPrimitive::to_i64(&self.0) {
                 Some(value) => serde_json::Number::from(value),
-                None => serde_json::Number::from_string_unchecked(self.0.to_string()),
+                None => self
+                    .0
+                    .to_string()
+                    .parse()
+                    .expect("an integer is a JSON number"),
             }
         }
     }

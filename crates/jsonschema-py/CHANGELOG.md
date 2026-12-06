@@ -5,6 +5,7 @@
 ### Fixed
 
 - Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
+- Build failure from the source distribution with `serde_json` 1.0.155.
 - Stack overflow when building a schema with a long `$ref` chain under `unevaluatedProperties` or `unevaluatedItems`.
 - Schema path in the error for a regex match that cannot finish behind a `$ref` under `unevaluatedProperties`.
 - Exponential time with shared `$ref` targets under `unevaluatedProperties`.
