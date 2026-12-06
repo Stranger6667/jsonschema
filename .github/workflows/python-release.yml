@@ -17,7 +17,6 @@ concurrency:
 env:
   PACKAGE_NAME: jsonschema_rs
   PYTHON_ABI_VERSION: "3.10"
-  PYPY_VERSION: "pypy3.11"
   PYODIDE_RUST_TOOLCHAIN: "nightly-2025-06-27"
 
 jobs:
@@ -247,10 +246,8 @@ jobs:
       fail-fast: false
       matrix:
         python_version: ["3.14t", "3.15t"]
-        target: [x86_64, aarch64]
+        target: [x86_64, i686, aarch64, armv7, ppc64le, s390x, riscv64]
         include:
-          - target: x86_64
-            manylinux: auto
           - target: aarch64
             manylinux: 2_28
     steps:
@@ -263,7 +260,7 @@ jobs:
         uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
-          manylinux: ${{ matrix.manylinux }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
           args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ matrix.python_version }}
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -277,7 +274,7 @@ jobs:
       fail-fast: false
       matrix:
         python_version: ["3.14t", "3.15t"]
-        target: [x86_64, aarch64]
+        target: [x86_64, aarch64, i686]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
@@ -332,15 +329,22 @@ jobs:
           - os: windows-2025
             target: x64
             label: x64
+            architecture: x64
+          - os: windows-2025
+            target: x86
+            label: x86
+            architecture: x86
           - os: windows-11-arm
             target: aarch64-pc-windows-msvc
             label: arm64
+            architecture: arm64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: ${{ matrix.python_version }}
+          architecture: ${{ matrix.platform.architecture }}
           allow-prereleases: true
       - uses: dtolnay/rust-toolchain@stable
       - name: Build wheels
@@ -355,10 +359,25 @@ jobs:
           path: dist
 
   pypy:
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.platform.os }}
     strategy:
       matrix:
+        python_version: ["pypy3.11", "pypy3.12"]
+        # Linux wheels for PyPy 3.12 are built without an interpreter and carry the `pp80` ABI tag,
+        # so the interpreter on the runner comes from the same PyPy series.
         include:
+          - python_version: pypy3.12
+            runner_python: pypy3.12-v8.0.x
+        # PyPy 3.12 on i686 loads extension modules named `i386-linux-gnu`;
+        # a build without an interpreter names them `x86-linux-gnu`.
+        exclude:
+          - python_version: pypy3.12
+            platform:
+              os: ubuntu-24.04
+              target: i686
+              artifact: wheel-linux-pypy-i686
+              manylinux: auto
+        platform:
           - os: macos-15
             target: x86_64
             artifact: wheel-macos-pypy
@@ -376,16 +395,48 @@ jobs:
             artifact: wheel-linux-pypy
             manylinux: auto
           - os: ubuntu-24.04
+            target: i686
+            artifact: wheel-linux-pypy-i686
+            manylinux: auto
+          - os: ubuntu-24.04
             target: aarch64
             artifact: wheel-linux-pypy-aarch64
             manylinux: 2_28
+          - os: ubuntu-24.04
+            target: armv7
+            artifact: wheel-linux-pypy-armv7
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: ppc64le
+            artifact: wheel-linux-pypy-ppc64le
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: s390x
+            artifact: wheel-linux-pypy-s390x
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: riscv64
+            artifact: wheel-linux-pypy-riscv64
+            manylinux: auto
+          - os: ubuntu-24.04
+            target: x86_64
+            artifact: wheel-linux-musllinux-pypy-x86_64
+            manylinux: musllinux_1_2
+          - os: ubuntu-24.04
+            target: aarch64
+            artifact: wheel-linux-musllinux-pypy-aarch64
+            manylinux: musllinux_1_2
+          - os: ubuntu-24.04
+            target: i686
+            artifact: wheel-linux-musllinux-pypy-i686
+            manylinux: musllinux_1_2
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: ${{ env.PYPY_VERSION }}
+          python-version: ${{ matrix.runner_python || matrix.python_version }}
       - name: Get Python path
         shell: bash
         run: |
@@ -401,31 +452,32 @@ jobs:
         if: runner.os == 'macOS'
         run: rustup target add x86_64-apple-darwin
       - name: Build wheels - PyPy (manylinux)
-        if: ${{ matrix.manylinux != '' }}
+        if: ${{ matrix.platform.manylinux != '' }}
         uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          target: ${{ matrix.target }}
-          manylinux: ${{ matrix.manylinux }}
-          args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ env.PYPY_VERSION }}
+          target: ${{ matrix.platform.target }}
+          manylinux: ${{ matrix.platform.manylinux }}
+          args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ matrix.python_version }}
       - name: Build wheels - PyPy
-        if: ${{ matrix.manylinux == '' }}
+        if: ${{ matrix.platform.manylinux == '' }}
         uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
-          target: ${{ matrix.target }}
+          target: ${{ matrix.platform.target }}
           args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ env.PYTHON_PATH }}
+      # The runner's PyPy loads only the wheels built for its own architecture and libc.
       - name: Install built wheel - PyPy
-        if: ${{ matrix.target != 'aarch64' || runner.os == 'macOS' }}
+        if: ${{ runner.os != 'Linux' || (matrix.platform.target == 'x86_64' && matrix.platform.manylinux == 'auto') }}
         run: |
-          uv venv --python ${{ env.PYPY_VERSION }}
+          uv venv --python ${{ matrix.python_version }}
           uv pip install dist/${{ env.PACKAGE_NAME }}-*.whl --force-reinstall
       - name: Import built wheel - PyPy on macOS ARM
-        if: ${{ matrix.target == 'aarch64' && runner.os == 'macOS' }}
+        if: ${{ matrix.platform.target == 'aarch64' && runner.os == 'macOS' }}
         run: |
           uv run --no-project python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
       - name: Upload wheels
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ matrix.artifact }}
+          name: ${{ matrix.platform.artifact }}-${{ matrix.python_version }}
           path: dist
 
   pyodide:

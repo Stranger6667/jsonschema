@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Pre-built wheels for PyPy 3.12.
+- Pre-built wheels for free-threaded CPython on Linux `i686`, `armv7l`, `ppc64le`, `s390x` and `riscv64`, on `musllinux` `i686` and on Windows `x86`.
+- Pre-built wheels for PyPy on Linux `i686`, `armv7l`, `ppc64le`, `s390x` and `riscv64`, and on `musllinux` `x86_64`, `aarch64` and `i686`.
+
 ### Fixed
 
 - Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
