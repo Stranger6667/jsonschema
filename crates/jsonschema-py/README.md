@@ -900,7 +900,7 @@ A complete extension with its build and test commands lives in
 
 ## Python support
 
-`jsonschema-rs` supports CPython 3.10 through 3.15, including free-threaded 3.14 and 3.15, and PyPy 3.11.
+`jsonschema-rs` supports CPython 3.10 through 3.15, including free-threaded 3.14 and 3.15, and PyPy 3.11 and 3.12.
 
 Pre-built wheels are available for:
 
@@ -909,7 +909,7 @@ Pre-built wheels are available for:
 - **macOS**: `x86_64`, `arm64`
 - **Windows**: `x64`, `x86`, `arm64`
 
-Free-threaded CPython and PyPy wheels are limited to `x86_64` and `arm64`.
+Free-threaded CPython and PyPy wheels cover the same platforms except musl `armv7l`; PyPy wheels for Windows are `x64` only, and PyPy 3.12 has no glibc `i686` wheel.
 
 ## Troubleshooting
 

@@ -71,9 +71,32 @@ jobs:
             manylinux: musllinux_1_2
             platform: linux/386
             image: alpine
+          # Entries with `interpreter` build for it instead of the stable ABI.
+          # The container downloads free-threaded CPython.
+          - target: ppc64le
+            manylinux: auto
+            platform: linux/ppc64le
+            image: slim
+            interpreter: 3.15t
+          # The PyPy series matches the `pp80` ABI tag of PyPy 3.12 wheels built without an interpreter.
+          - target: x86_64
+            manylinux: auto
+            platform: linux/amd64
+            container: pypy:3.12-8.0-slim
+            interpreter: pypy3.12
+          # Build only: no free-threaded CPython download exists for i686 musl, and PyPy has no releases for s390x or musl.
+          - target: i686
+            manylinux: musllinux_1_2
+            interpreter: 3.14t
+          - target: s390x
+            manylinux: auto
+            interpreter: pypy3.11
+          - target: x86_64
+            manylinux: musllinux_1_2
+            interpreter: pypy3.11
     runs-on: ubuntu-24.04
     timeout-minutes: 60
-    name: Test wheels for ${{ matrix.target }} (${{ matrix.manylinux == 'auto' && 'manylinux' || 'musllinux' }})
+    name: Test wheels for ${{ matrix.target }} (${{ matrix.manylinux == 'auto' && 'manylinux' || 'musllinux' }}${{ matrix.interpreter && format(', {0}', matrix.interpreter) || '' }})
     # Fat LTO with a single codegen unit is for published wheels; tests do not need it.
     env:
       CARGO_PROFILE_RELEASE_LTO: "false"
@@ -90,22 +113,28 @@ jobs:
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ env.PYTHON_ABI_VERSION }}
+          args: --release -m crates/jsonschema-py/Cargo.toml --out dist --interpreter ${{ matrix.interpreter || env.PYTHON_ABI_VERSION }}
       - name: Build test suite wheel
-        if: github.event_name != 'pull_request'
+        if: github.event_name != 'pull_request' && matrix.platform
         uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           target: ${{ matrix.target }}
           manylinux: ${{ matrix.manylinux }}
-          args: -m crates/jsonschema-testsuite-pyo3/Cargo.toml --features abi3 --out dist --interpreter ${{ env.PYTHON_ABI_VERSION }}
+          args: -m crates/jsonschema-testsuite-pyo3/Cargo.toml ${{ !matrix.interpreter && '--features abi3' || '' }} --out dist --interpreter ${{ matrix.interpreter || env.PYTHON_ABI_VERSION }}
       - uses: uraimo/run-on-arch-action@9893a0f995e5148dcc313ba661820f3992cffcc1 # v3.3
         name: Install and test wheels
+        if: matrix.platform
         with:
-          base_image: '--platform=${{ matrix.platform }} python:${{ env.PYTHON_ABI_VERSION }}-${{ matrix.image }}'
+          base_image: "--platform=${{ matrix.platform }} ${{ matrix.container || format('python:{0}-{1}', env.PYTHON_ABI_VERSION, matrix.image) }}"
           shell: /bin/sh
           # The image's pip rejects `riscv64` wheels.
           run: |
             pip install --upgrade pip
+            if [ "${{ matrix.interpreter && !matrix.container }}" = "true" ]; then
+              pip install uv
+              uv venv --seed --python ${{ matrix.interpreter }} /venv
+              export PATH="/venv/bin:$PATH"
+            fi
             pip install dist/jsonschema_rs-*.whl
             python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
             if [ "${{ github.event_name }}" != "pull_request" ]; then
