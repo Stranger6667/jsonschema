@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-07
+
 ### Added
 
 - **CLI**: Installing prebuilt binaries with `cargo binstall jsonschema-cli`.
@@ -2294,7 +2296,8 @@ Old names are retained for backward compatibility but will be removed in a futur
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.64.1...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.65.0...HEAD
+[0.65.0]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.64.1...rust-v0.65.0
 [0.64.1]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.64.0...rust-v0.64.1
 [0.64.0]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.63.2...rust-v0.64.0
 [0.63.2]: https://github.com/Stranger6667/jsonschema/compare/rust-v0.63.1...rust-v0.63.2
