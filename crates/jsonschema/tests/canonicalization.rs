@@ -3808,6 +3808,106 @@ fn intersect_renames_around_a_choice_it_leaves_alone() {
     }
 }
 
+fn nested_under_required_properties(leaf: Value, depth: usize) -> Value {
+    (0..depth).fold(
+        leaf,
+        |child, _| json!({"type": "object", "properties": {"child": child}, "required": ["child"]}),
+    )
+}
+
+#[test_case(5; "five objects deep")]
+#[test_case(6; "six objects deep")]
+#[test_case(12; "twelve objects deep")]
+fn covers_refutes_a_narrowed_leaf_under_nested_objects(depth: usize) {
+    let wide = canonicalize(&nested_under_required_properties(
+        json!({"type": "string"}),
+        depth,
+    ))
+    .expect("canonicalizes");
+    let narrow = canonicalize(&nested_under_required_properties(
+        json!({"type": "string", "maxLength": 5}),
+        depth,
+    ))
+    .expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+}
+
+fn multiple_of_three() -> Value {
+    json!({"type": "integer", "multipleOf": 3})
+}
+
+// No number lies between `1` and the next one a float can hold.
+fn between_adjacent_floats() -> Value {
+    json!({"type": "number", "exclusiveMinimum": 1, "exclusiveMaximum": 1.000_000_000_000_000_2})
+}
+
+#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": multiple_of_three()}), Satisfiability::Yes; "a key only additionalProperties describes")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown; "a required key whose schema shows no value")]
+#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown; "a required key whose additionalProperties schema shows no value")]
+#[test_case(&json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown; "a required key a pattern describes")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown; "more keys demanded than required")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Unknown; "a rule the required keys alone do not break")]
+fn satisfiability_under_nested_required_properties(schema: &Value, expected: Satisfiability) {
+    let nested =
+        canonicalize(&nested_under_required_properties(schema.clone(), 8)).expect("canonicalizes");
+    assert_eq!(nested.satisfiability(), expected);
+}
+
+// Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
+#[test]
+fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
+    let schema = json!({
+        "type": "object",
+        "required": ["a"],
+        "properties": {"a": multiple_of_three()},
+        "propertyNames": {"format": "only-ok"}
+    });
+    let nested = options()
+        .should_validate_formats(true)
+        .canonicalize(&nested_under_required_properties(schema, 8))
+        .expect("canonicalizes");
+    assert_eq!(nested.satisfiability(), Satisfiability::Unknown);
+}
+
+#[test_case(64, Satisfiability::Yes; "within the depth")]
+#[test_case(65, Satisfiability::Unknown; "past the depth")]
+fn satisfiability_follows_required_properties_to_a_depth(depth: usize, expected: Satisfiability) {
+    let nested = canonicalize(&nested_under_required_properties(
+        multiple_of_three(),
+        depth,
+    ))
+    .expect("canonicalizes");
+    assert_eq!(nested.satisfiability(), expected);
+}
+
+#[test_case(10, Satisfiability::Yes; "within the allowance")]
+#[test_case(16, Satisfiability::Unknown; "past the allowance")]
+fn satisfiability_reads_a_definition_once_per_required_key(
+    levels: usize,
+    expected: Satisfiability,
+) {
+    let mut definitions = Map::new();
+    for level in 0..levels {
+        let next = if level + 1 == levels {
+            json!({"type": "string"})
+        } else {
+            json!({"$ref": format!("#/$defs/L{}", level + 1)})
+        };
+        definitions.insert(
+            format!("L{level}"),
+            json!({
+                "type": "object",
+                "required": ["a", "b"],
+                "properties": {"a": next.clone(), "b": next}
+            }),
+        );
+    }
+    let document =
+        canonicalize(&json!({"$defs": definitions, "$ref": "#/$defs/L0"})).expect("canonicalizes");
+    assert_eq!(document.satisfiability(), expected);
+}
+
 // Refuting a value scans the receiver for pointers this run cannot read, and a choice holds its
 // branches where no other node does.
 #[test]
