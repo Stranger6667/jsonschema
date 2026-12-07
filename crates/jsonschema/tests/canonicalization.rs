@@ -5595,6 +5595,192 @@ fn covers_reads_distinct_references_through_their_targets() {
     "urn:a", "urn:b";
     "one cycle written in two steps and in one"
 )]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "target through a definition that is one reference, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:b", "urn:a";
+    "target through a definition that is one reference, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "target through a definition that is one reference on the covered side, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    "urn:b", "urn:a";
+    "target through a definition that is one reference on the covered side, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "key names through a definition that is one reference, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:b", "urn:a";
+    "key names through a definition that is one reference, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "key names through a definition that is one reference on the covered side, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"propertyNames": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    "urn:b", "urn:a";
+    "key names through a definition that is one reference on the covered side, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/B"}},
+        "B": {"$ref": "#/components/schemas/C"},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "target through two definitions that are one reference each"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+        "A": {"anyOf": [{"$ref": "#/components/schemas/C"}, {"$ref": "#/components/schemas/D"}]},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "target through a union of two names for it, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+        "A": {"anyOf": [{"$ref": "#/components/schemas/C"}, {"$ref": "#/components/schemas/D"}]},
+        "C": {"$ref": "#/components/schemas/D"},
+        "D": {"type": "string"}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/D"}},
+        "D": {"type": "string"}
+    }),
+    "urn:b", "urn:a";
+    "target through a union of two names for it, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"$ref": "#/components/schemas/T"},
+        "T": {"additionalProperties": {"$ref": "#/components/schemas/U"}},
+        "U": {"type": "string"}
+    }),
+    &json!({
+        "S": {"$ref": "#/components/schemas/T"},
+        "T": {"additionalProperties": {"$ref": "#/components/schemas/U"}},
+        "U": {"type": "string"}
+    }),
+    "urn:a", "urn:b";
+    "definition that is one reference ordering before its target"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/X"},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    "urn:a", "urn:b";
+    "recursive target through a definition that is one reference, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/C"}},
+        "C": {"$ref": "#/components/schemas/X"},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    "urn:b", "urn:a";
+    "recursive target through a definition that is one reference, covering side orders second"
+)]
 fn covers_reads_equal_targets_under_two_base_uris_as_one(
     covering: &Value,
     covered: &Value,

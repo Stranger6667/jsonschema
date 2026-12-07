@@ -300,10 +300,10 @@ pub(crate) fn reconcile(
 /// The renames giving every group of `within` keys whose targets are equal one name, the smallest
 /// of the group.
 ///
-/// Two targets are equal when their bodies are, each pointer read as the name of its group. Keys
-/// on a cycle start as one group, split until its members agree under that reading, so two cycles
-/// share names only where they unfold alike. A body reading `#` keeps its name: what it accepts
-/// depends on the document it is read in.
+/// Two targets are equal when their bodies are, each pointer read as the name of its group. A body
+/// that is one pointer is equal to that pointer's target. Keys on a cycle start as one group, split
+/// until its members agree under that reading, so two cycles share names only where they unfold
+/// alike. A body reading `#` keeps its name: what it accepts depends on the document it is read in.
 pub(crate) fn shared_names(
     definitions: &DefinitionMap,
     within: &BTreeSet<Arc<str>>,
@@ -328,6 +328,7 @@ pub(crate) fn shared_names(
             renames: cycle_names,
             first: AHashMap::new(),
             settled: AHashSet::new(),
+            pointers: AHashSet::new(),
         };
         for uri in within {
             names.settle(uri);
@@ -363,6 +364,8 @@ struct SharedNames<'a> {
     /// Each body off the cycles, under the names found so far, with the first key holding it.
     first: AHashMap<Schema, Arc<str>>,
     settled: AHashSet<Arc<str>>,
+    /// Every key whose body is one pointer under the names found so far.
+    pointers: AHashSet<Arc<str>>,
 }
 
 impl SharedNames<'_> {
@@ -388,7 +391,14 @@ impl SharedNames<'_> {
         if reads_root {
             return;
         }
-        match self.first.entry(rename_references(body, &self.renames)) {
+        let body = rename_references(body, &self.renames);
+        // The key joins the group of the target it points at.
+        if let SchemaKind::Reference(target) = body.kind() {
+            self.renames.insert(Arc::clone(uri), Arc::clone(target));
+            self.pointers.insert(Arc::clone(uri));
+            return;
+        }
+        match self.first.entry(body) {
             Entry::Occupied(entry) => {
                 self.renames
                     .insert(Arc::clone(uri), Arc::clone(entry.get()));
@@ -399,12 +409,13 @@ impl SharedNames<'_> {
         }
     }
 
-    /// The renames with every group under its smallest key rather than the first one visited.
+    /// The renames with every group under its smallest key rather than the first one visited. A
+    /// key whose body is one pointer never names its group: the group's name would point at itself.
     fn under_smallest(self) -> AHashMap<Arc<str>, Arc<str>> {
         let mut smallest: AHashMap<&Arc<str>, &Arc<str>> = AHashMap::new();
         for (uri, first) in &self.renames {
             let known = smallest.entry(first).or_insert(first);
-            if uri < *known {
+            if uri < *known && !self.pointers.contains(uri) {
                 *known = uri;
             }
         }
