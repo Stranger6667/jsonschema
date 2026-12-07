@@ -1,10 +1,13 @@
 //! Containment queries over canonical IR nodes.
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
+
+use ahash::AHashMap;
 
 use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
     ir::{Schema, SchemaKind, Verdict},
+    rename,
 };
 
 /// Intersections one proof under assumption may spend, nested proofs included. A nested result
@@ -41,31 +44,76 @@ pub(crate) fn covers(outer: &Schema, inner: &Schema, ctx: &CanonicalizationConte
 }
 
 fn covers_as_written(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> Verdict {
-    // A facet no checker covers reads here as met, so the equality below would prove a containment
-    // a validator carrying that checker does not have - unless `inner` demands those facets too,
+    match intersected(outer, inner, ctx) {
+        Some((intersection, inner)) if intersection == inner => Verdict::Accepts,
+        _ => Verdict::Unknown,
+    }
+}
+
+/// [`covers`] with every pointer read as the target it names, so a pointer and a copy of its
+/// target compare as equal.
+pub(crate) fn covers_through_pointers(
+    outer: &Schema,
+    inner: &Schema,
+    ctx: &CanonicalizationContext,
+) -> Verdict {
+    let Some((intersection, inner)) = intersected(outer, inner, ctx) else {
+        return Verdict::Unknown;
+    };
+    let read = RefCell::new(AHashMap::new());
+    if read_through(&intersection, ctx, &read) == read_through(&inner, ctx, &read) {
+        Verdict::Accepts
+    } else {
+        Verdict::Unknown
+    }
+}
+
+/// The intersection of the two beside `inner`, each read through the pointer it is; getting
+/// `inner` back proves `outer` covers it. `None` where the intersection proves nothing.
+fn intersected(
+    outer: &Schema,
+    inner: &Schema,
+    ctx: &CanonicalizationContext,
+) -> Option<(Schema, Schema)> {
+    // A facet no checker covers reads here as met, so the equality would prove a containment a
+    // validator carrying that checker does not have - unless `inner` demands those facets too,
     // where its own values carry them.
     let unchecked = algebra::uncheckable_string_facets(outer, ctx);
     if !unchecked.is_empty()
         && !unchecked.is_subset(&algebra::uncheckable_string_facets(inner, ctx))
     {
-        return Verdict::Unknown;
+        return None;
     }
     let (intersection, inexact) =
         ctx.probe(|| algebra::intersect(outer.clone(), inner.clone(), ctx));
     // An intersection this call could only approximate may be wider than the real one, which would
-    // make the equality below prove nothing.
+    // make the equality prove nothing.
     if inexact {
-        return Verdict::Unknown;
+        return None;
     }
     // Both sides are compared through what their pointers name, or a pointer would never be found
     // to cover what it names - itself included.
-    let intersection = algebra::resolved(intersection, ctx);
-    let inner = algebra::resolved(inner.clone(), ctx);
-    if intersection == inner {
-        Verdict::Accepts
-    } else {
-        Verdict::Unknown
-    }
+    Some((
+        algebra::resolved(intersection, ctx),
+        algebra::resolved(inner.clone(), ctx),
+    ))
+}
+
+/// `schema` with every pointer replaced by the target it names, read the same way. A pointer to a
+/// target on a cycle stays.
+fn read_through(
+    schema: &Schema,
+    ctx: &CanonicalizationContext,
+    read: &RefCell<AHashMap<Arc<str>, Schema>>,
+) -> Schema {
+    rename::replace_references(schema, &|uri| {
+        if let Some(known) = read.borrow().get(uri) {
+            return Some(known.clone());
+        }
+        let target = read_through(ctx.definition(uri)?, ctx, read);
+        read.borrow_mut().insert(Arc::clone(uri), target.clone());
+        Some(target)
+    })
 }
 
 /// Whether the target `inner` names lies inside the one `outer` names: assumed by a proof in

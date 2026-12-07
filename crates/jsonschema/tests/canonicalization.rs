@@ -5871,6 +5871,111 @@ fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
     assert_eq!(both.covers(&one).expect("compares"), Containment::Yes);
 }
 
+// A pointer and a copy of the schema it names accept the same values.
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties")]
+#[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties of any type")]
+#[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({"type": "string"}); "pattern properties")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "object", "required": ["a"]}); "object target")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", "b"]}); "enum target")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"not": {}}); "target accepting nothing")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}}), &json!({"type": "string"}); "below an array")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "null"}]}}), &json!({"type": "object", "required": ["a"]}); "in a union")]
+fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
+    let mut with_target = referenced.clone();
+    with_target["$defs"] = json!({"D": target});
+    let written = serde_json::to_string(referenced).expect("serializes");
+    let inline: Value =
+        serde_json::from_str(&written.replace(r##"{"$ref":"#/$defs/D"}"##, &target.to_string()))
+            .expect("parses");
+    let referenced = canonicalize(&with_target).expect("canonicalizes");
+    let inline = canonicalize(&inline).expect("canonicalizes");
+    assert_eq!(
+        referenced.covers(&inline).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        inline.covers(&referenced).expect("compares"),
+        Containment::Yes
+    );
+}
+
+// A target that names another target is read to the end.
+#[test]
+fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
+    let referenced = canonicalize(&json!({
+        "$defs": {
+            "D": {"type": "object", "additionalProperties": {"$ref": "#/$defs/E"}},
+            "E": {"type": "string"}
+        },
+        "type": "object",
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }))
+    .expect("canonicalizes");
+    let inline = canonicalize(&json!({
+        "type": "object",
+        "additionalProperties": {"type": "object", "additionalProperties": {"type": "string"}}
+    }))
+    .expect("canonicalizes");
+    assert_eq!(
+        referenced.covers(&inline).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        inline.covers(&referenced).expect("compares"),
+        Containment::Yes
+    );
+}
+
+// The copy is wider than the target, so nothing proves the pointer covers it.
+#[test]
+fn covers_tells_a_pointer_from_a_wider_copy_of_its_target() {
+    let referenced = canonicalize(&json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }))
+    .expect("canonicalizes");
+    let inline =
+        canonicalize(&json!({"type": "object", "additionalProperties": {"type": "string"}}))
+            .expect("canonicalizes");
+    assert_eq!(
+        referenced.covers(&inline).expect("compares"),
+        Containment::Unknown
+    );
+    assert_eq!(
+        inline.covers(&referenced).expect("compares"),
+        Containment::Yes
+    );
+}
+
+// A pointer to a recursive target stays unread, beside one that is read.
+#[test]
+fn covers_reads_a_pointer_beside_one_to_a_recursive_target() {
+    let node = json!({"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}});
+    let referenced = canonicalize(&json!({
+        "$defs": {"D": {"type": "string"}, "Node": node},
+        "type": "object",
+        "properties": {"node": {"$ref": "#/$defs/Node"}},
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }))
+    .expect("canonicalizes");
+    let inline = canonicalize(&json!({
+        "$defs": {"Node": node},
+        "type": "object",
+        "properties": {"node": {"$ref": "#/$defs/Node"}},
+        "additionalProperties": {"type": "string"}
+    }))
+    .expect("canonicalizes");
+    assert_eq!(
+        referenced.covers(&inline).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        inline.covers(&referenced).expect("compares"),
+        Containment::Yes
+    );
+}
+
 // A cyclic map leaves the pointer unread, so no value the argument names decides the question.
 #[test]
 fn covers_declines_over_an_unread_pointer() {
