@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-07
+
 ### Fixed
 
 - Memory leak with `$ref` cycles under `unevaluatedProperties` or `unevaluatedItems`.
@@ -922,7 +924,8 @@
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.1...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.65.0...HEAD
+[0.65.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.1...ruby-v0.65.0
 [0.64.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.0...ruby-v0.64.1
 [0.64.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.2...ruby-v0.64.0
 [0.63.2]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.63.1...ruby-v0.63.2
