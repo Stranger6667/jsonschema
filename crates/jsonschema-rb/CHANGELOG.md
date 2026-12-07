@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for objects nested more than five levels deep through required properties.
+
 ## [0.65.0] - 2026-12-07
 
 ### Fixed

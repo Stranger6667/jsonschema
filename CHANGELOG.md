@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `covers` and `satisfiability` answering `Unknown` for objects nested more than five levels deep through required properties.
+
 ## [0.65.0] - 2026-12-07
 
 ### Added

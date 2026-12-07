@@ -2957,7 +2957,7 @@
     }
   },
   {
-    "description": "a candidate is not walked for past the depth it costs",
+    "description": "a value for a required key is found however deep the objects nest",
     "schema": {
       "type": "object",
       "required": [
@@ -3034,7 +3034,7 @@
         }
       }
     },
-    "satisfiability": "unknown",
+    "satisfiability": "yes",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": {
@@ -3111,6 +3111,91 @@
         "a"
       ],
       "type": "object"
+    }
+  },
+  {
+    "description": "a candidate is not walked for past the depth it costs",
+    "schema": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "integer",
+                        "multipleOf": 3
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "satisfiability": "unknown",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "array",
+                  "minItems": 1,
+                  "items": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {
+                      "type": "array",
+                      "minItems": 1,
+                      "items": {
+                        "type": "integer",
+                        "multipleOf": 3
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   {

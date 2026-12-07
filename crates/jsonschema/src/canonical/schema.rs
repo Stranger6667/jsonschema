@@ -121,6 +121,8 @@ const COVERS_DIFFERENCE_BUDGET: u64 = 20_000;
 const COVERS_RESTRICTION_BUDGET: u64 = 2_000;
 /// How many properties deep `covers` looks for a single restriction to refute with.
 const RESTRICTION_DEPTH: usize = 4;
+/// How many objects deep `satisfiability` looks for the values required keys need.
+const REQUIRED_DEPTH: usize = 64;
 
 /// Object schemas that each keep one restriction of `schema`: its required keys, or one property
 /// down to one restriction of that property. Each accepts every object `schema` accepts.
@@ -371,28 +373,54 @@ impl CanonicalSchema {
     /// `No`, and treat `Unknown` like `Yes`.
     #[must_use]
     pub fn satisfiability(&self) -> Satisfiability {
-        // A pointer and the schema it names accept the same values, so the answer is the target's.
-        let mut node = &self.inner;
-        let mut walked: Vec<&Arc<str>> = Vec::new();
-        while let SchemaKind::Reference(uri) = node.kind() {
-            // A chain returning to a pointer it followed would not terminate.
-            if walked.contains(&uri) {
-                return Satisfiability::Unknown;
-            }
-            let target = if uri.as_ref() == ROOT_DEFINITION_KEY {
-                &self.document.root
-            } else {
-                match self.document.definitions.get(uri.as_ref() as &str) {
-                    Some(target) => target,
-                    None => return Satisfiability::Unknown,
-                }
-            };
-            walked.push(uri);
-            node = target;
+        let mut walked = Vec::new();
+        let Some(node) = self.followed(&self.inner, &mut walked) else {
+            return Satisfiability::Unknown;
+        };
+        let answer = Self::held_outright(node);
+        if answer != Satisfiability::Unknown {
+            return answer;
         }
+        // No value found is not the same as none existing: a required key or a divisor needs one
+        // the arms above do not build. Build it and check it, on a walk that stayed exact.
+        let context = self.context_reading(
+            &[&self.inner],
+            &[&self.document.root],
+            &self.document.definitions,
+        );
+        if let SchemaKind::Object(leaf) = node.kind() {
+            let budget = Cell::new(candidates::NODES);
+            if self.holds_required(leaf.get(), &mut walked, REQUIRED_DEPTH, &context, &budget) {
+                return Satisfiability::Yes;
+            }
+        }
+        self.exhibited(node, &context, &Cell::new(candidates::NODES))
+    }
+
+    /// The schema `node` stands for once every pointer is followed, with the pointers followed
+    /// added to `walked`. `None` where a pointer names nothing or the chain returns to a pointer
+    /// in `walked`, which would not terminate.
+    fn followed<'a>(
+        &'a self,
+        mut node: &'a Schema,
+        walked: &mut Vec<&'a Arc<str>>,
+    ) -> Option<&'a Schema> {
+        // A pointer and the schema it names accept the same values, so the answer is the target's.
+        while let SchemaKind::Reference(uri) = node.kind() {
+            if walked.contains(&uri) {
+                return None;
+            }
+            node = self.document.target(uri)?;
+            walked.push(uri);
+        }
+        Some(node)
+    }
+
+    /// What the form of `node` says on its own, without building a value.
+    fn held_outright(node: &Schema) -> Satisfiability {
         // Canonicalization reduces what it proves empty to `False`. Every other answer here names a
         // value the schema takes: a member it lists, or the shortest value of its type.
-        let answer = match node.kind() {
+        match node.kind() {
             SchemaKind::False => Satisfiability::No,
             // `Enum` carries at least two members by construction, so it names one outright, and a
             // type set constrains nothing beyond the type, which has values of its own.
@@ -455,32 +483,96 @@ impl CanonicalSchema {
             | SchemaKind::OneOf(_)
             | SchemaKind::Reference(_)
             | SchemaKind::Raw(_) => Satisfiability::Unknown,
-        };
-        if answer != Satisfiability::Unknown {
-            return answer;
         }
-        // No value found is not the same as none existing: a required key or a divisor needs one
-        // the arms above do not build. Build it and check it, on a walk that stayed exact.
-        let context = self.context_reading(
-            &[&self.inner],
-            &[&self.document.root],
-            &self.document.definitions,
-        );
+    }
+
+    /// Whether the object holding exactly the required keys of `leaf` is accepted: each key needs
+    /// a value of its own schema, and nothing else may constrain which keys an object carries.
+    fn holds_required<'a>(
+        &'a self,
+        leaf: &'a ObjectLeaf,
+        walked: &mut Vec<&'a Arc<str>>,
+        depth: usize,
+        context: &CanonicalizationContext,
+        budget: &Cell<u32>,
+    ) -> bool {
+        if depth == 0
+            || !leaf.violations.is_empty()
+            || leaf.property_names.is_some()
+            || !leaf.pattern_properties.is_empty()
+            || !leaf
+                .sizes
+                .contains(&BoundCardinality::from(leaf.required.len() as u64))
+        {
+            return false;
+        }
+        let properties = leaf.properties.as_slice();
+        leaf.required.iter().all(|key| {
+            let named = properties
+                .binary_search_by(|(name, _)| name.cmp(key))
+                .ok()
+                .map(|index| &properties[index].1);
+            // A key no keyword describes takes any value.
+            named
+                .or(leaf.additional.as_ref())
+                .is_none_or(|child| self.holds_value(child, walked, depth - 1, context, budget))
+        })
+    }
+
+    /// Whether `node` accepts some value, decided one object level at a time.
+    fn holds_value<'a>(
+        &'a self,
+        node: &'a Schema,
+        walked: &mut Vec<&'a Arc<str>>,
+        depth: usize,
+        context: &CanonicalizationContext,
+        budget: &Cell<u32>,
+    ) -> bool {
+        // A schema read through several keys is decided once per key, so the count bounds the walk.
+        let Some(left) = budget.get().checked_sub(1) else {
+            return false;
+        };
+        budget.set(left);
+        let followed = walked.len();
+        let held = self.followed(node, walked).is_some_and(|node| {
+            match (Self::held_outright(node), node.kind()) {
+                (Satisfiability::Yes, _) => true,
+                (Satisfiability::No, _) => false,
+                (Satisfiability::Unknown, SchemaKind::Object(leaf)) => {
+                    self.holds_required(leaf.get(), walked, depth, context, budget)
+                }
+                (Satisfiability::Unknown, _) => {
+                    self.exhibited(node, context, budget) == Satisfiability::Yes
+                }
+            }
+        });
+        // Only the pointers on the way down to this key can lead back to it.
+        walked.truncate(followed);
+        held
+    }
+
+    /// `Yes` when a value built for `node` is one it accepts.
+    fn exhibited(
+        &self,
+        node: &Schema,
+        context: &CanonicalizationContext,
+        budget: &Cell<u32>,
+    ) -> Satisfiability {
         // Each candidate is checked as it is built, so the walk stops at the first one accepted.
         let mut answer = Satisfiability::Unknown;
         let _ = candidates::search(
             node,
             &|uri| self.document.target(uri),
             candidates::DEPTH,
-            &Cell::new(candidates::NODES),
-            &context,
+            budget,
+            context,
             &mut |candidate| {
                 let (verdict, inexact) = context.probe(|| {
                     algebra::accepts_written_value(
                         node,
                         &candidate,
                         UncheckableFacet::Undecided,
-                        &context,
+                        context,
                     )
                 });
                 if verdict == Verdict::Accepts && !inexact && !context.outgrew_distribution() {
