@@ -41,33 +41,42 @@ pub(crate) fn rename_references(schema: &Schema, renames: &AHashMap<Arc<str>, Ar
     if renames.is_empty() {
         return schema.clone();
     }
+    replace_references(schema, &|uri| {
+        renames
+            .get(uri)
+            .map(|fresh| Schema::new(SchemaKind::Reference(Arc::clone(fresh))))
+    })
+}
+
+/// `schema` with every reference `replacement` answers for replaced by that answer.
+pub(crate) fn replace_references(
+    schema: &Schema,
+    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
+) -> Schema {
     match schema.kind() {
-        SchemaKind::Reference(uri) => match renames.get(uri) {
-            Some(fresh) => Schema::new(SchemaKind::Reference(Arc::clone(fresh))),
-            None => schema.clone(),
-        },
-        SchemaKind::Not(inner) => rebuilt(schema, inner, renames, SchemaKind::Not),
+        SchemaKind::Reference(uri) => replacement(uri).unwrap_or_else(|| schema.clone()),
+        SchemaKind::Not(inner) => rebuilt(schema, inner, replacement, SchemaKind::Not),
         SchemaKind::AllOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), renames, SchemaKind::AllOf)
+            rebuilt_branches(schema, branches.as_slice(), replacement, SchemaKind::AllOf)
         }
         SchemaKind::AnyOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), renames, SchemaKind::AnyOf)
+            rebuilt_branches(schema, branches.as_slice(), replacement, SchemaKind::AnyOf)
         }
         SchemaKind::OneOf(branches) => {
-            let mut renamed: Vec<Schema> = branches
+            let mut replaced: Vec<Schema> = branches
                 .iter()
-                .map(|branch| rename_references(branch, renames))
+                .map(|branch| replace_references(branch, replacement))
                 .collect();
-            if renamed == *branches {
+            if replaced == *branches {
                 return schema.clone();
             }
-            // Branches are held sorted, and a fresh name orders differently from the one it
+            // Branches are held sorted, and a replacement orders differently from the name it
             // replaces. Duplicates stay: multiplicity is semantic.
-            renamed.sort();
-            Schema::new(SchemaKind::OneOf(renamed))
+            replaced.sort();
+            Schema::new(SchemaKind::OneOf(replaced))
         }
-        SchemaKind::Array(leaf) => rename_array(schema, leaf.get(), renames),
-        SchemaKind::Object(leaf) => rename_object(schema, leaf.get(), renames),
+        SchemaKind::Array(leaf) => replace_in_array(schema, leaf.get(), replacement),
+        SchemaKind::Object(leaf) => replace_in_object(schema, leaf.get(), replacement),
         // A typed group's body is the value set its constructor packed, which names nothing.
         SchemaKind::TypedGroup { body, .. } => {
             debug_assert!(
@@ -88,67 +97,67 @@ pub(crate) fn rename_references(schema: &Schema, renames: &AHashMap<Arc<str>, Ar
     }
 }
 
-/// Rebuild a node around one renamed child, or hand the node back where nothing changed.
+/// Rebuild a node around one replaced child, or hand the node back where nothing changed.
 fn rebuilt(
     schema: &Schema,
     child: &Schema,
-    renames: &AHashMap<Arc<str>, Arc<str>>,
+    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
     wrap: impl FnOnce(Schema) -> SchemaKind,
 ) -> Schema {
-    let renamed = rename_references(child, renames);
-    if renamed == *child {
+    let replaced = replace_references(child, replacement);
+    if replaced == *child {
         return schema.clone();
     }
-    Schema::new(wrap(renamed))
+    Schema::new(wrap(replaced))
 }
 
-/// Rebuild an `allOf` or an `anyOf`: renaming reorders the branches, which are held sorted.
-/// Branches that two names for one target make equal are one branch.
+/// Rebuild an `allOf` or an `anyOf`: replacing reorders the branches, which are held sorted.
+/// Branches the replacements make equal are one branch.
 fn rebuilt_branches(
     schema: &Schema,
     branches: &[Schema],
-    renames: &AHashMap<Arc<str>, Arc<str>>,
+    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
     wrap: impl FnOnce(AtLeastTwo<Schema>) -> SchemaKind,
 ) -> Schema {
-    let renamed: Vec<Schema> = branches
+    let replaced: Vec<Schema> = branches
         .iter()
-        .map(|branch| rename_references(branch, renames))
+        .map(|branch| replace_references(branch, replacement))
         .collect();
-    if renamed == branches {
+    if replaced == branches {
         return schema.clone();
     }
-    match AtLeastTwo::new(renamed) {
+    match AtLeastTwo::new(replaced) {
         Ok(branches) => Schema::new(wrap(branches)),
-        Err(mut single) => single.pop().expect("renaming keeps a branch"),
+        Err(mut single) => single.pop().expect("replacing keeps a branch"),
     }
 }
 
-fn rename_array(
+fn replace_in_array(
     schema: &Schema,
     leaf: &ArrayLeaf,
-    renames: &AHashMap<Arc<str>, Arc<str>>,
+    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
 ) -> Schema {
-    let renamed = ArrayLeaf {
+    let replaced = ArrayLeaf {
         lengths: leaf.lengths.clone(),
         distinctness: leaf.distinctness,
         prefix: leaf
             .prefix
             .iter()
-            .map(|schema| rename_references(schema, renames))
+            .map(|schema| replace_references(schema, replacement))
             .collect(),
         items: leaf
             .items
             .as_ref()
-            .map(|schema| rename_references(schema, renames)),
-        // Demands are held sorted by their schema, and a fresh name orders differently from the
-        // one it replaces. Two demands that two names for one target make equal stay two: the leaf
+            .map(|schema| replace_references(schema, replacement)),
+        // Demands are held sorted by their schema, and a replacement orders differently from the
+        // name it replaces. Two demands the replacements make equal stay two: the leaf
         // accepts the same arrays, and folding them is left to the algebra.
         contains: {
             let mut demands: Vec<ContainsFacet> = leaf
                 .contains
                 .iter()
                 .map(|facet| ContainsFacet {
-                    schema: rename_references(&facet.schema, renames),
+                    schema: replace_references(&facet.schema, replacement),
                     minimum: facet.minimum.clone(),
                     maximum: facet.maximum.clone(),
                 })
@@ -157,43 +166,43 @@ fn rename_array(
             demands
         },
     };
-    if renamed == *leaf {
+    if replaced == *leaf {
         return schema.clone();
     }
     Schema::new(SchemaKind::Array(
-        NonEmpty::new(renamed).expect("renaming keeps the leaf's window"),
+        NonEmpty::new(replaced).expect("replacing keeps the leaf's window"),
     ))
 }
 
-fn rename_object(
+fn replace_in_object(
     schema: &Schema,
     leaf: &ObjectLeaf,
-    renames: &AHashMap<Arc<str>, Arc<str>>,
+    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
 ) -> Schema {
     let entries = |map: &PropertyMap| -> PropertyMap {
         map.iter()
-            .map(|(key, schema)| (Arc::clone(key), rename_references(schema, renames)))
+            .map(|(key, schema)| (Arc::clone(key), replace_references(schema, replacement)))
             .collect()
     };
-    let renamed = ObjectLeaf {
+    let replaced = ObjectLeaf {
         sizes: leaf.sizes.clone(),
         required: leaf.required.clone(),
         property_names: leaf
             .property_names
             .as_ref()
-            .map(|schema| rename_references(schema, renames)),
+            .map(|schema| replace_references(schema, replacement)),
         properties: entries(&leaf.properties),
         pattern_properties: entries(&leaf.pattern_properties),
         additional: leaf
             .additional
             .as_ref()
-            .map(|schema| rename_references(schema, renames)),
+            .map(|schema| replace_references(schema, replacement)),
         violations: sorted(
             leaf.violations
                 .iter()
                 .map(|violation| match violation {
                     ObjectViolation::NameFails(schema) => {
-                        ObjectViolation::NameFails(rename_references(schema, renames))
+                        ObjectViolation::NameFails(replace_references(schema, replacement))
                     }
                     ObjectViolation::UndeclaredValueFails {
                         names,
@@ -202,23 +211,23 @@ fn rename_object(
                     } => ObjectViolation::UndeclaredValueFails {
                         names: names.clone(),
                         patterns: patterns.clone(),
-                        additional: rename_references(additional, renames),
+                        additional: replace_references(additional, replacement),
                     },
                     ObjectViolation::PatternValueFails { pattern, schema } => {
                         ObjectViolation::PatternValueFails {
                             pattern: pattern.clone(),
-                            schema: rename_references(schema, renames),
+                            schema: replace_references(schema, replacement),
                         }
                     }
                 })
                 .collect(),
         ),
     };
-    if renamed == *leaf {
+    if replaced == *leaf {
         return schema.clone();
     }
     Schema::new(SchemaKind::Object(
-        NonEmpty::new(renamed).expect("renaming keeps the leaf's window"),
+        NonEmpty::new(replaced).expect("replacing keeps the leaf's window"),
     ))
 }
 

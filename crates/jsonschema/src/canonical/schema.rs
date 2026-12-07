@@ -904,6 +904,9 @@ impl CanonicalSchema {
             }
             None => merged,
         };
+        if contained != Verdict::Accepts {
+            contained = containment::covers_through_pointers(&merged.left, &merged.right, &context);
+        }
         let definitions = &merged.definitions;
         // A walk that approximated, or that ran out of intersections and left whatever it had
         // reached, carries no verdict - each answer below is read only where its own walk finished.

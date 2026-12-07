@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `covers` answering `Unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
 - `covers` and `satisfiability` answering `Unknown` for objects nested more than five levels deep through required properties.
 - `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 
