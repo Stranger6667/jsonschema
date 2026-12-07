@@ -9,6 +9,7 @@
 - `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for objects nested more than five levels deep through required properties.
 - `CanonicalSchema#covers` answering `:unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
+- `CanonicalSchema#subtract` keeping a difference `CanonicalSchema#satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 
 ## [0.65.0] - 2026-12-07
 

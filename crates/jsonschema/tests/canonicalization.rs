@@ -5915,6 +5915,86 @@ fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Va
     );
 }
 
+// Nothing is left of a pointer once a copy of the schema it names is taken away, nor of the copy.
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties")]
+#[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties of any type")]
+#[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({"type": "string"}); "pattern properties")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "object", "required": ["a"]}); "object target")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", "b"]}); "enum target")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"not": {}}); "target accepting nothing")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}}), &json!({"type": "string"}); "below an array")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "null"}]}}), &json!({"type": "object", "required": ["a"]}); "in a union")]
+fn subtract_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
+    let mut with_target = referenced.clone();
+    with_target["$defs"] = json!({"D": target});
+    let written = serde_json::to_string(referenced).expect("serializes");
+    let inline: Value =
+        serde_json::from_str(&written.replace(r##"{"$ref":"#/$defs/D"}"##, &target.to_string()))
+            .expect("parses");
+    let referenced = canonicalize(&with_target).expect("canonicalizes");
+    let inline = canonicalize(&inline).expect("canonicalizes");
+    assert_eq!(
+        referenced
+            .subtract(&inline)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::No
+    );
+    assert_eq!(
+        inline
+            .subtract(&referenced)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::No
+    );
+}
+
+// A copy wider than the schema the pointer names keeps the values the pointer rejects.
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "object", "additionalProperties": {"type": "string"}}); "additional properties")]
+#[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({"type": "object", "patternProperties": {"^a": {"type": "string"}}}); "pattern properties")]
+fn subtract_keeps_what_a_narrower_pointer_target_rejects(referenced: &Value, inline: &Value) {
+    let mut with_target = referenced.clone();
+    with_target["$defs"] = json!({"D": {"type": "string", "maxLength": 5}});
+    let referenced = canonicalize(&with_target).expect("canonicalizes");
+    let inline = canonicalize(inline).expect("canonicalizes");
+    assert_eq!(
+        inline
+            .subtract(&referenced)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::Unknown
+    );
+    assert_eq!(
+        referenced
+            .subtract(&inline)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::No
+    );
+}
+
+// Taking nothing away leaves the schema as it stands.
+#[test]
+fn subtract_of_nothing_keeps_pointers_that_share_no_value() {
+    let schema = canonicalize(&json!({
+        "$defs": {"integer_target": {"type": "integer"}, "string_target": {"type": "string"}},
+        "allOf": [
+            {"type": "object", "properties": {"self": {"$ref": "#"}}},
+            {"$ref": "#/$defs/integer_target"},
+            {"$ref": "#/$defs/string_target"}
+        ]
+    }))
+    .expect("canonicalizes");
+    let nothing = canonicalize(&json!(false)).expect("canonicalizes");
+    assert_eq!(
+        schema
+            .subtract(&nothing)
+            .expect("subtracts")
+            .to_json_schema(),
+        schema.to_json_schema()
+    );
+}
+
 // A target that names another target is read to the end.
 #[test]
 fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
