@@ -5,6 +5,7 @@
 ### Fixed
 
 - `covers` and `satisfiability` answering `Unknown` for objects nested more than five levels deep through required properties.
+- `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 
 ## [0.65.0] - 2026-12-07
 
