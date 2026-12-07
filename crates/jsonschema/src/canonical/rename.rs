@@ -41,26 +41,44 @@ pub(crate) fn rename_references(schema: &Schema, renames: &AHashMap<Arc<str>, Ar
     if renames.is_empty() {
         return schema.clone();
     }
-    replace_references(schema, &|uri| {
-        renames
+    replace_references(schema, &Renamed(renames))
+}
+
+/// What takes the place of the references a walk meets.
+pub(crate) trait Replacement {
+    /// The schema taking the place of the reference to `uri`, or `None` where it stays.
+    fn reference(&self, uri: &Arc<str>) -> Option<Schema>;
+
+    /// The node for the branches of an `allOf` some replacement changed.
+    fn all_of(&self, branches: Vec<Schema>) -> Schema {
+        branches_under(branches, SchemaKind::AllOf)
+    }
+}
+
+struct Renamed<'a>(&'a AHashMap<Arc<str>, Arc<str>>);
+
+impl Replacement for Renamed<'_> {
+    fn reference(&self, uri: &Arc<str>) -> Option<Schema> {
+        self.0
             .get(uri)
             .map(|fresh| Schema::new(SchemaKind::Reference(Arc::clone(fresh))))
-    })
+    }
 }
 
 /// `schema` with every reference `replacement` answers for replaced by that answer.
-pub(crate) fn replace_references(
-    schema: &Schema,
-    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
-) -> Schema {
+pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement) -> Schema {
     match schema.kind() {
-        SchemaKind::Reference(uri) => replacement(uri).unwrap_or_else(|| schema.clone()),
+        SchemaKind::Reference(uri) => replacement.reference(uri).unwrap_or_else(|| schema.clone()),
         SchemaKind::Not(inner) => rebuilt(schema, inner, replacement, SchemaKind::Not),
         SchemaKind::AllOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), replacement, SchemaKind::AllOf)
+            rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
+                replacement.all_of(branches)
+            })
         }
         SchemaKind::AnyOf(branches) => {
-            rebuilt_branches(schema, branches.as_slice(), replacement, SchemaKind::AnyOf)
+            rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
+                branches_under(branches, SchemaKind::AnyOf)
+            })
         }
         SchemaKind::OneOf(branches) => {
             let mut replaced: Vec<Schema> = branches
@@ -101,7 +119,7 @@ pub(crate) fn replace_references(
 fn rebuilt(
     schema: &Schema,
     child: &Schema,
-    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
+    replacement: &dyn Replacement,
     wrap: impl FnOnce(Schema) -> SchemaKind,
 ) -> Schema {
     let replaced = replace_references(child, replacement);
@@ -116,8 +134,8 @@ fn rebuilt(
 fn rebuilt_branches(
     schema: &Schema,
     branches: &[Schema],
-    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
-    wrap: impl FnOnce(AtLeastTwo<Schema>) -> SchemaKind,
+    replacement: &dyn Replacement,
+    combine: impl FnOnce(Vec<Schema>) -> Schema,
 ) -> Schema {
     let replaced: Vec<Schema> = branches
         .iter()
@@ -126,17 +144,21 @@ fn rebuilt_branches(
     if replaced == branches {
         return schema.clone();
     }
-    match AtLeastTwo::new(replaced) {
+    combine(replaced)
+}
+
+/// The branches under `wrap`, or the one branch they amount to.
+pub(crate) fn branches_under(
+    branches: Vec<Schema>,
+    wrap: impl FnOnce(AtLeastTwo<Schema>) -> SchemaKind,
+) -> Schema {
+    match AtLeastTwo::new(branches) {
         Ok(branches) => Schema::new(wrap(branches)),
         Err(mut single) => single.pop().expect("replacing keeps a branch"),
     }
 }
 
-fn replace_in_array(
-    schema: &Schema,
-    leaf: &ArrayLeaf,
-    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
-) -> Schema {
+fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replacement) -> Schema {
     let replaced = ArrayLeaf {
         lengths: leaf.lengths.clone(),
         distinctness: leaf.distinctness,
@@ -174,11 +196,7 @@ fn replace_in_array(
     ))
 }
 
-fn replace_in_object(
-    schema: &Schema,
-    leaf: &ObjectLeaf,
-    replacement: &dyn Fn(&Arc<str>) -> Option<Schema>,
-) -> Schema {
+fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Replacement) -> Schema {
     let entries = |map: &PropertyMap| -> PropertyMap {
         map.iter()
             .map(|(key, schema)| (Arc::clone(key), replace_references(schema, replacement)))

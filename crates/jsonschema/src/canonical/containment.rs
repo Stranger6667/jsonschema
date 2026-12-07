@@ -7,7 +7,7 @@ use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
     ir::{Schema, SchemaKind, Verdict},
-    rename,
+    rename::{self, Replacement},
 };
 
 /// Intersections one proof under assumption may spend, nested proofs included. A nested result
@@ -60,8 +60,13 @@ pub(crate) fn covers_through_pointers(
     let Some((intersection, inner)) = intersected(outer, inner, ctx) else {
         return Verdict::Unknown;
     };
-    let read = RefCell::new(AHashMap::new());
-    if read_through(&intersection, ctx, &read) == read_through(&inner, ctx, &read) {
+    let targets = ReadTargets {
+        ctx,
+        read: RefCell::new(AHashMap::new()),
+    };
+    if rename::replace_references(&intersection, &targets)
+        == rename::replace_references(&inner, &targets)
+    {
         Verdict::Accepts
     } else {
         Verdict::Unknown
@@ -99,21 +104,40 @@ fn intersected(
     ))
 }
 
-/// `schema` with every pointer replaced by the target it names, read the same way. A pointer to a
-/// target on a cycle stays.
-fn read_through(
-    schema: &Schema,
-    ctx: &CanonicalizationContext,
-    read: &RefCell<AHashMap<Arc<str>, Schema>>,
-) -> Schema {
-    rename::replace_references(schema, &|uri| {
-        if let Some(known) = read.borrow().get(uri) {
+/// Every pointer replaced by the target it names, read the same way. A pointer to a target on a
+/// cycle stays.
+struct ReadTargets<'a> {
+    ctx: &'a CanonicalizationContext,
+    read: RefCell<AHashMap<Arc<str>, Schema>>,
+}
+
+impl Replacement for ReadTargets<'_> {
+    fn reference(&self, uri: &Arc<str>) -> Option<Schema> {
+        if let Some(known) = self.read.borrow().get(uri) {
             return Some(known.clone());
         }
-        let target = read_through(ctx.definition(uri)?, ctx, read);
-        read.borrow_mut().insert(Arc::clone(uri), target.clone());
+        let target = rename::replace_references(self.ctx.definition(uri)?, self);
+        self.read
+            .borrow_mut()
+            .insert(Arc::clone(uri), target.clone());
         Some(target)
-    })
+    }
+
+    // A branch that was a pointer combines with its neighbours as the copy of its target does.
+    fn all_of(&self, branches: Vec<Schema>) -> Schema {
+        let (combined, inexact) = self.ctx.probe(|| {
+            branches
+                .iter()
+                .cloned()
+                .reduce(|left, right| algebra::intersect(left, right, self.ctx))
+                .expect("an `allOf` holds branches")
+        });
+        if inexact {
+            rename::branches_under(branches, SchemaKind::AllOf)
+        } else {
+            combined
+        }
+    }
 }
 
 /// Whether the target `inner` names lies inside the one `outer` names: assumed by a proof in

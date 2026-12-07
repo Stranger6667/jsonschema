@@ -5880,6 +5880,10 @@ fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
 #[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"not": {}}); "target accepting nothing")]
 #[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}}), &json!({"type": "string"}); "below an array")]
 #[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "null"}]}}), &json!({"type": "object", "required": ["a"]}); "in a union")]
+#[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"type": "string", "maxLength": 5}); "key names")]
+#[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"pattern": "^a"}); "key names by a target of any type")]
+#[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", "b"]}); "key names by an enum target")]
+#[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", 1]}); "key names by an enum target with a value no key is")]
 fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
     let mut with_target = referenced.clone();
     with_target["$defs"] = json!({"D": target});
