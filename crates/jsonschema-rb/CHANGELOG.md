@@ -7,6 +7,7 @@
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
 - `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for objects nested more than five levels deep through required properties.
+- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `CanonicalSchema#covers` answering `:unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
 

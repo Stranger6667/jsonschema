@@ -5943,10 +5943,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 }
 
 // The copy is wider than the target, so nothing proves the pointer covers it.
-#[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"additionalProperties": {"type": "string"}}); "additional properties")]
-#[test_case(&json!({"additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({"additionalProperties": {"type": ["string", "integer"]}}); "in a union")]
 #[test_case(&json!({"propertyNames": {"$ref": "#/$defs/D"}}), &json!({}); "key names")]
-#[test_case(&json!({"additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/D"}}}), &json!({"additionalProperties": {"type": "array"}}); "items")]
 fn covers_tells_a_pointer_from_a_wider_copy_of_its_target(referenced: &Value, inline: &Value) {
     let mut with_target = referenced.clone();
     with_target["$defs"] = json!({"D": {"type": "string", "maxLength": 5}});
@@ -5962,6 +5959,171 @@ fn covers_tells_a_pointer_from_a_wider_copy_of_its_target(referenced: &Value, in
     assert_eq!(
         inline.covers(&referenced).expect("compares"),
         Containment::Yes
+    );
+}
+
+// A value one side takes and the other turns down refutes the coverage, whichever side names its
+// property schema through a pointer.
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "additionalProperties": {"type": "string"}}),
+    Containment::No,
+    Containment::Yes;
+    "additional properties pointer against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "patternProperties": {"^a": {"$ref": "#/$defs/D"}}
+    }),
+    &json!({"type": "object", "patternProperties": {"^a": {"type": "string"}}}),
+    Containment::No,
+    Containment::Yes;
+    "pattern properties pointer against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"$ref": "#/$defs/E"}, "E": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "additionalProperties": {"type": "string"}}),
+    Containment::No,
+    Containment::Yes;
+    "pointer to a pointer against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"type": "object", "properties": {"x": {"$ref": "#/$defs/D"}}}
+    }),
+    &json!({
+        "type": "object",
+        "additionalProperties": {"type": "object", "properties": {"x": {"type": "string"}}}
+    }),
+    Containment::No,
+    Containment::Yes;
+    "pointer one property below against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "properties": {"a": {}},
+        "required": ["a"],
+        "maxProperties": 2,
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({
+        "type": "object",
+        "properties": {"a": {}},
+        "required": ["a"],
+        "maxProperties": 2,
+        "additionalProperties": {"type": "string"}
+    }),
+    Containment::No,
+    Containment::Yes;
+    "room for one undeclared key"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}
+    }),
+    &json!({"type": "object", "additionalProperties": {"type": ["string", "integer"]}}),
+    Containment::No,
+    Containment::Yes;
+    "pointer in a union against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/D"}}
+    }),
+    &json!({"type": "object", "additionalProperties": {"type": "array"}}),
+    Containment::No,
+    Containment::Yes;
+    "pointer under items against a wider copy"
+)]
+#[test_case(
+    &json!({"type": "object", "additionalProperties": {"type": "string", "maxLength": 5}}),
+    &json!({"type": "object", "additionalProperties": {"type": "string"}}),
+    Containment::No,
+    Containment::Yes;
+    "no pointer on either side"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "properties": {"a": {}},
+        "required": ["a"],
+        "maxProperties": 1,
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({
+        "type": "object",
+        "properties": {"a": {}},
+        "required": ["a"],
+        "maxProperties": 1,
+        "additionalProperties": {"type": "string"}
+    }),
+    Containment::Yes,
+    Containment::Yes;
+    "no room for an undeclared key"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "properties": {"a": {}},
+        "propertyNames": {"const": "a"},
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({
+        "type": "object",
+        "properties": {"a": {}},
+        "propertyNames": {"const": "a"},
+        "additionalProperties": {"type": "string"}
+    }),
+    Containment::Yes,
+    Containment::Yes;
+    "no name left for an undeclared key"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "additionalProperties": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "additionalProperties": {"type": "string", "maxLength": 3}}),
+    Containment::Yes,
+    Containment::No;
+    "additional properties pointer against a narrower copy"
+)]
+fn covers_compares_property_value_schemas_through_pointers(
+    first: &Value,
+    second: &Value,
+    first_covers_second: Containment,
+    second_covers_first: Containment,
+) {
+    let first = canonicalize(first).expect("canonicalizes");
+    let second = canonicalize(second).expect("canonicalizes");
+    assert_eq!(
+        first.covers(&second).expect("compares"),
+        first_covers_second
+    );
+    assert_eq!(
+        second.covers(&first).expect("compares"),
+        second_covers_first
     );
 }
 
