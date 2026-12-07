@@ -17,7 +17,10 @@ use crate::{
         context::CanonicalizationContext,
         emit, emptiness,
         error::OperandMismatch,
-        ir::{BoundCardinality, Distinctness, Schema, SchemaKind, UncheckableFacet, Verdict},
+        ir::{
+            BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
+            UncheckableFacet, Verdict,
+        },
         negate, parse, rename, CanonicalizationError, ROOT_DEFINITION_KEY,
     },
     options::PatternEngineOptions,
@@ -114,6 +117,54 @@ fn pointers_read_by(
 /// Intersections `covers` may spend on its difference, the last resort after the containment check
 /// and a value scan; a caller comparing two wide documents still gets an answer.
 const COVERS_DIFFERENCE_BUDGET: u64 = 20_000;
+/// Intersections `covers` may spend on the difference with one restriction of the covering schema.
+const COVERS_RESTRICTION_BUDGET: u64 = 2_000;
+/// How many properties deep `covers` looks for a single restriction to refute with.
+const RESTRICTION_DEPTH: usize = 4;
+
+/// Object schemas that each keep one restriction of `schema`: its required keys, or one property
+/// down to one restriction of that property. Each accepts every object `schema` accepts.
+fn single_restrictions(
+    schema: &Schema,
+    ctx: &CanonicalizationContext,
+    depth: usize,
+) -> Vec<Schema> {
+    let resolved = algebra::resolved(schema.clone(), ctx);
+    let SchemaKind::Object(leaf) = resolved.kind() else {
+        return Vec::new();
+    };
+    let leaf = leaf.get();
+    let mut restrictions = Vec::new();
+    if !leaf.required.is_empty() {
+        restrictions.push(algebra::object_leaf(
+            ObjectLeaf {
+                required: leaf.required.clone(),
+                ..ObjectLeaf::default()
+            },
+            ctx,
+        ));
+    }
+    let holding = |key: &Arc<str>, child: Schema| {
+        algebra::object_leaf(
+            ObjectLeaf {
+                properties: PropertyMap::from_sorted(vec![(Arc::clone(key), child)]),
+                ..ObjectLeaf::default()
+            },
+            ctx,
+        )
+    };
+    for (key, child) in leaf.properties.as_slice() {
+        restrictions.push(holding(key, child.clone()));
+    }
+    if depth > 0 {
+        for (key, child) in leaf.properties.as_slice() {
+            for nested in single_restrictions(child, ctx, depth - 1) {
+                restrictions.push(holding(key, nested));
+            }
+        }
+    }
+    restrictions
+}
 
 /// `Yes` when the leaf's own size or value window is enough to pick a value out of, `Unknown` when
 /// something else narrows which values are left. `Unknown` is not `No`: such a leaf usually does
@@ -807,20 +858,15 @@ impl CanonicalSchema {
         // Bounded: the difference is a side question, and one over two wide schemas costs more than
         // the answer is worth. Out of allowance it says `Unknown`, where the long walk almost always
         // lands anyway.
-        let ((difference, inexact), outgrew) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
-            context.probe(|| {
-                Self::difference(
-                    &merged.right,
-                    &merged.left,
-                    &context,
-                    definitions,
-                    same_document,
-                )
-            })
-        });
-        let left_over = if inexact || outgrew || context.outgrew_distribution() {
-            Satisfiability::Unknown
-        } else {
+        let left_over = |removed: &Schema, budget: u64| {
+            let ((difference, inexact), outgrew) = context.capped(budget, || {
+                context.probe(|| {
+                    Self::difference(&merged.right, removed, &context, definitions, same_document)
+                })
+            });
+            if inexact || outgrew || context.outgrew_distribution() {
+                return Satisfiability::Unknown;
+            }
             difference.map_or(Satisfiability::Unknown, |difference| {
                 let document = Self::combined_document(&flipped, &difference, definitions);
                 Self::within(
@@ -833,11 +879,26 @@ impl CanonicalSchema {
                 .satisfiability()
             })
         };
-        Ok(match left_over {
+        Ok(match left_over(&merged.left, COVERS_DIFFERENCE_BUDGET) {
             Satisfiability::Yes => Containment::No,
             // Nothing left over is the coverage itself, proven the other way round.
             Satisfiability::No => Containment::Yes,
-            Satisfiability::Unknown => Containment::Unknown,
+            // A value that breaks one restriction of this schema is a value it rejects, whatever
+            // the restrictions that stayed undecided say.
+            Satisfiability::Unknown => {
+                let (refuted, _) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
+                    single_restrictions(&merged.left, &context, RESTRICTION_DEPTH)
+                        .iter()
+                        .any(|restriction| {
+                            left_over(restriction, COVERS_RESTRICTION_BUDGET) == Satisfiability::Yes
+                        })
+                });
+                if refuted {
+                    Containment::No
+                } else {
+                    Containment::Unknown
+                }
+            }
         })
     }
 
