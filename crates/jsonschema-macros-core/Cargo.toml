@@ -14,7 +14,7 @@ float-roundtrip = ["serde_json/float_roundtrip"]
 bench = []
 
 [dependencies]
-fancy-regex = "0.20.2"
+fancy-regex = "0.21.0"
 indexmap = "2"
 jsonschema-graph = { version = "0.65.0", path = "../jsonschema-graph" }
 jsonschema-regex = { version = "0.65.0", path = "../jsonschema-regex" }
