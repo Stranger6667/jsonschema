@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.65.0] - 2026-12-07
+
 ### Added
 
 - Pre-built wheels for PyPy 3.12.
@@ -1901,7 +1903,8 @@
 ## 0.1.0 - 2020-06-09
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.1...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.65.0...HEAD
+[0.65.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.1...python-v0.65.0
 [0.64.1]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.0...python-v0.64.1
 [0.64.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.63.2...python-v0.64.0
 [0.63.2]: https://github.com/Stranger6667/jsonschema/compare/python-v0.63.1...python-v0.63.2
