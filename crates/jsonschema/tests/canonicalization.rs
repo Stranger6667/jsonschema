@@ -5291,6 +5291,211 @@ fn covers_reads_distinct_references_through_their_targets() {
     assert_eq!(left.covers(&right).expect("compares"), Containment::Yes);
 }
 
+// Two documents holding one schema under different URIs name equal targets apart, and which name
+// orders first decides nothing.
+#[test_case(
+    &json!({"S": {"additionalProperties": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    &json!({"S": {"additionalProperties": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    "urn:a", "urn:b";
+    "additional properties, covering side orders first"
+)]
+#[test_case(
+    &json!({"S": {"additionalProperties": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    &json!({"S": {"additionalProperties": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    "urn:b", "urn:a";
+    "additional properties, covering side orders second"
+)]
+#[test_case(
+    &json!({"S": {"propertyNames": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    &json!({"S": {"propertyNames": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    "urn:a", "urn:b";
+    "property names, covering side orders first"
+)]
+#[test_case(
+    &json!({"S": {"propertyNames": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    &json!({"S": {"propertyNames": {"$ref": "#/components/schemas/X"}}, "X": {"type": "string"}}),
+    "urn:b", "urn:a";
+    "property names, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"properties": {
+            "c": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+            "o": {"$ref": "#/components/schemas/O"}
+        }},
+        "A": {},
+        "O": {"properties": {"w": {"$ref": "#/components/schemas/W"}}},
+        "W": {"type": "object"}
+    }),
+    &json!({
+        "S": {"properties": {
+            "c": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+            "o": {"$ref": "#/components/schemas/O"}
+        }},
+        "A": {"type": "object"},
+        "O": {"properties": {
+            "s": {"$ref": "#/components/schemas/T"},
+            "w": {"$ref": "#/components/schemas/W"}
+        }},
+        "T": {},
+        "W": {"type": "object"}
+    }),
+    "urn:a", "urn:b";
+    "equal target below two targets that differ, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"properties": {
+            "c": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+            "o": {"$ref": "#/components/schemas/O"}
+        }},
+        "A": {},
+        "O": {"properties": {"w": {"$ref": "#/components/schemas/W"}}},
+        "W": {"type": "object"}
+    }),
+    &json!({
+        "S": {"properties": {
+            "c": {"additionalProperties": {"$ref": "#/components/schemas/A"}},
+            "o": {"$ref": "#/components/schemas/O"}
+        }},
+        "A": {"type": "object"},
+        "O": {"properties": {
+            "s": {"$ref": "#/components/schemas/T"},
+            "w": {"$ref": "#/components/schemas/W"}
+        }},
+        "T": {},
+        "W": {"type": "object"}
+    }),
+    "urn:b", "urn:a";
+    "equal target below two targets that differ, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    "urn:a", "urn:b";
+    "recursive target, covering side orders first"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    "urn:b", "urn:a";
+    "recursive target, covering side orders second"
+)]
+#[test_case(
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/Y"}}},
+        "Y": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    &json!({
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {"next": {"$ref": "#/components/schemas/X"}}}
+    }),
+    "urn:a", "urn:b";
+    "one cycle written in two steps and in one"
+)]
+fn covers_reads_equal_targets_under_two_base_uris_as_one(
+    covering: &Value,
+    covered: &Value,
+    covering_uri: &str,
+    covered_uri: &str,
+) {
+    let covering_resource = json!({"components": {"schemas": covering}});
+    let covered_resource = json!({"components": {"schemas": covered}});
+    let registry = Registry::new()
+        .add(covering_uri, &covering_resource)
+        .expect("resource URI is valid")
+        .add(covered_uri, &covered_resource)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonical = |uri: &str| {
+        options()
+            .with_registry(&registry)
+            .canonicalize(&json!({"$ref": format!("{uri}#/components/schemas/S")}))
+            .expect("canonicalizes")
+    };
+    let (covering, covered) = (canonical(covering_uri), canonical(covered_uri));
+    assert_eq!(
+        covering.covers(&covered).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        covered
+            .subtract(&covering)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::No
+    );
+}
+
+// Two cycles that unfold differently keep their names, so neither is read as the other.
+#[test_case("urn:a", "urn:b"; "narrower side orders first")]
+#[test_case("urn:b", "urn:a"; "narrower side orders second")]
+fn covers_tells_apart_recursive_targets_that_differ_below(narrow_uri: &str, wide_uri: &str) {
+    let narrow = json!({"components": {"schemas": {
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {
+            "next": {"$ref": "#/components/schemas/X"},
+            "leaf": {"type": "string"}
+        }}
+    }}});
+    let wide = json!({"components": {"schemas": {
+        "S": {"additionalProperties": {"$ref": "#/components/schemas/X"}},
+        "X": {"type": "object", "properties": {
+            "next": {"$ref": "#/components/schemas/X"},
+            "leaf": {}
+        }}
+    }}});
+    let registry = Registry::new()
+        .add(narrow_uri, &narrow)
+        .expect("resource URI is valid")
+        .add(wide_uri, &wide)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonical = |uri: &str| {
+        options()
+            .with_registry(&registry)
+            .canonicalize(&json!({"$ref": format!("{uri}#/components/schemas/S")}))
+            .expect("canonicalizes")
+    };
+    let (narrow, wide) = (canonical(narrow_uri), canonical(wide_uri));
+    assert_eq!(
+        narrow.covers(&wide).expect("compares"),
+        Containment::Unknown
+    );
+}
+
+// Two names for one target accept what either accepts alone, so their union is that target.
+#[test]
+fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
+    let both = canonicalize(&json!({
+        "$defs": {"A": {"type": "string"}, "B": {"type": "string"}},
+        "additionalProperties": {"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]}
+    }))
+    .expect("canonicalizes");
+    let one = canonicalize(&json!({
+        "$defs": {"A": {"type": "string"}},
+        "additionalProperties": {"$ref": "#/$defs/A"}
+    }))
+    .expect("canonicalizes");
+    assert_eq!(one.covers(&both).expect("compares"), Containment::Yes);
+    assert_eq!(both.covers(&one).expect("compares"), Containment::Yes);
+}
+
 // A cyclic map leaves the pointer unread, so no value the argument names decides the question.
 #[test]
 fn covers_declines_over_an_unread_pointer() {

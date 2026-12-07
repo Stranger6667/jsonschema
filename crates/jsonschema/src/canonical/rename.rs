@@ -1,13 +1,16 @@
-//! Renaming one operand's definition keys so two documents can resolve through one map.
+//! Renaming definition keys so each name two operands resolve through one map has one meaning.
 //!
 //! A `$defs` key is a name private to the document that declares it. Two versions of one schema
 //! give a key different bodies whenever a shared component is edited, and one map cannot bind a
-//! name twice. Renaming the keys of one side apart leaves both meanings intact and lets the
-//! operation answer.
+//! name twice: renaming the keys of one side apart leaves both meanings intact. Two keys naming
+//! equal targets are the opposite case, one meaning under two names, and take one name.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::{hash_map::Entry, BTreeSet},
+    sync::Arc,
+};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 use crate::canonical::{
     algebra, emptiness,
@@ -16,6 +19,7 @@ use crate::canonical::{
         Schema, SchemaKind,
     },
     schema::DefinitionMap,
+    ROOT_DEFINITION_KEY,
 };
 
 /// `definitions` with the renamed entries under their new keys, and every reference redirected.
@@ -34,6 +38,9 @@ pub(crate) fn rename_definitions(
 
 /// `schema` with every reference the table renames pointing at its new name.
 pub(crate) fn rename_references(schema: &Schema, renames: &AHashMap<Arc<str>, Arc<str>>) -> Schema {
+    if renames.is_empty() {
+        return schema.clone();
+    }
     match schema.kind() {
         SchemaKind::Reference(uri) => match renames.get(uri) {
             Some(fresh) => Schema::new(SchemaKind::Reference(Arc::clone(fresh))),
@@ -95,8 +102,8 @@ fn rebuilt(
     Schema::new(wrap(renamed))
 }
 
-/// Rebuild an `allOf` or an `anyOf`: renaming reorders the branches, which are held sorted. Two
-/// distinct names never become one, so the branches stay distinct and stay at least two.
+/// Rebuild an `allOf` or an `anyOf`: renaming reorders the branches, which are held sorted.
+/// Branches that two names for one target make equal are one branch.
 fn rebuilt_branches(
     schema: &Schema,
     branches: &[Schema],
@@ -110,9 +117,10 @@ fn rebuilt_branches(
     if renamed == branches {
         return schema.clone();
     }
-    let branches =
-        AtLeastTwo::new(renamed).expect("renaming is one-to-one, so the branches stay distinct");
-    Schema::new(wrap(branches))
+    match AtLeastTwo::new(renamed) {
+        Ok(branches) => Schema::new(wrap(branches)),
+        Err(mut single) => single.pop().expect("renaming keeps a branch"),
+    }
 }
 
 fn rename_array(
@@ -133,7 +141,8 @@ fn rename_array(
             .as_ref()
             .map(|schema| rename_references(schema, renames)),
         // Demands are held sorted by their schema, and a fresh name orders differently from the
-        // one it replaces.
+        // one it replaces. Two demands that two names for one target make equal stay two: the leaf
+        // accepts the same arrays, and folding them is left to the algebra.
         contains: {
             let mut demands: Vec<ContainsFacet> = leaf
                 .contains
@@ -288,6 +297,131 @@ pub(crate) fn reconcile(
     Some(renames)
 }
 
+/// The renames giving every group of `within` keys whose targets are equal one name, the smallest
+/// of the group.
+///
+/// Two targets are equal when their bodies are, each pointer read as the name of its group. Keys
+/// on a cycle start as one group, split until its members agree under that reading, so two cycles
+/// share names only where they unfold alike. A body reading `#` keeps its name: what it accepts
+/// depends on the document it is read in.
+pub(crate) fn shared_names(
+    definitions: &DefinitionMap,
+    within: &BTreeSet<Arc<str>>,
+    cyclic: &BTreeSet<Arc<str>>,
+) -> AHashMap<Arc<str>, Arc<str>> {
+    let on_cycles: Vec<(&Arc<str>, &Schema)> = cyclic
+        .iter()
+        .filter_map(|uri| definitions.get_key_value(uri))
+        .filter(|(_, body)| !refers_to(body, ROOT_DEFINITION_KEY))
+        .collect();
+    let mut cycle_names: AHashMap<Arc<str>, Arc<str>> = AHashMap::new();
+    if let Some(((smallest, _), rest)) = on_cycles.split_first() {
+        for (uri, _) in rest {
+            cycle_names.insert(Arc::clone(uri), Arc::clone(smallest));
+        }
+    }
+    let mut cycle_groups = usize::from(!on_cycles.is_empty());
+    loop {
+        let mut names = SharedNames {
+            definitions,
+            cyclic,
+            renames: cycle_names,
+            first: AHashMap::new(),
+            settled: AHashSet::new(),
+        };
+        for uri in within {
+            names.settle(uri);
+        }
+        // Keys are visited in order, so the first of a group is its smallest.
+        let mut groups: AHashMap<Schema, &Arc<str>> = AHashMap::new();
+        let mut regrouped = AHashMap::new();
+        for (uri, body) in &on_cycles {
+            match groups.entry(rename_references(body, &names.renames)) {
+                Entry::Occupied(entry) => {
+                    regrouped.insert(Arc::clone(uri), Arc::clone(entry.get()));
+                }
+                Entry::Vacant(entry) => {
+                    entry.insert(uri);
+                }
+            }
+        }
+        // Groups only ever split, so an unchanged count is an unchanged grouping.
+        if groups.len() == cycle_groups {
+            return names.under_smallest();
+        }
+        cycle_groups = groups.len();
+        cycle_names = regrouped;
+    }
+}
+
+/// One pass naming the targets off every cycle, under the names the keys on cycles hold so far.
+struct SharedNames<'a> {
+    definitions: &'a DefinitionMap,
+    cyclic: &'a BTreeSet<Arc<str>>,
+    /// Every key that is not the first of its group, with that first key.
+    renames: AHashMap<Arc<str>, Arc<str>>,
+    /// Each body off the cycles, under the names found so far, with the first key holding it.
+    first: AHashMap<Schema, Arc<str>>,
+    settled: AHashSet<Arc<str>>,
+}
+
+impl SharedNames<'_> {
+    /// Name `uri` after the targets its body reads are named, so two bodies differing only in such
+    /// names agree. A key on a cycle is left to the caller, which ends the walk.
+    fn settle(&mut self, uri: &Arc<str>) {
+        if self.cyclic.contains(uri) || !self.settled.insert(Arc::clone(uri)) {
+            return;
+        }
+        let Some(body) = self.definitions.get(uri) else {
+            return;
+        };
+        let mut read = Vec::new();
+        emptiness::collect_classified_references(body, emptiness::Position::InPlace, &mut read);
+        let mut reads_root = false;
+        for (named, _) in read {
+            if named.as_ref() == ROOT_DEFINITION_KEY {
+                reads_root = true;
+            } else {
+                self.settle(named);
+            }
+        }
+        if reads_root {
+            return;
+        }
+        match self.first.entry(rename_references(body, &self.renames)) {
+            Entry::Occupied(entry) => {
+                self.renames
+                    .insert(Arc::clone(uri), Arc::clone(entry.get()));
+            }
+            Entry::Vacant(entry) => {
+                entry.insert(Arc::clone(uri));
+            }
+        }
+    }
+
+    /// The renames with every group under its smallest key rather than the first one visited.
+    fn under_smallest(self) -> AHashMap<Arc<str>, Arc<str>> {
+        let mut smallest: AHashMap<&Arc<str>, &Arc<str>> = AHashMap::new();
+        for (uri, first) in &self.renames {
+            let known = smallest.entry(first).or_insert(first);
+            if uri < *known {
+                *known = uri;
+            }
+        }
+        let mut renames = AHashMap::new();
+        for (uri, first) in &self.renames {
+            let name = smallest[first];
+            if uri != name {
+                renames.insert(Arc::clone(uri), Arc::clone(name));
+            }
+            if first != name {
+                renames.insert(Arc::clone(first), Arc::clone(name));
+            }
+        }
+        renames
+    }
+}
+
 /// Both sides' local keys under the names the renames give them.
 pub(crate) fn rename_keys(
     left: &BTreeSet<Arc<str>>,
@@ -313,8 +447,10 @@ fn refers_to(schema: &Schema, uri: &str) -> bool {
     found.iter().any(|(named, _)| named.as_ref() == uri)
 }
 
-/// Violations are held sorted, and a fresh name orders differently from the one it replaces.
+/// Violations are held sorted and distinct: a fresh name orders differently from the one it
+/// replaces, and two names for one target make two violations equal.
 fn sorted(mut violations: Vec<ObjectViolation>) -> Vec<ObjectViolation> {
     violations.sort();
+    violations.dedup();
     violations
 }
