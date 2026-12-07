@@ -5127,6 +5127,95 @@ fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
 }
 
+// A choice whose exclusion `covers` cannot finish within its allowance.
+fn undecided_choice() -> Value {
+    json!({"oneOf": [
+        {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
+        {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
+        {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
+    ]})
+}
+
+// One restriction the argument breaks refutes the coverage, whatever the choice next to it says.
+#[test_case(
+    &json!({"type": "object", "required": ["choice"]}),
+    &json!({"type": "object"});
+    "a required key the argument may leave out"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"size": {"type": "integer"}}}),
+    &json!({"type": "object", "properties": {"size": {"type": "string"}}});
+    "a property the argument fills with another type"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["key"]}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object"}}});
+    "a required key of a property"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"inner": {"$ref": "#/$defs/Inner"}}, "$defs": {"Inner": {"type": "object", "properties": {"size": {"type": "integer"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "properties": {"size": {"type": "string"}}}}});
+    "a property of a referenced property"
+)]
+fn covers_refutes_through_one_restriction_next_to_an_undecided_choice(
+    outer: &Value,
+    inner: &Value,
+) {
+    let with_choice = |schema: &Value| {
+        let mut schema = schema.clone();
+        schema["properties"]["choice"] = undecided_choice();
+        schema
+    };
+    let outer = canonicalize(&with_choice(outer)).expect("canonicalizes");
+    let inner = canonicalize(inner).expect("canonicalizes");
+    assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
+}
+
+// The property holding the choice is itself undecided, so the refutation rests on one restriction
+// of that property.
+#[test]
+fn covers_refutes_through_one_restriction_of_a_property_holding_an_undecided_choice() {
+    let choice: Vec<Value> = (0..12)
+        .map(|index| {
+            let required = if index % 2 == 0 {
+                json!([])
+            } else {
+                json!(["kind", "number"])
+            };
+            json!({
+                "properties": {
+                    "kind": {"enum": [format!("kind-{index}")]},
+                    "number": {"maxLength": 5 + index},
+                    format!("code-{index}"): {"type": "string"}
+                },
+                "required": required
+            })
+        })
+        .collect();
+    let outer = json!({"type": "object", "properties": {"inner": {
+        "type": "object",
+        "required": ["holder", "choice"],
+        "properties": {"holder": {"type": "string"}, "choice": {"oneOf": choice}}
+    }}});
+    let inner = json!({"type": "object", "properties": {"inner": {"type": "object", "properties": {"iban": {"type": "string"}}}}});
+    let outer = canonicalize(&outer).expect("canonicalizes");
+    let inner = canonicalize(&inner).expect("canonicalizes");
+    assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
+}
+
+// No single restriction is broken, so the undecided choice keeps the answer open.
+#[test_case(&json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}}}); "the same restrictions")]
+#[test_case(&json!({"type": "object", "required": ["choice", "size"], "properties": {"size": {"const": 1}}}); "narrower restrictions")]
+fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
+    let outer = json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}});
+    let outer = canonicalize(&outer).expect("canonicalizes");
+    let inner = canonicalize(inner).expect("canonicalizes");
+    assert_eq!(
+        outer.covers(&inner).expect("compares"),
+        Containment::Unknown
+    );
+}
+
 // A cycle closing in place re-enters its target on the same value, so assuming one target inside
 // the other there proves nothing.
 #[test]

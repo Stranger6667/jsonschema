@@ -19,6 +19,7 @@
 - Quadratic build time with `$ref`s reaching one schema through many resources with `$id`.
 - `pattern` and `patternProperties` rejecting the ECMA 262 escapes `\0` and `[\b]` as invalid regular expressions.
 - `covers` returning `Unknown` for schemas that reach equal `$ref` targets under different names, such as one component under two base URIs.
+- `covers` returning `Unknown` instead of `No` when one object restriction rules the coverage out next to a part it cannot decide.
 
 ### Performance
 
