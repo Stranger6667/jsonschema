@@ -274,10 +274,12 @@ fn failing_value<'a>(
     if found.is_some() {
         return found;
     }
-    // Negated against no targets: a rule reading one keeps it under `not`, which builds no
-    // candidate of its own.
+    // Negated against the targets the run reads: a pointer kept under `not` builds no candidate of
+    // its own.
+    let detached = DefinitionMap::new();
+    let definitions = ctx.definitions().unwrap_or(&detached);
     let (difference, inexact) = ctx.probe(|| {
-        let negation = negate::negate_in_place(rule, &DefinitionMap::new(), ctx)?;
+        let negation = negate::negate_in_place(rule, definitions, ctx)?;
         Some(match governing {
             Some(schema) => algebra::intersect(schema.clone(), negation, ctx),
             None => negation,
