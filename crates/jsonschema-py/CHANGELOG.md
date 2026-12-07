@@ -5,6 +5,7 @@
 ### Fixed
 
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
+- `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
 - `CanonicalSchema.covers()` and `CanonicalSchema.satisfiability()` answering `UNKNOWN` for objects nested more than five levels deep through required properties.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `propertyNames` compared with a copy of its target.

@@ -6,7 +6,7 @@ use ahash::AHashMap;
 use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
-    ir::{Schema, SchemaKind, Verdict},
+    ir::{ArrayLeaf, ObjectLeaf, Schema, SchemaKind, Verdict},
     rename::{self, Replacement},
 };
 
@@ -136,6 +136,47 @@ impl Replacement for ReadTargets<'_> {
             rename::branches_under(branches, SchemaKind::AllOf)
         } else {
             combined
+        }
+    }
+
+    // A branch that was a pointer merges with its neighbours as the copy of its target does.
+    fn any_of(&self, branches: Vec<Schema>) -> Schema {
+        let (combined, inexact) = self
+            .ctx
+            .probe(|| algebra::union(branches.clone(), self.ctx));
+        if inexact {
+            rename::branches_under(branches, SchemaKind::AnyOf)
+        } else {
+            combined
+        }
+    }
+
+    // A facet that was a pointer folds into the leaf as the copy of its target does; the union
+    // reads a leaf left accepting every array as the bare type.
+    fn array(&self, leaf: ArrayLeaf) -> Schema {
+        let (packed, inexact) = self
+            .ctx
+            .probe(|| algebra::union(vec![algebra::array_leaf(leaf.clone(), self.ctx)], self.ctx));
+        if inexact {
+            rename::array_node(leaf)
+        } else {
+            packed
+        }
+    }
+
+    // As for an array leaf.
+    fn object(&self, leaf: ObjectLeaf) -> Schema {
+        // No object carries a key breaking a schema every key meets.
+        if leaf.violations.iter().any(algebra::no_key_breaks) {
+            return Schema::falsy();
+        }
+        let (packed, inexact) = self
+            .ctx
+            .probe(|| algebra::union(vec![algebra::object_leaf(leaf.clone(), self.ctx)], self.ctx));
+        if inexact {
+            rename::object_node(leaf)
+        } else {
+            packed
         }
     }
 }
