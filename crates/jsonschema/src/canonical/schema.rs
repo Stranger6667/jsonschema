@@ -89,6 +89,28 @@ fn pointers_read(schema: &Schema, definitions: &DefinitionMap) -> BTreeSet<Arc<s
     pointers
 }
 
+/// Every pointer `nodes` read, and every pointer `roots` read where a node reads `#`.
+fn pointers_read_by(
+    nodes: &[&Schema],
+    roots: &[&Schema],
+    definitions: &DefinitionMap,
+) -> BTreeSet<Arc<str>> {
+    // Only the reachable targets are walked: a leaf pays for what it names, not for the document
+    // it came out of.
+    let mut reachable = BTreeSet::new();
+    for node in nodes {
+        reachable.extend(pointers_read(node, definitions));
+    }
+    // Through the roots passed in: a handle's own root still names keys a merge renamed, which the
+    // merged map does not hold.
+    if reachable.contains(ROOT_DEFINITION_KEY) {
+        for root in roots {
+            reachable.extend(pointers_read(root, definitions));
+        }
+    }
+    reachable
+}
+
 /// Intersections `covers` may spend on its difference, the last resort after the containment check
 /// and a value scan; a caller comparing two wide documents still gets an answer.
 const COVERS_DIFFERENCE_BUDGET: u64 = 20_000;
@@ -555,20 +577,46 @@ impl CanonicalSchema {
     /// [`CanonicalizationError::UnsupportedResult`] when the canonical form cannot express `other`'s
     /// negation, or the intersection with it, exactly.
     pub fn subtract(&self, other: &Self) -> Result<Self, CanonicalizationError> {
-        self.combine(other, |left, right, ctx, definitions| {
-            self.difference(left, right, ctx, definitions)
-        })
+        self.check_operands(other)?;
+        let merged = self.merged_definitions(other)?;
+        let reachable = merged.reachable();
+        let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &reachable);
+        let difference = self.combined(&merged, cyclic.clone(), |left, right, ctx, definitions| {
+            let same_document = self.document.definitions.as_ref() == definitions;
+            Self::difference(left, right, ctx, definitions, same_document)
+        });
+        match &difference {
+            Ok(found) if !matches!(found.schema_kind(), SchemaKind::False) => {}
+            Err(CanonicalizationError::UnsupportedResult) => {}
+            _ => return difference,
+        }
+        // Told apart by name, two names for one target read as two schemas, which leaves a
+        // difference where `other` holds this schema. Asked again with every group of equal
+        // targets under one name - on a copy, so a difference that stays keeps the names its
+        // operands hold.
+        let covered = merged
+            .sharing_names(&reachable, &cyclic)
+            .is_some_and(|(shared, cyclic)| {
+                let context = self.context_over(&shared.definitions, cyclic);
+                containment::covers(&shared.right, &shared.left, &context) == Verdict::Accepts
+                    && !context.saw_inexact_intersection()
+                    && !context.outgrew_distribution()
+            });
+        if covered {
+            return self.combined(&merged, cyclic, |_, _, _, _| Some(Schema::falsy()));
+        }
+        difference
     }
 
     /// `self \ other` against a context and map the caller already built, or `None` where the
     /// canonical form cannot express it. The body of [`Self::subtract`], reached directly by the
     /// operations that have the frame in hand and would otherwise build a second one.
     fn difference(
-        &self,
         taken: &Schema,
         removed: &Schema,
         ctx: &CanonicalizationContext,
         definitions: &DefinitionMap,
+        same_document: bool,
     ) -> Option<Schema> {
         // A difference that is one of the operands, or empty, needs no negation -
         // and asking for one would decline over a schema whose negation is inexpressible even
@@ -604,7 +652,6 @@ impl CanonicalSchema {
         // On the operation's own context, so the negation reads the same targets; the probe keeps
         // what it approximated deciding only itself. Sharing a document keeps `#` naming the root
         // both operands were read against.
-        let same_document = self.document.definitions.as_ref() == definitions;
         let (negation, inexact) = ctx.probe(|| negate::negate_in_place(removed, definitions, ctx));
         let negation = negation?;
         // Across documents, a negation naming `#` would name the wrong root on the side that did
@@ -630,13 +677,21 @@ impl CanonicalSchema {
     ) -> Result<Self, CanonicalizationError> {
         self.check_operands(other)?;
         let merged = self.merged_definitions(other)?;
+        let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &merged.reachable());
+        self.combined(&merged, cyclic, op)
+    }
+
+    /// [`Self::combine`] over operands already merged, `cyclic` being the keys on a cycle among
+    /// those they reach.
+    fn combined(
+        &self,
+        merged: &Combined,
+        cyclic: BTreeSet<Arc<str>>,
+        op: impl FnOnce(&Schema, &Schema, &CanonicalizationContext, &DefinitionMap) -> Option<Schema>,
+    ) -> Result<Self, CanonicalizationError> {
         let definitions = &merged.definitions;
-        Self::check_document_roots(&merged, definitions)?;
-        let context = self.context_reading(
-            &[&merged.left, &merged.right],
-            &[&merged.left_root, &merged.right_root],
-            definitions,
-        );
+        Self::check_document_roots(merged, definitions)?;
+        let context = self.context_over(definitions, cyclic);
         let inner = op(&merged.left, &merged.right, &context, definitions)
             .ok_or(CanonicalizationError::UnsupportedResult)?;
         // Running out of intersections leaves whatever the walk had reached, and an approximated
@@ -644,7 +699,7 @@ impl CanonicalSchema {
         if context.outgrew_distribution() || context.saw_inexact_intersection() {
             return Err(CanonicalizationError::UnsupportedResult);
         }
-        let document = Self::combined_document(&merged, &inner, definitions);
+        let document = Self::combined_document(merged, &inner, definitions);
         let inner = if merged.root_as_pointer && is_root_pointer(&inner) {
             // A root read as `#` that comes back alone is that root again.
             document.root.clone()
@@ -681,13 +736,32 @@ impl CanonicalSchema {
         // References resolve through one map, so distinct maps make the two sides incomparable for
         // the same reason they cannot be intersected.
         let merged = self.merged_definitions(other)?;
+        let same_document = self.document.definitions.as_ref() == merged.definitions.as_ref();
+        let reachable = merged.reachable();
+        let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &reachable);
+        Self::check_document_roots(&merged, &merged.definitions)?;
+        let mut context = self.context_over(&merged.definitions, cyclic.clone());
+        let mut contained = containment::covers(&merged.left, &merged.right, &context);
+        let proven = contained == Verdict::Accepts
+            && !context.saw_inexact_intersection()
+            && !context.outgrew_distribution();
+        // Told apart by name, two names for one target read as two schemas. The answer names no
+        // target, so where the names as written prove nothing, both sides are read again with
+        // every group of equal targets under one name.
+        let shared = if proven {
+            None
+        } else {
+            merged.sharing_names(&reachable, &cyclic)
+        };
+        let merged = match shared {
+            Some((shared, cyclic)) => {
+                context = self.context_over(&shared.definitions, cyclic);
+                contained = containment::covers(&shared.left, &shared.right, &context);
+                shared
+            }
+            None => merged,
+        };
         let definitions = &merged.definitions;
-        Self::check_document_roots(&merged, definitions)?;
-        let context = self.context_reading(
-            &[&merged.left, &merged.right],
-            &[&merged.left_root, &merged.right_root],
-            definitions,
-        );
         // A walk that approximated, or that ran out of intersections and left whatever it had
         // reached, carries no verdict - each answer below is read only where its own walk finished.
         let decided = |verdict: Verdict, decided: Containment| {
@@ -696,10 +770,7 @@ impl CanonicalSchema {
             }
             (verdict == Verdict::Accepts).then_some(decided)
         };
-        if let Some(answer) = decided(
-            containment::covers(&merged.left, &merged.right, &context),
-            Containment::Yes,
-        ) {
+        if let Some(answer) = decided(contained, Containment::Yes) {
             return Ok(answer);
         }
         // Only a value `other` accepts and this schema rejects refutes the coverage, so the
@@ -737,7 +808,15 @@ impl CanonicalSchema {
         // the answer is worth. Out of allowance it says `Unknown`, where the long walk almost always
         // lands anyway.
         let ((difference, inexact), outgrew) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
-            context.probe(|| self.difference(&merged.right, &merged.left, &context, definitions))
+            context.probe(|| {
+                Self::difference(
+                    &merged.right,
+                    &merged.left,
+                    &context,
+                    definitions,
+                    same_document,
+                )
+            })
         });
         let left_over = if inexact || outgrew || context.outgrew_distribution() {
             Satisfiability::Unknown
@@ -868,24 +947,20 @@ impl CanonicalSchema {
         roots: &[&Schema],
         definitions: &Arc<DefinitionMap>,
     ) -> CanonicalizationContext {
-        // Only the reachable targets are walked for cycles: a leaf pays for what it names, not for
-        // the document it came out of.
-        let mut reachable = BTreeSet::new();
-        for node in nodes {
-            reachable.extend(pointers_read(node, definitions));
-        }
-        // Through the roots passed in: `self.document.root` still names keys the merge renamed,
-        // which this map does not hold.
-        if reachable.contains(ROOT_DEFINITION_KEY) {
-            for root in roots {
-                reachable.extend(pointers_read(root, definitions));
-            }
-        }
+        let reachable = pointers_read_by(nodes, roots, definitions);
+        self.context_over(
+            definitions,
+            emptiness::cyclic_definition_keys(definitions, &reachable),
+        )
+    }
+
+    fn context_over(
+        &self,
+        definitions: &Arc<DefinitionMap>,
+        cyclic: BTreeSet<Arc<str>>,
+    ) -> CanonicalizationContext {
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
-            .resolving(
-                Arc::clone(definitions),
-                emptiness::cyclic_definition_keys(definitions, &reachable),
-            )
+            .resolving(Arc::clone(definitions), cyclic)
     }
 
     fn check_operands(&self, other: &Self) -> Result<(), CanonicalizationError> {
@@ -1052,4 +1127,53 @@ struct Combined {
     local: Arc<BTreeSet<Arc<str>>>,
     /// Whether an operand is a document root read as `#`.
     root_as_pointer: bool,
+}
+
+impl Combined {
+    /// Every pointer the two nodes read.
+    fn reachable(&self) -> BTreeSet<Arc<str>> {
+        pointers_read_by(
+            &[&self.left, &self.right],
+            &[&self.left_root, &self.right_root],
+            &self.definitions,
+        )
+    }
+
+    /// These operands with every group of equal targets they reach under one name, beside the
+    /// keys on a cycle under those names. `None` where every target already has one name.
+    fn sharing_names(
+        &self,
+        reachable: &BTreeSet<Arc<str>>,
+        cyclic: &BTreeSet<Arc<str>>,
+    ) -> Option<(Self, BTreeSet<Arc<str>>)> {
+        // One target has one name already.
+        if reachable.len() < 2 {
+            return None;
+        }
+        let shared = rename::shared_names(&self.definitions, reachable, cyclic);
+        if shared.is_empty() {
+            return None;
+        }
+        let renamed = Self {
+            definitions: Arc::new(
+                self.definitions
+                    .iter()
+                    .map(|(uri, body)| (Arc::clone(uri), rename::rename_references(body, &shared)))
+                    .collect(),
+            ),
+            left: rename::rename_references(&self.left, &shared),
+            right: rename::rename_references(&self.right, &shared),
+            left_root: rename::rename_references(&self.left_root, &shared),
+            right_root: rename::rename_references(&self.right_root, &shared),
+            local: Arc::clone(&self.local),
+            root_as_pointer: self.root_as_pointer,
+        };
+        // A key on a cycle shares its name only with keys on cycles that unfold alike, so the
+        // names of the keys on cycles are the keys on cycles under the shared names.
+        let cyclic = cyclic
+            .iter()
+            .map(|uri| shared.get(uri).map_or_else(|| Arc::clone(uri), Arc::clone))
+            .collect();
+        Some((renamed, cyclic))
+    }
 }
