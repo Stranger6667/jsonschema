@@ -5884,6 +5884,18 @@ fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
 #[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"pattern": "^a"}); "key names by a target of any type")]
 #[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", "b"]}); "key names by an enum target")]
 #[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", 1]}); "key names by an enum target with a value no key is")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({}); "additional properties by a target accepting everything")]
+#[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({}); "pattern properties by a target accepting everything")]
+#[test_case(&json!({"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "key names by a target accepting every string")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({"type": "string"}); "in a union with a type that merges with the target")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"oneOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({"type": "string"}); "in a choice")]
+#[test_case(&json!({"not": {"type": "object", "propertyNames": {"$ref": "#/$defs/D"}}}), &json!({"type": "string"}); "negated key names by a target accepting every string")]
+#[test_case(&json!({"not": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}), &json!({}); "negated additional properties by a target accepting everything")]
+#[test_case(&json!({"not": {"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}}), &json!({}); "negated pattern properties by a target accepting everything")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/D"}}}), &json!({}); "items below an object by a target accepting everything")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "contains": {"$ref": "#/$defs/D"}}}), &json!({}); "contains below an object by a target accepting everything")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}), &json!({}); "additional properties below an object by a target accepting everything")]
+#[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({}); "in a union by a target accepting everything")]
 fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
     let mut with_target = referenced.clone();
     with_target["$defs"] = json!({"D": target});
@@ -5931,17 +5943,18 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 }
 
 // The copy is wider than the target, so nothing proves the pointer covers it.
-#[test]
-fn covers_tells_a_pointer_from_a_wider_copy_of_its_target() {
-    let referenced = canonicalize(&json!({
-        "$defs": {"D": {"type": "string", "maxLength": 5}},
-        "type": "object",
-        "additionalProperties": {"$ref": "#/$defs/D"}
-    }))
-    .expect("canonicalizes");
-    let inline =
-        canonicalize(&json!({"type": "object", "additionalProperties": {"type": "string"}}))
-            .expect("canonicalizes");
+#[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"additionalProperties": {"type": "string"}}); "additional properties")]
+#[test_case(&json!({"additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({"additionalProperties": {"type": ["string", "integer"]}}); "in a union")]
+#[test_case(&json!({"propertyNames": {"$ref": "#/$defs/D"}}), &json!({}); "key names")]
+#[test_case(&json!({"additionalProperties": {"type": "array", "items": {"$ref": "#/$defs/D"}}}), &json!({"additionalProperties": {"type": "array"}}); "items")]
+fn covers_tells_a_pointer_from_a_wider_copy_of_its_target(referenced: &Value, inline: &Value) {
+    let mut with_target = referenced.clone();
+    with_target["$defs"] = json!({"D": {"type": "string", "maxLength": 5}});
+    with_target["type"] = json!("object");
+    let mut inline = inline.clone();
+    inline["type"] = json!("object");
+    let referenced = canonicalize(&with_target).expect("canonicalizes");
+    let inline = canonicalize(&inline).expect("canonicalizes");
     assert_eq!(
         referenced.covers(&inline).expect("compares"),
         Containment::Unknown

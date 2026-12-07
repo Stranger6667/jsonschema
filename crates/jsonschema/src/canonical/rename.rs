@@ -53,6 +53,21 @@ pub(crate) trait Replacement {
     fn all_of(&self, branches: Vec<Schema>) -> Schema {
         branches_under(branches, SchemaKind::AllOf)
     }
+
+    /// The node for the branches of an `anyOf` some replacement changed.
+    fn any_of(&self, branches: Vec<Schema>) -> Schema {
+        branches_under(branches, SchemaKind::AnyOf)
+    }
+
+    /// The node for an array leaf some replacement changed.
+    fn array(&self, leaf: ArrayLeaf) -> Schema {
+        array_node(leaf)
+    }
+
+    /// The node for an object leaf some replacement changed.
+    fn object(&self, leaf: ObjectLeaf) -> Schema {
+        object_node(leaf)
+    }
 }
 
 struct Renamed<'a>(&'a AHashMap<Arc<str>, Arc<str>>);
@@ -77,7 +92,7 @@ pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement)
         }
         SchemaKind::AnyOf(branches) => {
             rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
-                branches_under(branches, SchemaKind::AnyOf)
+                replacement.any_of(branches)
             })
         }
         SchemaKind::OneOf(branches) => {
@@ -191,8 +206,13 @@ fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replace
     if replaced == *leaf {
         return schema.clone();
     }
+    replacement.array(replaced)
+}
+
+/// The node holding `leaf` as it stands.
+pub(crate) fn array_node(leaf: ArrayLeaf) -> Schema {
     Schema::new(SchemaKind::Array(
-        NonEmpty::new(replaced).expect("replacing keeps the leaf's window"),
+        NonEmpty::new(leaf).expect("replacing keeps the leaf's window"),
     ))
 }
 
@@ -244,8 +264,13 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
     if replaced == *leaf {
         return schema.clone();
     }
+    replacement.object(replaced)
+}
+
+/// The node holding `leaf` as it stands.
+pub(crate) fn object_node(leaf: ObjectLeaf) -> Schema {
     Schema::new(SchemaKind::Object(
-        NonEmpty::new(replaced).expect("replacing keeps the leaf's window"),
+        NonEmpty::new(leaf).expect("replacing keeps the leaf's window"),
     ))
 }
 

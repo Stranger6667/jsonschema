@@ -4124,6 +4124,22 @@ fn restrict_array_member(
     ))
 }
 
+/// Whether the schema `violation` needs some key to break accepts every key, or every value.
+pub(crate) fn no_key_breaks(violation: &ObjectViolation) -> bool {
+    match violation {
+        ObjectViolation::NameFails(violated) => {
+            matches!(violated.kind(), SchemaKind::True)
+                || matches!(violated.kind(), SchemaKind::MultiType(set) if set.contains(JsonType::String))
+        }
+        ObjectViolation::UndeclaredValueFails { additional, .. } => {
+            matches!(additional.kind(), SchemaKind::True)
+        }
+        ObjectViolation::PatternValueFails { schema, .. } => {
+            matches!(schema.kind(), SchemaKind::True)
+        }
+    }
+}
+
 /// Pack an object facet set into a node, collapsing the leaves that say something simpler.
 pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -> Schema {
     normalize_additional(&mut leaf, ctx);
@@ -4131,16 +4147,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     // A demand no key can break accepts nothing; negation never builds one, so reaching here is a
     // constructor bug.
     debug_assert!(
-        !leaf.violations.iter().any(|violation| match violation {
-            ObjectViolation::NameFails(violated) => matches!(violated.kind(), SchemaKind::True)
-                || matches!(violated.kind(), SchemaKind::MultiType(set) if set.contains(JsonType::String)),
-            ObjectViolation::UndeclaredValueFails { additional, .. } => {
-                matches!(additional.kind(), SchemaKind::True)
-            }
-            ObjectViolation::PatternValueFails { schema, .. } => {
-                matches!(schema.kind(), SchemaKind::True)
-            }
-        }),
+        !leaf.violations.iter().any(no_key_breaks),
         "a demand no key can break survived construction"
     );
     // Every key must satisfy the constraint, yet a demand needs one that breaks it.
