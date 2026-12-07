@@ -733,18 +733,29 @@ impl CanonicalSchema {
             Err(CanonicalizationError::UnsupportedResult) => {}
             _ => return difference,
         }
-        // Told apart by name, two names for one target read as two schemas, which leaves a
-        // difference where `other` holds this schema. Asked again with every group of equal
-        // targets under one name - on a copy, so a difference that stays keeps the names its
-        // operands hold.
-        let covered = merged
-            .sharing_names(&reachable, &cyclic)
-            .is_some_and(|(shared, cyclic)| {
-                let context = self.context_over(&shared.definitions, cyclic);
-                containment::covers(&shared.right, &shared.left, &context) == Verdict::Accepts
-                    && !context.saw_inexact_intersection()
-                    && !context.outgrew_distribution()
-            });
+        // Operands that read no pointer compare the same way however their pointers are read, and
+        // taking nothing away leaves this schema as it stands.
+        if reachable.is_empty() || matches!(merged.right.kind(), SchemaKind::False) {
+            return difference;
+        }
+        // Told apart by name, two names for one target read as two schemas, and a pointer reads
+        // as another schema than a copy of its target, which leaves a difference where `other`
+        // holds this schema. Asked again with every group of equal targets under one name, then
+        // with every pointer read as its target - on a copy, so a difference that stays keeps the
+        // names its operands hold.
+        let shared = merged.sharing_names(&reachable, &cyclic);
+        let renamed = shared.is_some();
+        let (operands, cyclic_under_names) = match &shared {
+            Some((shared, cyclic)) => (shared, cyclic.clone()),
+            None => (&merged, cyclic.clone()),
+        };
+        let context = self.context_over(&operands.definitions, cyclic_under_names);
+        let (removed, taken) = (&operands.right, &operands.left);
+        let covered = ((renamed
+            && containment::covers(removed, taken, &context) == Verdict::Accepts)
+            || containment::covers_through_pointers(removed, taken, &context) == Verdict::Accepts)
+            && !context.saw_inexact_intersection()
+            && !context.outgrew_distribution();
         if covered {
             return self.combined(&merged, cyclic, |_, _, _, _| Some(Schema::falsy()));
         }
