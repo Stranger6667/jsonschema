@@ -70,7 +70,7 @@ release-rust VERSION:
   PREV=$(grep -m1 -oE '[0-9]+\.[0-9]+\.[0-9]+' crates/jsonschema/Cargo.toml)
   PREV_RE=${PREV//./\\.}
   DATE=$(date +%Y-%m-%d)
-  FILES=(crates/jsonschema/Cargo.toml crates/jsonschema-referencing/Cargo.toml crates/jsonschema-value/Cargo.toml crates/jsonschema-cli/Cargo.toml crates/jsonschema-regex/Cargo.toml crates/jsonschema-macros-core/Cargo.toml crates/jsonschema-macros/Cargo.toml crates/jsonschema-wasm/Cargo.toml)
+  FILES=(crates/jsonschema/Cargo.toml crates/jsonschema-referencing/Cargo.toml crates/jsonschema-value/Cargo.toml crates/jsonschema-cli/Cargo.toml crates/jsonschema-regex/Cargo.toml crates/jsonschema-graph/Cargo.toml crates/jsonschema-macros-core/Cargo.toml crates/jsonschema-macros/Cargo.toml crates/jsonschema-wasm/Cargo.toml)
   perl -pi -e "s/${PREV_RE}/${VERSION}/g" "${FILES[@]}"
   perl -pi -e "s/^## \[Unreleased\]\$/## [Unreleased]\n\n## [${VERSION}] - ${DATE}/" CHANGELOG.md
   perl -pi -e "s#compare/rust-v${PREV_RE}\.\.\.HEAD#compare/rust-v${VERSION}...HEAD#" CHANGELOG.md
