@@ -10,6 +10,7 @@
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `covers` answering `Unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
+- `covers` answering `Unknown` instead of `No` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 
 ## [0.65.0] - 2026-12-07

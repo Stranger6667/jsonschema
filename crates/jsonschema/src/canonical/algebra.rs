@@ -122,7 +122,10 @@ fn holds_exactly(ctx: &CanonicalizationContext, check: impl FnOnce() -> bool) ->
 
 /// The result of a computation that rests on intersections, or `None` where the run could only
 /// approximate one of them and the result proves nothing.
-fn computed_exactly<T>(ctx: &CanonicalizationContext, compute: impl FnOnce() -> T) -> Option<T> {
+pub(crate) fn computed_exactly<T>(
+    ctx: &CanonicalizationContext,
+    compute: impl FnOnce() -> T,
+) -> Option<T> {
     let (computed, inexact) = ctx.probe(compute);
     (!inexact && !ctx.outgrew_distribution()).then_some(computed)
 }

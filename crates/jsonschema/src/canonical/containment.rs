@@ -6,7 +6,10 @@ use ahash::AHashMap;
 use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
-    ir::{ArrayLeaf, ObjectLeaf, Schema, SchemaKind, Verdict},
+    ir::{
+        ArrayLeaf, BoundCardinality, LengthBounds, ObjectLeaf, ObjectViolation, Schema, SchemaKind,
+        Verdict,
+    },
     rename::{self, Replacement},
 };
 
@@ -71,6 +74,16 @@ pub(crate) fn covers_through_pointers(
     } else {
         Verdict::Unknown
     }
+}
+
+/// `schema` with every pointer replaced by the target it names. A pointer to a target on a cycle
+/// stays.
+pub(crate) fn read_through_pointers(schema: &Schema, ctx: &CanonicalizationContext) -> Schema {
+    let targets = ReadTargets {
+        ctx,
+        read: RefCell::new(AHashMap::new()),
+    };
+    rename::replace_references(schema, &targets)
 }
 
 /// The intersection of the two beside `inner`, each read through the pointer it is; getting
@@ -165,10 +178,23 @@ impl Replacement for ReadTargets<'_> {
     }
 
     // As for an array leaf.
-    fn object(&self, leaf: ObjectLeaf) -> Schema {
+    fn object(&self, mut leaf: ObjectLeaf) -> Schema {
         // No object carries a key breaking a schema every key meets.
         if leaf.violations.iter().any(algebra::no_key_breaks) {
             return Schema::falsy();
+        }
+        // Every key breaks a schema no key meets, so that demand is for a key.
+        let demands = leaf.violations.len();
+        leaf.violations.retain(|violation| match violation {
+            ObjectViolation::NameFails(names) => !matches!(names.kind(), SchemaKind::False),
+            ObjectViolation::UndeclaredValueFails { .. }
+            | ObjectViolation::PatternValueFails { .. } => true,
+        });
+        if leaf.violations.len() < demands {
+            leaf.sizes = leaf.sizes.intersect(LengthBounds {
+                minimum: Some(BoundCardinality::from(1)),
+                maximum: None,
+            });
         }
         let (packed, inexact) = self
             .ctx

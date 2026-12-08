@@ -5962,7 +5962,7 @@ fn subtract_keeps_what_a_narrower_pointer_target_rejects(referenced: &Value, inl
             .subtract(&referenced)
             .expect("subtracts")
             .satisfiability(),
-        Satisfiability::Unknown
+        Satisfiability::Yes
     );
     assert_eq!(
         referenced
@@ -6015,26 +6015,6 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
     assert_eq!(
         referenced.covers(&inline).expect("compares"),
         Containment::Yes
-    );
-    assert_eq!(
-        inline.covers(&referenced).expect("compares"),
-        Containment::Yes
-    );
-}
-
-// The copy is wider than the target, so nothing proves the pointer covers it.
-#[test_case(&json!({"propertyNames": {"$ref": "#/$defs/D"}}), &json!({}); "key names")]
-fn covers_tells_a_pointer_from_a_wider_copy_of_its_target(referenced: &Value, inline: &Value) {
-    let mut with_target = referenced.clone();
-    with_target["$defs"] = json!({"D": {"type": "string", "maxLength": 5}});
-    with_target["type"] = json!("object");
-    let mut inline = inline.clone();
-    inline["type"] = json!("object");
-    let referenced = canonicalize(&with_target).expect("canonicalizes");
-    let inline = canonicalize(&inline).expect("canonicalizes");
-    assert_eq!(
-        referenced.covers(&inline).expect("compares"),
-        Containment::Unknown
     );
     assert_eq!(
         inline.covers(&referenced).expect("compares"),
@@ -6189,7 +6169,118 @@ fn covers_tells_a_pointer_from_a_wider_copy_of_its_target(referenced: &Value, in
     Containment::No;
     "additional properties pointer against a narrower copy"
 )]
-fn covers_compares_property_value_schemas_through_pointers(
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object"}),
+    Containment::No,
+    Containment::Yes;
+    "property names pointer against every name"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "propertyNames": {"type": "string", "maxLength": 7}}),
+    Containment::No,
+    Containment::Yes;
+    "property names pointer against a wider copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "propertyNames": {"type": "string", "maxLength": 3}}),
+    Containment::Yes,
+    Containment::No;
+    "property names pointer against a narrower copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"$ref": "#/$defs/E"}, "E": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object"}),
+    Containment::No,
+    Containment::Yes;
+    "property names pointer to a pointer against every name"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "pattern": "^x"}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object"}),
+    Containment::No,
+    Containment::Yes;
+    "property names pointer to a pattern against every name"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "pattern": "^x"}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "propertyNames": {"type": "string", "pattern": "^x"}}),
+    Containment::Yes,
+    Containment::Yes;
+    "property names pointer to a pattern against a copy"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string"}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object"}),
+    Containment::Yes,
+    Containment::Yes;
+    "property names pointer to every string"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "integer"}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object"}),
+    Containment::No,
+    Containment::Yes;
+    "property names pointer to a target no name satisfies"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "string", "maxLength": 5}},
+        "type": "object",
+        "propertyNames": {"$ref": "#/$defs/D"}
+    }),
+    &json!({"type": "object", "maxProperties": 0}),
+    Containment::Yes,
+    Containment::No;
+    "property names pointer against the empty object"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"type": "integer"}},
+        "type": "object",
+        "required": ["a"],
+        "not": {"propertyNames": {"$ref": "#/$defs/D"}}
+    }),
+    &json!({"type": "object", "required": ["a"], "minProperties": 3}),
+    Containment::Yes,
+    Containment::No;
+    "required key breaking a property names pointer no name satisfies"
+)]
+fn covers_compares_property_schemas_through_pointers(
     first: &Value,
     second: &Value,
     first_covers_second: Containment,
