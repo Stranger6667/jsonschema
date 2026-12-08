@@ -13,6 +13,7 @@
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
+- Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.
 
 ## [0.65.0] - 2026-12-07
 

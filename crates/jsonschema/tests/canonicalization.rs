@@ -8918,3 +8918,73 @@ fn long_reference_chain_canonicalizes_on_small_stack(link: ChainLink) {
         .expect("the thread finishes");
     assert_eq!(emitted, expected);
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+const NESTING_DEPTH: usize = 1000;
+
+#[cfg(not(target_arch = "wasm32"))]
+const LARGE_STACK_SIZE: usize = 64 * 1024 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum Nesting {
+    Properties,
+    Items,
+    Not,
+    AnyOf,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn nested_schema(nesting: Nesting) -> Value {
+    let mut schema = json!({"type": "string"});
+    for _ in 0..NESTING_DEPTH {
+        schema = match nesting {
+            Nesting::Properties => {
+                json!({"type": "object", "properties": {"child": schema}, "required": ["child"]})
+            }
+            Nesting::Items => json!({"type": "array", "items": schema, "minItems": 1}),
+            Nesting::Not => {
+                json!({"type": "object", "not": {"patternProperties": {"^a": schema}}})
+            }
+            Nesting::AnyOf => json!({"anyOf": [
+                {"type": "array", "items": schema, "minItems": 1},
+                {"type": "null"}
+            ]}),
+        };
+    }
+    schema
+}
+
+// The whole test runs on a large stack, so only the emit under test is held to the small one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case(Nesting::Properties; "properties")]
+#[test_case(Nesting::Items; "items")]
+#[test_case(Nesting::Not; "not")]
+#[test_case(Nesting::AnyOf; "any of")]
+fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting) {
+    std::thread::Builder::new()
+        .stack_size(LARGE_STACK_SIZE)
+        .spawn(move || {
+            let schema = nested_schema(nesting);
+            let canonical = options()
+                .with_draft(Draft::Draft202012)
+                .canonicalize(&schema)
+                .expect("canonicalizes");
+            let reparsed = std::thread::scope(|scope| {
+                std::thread::Builder::new()
+                    .stack_size(SMALL_STACK_SIZE)
+                    .spawn_scoped(scope, || canonical.to_json_schema())
+                    .expect("the thread starts")
+                    .join()
+                    .expect("the thread finishes")
+            });
+            let again = options()
+                .with_draft(Draft::Draft202012)
+                .canonicalize(&reparsed)
+                .expect("canonicalizes");
+            assert_eq!(again, canonical);
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the thread finishes");
+}
