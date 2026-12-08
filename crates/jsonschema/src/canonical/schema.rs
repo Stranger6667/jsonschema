@@ -558,8 +558,33 @@ impl CanonicalSchema {
         context: &CanonicalizationContext,
         budget: &Cell<u32>,
     ) -> Satisfiability {
+        if self.accepts_candidate(node, context, budget) {
+            return Satisfiability::Yes;
+        }
+        // A key checked against a name schema holding a pointer decides nothing. The node with each
+        // target in place of its pointer accepts the same values.
+        if algebra::contains_reference(node) {
+            let read = algebra::computed_exactly(context, || {
+                containment::read_through_pointers(node, context)
+            });
+            if read
+                .is_some_and(|read| read != *node && self.accepts_candidate(&read, context, budget))
+            {
+                return Satisfiability::Yes;
+            }
+        }
+        Satisfiability::Unknown
+    }
+
+    /// Whether some value built for `node` is one it accepts.
+    fn accepts_candidate(
+        &self,
+        node: &Schema,
+        context: &CanonicalizationContext,
+        budget: &Cell<u32>,
+    ) -> bool {
         // Each candidate is checked as it is built, so the walk stops at the first one accepted.
-        let mut answer = Satisfiability::Unknown;
+        let mut accepted = false;
         let _ = candidates::search(
             node,
             &|uri| self.document.target(uri),
@@ -576,13 +601,13 @@ impl CanonicalSchema {
                     )
                 });
                 if verdict == Verdict::Accepts && !inexact && !context.outgrew_distribution() {
-                    answer = Satisfiability::Yes;
+                    accepted = true;
                     return ControlFlow::Break(());
                 }
                 ControlFlow::Continue(())
             },
         );
-        answer
+        accepted
     }
 
     /// Whether this node contains no `$ref` at all, so nothing of its document can be seen through
