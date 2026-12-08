@@ -8858,3 +8858,63 @@ fn a_wide_union_under_every_key_leaves_room_for_the_next_key() {
         .expect("canonicalizes");
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
+
+// Definitions in each generated `$ref` chain.
+#[cfg(not(target_arch = "wasm32"))]
+const CHAIN_LENGTH: usize = 1000;
+// Stack of the canonicalizing thread: far below what one frame per hop would need.
+#[cfg(not(target_arch = "wasm32"))]
+const SMALL_STACK_SIZE: usize = 256 * 1024;
+
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Copy)]
+enum ChainLink {
+    Bare,
+    RequiredKeys,
+}
+
+// Definitions `L0` to `L{CHAIN_LENGTH - 1}` each refer to the next; the last is a string.
+#[cfg(not(target_arch = "wasm32"))]
+fn reference_chain(link: ChainLink) -> Value {
+    let mut definitions = Map::new();
+    for index in 0..CHAIN_LENGTH {
+        let next = if index + 1 < CHAIN_LENGTH {
+            json!({"$ref": format!("#/$defs/L{}", index + 1)})
+        } else {
+            json!({"type": "string"})
+        };
+        let definition = match link {
+            ChainLink::Bare => next,
+            ChainLink::RequiredKeys => json!({
+                "type": "object",
+                "required": ["a", "b"],
+                "properties": {"a": next, "b": next}
+            }),
+        };
+        definitions.insert(format!("L{index}"), definition);
+    }
+    json!({"$defs": definitions, "$ref": "#/$defs/L0"})
+}
+
+// Spawning a thread with a set stack size is unsupported on wasm targets.
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case(ChainLink::Bare; "bare")]
+#[test_case(ChainLink::RequiredKeys; "required keys")]
+fn long_reference_chain_canonicalizes_on_small_stack(link: ChainLink) {
+    let schema = reference_chain(link);
+    let mut expected = schema.clone();
+    expected["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    let emitted = std::thread::Builder::new()
+        .stack_size(SMALL_STACK_SIZE)
+        .spawn(move || {
+            options()
+                .with_draft(Draft::Draft202012)
+                .canonicalize(&schema)
+                .expect("canonicalizes")
+                .to_json_schema()
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the thread finishes");
+    assert_eq!(emitted, expected);
+}

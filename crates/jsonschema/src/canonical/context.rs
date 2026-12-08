@@ -489,13 +489,16 @@ impl CanonicalizationContext {
         self.declined_at.get()
     }
 
-    /// Parse a schema this run wrote itself, keeping what it declines on off the record: those
-    /// nodes are not the document's, and the node standing in for them is the one being rewritten.
-    pub(crate) fn over_rewritten<T>(&self, parse: impl FnOnce() -> T) -> T {
-        let before = self.declined_at.replace(None);
-        let parsed = parse();
-        self.declined_at.set(before);
-        parsed
+    /// Start parsing a schema this run wrote itself, keeping what it declines on off the record:
+    /// those nodes are not the document's, and the node standing in for them is the one being
+    /// rewritten. Hands back the decline noted so far, for [`Self::leave_rewritten`].
+    pub(crate) fn enter_rewritten(&self) -> Option<usize> {
+        self.declined_at.replace(None)
+    }
+
+    /// The written schema is parsed: the decline noted before it stands again.
+    pub(crate) fn leave_rewritten(&self, declined: Option<usize>) {
+        self.declined_at.set(declined);
     }
 
     pub(crate) fn validate_formats(&self) -> bool {
