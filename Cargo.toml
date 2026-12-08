@@ -11,7 +11,8 @@ repository = "https://github.com/Stranger6667/jsonschema"
 license = "MIT"
 
 [workspace.dependencies]
-ahash = { version = "0.8", features = ["serde"] }
+# This version supplies getrandom 0.4 and enables its browser backend on Wasm.
+ahash = { version = "0.8.16", features = ["serde"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1"
 

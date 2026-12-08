@@ -224,6 +224,11 @@ jobs:
             needs_wasm_bindgen: false
             features: "resolve-async,macros"
             display: wasm32-wasip1 (async)
+          - target: wasm32-wasip3
+            needs_wasmtime: true
+            needs_wasm_bindgen: false
+            features: "macros"
+            display: wasm32-wasip3 (sync)
           - target: wasm32-unknown-unknown
             needs_wasmtime: false
             needs_wasm_bindgen: true
@@ -266,6 +271,7 @@ jobs:
       - name: Run tests
         env:
           JSONSCHEMA_SUITE_DRAFT_FILTER: draft2020-12
+          CARGO_TARGET_WASM32_WASIP3_RUNNER: "wasmtime run --dir ."
         run: |
           if [ -n "${{ matrix.features }}" ]; then
             cargo test --target ${{ matrix.target }} --no-default-features --features "${{ matrix.features }}" -p jsonschema
