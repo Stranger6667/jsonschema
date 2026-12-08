@@ -1,10 +1,12 @@
-#![cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+#![cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "wasi")))]
 
 use jsonschema::{self, Draft};
 use serde_json::json;
+#[cfg(target_os = "unknown")]
 use wasm_bindgen_test::wasm_bindgen_test;
 
-#[wasm_bindgen_test]
+#[cfg_attr(target_os = "unknown", wasm_bindgen_test)]
+#[cfg_attr(target_os = "wasi", test)]
 fn validates_simple_object_instances() {
     let schema = json!({
         "type": "object",
@@ -22,7 +24,8 @@ fn validates_simple_object_instances() {
     assert!(!validator.is_valid(&json!({"age": 7})));
 }
 
-#[wasm_bindgen_test]
+#[cfg_attr(target_os = "unknown", wasm_bindgen_test)]
+#[cfg_attr(target_os = "wasi", test)]
 fn validates_formats_with_options() {
     let options = jsonschema::options()
         .with_draft(Draft::Draft202012)
@@ -35,7 +38,8 @@ fn validates_formats_with_options() {
     assert!(!validator.is_valid(&json!("definitely not an email")));
 }
 
-#[wasm_bindgen_test]
+#[cfg_attr(target_os = "unknown", wasm_bindgen_test)]
+#[cfg_attr(target_os = "wasi", test)]
 fn validates_uuid_format() {
     let options = jsonschema::options()
         .with_draft(Draft::Draft202012)

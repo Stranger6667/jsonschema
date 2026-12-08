@@ -54,9 +54,6 @@ reqwest = { version = "0.13", default-features = false, features = [
 # Crypto provider for TLS: aws-lc-rs by default, or ring when tls-ring feature is enabled
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"], optional = true }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
-
 # Mirror reqwest's wasm cfg; other wasm targets get native deps that don't build.
 [target.'cfg(all(target_arch = "wasm32", any(target_os = "unknown", target_os = "none")))'.dependencies]
 reqwest = { version = "0.13", features = ["json"], default-features = false, optional = true }

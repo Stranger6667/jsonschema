@@ -13,9 +13,6 @@ license.workspace = true
 default = []
 retrieve-async = ["dep:async-trait", "dep:futures"]
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "0.3.4", features = ["wasm_js"] }
-
 [dependencies]
 ahash.workspace = true
 
@@ -33,8 +30,6 @@ micromap = "0.3.0"
 benchmark = { path = "../benchmark/" }
 codspeed-criterion-compat = { version = "6.1", default-features = false }
 criterion = { version = "0.8", default-features = false }
-# This one is to make `wasm32-unknown-unknown` lints happy (codspeed depends on it)
-getrandom = { version = "0.4", features = ["wasm_js"] }
 referencing_testsuite = { package = "jsonschema-referencing-testsuite", path = "../jsonschema-referencing-testsuite/" }
 test-case = "3.3.1"
 tokio = { version = "1", features = ["macros", "rt"] }
