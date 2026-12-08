@@ -92,6 +92,31 @@ impl<F: Json> Validate<F> for RefValidator<F> {
     }
 }
 
+/// A `$ref` to the schema holding it, which applies that schema to the same value again. It
+/// records the loop and answers as a cut cycle does.
+struct SelfReferenceValidator {
+    location: Location,
+    absolute: Option<Arc<Uri<String>>>,
+}
+
+impl<F: Json> Validate<F> for SelfReferenceValidator {
+    fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
+        ctx.record_loop::<F>(&self.location, || self.absolute.clone(), instance);
+        true
+    }
+
+    fn validate<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        _location: &LazyLocation,
+        _tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        ctx.record_loop::<F>(&self.location, || self.absolute.clone(), instance);
+        Ok(())
+    }
+}
+
 /// Like `RefValidator` but holds a concrete target instead of `BoxedValidator<F>`,
 /// eliminating one layer of vtable dispatch on every validation call.
 /// Used for non-recursive refs: a compiled node, or a placeholder for a deferred one.
@@ -381,16 +406,18 @@ fn compile_reference_validator<'a, F: Json>(
         Err(error) => return Some(Err(ValidationError::from(error))),
     };
 
-    // Direct self-reference - skip to avoid infinite recursion. This compares node identity
-    // rather than URIs because the location pointer is relative to the enclosing document
-    // while the base URI may come from an `$id`-bearing subresource; composing the two
-    // yields a URI that does not denote this schema and can collide with the target's.
+    // A direct self-reference loops on every value. It compares node identity, not URIs: the
+    // location pointer is relative to the enclosing document while the base URI may come from an
+    // `$id` subresource, so joining them can name another schema.
     if resolved
         .contents()
         .as_object()
         .is_some_and(|target| std::ptr::eq(target, parent))
     {
-        return None;
+        return Some(Ok(Box::new(SelfReferenceValidator {
+            location: ctx.location().clone(),
+            absolute: ctx.absolute_location(ctx.location()),
+        })));
     }
 
     // Every reference naming this schema shares its node; a `$dynamicRef` names the schema it
@@ -601,7 +628,7 @@ pub(crate) fn compile_recursive_ref<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{error::ValidationErrorKind, tests_util, ValidationError};
+    use crate::{error::ValidationErrorKind, tests_util, PatternOptions, ValidationError};
     use ahash::HashMap;
     use referencing::{Retrieve, Uri};
     use serde_json::{json, Value};
@@ -663,27 +690,139 @@ mod tests {
             .unwrap()
     }
 
-    // A `$ref` re-entered while it is being validated counts as satisfied, so the sibling `$ref`
-    // cannot be served a result taken outside that state.
-    #[test]
-    fn self_reference_under_not_agrees_across_modes() {
-        let schema = json!({"allOf": [{"not": {"$ref": "#"}}, {"$ref": "#"}]});
-        tests_util::is_not_valid(&schema, &json!([]));
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}), &json!(1); "chain closed through not, number")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}), &json!({}); "chain closed through not, object")]
+    #[test_case(&json!({"allOf": [{"not": {"$ref": "#"}}, {"$ref": "#"}]}), &json!([]); "root under not and beside it")]
+    #[test_case(&json!({"$ref": "#"}), &json!(1); "only a reference to itself")]
+    #[test_case(&json!({"$defs": {"a": {"allOf": [{"$ref": "#/$defs/b"}]}, "b": {"allOf": [{"$ref": "#/$defs/a"}]}}, "$ref": "#/$defs/a"}), &json!(1); "two definitions through allOf")]
+    #[test_case(&json!({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}), &json!(1); "negation of itself")]
+    #[test_case(&json!({"$defs": {"D0": {"allOf": [{"$ref": "#/$defs/D4"}]}, "D2": {"allOf": [{"$ref": "#/$defs/D4"}], "anyOf": [{"$ref": "#/$defs/D0"}, true]}, "D3": {"not": {"$ref": "#/$defs/D3"}, "oneOf": [{"$ref": "#/$defs/D2"}, true]}, "D4": {"allOf": [{"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D4"}]}}, "$ref": "#/$defs/D0"}), &json!(1); "shared targets on the loop")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}), &json!(42); "ring of two references")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}), &json!({"any": "value"}); "ring of three references")]
+    fn loop_on_one_value_is_infinite_recursion(schema: &Value, instance: &Value) {
+        let validator = crate::validator_for(schema).expect("the schema compiles");
+        tests_util::assert_loops(&validator, instance);
     }
 
-    // A cycle that applies `D3` or `D4` to its own instance again, while each is also reached on
-    // other paths: a result kept while the cycle is cut short holds only where it was computed.
-    #[test_case(
-        &json!({"$defs": {
-            "D0": {"allOf": [{"$ref": "#/$defs/D4"}]},
-            "D2": {"allOf": [{"$ref": "#/$defs/D4"}], "anyOf": [{"$ref": "#/$defs/D0"}, true]},
-            "D3": {"not": {"$ref": "#/$defs/D3"}, "oneOf": [{"$ref": "#/$defs/D2"}, true]},
-            "D4": {"allOf": [{"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D4"}]}
-        }, "$ref": "#/$defs/D0"}),
-        &json!(1),
-        false;
-        "under oneOf"
-    )]
+    #[test]
+    fn loop_error_names_the_schema_and_the_value() {
+        let schema = json!({"properties": {"x": {"$ref": "#/$defs/a"}}, "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}});
+        let instance = json!({"x": 1});
+        let validator = crate::validator_for(&schema).expect("the schema compiles");
+        let error = validator
+            .validate(&instance)
+            .expect_err("a loop is an error");
+        assert_eq!(
+            error.to_string(),
+            "Infinite recursion: `#/$defs/a` reaches itself on the same value"
+        );
+        assert_eq!(error.schema_path().as_str(), "/$defs/a");
+        assert_eq!(error.instance_path().as_str(), "/x");
+    }
+
+    #[test_case(&json!({"$id": "https://example.com/root", "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), Some("https://example.com/root#/$defs/a"); "in a document with an identifier")]
+    #[test_case(&json!({"$defs": {"a": {"$id": "https://example.com/a", "not": {"$ref": "#"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), Some("https://example.com/a#"); "in an embedded resource")]
+    #[test_case(&json!({"$id": "https://example.com/root", "properties": {"x": {"$ref": "#/properties/x"}}}), Some("https://example.com/root#/properties/x"); "through a reference to the schema holding it")]
+    #[test_case(&json!({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), None; "in a document without an identifier")]
+    fn loop_error_has_the_absolute_location(schema: &Value, expected: Option<&str>) {
+        let validator = crate::validator_for(schema).expect("the schema compiles");
+        let instance = json!({"x": 1});
+        let error = validator
+            .validate(&instance)
+            .expect_err("a loop is an error");
+        assert_eq!(error.absolute_keyword_location().map(Uri::as_str), expected);
+        let evaluation = validator.evaluate(&instance);
+        let locations: Vec<_> = evaluation
+            .iter_errors()
+            .map(|entry| {
+                (
+                    entry.schema_location.to_owned(),
+                    entry.absolute_keyword_location.map(Uri::as_str),
+                )
+            })
+            .collect();
+        assert_eq!(
+            locations,
+            [(
+                expected.map_or_else(|| error.schema_path().as_str().to_owned(), str::to_owned),
+                expected
+            )]
+        );
+    }
+
+    #[test_case(&json!({"unevaluatedProperties": false, "anyOf": [true, {"properties": {"b": true}, "$ref": "#/anyOf/1"}]}); "reference to the schema holding it")]
+    #[test_case(&json!({"unevaluatedProperties": false, "anyOf": [true, {"properties": {"b": true}, "$ref": "#/$defs/x"}], "$defs": {"x": {"$ref": "#/anyOf/1"}}}); "two references")]
+    fn loop_met_only_while_finding_evaluated_locations_is_cut(schema: &Value) {
+        let validator = crate::validator_for(schema).expect("the schema compiles");
+        let instance = json!({"b": 1});
+        assert!(validator.is_valid(&instance));
+        assert!(validator.validate(&instance).is_ok());
+    }
+
+    #[test]
+    fn ordinary_error_before_the_loop() {
+        let validator =
+            crate::validator_for(&json!({"allOf": [{"type": "string"}, {"$ref": "#"}]}))
+                .expect("the schema compiles");
+        let instance = json!(1);
+        let first = validator
+            .validate(&instance)
+            .expect_err("1 is not a string");
+        assert!(matches!(first.kind(), ValidationErrorKind::Type { .. }));
+        let errors: Vec<_> = validator.iter_errors(&instance).collect();
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].kind(),
+            ValidationErrorKind::InfiniteRecursion
+        ));
+    }
+
+    #[test]
+    fn loop_below_a_branch_that_stops_early() {
+        let validator = crate::validator_for(&json!({"anyOf": [true, {"$ref": "#"}]}))
+            .expect("the schema compiles");
+        assert!(validator.is_valid(&json!(1)));
+        assert!(!validator.evaluate(&json!(1)).flag().valid);
+    }
+
+    #[test]
+    fn loop_beside_an_unfinished_pattern_match() {
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
+            .build(&json!({"allOf": [{"pattern": "(?<=ab)c"}, {"$ref": "#"}]}))
+            .expect("the schema compiles");
+        tests_util::assert_loops(&validator, &json!("abc"));
+    }
+
+    // A property name is not a value under the instance, so the error points at the instance.
+    #[test]
+    fn loop_on_a_property_name() {
+        let validator = crate::validator_for(&json!({"propertyNames": {"$ref": "#/$defs/a"}, "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}}))
+            .expect("the schema compiles");
+        let instance = json!({"abc": 1});
+        let errors: Vec<_> = validator.iter_errors(&instance).collect();
+        assert_eq!(errors.len(), 1);
+        assert!(matches!(
+            errors[0].kind(),
+            ValidationErrorKind::InfiniteRecursion
+        ));
+        assert_eq!(errors[0].instance_path().as_str(), "");
+    }
+
+    #[test]
+    fn deep_data_through_a_property_is_not_a_loop() {
+        let schema = json!({"$defs": {"node": {"properties": {"next": {"$ref": "#/$defs/node"}}}}, "$ref": "#/$defs/node"});
+        let mut instance = json!({});
+        for _ in 0..120 {
+            instance = json!({"next": instance});
+        }
+        let validator = crate::validator_for(&schema).expect("the schema compiles");
+        assert!(validator.is_valid(&instance));
+        assert!(validator.validate(&instance).is_ok());
+    }
+
+    // Loops through targets that other paths reach as well; `validate` may stop at an ordinary
+    // error first.
     #[test_case(
         &json!({"$defs": {
             "D0": {"not": {"$ref": "#/$defs/D3"}},
@@ -692,27 +831,11 @@ mod tests {
             "D3": {"anyOf": [{"$ref": "#/$defs/D1"}]},
             "D4": {"allOf": [{"$ref": "#/$defs/D3"}], "anyOf": [{"$ref": "#/$defs/D4"}]}
         }, "$ref": "#/$defs/D0"}),
-        &json!(2),
-        true;
+        &json!(2);
         "under not"
     )]
-    fn shared_target_on_a_cycle_on_one_instance_agrees_across_modes(
-        schema: &Value,
-        instance: &Value,
-        valid: bool,
-    ) {
-        if valid {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
-    }
-
-    // `D6` leads into a cycle that applies `D3` and `D4` to their own instance again: a result kept
-    // for `D6` while that cycle is cut short would hide the `anyOf` error.
-    #[test]
-    fn shared_target_reaching_a_cycle_on_one_instance_keeps_every_error() {
-        let schema = json!({"$defs": {
+    #[test_case(
+        &json!({"$defs": {
             "D0": {"allOf": [{"$ref": "#/$defs/D2"}], "properties": {"a": {"$ref": "#/$defs/D6"}, "b": {"$ref": "#/$defs/D3"}}},
             "D1": {"allOf": [{"$ref": "#/$defs/D5"}, {"$ref": "#/$defs/D3"}], "properties": {"a": {"$ref": "#/$defs/D1"}, "b": {"$ref": "#/$defs/D6"}}},
             "D2": {"allOf": [{"$ref": "#/$defs/D6"}, {"$ref": "#/$defs/D1"}], "properties": {"a": {"$ref": "#/$defs/D2"}, "b": {"required": ["a"]}}},
@@ -720,28 +843,13 @@ mod tests {
             "D4": {"anyOf": [{"const": 1}, {"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D6"}], "items": {"$ref": "#/$defs/D2"}},
             "D5": {"properties": {"a": {"$ref": "#/$defs/D0"}}},
             "D6": {"oneOf": [{"$ref": "#/$defs/D2"}, {"$ref": "#/$defs/D1"}, {"$ref": "#/$defs/D5"}]}
-        }, "$ref": "#/$defs/D0"});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let mut errors: Vec<(String, String)> = validator
-            .iter_errors(&json!({"a": 1}))
-            .map(|error| {
-                (
-                    error.instance_path().as_str().to_owned(),
-                    error.schema_path().as_str().to_owned(),
-                )
-            })
-            .collect();
-        errors.sort();
-        errors.dedup();
-        assert_eq!(
-            errors,
-            [
-                ("", "/$defs/D4/anyOf"),
-                ("", "/$defs/D6/oneOf"),
-                ("/a", "/$defs/D6/oneOf")
-            ]
-            .map(|(instance, schema)| (instance.to_owned(), schema.to_owned()))
-        );
+        }, "$ref": "#/$defs/D0"}),
+        &json!({"a": 1});
+        "reaching the loop through a member"
+    )]
+    fn loop_through_shared_targets(schema: &Value, instance: &Value) {
+        let validator = crate::validator_for(schema).expect("the schema compiles");
+        tests_util::assert_loops(&validator, instance);
     }
 
     #[test]
@@ -1740,7 +1848,15 @@ mod tests {
     #[test]
     fn test_infinite_loop() {
         let validator = crate::validator_for(&json!({"$ref": "#"})).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(42)));
+        let instance = json!(42);
+        let error = validator
+            .validate(&instance)
+            .expect_err("a loop is an error");
+        assert_eq!(
+            error.to_string(),
+            "Infinite recursion: `#` reaches itself on the same value"
+        );
+        assert_eq!(error.schema_path().as_str(), "");
     }
 
     #[test]
@@ -1983,31 +2099,6 @@ mod tests {
     }
 
     #[test]
-    fn test_circular_local_refs_compile() {
-        let schema = json!({
-            "$defs": {
-                "a": {"$ref": "#/$defs/b"},
-                "b": {"$ref": "#/$defs/a"}
-            },
-            "$ref": "#/$defs/a"
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        // A pure $ref cycle is equivalent to `true` schema
-        for instance in [
-            json!(42),
-            json!("string"),
-            json!(null),
-            json!({"nested": [1, 2, 3]}),
-        ] {
-            assert!(validator.is_valid(&instance));
-            assert!(validator.validate(&instance).is_ok());
-            assert_eq!(validator.iter_errors(&instance).count(), 0);
-            assert!(validator.evaluate(&instance).flag().valid);
-        }
-    }
-
-    #[test]
     fn test_circular_refs_with_constraints() {
         let schema = json!({
             "$defs": {
@@ -2037,25 +2128,6 @@ mod tests {
         assert!(!validator.is_valid(&invalid_nested));
         assert!(validator.validate(&invalid_nested).is_err());
         assert!(validator.iter_errors(&invalid_nested).count() > 0);
-    }
-
-    #[test]
-    fn test_longer_circular_chain() {
-        let schema = json!({
-            "$defs": {
-                "a": {"$ref": "#/$defs/b"},
-                "b": {"$ref": "#/$defs/c"},
-                "c": {"$ref": "#/$defs/a"}
-            },
-            "$ref": "#/$defs/a"
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        let instance = json!({"any": "value"});
-        assert!(validator.is_valid(&instance));
-        assert!(validator.validate(&instance).is_ok());
-        assert_eq!(validator.iter_errors(&instance).count(), 0);
-        assert!(validator.evaluate(&instance).flag().valid);
     }
 
     #[test]
@@ -2797,8 +2869,8 @@ mod tests {
         assert!(!validator.is_valid(&json!("text")));
     }
 
-    /// Without the nested `$id` the inner `$ref` really does target its own enclosing schema,
-    /// which stays an unconstrained self-loop.
+    // Without the nested `$id` the inner `$ref` targets its enclosing schema, which loops on every
+    // value.
     #[test]
     fn pointer_ref_without_nested_id_remains_a_self_reference() {
         let schema = json!({
@@ -2812,8 +2884,8 @@ mod tests {
             }
         });
         let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(1)));
-        assert!(validator.is_valid(&json!("text")));
+        tests_util::assert_loops(&validator, &json!(1));
+        tests_util::assert_loops(&validator, &json!("text"));
     }
 
     /// The same shape reached through a `Registry` rather than inline, which enters resolution
@@ -3611,9 +3683,7 @@ mod tests {
         &json!({"$id": "https://example.com/root", "$ref": "#/$defs/cycle", "$defs": {"cycle": {"$id": "cycle", "minProperties": 1, "allOf": [{"$ref": "#"}], "additionalProperties": {"$ref": "root#/$defs/cycle"}}}}),
         &json!({}),
         &json!([
-            {"message": "{} has less than 1 property", "instancePath": "", "schemaPath": "/$defs/cycle/minProperties", "evaluationPath": "/$ref/minProperties", "absoluteKeywordLocation": "https://example.com/cycle#/minProperties"},
-            {"message": "{} has less than 1 property", "instancePath": "", "schemaPath": "/minProperties", "evaluationPath": "/$ref/allOf/0/$ref/minProperties", "absoluteKeywordLocation": "https://example.com/cycle#/minProperties"},
-            {"message": "{} has less than 1 property", "instancePath": "", "schemaPath": "/minProperties", "evaluationPath": "/$ref/allOf/0/$ref/allOf/0/$ref/minProperties", "absoluteKeywordLocation": "https://example.com/cycle#/minProperties"}
+            {"message": "Infinite recursion: `#` reaches itself on the same value", "instancePath": "", "schemaPath": "", "evaluationPath": "", "absoluteKeywordLocation": "https://example.com/cycle#"}
         ])
         ; "pointer into an embedded resource and its root fragment"
     )]
@@ -3621,8 +3691,7 @@ mod tests {
         &json!({"$id": "https://example.com/root", "": {"maxProperties": 0}, "minProperties": 1, "allOf": [{"$ref": "#"}], "additionalProperties": {"$ref": "#/"}}),
         &json!({"a": {"b": 1}}),
         &json!([
-            {"message": "{\"b\":1} has more than 0 properties", "instancePath": "/a", "schemaPath": "//maxProperties", "evaluationPath": "/additionalProperties/$ref/maxProperties", "absoluteKeywordLocation": "https://example.com/root#//maxProperties"},
-            {"message": "{\"b\":1} has more than 0 properties", "instancePath": "/a", "schemaPath": "//maxProperties", "evaluationPath": "/allOf/0/$ref/additionalProperties/$ref/maxProperties", "absoluteKeywordLocation": "https://example.com/root#//maxProperties"}
+            {"message": "Infinite recursion: `#` reaches itself on the same value", "instancePath": "", "schemaPath": "", "evaluationPath": "", "absoluteKeywordLocation": "https://example.com/root#"}
         ])
         ; "root fragment and member with an empty name"
     )]
@@ -3831,8 +3900,7 @@ mod tests {
         }
     }
 
-    // The root is the node a `$ref` to it names, so a schema reports the same as the root and below
-    // a root that only references it, by pointer or by its `$id`.
+    // A self-applying root loops alone and below a root that references it by pointer or `$id`.
     #[test_case(&json!({"not": {"$ref": "#"}}); "under not")]
     #[test_case(&json!({"minProperties": 2, "allOf": [{"$ref": "#"}]}); "from allOf")]
     #[test_case(
@@ -3844,7 +3912,7 @@ mod tests {
         "from allOf beside a dynamic anchor"
     )]
     #[test_case(&json!({"$dynamicAnchor": "node", "not": {"$ref": "#"}}); "under not beside a dynamic anchor")]
-    fn root_referencing_itself_reports_as_a_ref_target(schema: &Value) {
+    fn root_referencing_itself_loops(schema: &Value) {
         for draft in [
             crate::Draft::Draft4,
             crate::Draft::Draft7,
@@ -3853,20 +3921,61 @@ mod tests {
         ] {
             let definitions = definitions_keyword(draft);
             let pointer = format!("#/{definitions}/x");
-            assert_reported_alike(
-                draft,
-                schema,
-                &json!({"$ref": pointer, definitions: {"x": naming_root_by(schema, &pointer)}}),
-            );
             let identified = with_id(schema, draft);
-            assert_reported_alike(
-                draft,
-                &identified,
-                &json!({"$ref": SELF_REFERENCING_ID, definitions: {"x": identified}}),
-            );
+            for form in [
+                schema.clone(),
+                json!({"$ref": pointer, definitions: {"x": naming_root_by(schema, &pointer)}}),
+                identified.clone(),
+                json!({"$ref": SELF_REFERENCING_ID, definitions: {"x": identified}}),
+            ] {
+                assert_loops_on_every_value(draft, &form);
+            }
         }
     }
 
+    fn assert_loops_on_every_value(draft: crate::Draft, schema: &Value) {
+        let validator = crate::options()
+            .with_draft(draft)
+            .build(schema)
+            .expect("Valid schema");
+        for instance in [json!({}), json!({"a": 1, "b": 2}), json!(0), json!(1)] {
+            tests_util::assert_loops(&validator, &instance);
+        }
+    }
+
+    #[test_case(
+        crate::Draft::Draft201909,
+        &json!({"$recursiveAnchor": true, "type": "object", "properties": {"c": {"$id": "inner", "$recursiveAnchor": true, "properties": {"c": {"$recursiveRef": "#"}}}}});
+        "recursive reference from an embedded resource"
+    )]
+    #[test_case(
+        crate::Draft::Draft202012,
+        &json!({"$dynamicAnchor": "node", "type": "object", "properties": {"c": {"$id": "inner", "$dynamicAnchor": "node", "properties": {"c": {"$dynamicRef": "#node"}}}}});
+        "dynamic reference from an embedded resource"
+    )]
+    fn root_with_id_referencing_itself_reports_as_a_ref_target(
+        draft: crate::Draft,
+        schema: &Value,
+    ) {
+        let identified = with_id(schema, draft);
+        assert_reported_alike(
+            draft,
+            &identified,
+            &json!({"$ref": SELF_REFERENCING_ID, "$defs": {"x": identified}}),
+        );
+    }
+
+    fn not_an_object_at(instance_path: &str, evaluation_path: &str) -> Value {
+        json!([{
+            "message": "1 is not of type \"object\"",
+            "instancePath": instance_path,
+            "schemaPath": "/type",
+            "evaluationPath": evaluation_path,
+            "absoluteKeywordLocation": "https://example.com/x#/type",
+        }])
+    }
+
+    // A self-applying root with an `$id` loops, also below a root that references it by that `$id`.
     #[test_case(
         crate::Draft::Draft201909,
         &json!({"$recursiveAnchor": true, "minimum": 1, "allOf": [{"$recursiveRef": "#"}]});
@@ -3902,36 +4011,13 @@ mod tests {
         &json!({"$ref": "#", "minimum": 1, "allOf": [{"$ref": "#"}]});
         "from allOf beside a reference to itself"
     )]
-    #[test_case(
-        crate::Draft::Draft201909,
-        &json!({"$recursiveAnchor": true, "type": "object", "properties": {"c": {"$id": "inner", "$recursiveAnchor": true, "properties": {"c": {"$recursiveRef": "#"}}}}});
-        "recursive reference from an embedded resource"
-    )]
-    #[test_case(
-        crate::Draft::Draft202012,
-        &json!({"$dynamicAnchor": "node", "type": "object", "properties": {"c": {"$id": "inner", "$dynamicAnchor": "node", "properties": {"c": {"$dynamicRef": "#node"}}}}});
-        "dynamic reference from an embedded resource"
-    )]
-    fn root_with_id_referencing_itself_reports_as_a_ref_target(
-        draft: crate::Draft,
-        schema: &Value,
-    ) {
+    fn root_with_id_referencing_itself_loops(draft: crate::Draft, schema: &Value) {
         let identified = with_id(schema, draft);
-        assert_reported_alike(
+        assert_loops_on_every_value(draft, &identified);
+        assert_loops_on_every_value(
             draft,
-            &identified,
             &json!({"$ref": SELF_REFERENCING_ID, "$defs": {"x": identified}}),
         );
-    }
-
-    fn not_an_object_at(instance_path: &str, evaluation_path: &str) -> Value {
-        json!([{
-            "message": "1 is not of type \"object\"",
-            "instancePath": instance_path,
-            "schemaPath": "/type",
-            "evaluationPath": evaluation_path,
-            "absoluteKeywordLocation": "https://example.com/x#/type",
-        }])
     }
 
     // A resource `x` holds stays in the dynamic scope below it, entered inline or by a pointer, so

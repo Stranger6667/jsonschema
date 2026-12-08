@@ -1,4 +1,4 @@
-use super::super::{compile_schema, CompileContext, CompiledExpr};
+use super::super::{compile_schema, evaluation::references, CompileContext, CompiledExpr};
 use crate::codegen::emit::ValueEmitter;
 use quote::quote;
 use serde_json::{Map, Value};
@@ -21,14 +21,16 @@ pub(crate) fn compile<E: ValueEmitter>(
         else_schema.map(|s| ctx.with_schema_path_segment("else", |ctx| compile_schema(ctx, s)));
 
     // A present branch that is trivially true adds no constraint; when every
-    // present branch is trivial the whole keyword is a no-op.
+    // present branch is trivial the whole keyword is a no-op, unless `if` may loop, which the run
+    // reports.
     let then_trivial = then_check
         .as_ref()
         .is_none_or(CompiledExpr::is_trivially_true);
     let else_trivial = else_check
         .as_ref()
         .is_none_or(CompiledExpr::is_trivially_true);
-    if then_trivial && else_trivial {
+    let may_loop = !ctx.same_instance_ref_targets.is_empty() && references(if_schema);
+    if then_trivial && else_trivial && !may_loop {
         return None;
     }
 

@@ -300,6 +300,9 @@ pub enum ValidationErrorKind {
     Format { format: String },
     /// `contentEncoding` decoded the string to bytes that are not UTF-8.
     FromUtf8 { error: FromUtf8Error },
+    /// A reference cycle applies a schema to the value it is already validating, so validation
+    /// never ends.
+    InfiniteRecursion,
     /// More items than `maxContains` are valid under the `contains` subschema.
     MaxContains { limit: u64 },
     /// Too many items in an array.
@@ -404,7 +407,7 @@ impl ValidationErrorKind {
             ValidationErrorKind::UnevaluatedItems { .. } => "unevaluatedItems",
             ValidationErrorKind::UnevaluatedProperties { .. } => "unevaluatedProperties",
             ValidationErrorKind::UniqueItems => "uniqueItems",
-            ValidationErrorKind::Referencing(_) => "$ref",
+            ValidationErrorKind::InfiniteRecursion | ValidationErrorKind::Referencing(_) => "$ref",
         })
     }
 }
@@ -503,6 +506,11 @@ impl<'a> ValidationError<'a> {
     #[must_use]
     pub fn absolute_keyword_location(&self) -> Option<&Uri<String>> {
         self.repr.absolute_keyword_location.uri().map(Arc::as_ref)
+    }
+
+    /// [`Self::absolute_keyword_location`], shared.
+    pub(crate) fn absolute_location(&self) -> Option<&Arc<Uri<String>>> {
+        self.repr.absolute_keyword_location.uri()
     }
 
     /// Locates the error at `uri`, or under the default base for `None`, unless a node closer to
@@ -872,6 +880,19 @@ impl<'a> ValidationError<'a> {
             instance_path,
             schema_path,
             tracker,
+        )
+    }
+    pub(crate) fn infinite_recursion(
+        schema_path: Location,
+        instance_path: Location,
+        instance: LazyInstance<'a>,
+    ) -> ValidationError<'a> {
+        Self::borrowed(
+            instance,
+            ValidationErrorKind::InfiniteRecursion,
+            instance_path,
+            schema_path,
+            LazyEvaluationPath::SameAsSchemaPath,
         )
     }
     pub(crate) fn format(
@@ -1602,6 +1623,11 @@ pub(crate) fn write_message(
         ValidationErrorKind::FalseSchema => {
             write!(f, "False schema does not allow {value}")
         }
+        ValidationErrorKind::InfiniteRecursion => write!(
+            f,
+            "Infinite recursion: `#{}` reaches itself on the same value",
+            error.schema_path().as_str()
+        ),
         ValidationErrorKind::Maximum { limit } => {
             write!(f, "{value} is greater than the maximum of {limit}")
         }

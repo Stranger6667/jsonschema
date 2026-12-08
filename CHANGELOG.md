@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING**: an `InfiniteRecursion` error for `$ref`s that loop on one value, instead of passing the reference that closes the loop. Fix the schema; exhaustive matches on `ValidationErrorKind` need a new arm.
+- `canonicalize` returning `CanonicalizationError::InfiniteRecursion` for such schemas instead of a canonical form.
+
 ### Fixed
 
 - `covers` answering `Unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.

@@ -42,9 +42,9 @@ match instance {
                 if let Some(__e) = '__first_error: {
                     if let __Value::Array(arr) = instance {
                         let __one_of_matches_0 = (true as usize) + (true as usize);
-                        let __guard_0 = (|instance: &__Value| validate_ref_0(
+                        let __guard_0 = __ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                             instance,
-                        ))(instance);
+                        ))(instance));
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !(__guard_0

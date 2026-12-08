@@ -49,9 +49,9 @@ match instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (__key, __value) in obj.iter() {
                             let key_str = __key.as_str();
-                            if !((|instance: &__Value| validate_ref_0(
+                            if !(__ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                                 instance,
-                            ))(instance) && (matches!(key_str, "a"))) && !(false)
+                            ))(instance)) && (matches!(key_str, "a"))) && !(false)
                             {
                                 __unexpected.push(__key.clone());
                             }

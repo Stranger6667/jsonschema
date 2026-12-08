@@ -56,7 +56,7 @@ match instance {
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {
-                                        let valid = match instance {
+                                        let valid = __ignoring_loops(|| match instance {
                                             __Value::Array(arr) => {
                                                 arr.get(0usize)
                                                     .map_or(
@@ -68,7 +68,7 @@ match instance {
                                                     )
                                             }
                                             _ => true,
-                                        };
+                                        });
                                         __report_guard_0 = Some(valid);
                                         valid
                                     }

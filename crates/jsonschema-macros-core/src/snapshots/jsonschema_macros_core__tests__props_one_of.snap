@@ -84,16 +84,16 @@ match instance {
                             if !({
                                 let mut __one_of_matches = 0usize;
                                 let mut __one_of_evaluates = false;
-                                if (|instance: &__Value| validate_ref_0(
+                                if __ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                                     instance,
-                                ))(instance) {
+                                ))(instance)) {
                                     __one_of_matches += 1;
                                     __one_of_evaluates = __one_of_evaluates
                                         || (matches!(key_str, "a"));
                                 }
-                                if (|instance: &__Value| validate_ref_1(
+                                if __ignoring_loops(|| (|instance: &__Value| validate_ref_1(
                                     instance,
-                                ))(instance) {
+                                ))(instance)) {
                                     __one_of_matches += 1;
                                     __one_of_evaluates = __one_of_evaluates
                                         || (matches!(key_str, "b"));

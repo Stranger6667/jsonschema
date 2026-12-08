@@ -1321,34 +1321,19 @@
     ]
   },
   {
-    "description": "a pointer chain closing on itself accepts every value inside a choice",
+    "description": "a pointer chain closing on itself inside a choice loops on one value",
     "schema": {
       "oneOf": [{"$ref": "#/$defs/a"}, {"type": "integer"}],
       "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}
     },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "number", "not": {"multipleOf": 1}}]
-    },
-    "tests": [
-      {"data": 3, "valid": false},
-      {"data": 1.5, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a branch naming the document keeps the choice",
+    "description": "a branch naming the document inside a choice loops on one value",
     "schema": {
       "oneOf": [{"$ref": "#"}, {"type": "string"}]
     },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "oneOf": [{"type": "string"}, {"$ref": "#"}]
-    },
-    "tests": [
-      "a"
-    ]
+    "error": "InfiniteRecursion"
   },
   {
     "description": "scalar targets sharing a type but no value degrade to a union",

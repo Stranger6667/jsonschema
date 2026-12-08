@@ -76,11 +76,11 @@ mod bench {
         }
     }
 
-    // Every nested `c` member is reached through both `properties` and `patternProperties`, and
-    // `allOf` re-enters the root at each level.
+    // Every nested `c` member is reached through `properties`, `patternProperties` and the
+    // `properties` under `allOf`.
     pub(crate) fn run_synthetic_benchmarks(c: &mut Criterion) {
         let schema = json!({
-            "allOf": [{"$ref": "#"}],
+            "allOf": [{"properties": {"c": {"$ref": "#"}}}],
             "properties": {"c": {"$ref": "#"}},
             "patternProperties": {"^c": {"$ref": "#"}}
         });

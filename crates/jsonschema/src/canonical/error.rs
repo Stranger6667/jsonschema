@@ -67,6 +67,12 @@ pub enum CanonicalizationError {
     UnsupportedOperand,
     /// The canonical form does not model a set operation's result.
     UnsupportedResult,
+    /// A reference cycle applies a schema to the value it is already validating, so validation
+    /// never ends.
+    InfiniteRecursion {
+        /// The reference target the cycle returns to.
+        location: String,
+    },
 }
 
 impl std::fmt::Display for CanonicalizationError {
@@ -86,6 +92,12 @@ impl std::fmt::Display for CanonicalizationError {
             Self::IncompatibleOperands(mismatch) => mismatch.fmt(f),
             Self::UnsupportedOperand => f.write_str("operand is not supported in canonical form"),
             Self::UnsupportedResult => f.write_str("result is not supported in canonical form"),
+            Self::InfiniteRecursion { location } => {
+                write!(
+                    f,
+                    "Infinite recursion: `{location}` reaches itself on the same value"
+                )
+            }
         }
     }
 }
@@ -100,7 +112,8 @@ impl std::error::Error for CanonicalizationError {
             | Self::InvalidPattern { .. }
             | Self::IncompatibleOperands(_)
             | Self::UnsupportedOperand
-            | Self::UnsupportedResult => None,
+            | Self::UnsupportedResult
+            | Self::InfiniteRecursion { .. } => None,
         }
     }
 }

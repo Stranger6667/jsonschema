@@ -8,7 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::context::{CompileContext, Dialect, ErrorsFn};
+use crate::context::{CompileContext, Dialect, ErrorsFn, LoopSite};
 
 use super::{
     compile_schema,
@@ -420,9 +420,16 @@ pub(crate) fn get_or_create_is_valid_fn_with<E: ValueEmitter>(
     // Errors inside this helper carry the target's JSON Pointer from the document its location
     // names.
     let ref_schema_path = location_pointer(ctx, location, &schema_base_uri);
-
     let pointer = ref_schema_path.clone();
     let base = located_base(&schema_base_uri);
+    ctx.loop_sites.insert(
+        func_name.clone(),
+        LoopSite {
+            schema_path: pointer.clone(),
+            base: base.clone(),
+            pointer: pointer[resource_start..].to_string(),
+        },
+    );
     let body = ctx.with_is_valid_scope(location, |ctx| {
         ctx.with_schema_env(schema_base_uri, dialect, |ctx| {
             // Set schema_path to the location fragment so errors embed the correct path.

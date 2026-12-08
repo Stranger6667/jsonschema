@@ -5,7 +5,9 @@ use std::sync::{
     Arc,
 };
 
-use jsonschema::{Keyword, ValidationError, ValidationOptions, Validator};
+use jsonschema::{
+    error::ValidationErrorKind, Keyword, ValidationError, ValidationOptions, Validator,
+};
 use serde_json::{json, Map, Value};
 use test_case::test_case;
 
@@ -127,13 +129,23 @@ fn long_ref_chain_drops_on_small_stack(hop: Hop) {
 }
 
 #[test]
-fn ref_cycle_entered_from_deferred_targets_validates() {
+fn ref_cycle_entered_from_deferred_targets_loops() {
     let validator = jsonschema::validator_for(&cycle_entered_from_every_definition())
         .expect("the cycle compiles");
     let instance = json!(1);
-    assert!(validator.is_valid(&instance));
-    assert_eq!(errors(&validator, &instance), Vec::<String>::new());
-    assert!(validator.evaluate(&instance).flag().valid);
+    assert!(!validator.is_valid(&instance));
+    assert!(reports_only_a_loop(&validator, &instance));
+    assert!(!validator.evaluate(&instance).flag().valid);
+}
+
+// The loop error, alone: which schema on a cycle of several it names depends on where the cycle
+// is cut.
+fn reports_only_a_loop(validator: &Validator, instance: &Value) -> bool {
+    let errors: Vec<ValidationError<'_>> = validator.iter_errors(instance).collect();
+    matches!(
+        errors.as_slice(),
+        [error] if matches!(error.kind(), ValidationErrorKind::InfiniteRecursion)
+    )
 }
 
 // Every level validates its child twice, so without memoization the work doubles per level.
@@ -182,8 +194,6 @@ impl<'i> Keyword<'i> for CountedWalks {
 enum Reach {
     // `properties` and `patternProperties` both refer to the root.
     Keywords,
-    // The same, beside an `allOf` that refers to the root.
-    KeywordsAndAllOf,
     // `properties` and `patternProperties` reach the root through separate definitions.
     Definitions,
 }
@@ -192,7 +202,7 @@ enum Reach {
 fn tree(reach: Reach) -> Value {
     let (property, pattern) = match reach {
         Reach::Definitions => ("#/$defs/A", "#/$defs/B"),
-        Reach::Keywords | Reach::KeywordsAndAllOf => ("#", "#"),
+        Reach::Keywords => ("#", "#"),
     };
     let mut schema = json!({
         "$id": "https://example.com/tree",
@@ -203,7 +213,6 @@ fn tree(reach: Reach) -> Value {
     });
     match reach {
         Reach::Keywords => {}
-        Reach::KeywordsAndAllOf => schema["allOf"] = json!([{"$ref": "#"}]),
         Reach::Definitions => {
             schema["$defs"] = json!({
                 "A": {"allOf": [{"$ref": "#"}]},
@@ -262,9 +271,6 @@ enum Mode {
 #[test_case(Reach::Keywords, Mode::IsValid; "two keywords is_valid")]
 #[test_case(Reach::Keywords, Mode::Validate; "two keywords validate")]
 #[test_case(Reach::Keywords, Mode::IterErrors; "two keywords iter_errors")]
-#[test_case(Reach::KeywordsAndAllOf, Mode::IsValid; "two keywords and allOf is_valid")]
-#[test_case(Reach::KeywordsAndAllOf, Mode::Validate; "two keywords and allOf validate")]
-#[test_case(Reach::KeywordsAndAllOf, Mode::IterErrors; "two keywords and allOf iter_errors")]
 #[test_case(Reach::Definitions, Mode::IsValid; "two definitions is_valid")]
 #[test_case(Reach::Definitions, Mode::Validate; "two definitions validate")]
 #[test_case(Reach::Definitions, Mode::IterErrors; "two definitions iter_errors")]
@@ -291,22 +297,6 @@ fn valid_tree_reached_by_two_keywords_stays_linear(reach: Reach, mode: Mode) {
     "two keywords at the innermost level"
 )]
 #[test_case(
-    Reach::KeywordsAndAllOf,
-    &nested(2, json!(1)),
-    "/c/c",
-    &[
-        "/properties/c/$ref/properties/c/$ref/type",
-        "/properties/c/$ref/patternProperties/^c/$ref/type",
-        "/patternProperties/^c/$ref/properties/c/$ref/type",
-        "/patternProperties/^c/$ref/patternProperties/^c/$ref/type",
-        "/allOf/0/$ref/properties/c/$ref/properties/c/$ref/type",
-        "/allOf/0/$ref/properties/c/$ref/patternProperties/^c/$ref/type",
-        "/allOf/0/$ref/patternProperties/^c/$ref/properties/c/$ref/type",
-        "/allOf/0/$ref/patternProperties/^c/$ref/patternProperties/^c/$ref/type",
-    ];
-    "two keywords and allOf at the innermost level"
-)]
-#[test_case(
     Reach::Definitions,
     &nested(2, json!(1)),
     "/c/c",
@@ -324,16 +314,6 @@ fn valid_tree_reached_by_two_keywords_stays_linear(reach: Reach, mode: Mode) {
     "/cx/cy/cz",
     &["/patternProperties/^c/$ref/patternProperties/^c/$ref/patternProperties/^c/$ref/type"];
     "two keywords beside valid subtrees"
-)]
-#[test_case(
-    Reach::KeywordsAndAllOf,
-    &mixed_tree(),
-    "/cx/cy/cz",
-    &[
-        "/patternProperties/^c/$ref/patternProperties/^c/$ref/patternProperties/^c/$ref/type",
-        "/allOf/0/$ref/patternProperties/^c/$ref/patternProperties/^c/$ref/patternProperties/^c/$ref/type",
-    ];
-    "two keywords and allOf beside valid subtrees"
 )]
 #[test_case(
     Reach::Definitions,
@@ -642,10 +622,9 @@ fn mixed_tree() -> Value {
     })
 }
 
-// `T` is first walked under `X`, where the cycle guard answers for `X`, so that walk says nothing
-// about `T` entered without `X`, where `X` reports its error once more.
+// `T` applies itself to the same value, so a deep instance stops at that loop.
 #[test]
-fn ref_cycle_walked_under_another_target_keeps_every_error() {
+fn ref_cycle_walked_under_another_target_loops() {
     let validator = jsonschema::validator_for(&json!({
         "$defs": {
             "chain": {"properties": {"c": {"$ref": "#/$defs/chain"}}},
@@ -662,28 +641,8 @@ fn ref_cycle_walked_under_another_target_keeps_every_error() {
     }))
     .expect("the cycle compiles");
     let instance = json!({"deep": nested(TREE_DEPTH, json!({}))});
-    let expected: Vec<String> = [
-        "/$ref/required",
-        "/$ref/allOf/0/$ref/allOf/0/$ref/required",
-        "/$ref/allOf/0/$ref/allOf/1/$ref/allOf/0/$ref/required",
-    ]
-    .iter()
-    .map(|path| format!("\"missing\" is a required property at  (/$defs/X/required | {path} | -)"))
-    .collect();
-    let errors: Vec<String> = validator
-        .iter_errors(&instance)
-        .map(|error| describe_with_locations(&error))
-        .collect();
-    assert_eq!(errors, expected);
-}
-
-fn locate(error: &ValidationError<'_>) -> String {
-    format!(
-        "{} ({} | {})",
-        error.instance_path().as_str(),
-        error.schema_path().as_str(),
-        error.evaluation_path().as_str()
-    )
+    assert!(!validator.is_valid(&instance));
+    assert!(reports_only_a_loop(&validator, &instance));
 }
 
 // The schema `R`, referring to itself by `target`.
@@ -705,26 +664,10 @@ fn walking_k_twice(target: &str) -> Value {
     })
 }
 
-// The root is a copy of `R`, so each `$ref` in it enters `R` without a guard entry. The first walk
-// of `R` at `/k/k` asks `is_valid` of `R` at `/k/k/p` before `Y` is entered there: `R` rejects it
-// before visiting enough targets to be cached. A later walk asks again with `Y` entered at
-// `/k/k/p`, where the cycle guard stands in for `Y`, so `R` accepts it and the result is cached.
-// Walking `R` at `/k/k` again reads that result and reports the `not` errors.
-#[test_case(
-    &json!({"never": 1, "k": {"never": 1, "k": {"never": 1, "p": {"deep": nested(20, json!({}))}, "deep": nested(20, json!({}))}}}),
-    &[
-        "/k/k/p (/$defs/Y/required | /allOf/1/properties/k/$ref/allOf/2/properties/k/properties/p/$ref/required)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/1/properties/k/$ref/allOf/3/properties/k/$ref/properties/p/not)",
-        "/k (/$defs/R/allOf/4/not | /allOf/1/properties/k/$ref/allOf/4/not)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/3/properties/k/$ref/allOf/1/properties/k/$ref/properties/p/not)",
-        "/k/k/p (/$defs/Y/required | /allOf/3/properties/k/$ref/allOf/2/properties/k/properties/p/$ref/required)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/3/properties/k/$ref/allOf/3/properties/k/$ref/properties/p/not)",
-        "/k (/$defs/R/allOf/4/not | /allOf/3/properties/k/$ref/allOf/4/not)",
-        " (/allOf/4/not | /allOf/4/not)",
-    ];
-    "is_valid result cached after the first walk"
-)]
-fn ref_cycle_reading_a_later_cached_result_keeps_every_error(instance: &Value, expected: &[&str]) {
+// `R` applies itself to the same value through its double negation, so every value reaching it
+// loops there.
+#[test]
+fn ref_cycle_reading_a_later_cached_result_loops() {
     let mut schema = walking_k_twice("#/$defs/R");
     schema["$defs"] = json!({
         "chain": {"properties": {"c": {"$ref": "#/$defs/chain"}}},
@@ -732,9 +675,7 @@ fn ref_cycle_reading_a_later_cached_result_keeps_every_error(instance: &Value, e
         "R": walking_k_twice("#/$defs/R")
     });
     let validator = jsonschema::validator_for(&schema).expect("the cycle compiles");
-    let errors: Vec<String> = validator
-        .iter_errors(instance)
-        .map(|error| locate(&error))
-        .collect();
-    assert_eq!(errors, expected);
+    let instance = json!({"never": 1, "k": {"never": 1, "k": {"never": 1, "p": {"deep": nested(20, json!({}))}, "deep": nested(20, json!({}))}}});
+    assert!(!validator.is_valid(&instance));
+    assert!(reports_only_a_loop(&validator, &instance));
 }

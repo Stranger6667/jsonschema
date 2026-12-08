@@ -58,7 +58,64 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     let ref_memo_import = ctx
         .uses_ref_memo()
         .then(|| quote! { use jsonschema::__private::ref_memo as __ref_memo; });
+    // Modules whose code can loop on one value report the loop for the whole run.
+    let records_loops = ctx.records_loops;
+    let json = E::json_representation();
+    let loops_import =
+        records_loops.then(|| quote! { use jsonschema::__private::loops as __loops; });
+    let loop_location_fn = (records_loops && (ctx.uses_dynamic_ref || ctx.uses_recursive_ref))
+        .then(|| {
+            let targets = ctx.is_valid_fns.iter_bodies().filter_map(|(name, _)| {
+                let site = ctx.loop_sites.get(name)?;
+                let is_valid = format_ident!("{}", name);
+                let errors = emit_errors.then(|| {
+                    let errors = format_ident!("{}_errors", name);
+                    quote! { || target == #errors as usize }
+                });
+                Some(quote! {
+                    if target == (#is_valid as fn(#node) -> bool) as usize #errors {
+                        return #site;
+                    }
+                })
+            });
+            quote! {
+                /// The schema of the code at `target`, entered through the dynamic scope.
+                #[cold]
+                fn __loop_location(target: usize) -> __loops::Site {
+                    #(#targets)*
+                    __loops::Site::new("", None, "")
+                }
+            }
+        });
+    // Finding what `unevaluated*` counts as evaluated stops at a loop without reporting it, as the
+    // runtime does.
+    let ignoring_loops_fn = ctx.finds_evaluated_locations.then(|| {
+        let body = if records_loops {
+            quote! { __loops::ignoring(walk) }
+        } else {
+            quote! { walk() }
+        };
+        quote! {
+            /// `walk`'s answer, without the loops it records.
+            #[inline]
+            fn __ignoring_loops(walk: impl FnOnce() -> bool) -> bool {
+                #body
+            }
+        }
+    });
     let evaluate_fn = evaluation_body.map(|body| {
+        let body = if records_loops {
+            quote! {
+                let __run = __loops::start_evaluation();
+                let __evaluation = { #body };
+                match __run.finish() {
+                    Some(__looped) => __looped.evaluation::<#json>(&instance),
+                    None => __evaluation,
+                }
+            }
+        } else {
+            body.clone()
+        };
         quote! {
             pub(super) fn evaluate(instance: #node) -> jsonschema::Evaluation {
                 #recompile_trigger
@@ -638,6 +695,15 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     } else {
         quote! { is_valid(instance) }
     };
+    let run_is_valid_body = if records_loops {
+        quote! {
+            let __run = __loops::start();
+            let __valid = (|| -> bool { #run_is_valid_body })();
+            __run.finish().is_none() && __valid
+        }
+    } else {
+        run_is_valid_body
+    };
     let run_validate_fn = methods.validate.then(|| {
         let first = quote! {
             let mut __errors = __err::Errors::new(true);
@@ -658,6 +724,18 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             }
         } else {
             first
+        };
+        let body = if records_loops {
+            quote! {
+                let __run = __loops::start();
+                let __error = (|| -> Option<__VE<'__i>> { #body })();
+                match __run.finish() {
+                    Some(__looped) => Some(__looped.error::<#json>(&instance)),
+                    None => __error,
+                }
+            }
+        } else {
+            body
         };
         quote! {
             pub(super) fn run_validate<'__i>(instance: #borrowed_node) -> Option<__VE<'__i>> {
@@ -687,6 +765,18 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         } else {
             all
         };
+        let body = if records_loops {
+            quote! {
+                let __run = __loops::start();
+                let __errors = (|| -> Vec<__VE<'__i>> { #body })();
+                match __run.finish() {
+                    Some(__looped) => vec![__looped.error::<#json>(&instance)],
+                    None => __errors,
+                }
+            }
+        } else {
+            body
+        };
         quote! {
             pub(super) fn run_collect_errors<'__i>(instance: #borrowed_node) -> Vec<__VE<'__i>> {
                 #function_prelude
@@ -710,6 +800,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             use jsonschema::__private::format as __fmt;
             use jsonschema::__private::numeric as __num;
             #ref_memo_import
+            #loops_import
             use jsonschema::__private::regex as __re;
             use jsonschema::__private::serde_json as __sj;
             use jsonschema::__private::types as __types;
@@ -726,6 +817,8 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             #dynamic_scope
             #evaluation_scope
             #uri_cache_defs
+            #loop_location_fn
+            #ignoring_loops_fn
             #(#regex_helpers)*
             #(#branch_helpers)*
             #(#array_errors_helpers)*

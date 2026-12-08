@@ -216,6 +216,7 @@ fn error_kind(error: &CanonicalizationError) -> &'static str {
         CanonicalizationError::ReferenceResolution(_) => "ReferenceResolution",
         CanonicalizationError::ValidationError(_) => "ValidationError",
         CanonicalizationError::InvalidPattern { .. } => "InvalidPattern",
+        CanonicalizationError::InfiniteRecursion { .. } => "InfiniteRecursion",
         _ => "Unknown",
     }
 }

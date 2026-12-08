@@ -96,7 +96,7 @@ match instance {
                             if !({
                                 let mut __one_of_matches = 0usize;
                                 let mut __one_of_evaluates = false;
-                                if (|instance: &__Value| {
+                                if __ignoring_loops(|| (|instance: &__Value| {
                                     static EXPECTED: __Lazy<__sj::Number> = __Lazy::new(|| {
                                         __sj::from_str("1").expect("Failed to parse const number")
                                     });
@@ -104,24 +104,24 @@ match instance {
                                         __Value::Number(n) => __cmp::equal_numbers(n, &*EXPECTED),
                                         _ => false,
                                     }
-                                })(instance) {
+                                })(instance)) {
                                     __one_of_matches += 1;
                                     __one_of_evaluates = __one_of_evaluates || (false);
                                 }
-                                if (|instance: &__Value| validate_ref_0(
+                                if __ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                                     instance,
-                                ))(instance) {
+                                ))(instance)) {
                                     __one_of_matches += 1;
                                     __one_of_evaluates = __one_of_evaluates || (false);
                                 }
-                                if (|instance: &__Value| validate_ref_1(
+                                if __ignoring_loops(|| (|instance: &__Value| validate_ref_1(
                                     instance,
-                                ))(instance) {
+                                ))(instance)) {
                                     __one_of_matches += 1;
                                     __one_of_evaluates = __one_of_evaluates
-                                        || (if (|instance: &__Value| {
+                                        || (if __ignoring_loops(|| (|instance: &__Value| {
                                             instance.is_string()
-                                        })(instance) {
+                                        })(instance)) {
                                             (false) || (false)
                                         } else {
                                             false

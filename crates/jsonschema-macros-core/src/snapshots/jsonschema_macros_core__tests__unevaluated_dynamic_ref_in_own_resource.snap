@@ -161,6 +161,9 @@ __ref_memo::clear_evaluated();
                                     }
                                 });
                             if __reentered {
+                                __loops::record::<
+                                    jsonschema::json::SerdeJson,
+                                >(__loop_location(target as usize), &instance);
                                 true
                             } else {
                                 let __valid = {
@@ -233,6 +236,9 @@ __ref_memo::clear_evaluated();
                                         }
                                     });
                                 if __reentered {
+                                    __loops::record::<
+                                        jsonschema::json::SerdeJson,
+                                    >(__loop_location(target as usize), &instance);
                                     true
                                 } else {
                                     let __valid = {

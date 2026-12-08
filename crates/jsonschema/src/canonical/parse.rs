@@ -425,8 +425,6 @@ fn address(value: &Value) -> usize {
 pub(crate) struct Assumptions {
     /// Resolved as `false`.
     pub(crate) empty: AHashSet<Arc<str>>,
-    /// Resolved as `true`.
-    pub(crate) accepts_all: AHashSet<Arc<str>>,
     /// Bodies a finished round produced, for the decisions a target still being parsed cannot
     /// answer. A body only ever narrows between rounds, so a decision this map settles stays
     /// settled the same way.
@@ -750,11 +748,6 @@ impl<'a, 'b> ParseState<'a, 'b> {
     /// Whether `key` is being resolved as `false` for this parse.
     fn assumes_empty(&self, key: &str) -> bool {
         self.assumptions.empty.contains(key)
-    }
-
-    /// Whether `key` is being resolved as `true` for this parse.
-    fn assumes_accepts_all(&self, key: &str) -> bool {
-        self.assumptions.accepts_all.contains(key)
     }
 
     /// Remember what `value` parsed to, when that decides whether it is unsatisfiable.
@@ -4498,8 +4491,6 @@ fn reference_to_definition<'a>(
         // The root is never keyed, so the fixpoint names it by the key emitted here.
         let schema = if state.assumes_empty(ROOT_DEFINITION_KEY) {
             Schema::falsy()
-        } else if state.assumes_accepts_all(ROOT_DEFINITION_KEY) {
-            Schema::truthy()
         } else {
             Schema::new(SchemaKind::Reference(Arc::from(ROOT_DEFINITION_KEY)))
         };
@@ -4530,9 +4521,6 @@ fn reference_schema(key: Arc<str>, state: &ParseState<'_, '_>) -> Schema {
     // subresource is keyed by a generated URI, and exempting it would leave it live once proven empty.
     if state.assumes_empty(&key) {
         return Schema::falsy();
-    }
-    if state.assumes_accepts_all(&key) {
-        return Schema::truthy();
     }
     // Folding an empty target lets the surrounding leaf normalization see the contradiction:
     // `required: ["a"]` beside `properties: {"a": false}` collapses, a symbolic `Reference` does

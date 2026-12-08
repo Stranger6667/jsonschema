@@ -3,4 +3,9 @@ source: crates/jsonschema-macros-core/src/tests.rs
 description: "{\"$ref\":\"#\"}"
 expression: is_valid_body(schema)
 ---
-true
+{
+            __loops::record::<
+                jsonschema::json::SerdeJson,
+            >(__loops::Site::new("", None, ""), &instance);
+            true
+        }

@@ -358,7 +358,7 @@ fn keywords_agree_on_a_number_beyond_f64(schema: &Value, expected: bool) {
 }
 
 #[test]
-fn mutual_reference_cycle_over_an_empty_scalar_terminates() {
+fn mutual_reference_cycle_over_an_empty_scalar_loops() {
     let schema = json!({
         "$defs": {
             "a": {"$ref": "#/$defs/b"},
@@ -370,7 +370,14 @@ fn mutual_reference_cycle_over_an_empty_scalar_terminates() {
         .build(&schema)
         .expect("schema builds");
     let instance = encode(&json!(""));
-    assert!(validator.is_valid(Jsonb::root(&instance)));
+    assert!(!validator.is_valid(Jsonb::root(&instance)));
+    let error = validator
+        .validate(Jsonb::root(&instance))
+        .expect_err("a loop is an error");
+    assert!(matches!(
+        error.kind(),
+        jsonschema::error::ValidationErrorKind::InfiniteRecursion
+    ));
 }
 
 // A key that is not UTF-8 decodes to the replacement character, which would fold distinct keys

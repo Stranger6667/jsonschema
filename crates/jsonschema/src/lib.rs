@@ -1674,7 +1674,8 @@ pub async fn async_validator_map_for(
 ///
 /// # Errors
 ///
-/// Returns [`CanonicalizationError`] when the input is not a valid JSON Schema document or a reference cannot be resolved.
+/// Returns [`CanonicalizationError`] when the input is not a valid JSON Schema document, a reference
+/// cannot be resolved, or its `$ref`s loop on the same value.
 pub fn canonicalize(value: &Value) -> Result<canonical::CanonicalSchema, CanonicalizationError> {
     canonical::options().canonicalize(value)
 }
@@ -3608,6 +3609,168 @@ pub mod __private {
             }
         }
     }
+    /// The first loop a run of generated code records: a schema applied again to the value it is
+    /// already validating.
+    pub mod loops {
+        use std::{
+            cell::{Cell, RefCell},
+            sync::Arc,
+        };
+
+        use ahash::AHashMap;
+        use referencing::Uri;
+
+        use crate::{
+            compiler::resolve_absolute_location,
+            json::Json,
+            paths::Location,
+            validator::{loop_error, LoopRecord},
+            Evaluation, NodeIdentity, ValidationError, Validator,
+        };
+
+        std::thread_local! {
+            static FIRST: RefCell<Option<LoopRecord>> = const { RefCell::new(None) };
+            static EVALUATING: Cell<bool> = const { Cell::new(false) };
+            static CONTAINS_ITSELF: RefCell<AHashMap<NodeIdentity, bool>> =
+                RefCell::new(AHashMap::new());
+        }
+
+        /// A run, holding the enclosing run's loop, whether it evaluates, and its containment
+        /// answers.
+        #[must_use]
+        pub struct Run {
+            enclosing: Option<LoopRecord>,
+            evaluating: bool,
+            contains_itself: AHashMap<NodeIdentity, bool>,
+        }
+
+        /// The loop a run recorded.
+        pub struct Looped(LoopRecord);
+
+        /// Starts a run on this thread.
+        #[inline]
+        pub fn start() -> Run {
+            begin(false)
+        }
+
+        /// Starts an evaluation on this thread.
+        #[inline]
+        pub fn start_evaluation() -> Run {
+            begin(true)
+        }
+
+        #[inline]
+        fn begin(evaluating: bool) -> Run {
+            Run {
+                enclosing: FIRST.take(),
+                evaluating: EVALUATING.replace(evaluating),
+                contains_itself: CONTAINS_ITSELF.take(),
+            }
+        }
+
+        impl Run {
+            /// Ends the run, with the loop it recorded.
+            #[inline]
+            #[must_use]
+            pub fn finish(self) -> Option<Looped> {
+                EVALUATING.set(self.evaluating);
+                CONTAINS_ITSELF.set(self.contains_itself);
+                FIRST.replace(self.enclosing).map(Looped)
+            }
+        }
+
+        /// `walk`'s answer, dropping its loops outside an evaluation: finding what `unevaluated*`
+        /// counts as evaluated reports no loop, and an evaluation reaches the same subschemas.
+        #[inline]
+        pub fn ignoring(walk: impl FnOnce() -> bool) -> bool {
+            if EVALUATING.get() {
+                return walk();
+            }
+            let enclosing = FIRST.take();
+            let valid = walk();
+            FIRST.set(enclosing);
+            valid
+        }
+
+        impl Looped {
+            /// The error of the loop, its value found by searching `instance`.
+            #[must_use]
+            pub fn error<'i, F: Json>(self, instance: &F::Node<'i>) -> ValidationError<'i> {
+                loop_error::<F>(instance, self.0)
+            }
+
+            /// The evaluation of `instance` with the loop as its only error.
+            #[must_use]
+            pub fn evaluation<F: Json>(self, instance: &F::Node<'_>) -> Evaluation {
+                Validator::<F>::evaluation_from_errors(
+                    &Location::new(),
+                    vec![self.error::<F>(instance)],
+                )
+            }
+        }
+
+        /// A schema a loop can come back to.
+        #[derive(Clone, Copy)]
+        pub struct Site {
+            schema_path: &'static str,
+            /// The URI of the resource holding the schema, when that resource has one.
+            base: Option<&'static str>,
+            /// The schema's pointer inside that resource.
+            pointer: &'static str,
+        }
+
+        impl Site {
+            #[must_use]
+            pub const fn new(
+                schema_path: &'static str,
+                base: Option<&'static str>,
+                pointer: &'static str,
+            ) -> Site {
+                Site {
+                    schema_path,
+                    base,
+                    pointer,
+                }
+            }
+        }
+
+        /// Records a loop back to the schema at `site` on `instance`; the run reports the first.
+        #[cold]
+        #[inline(never)]
+        pub fn record<F: Json>(site: Site, instance: &F::Node<'_>) {
+            record_at::<F>(
+                &super::schema_location(site.schema_path),
+                || {
+                    site.base.map(|base| {
+                        let base = referencing::uri::from_str(base)
+                            .expect("the generator writes a URI base");
+                        Arc::new(resolve_absolute_location(
+                            &base,
+                            site.pointer,
+                            &mut referencing::uri::EncodedBuffer::new(),
+                        ))
+                    })
+                },
+                instance,
+            );
+        }
+
+        #[cold]
+        #[inline(never)]
+        pub(crate) fn record_at<F: Json>(
+            location: &Location,
+            absolute: impl FnOnce() -> Option<Arc<Uri<String>>>,
+            instance: &F::Node<'_>,
+        ) {
+            FIRST.with_borrow_mut(|first| {
+                if first.is_none() {
+                    *first = CONTAINS_ITSELF.with_borrow_mut(|answers| {
+                        LoopRecord::new::<F>(location, absolute, instance, answers)
+                    });
+                }
+            });
+        }
+    }
     /// Results of `$ref` cycles that reach deeper instances, so the keywords that reach one
     /// instance through the same cycle validate it once per run.
     pub mod ref_memo {
@@ -5081,6 +5244,28 @@ pub(crate) mod tests_util {
                 (validator.is_valid(instance), errors)
             })
             .collect()
+    }
+
+    /// `validator` loops on `instance` and reports only that.
+    #[track_caller]
+    pub(crate) fn assert_loops(validator: &Validator, instance: &Value) {
+        assert!(!validator.is_valid(instance), "{instance} (is_valid)");
+        assert!(
+            validator.validate(instance).is_err(),
+            "{instance} (validate)"
+        );
+        let errors: Vec<_> = validator.iter_errors(instance).collect();
+        assert!(
+            matches!(
+                errors.as_slice(),
+                [error] if matches!(error.kind(), crate::error::ValidationErrorKind::InfiniteRecursion)
+            ),
+            "{instance}: {errors:?}"
+        );
+        assert!(
+            !validator.evaluate(instance).flag().valid,
+            "{instance} (evaluate)"
+        );
     }
 
     #[track_caller]

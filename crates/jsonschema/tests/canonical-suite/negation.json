@@ -4848,10 +4848,14 @@
   {
     "description": "ir: a floor of one beside a demand that some key break a rule says nothing, even where a reference keeps the allOf",
     "draft": "draft6",
-    "schema": {"allOf": [{"allOf": [{"anyOf": [{"not": {"propertyNames": {"pattern": "^a"}, "type": "object"}}, {"type": "string"}]}, {"$ref": "#"}]}, {"minProperties": 1, "type": "object"}]},
+    "schema": {
+      "allOf": [{"allOf": [{"anyOf": [{"not": {"propertyNames": {"pattern": "^a"}, "type": "object"}}, {"type": "string"}]}, {"$ref": "#/definitions/node"}]}, {"minProperties": 1, "type": "object"}],
+      "definitions": {"node": {"properties": {"next": {"$ref": "#/definitions/node"}}}}
+    },
     "expected": {
       "$schema": "http://json-schema.org/draft-06/schema#",
-      "allOf": [{"not": {"propertyNames": {"pattern": "^a", "type": "string"}}, "type": "object"}, {"$ref": "#"}]
+      "allOf": [{"not": {"propertyNames": {"pattern": "^a", "type": "string"}}, "type": "object"}, {"$ref": "#/definitions/node"}],
+      "definitions": {"node": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"next": {"$ref": "#/definitions/node"}}, "type": "object"}]}}
     },
     "tests": [
       {"data": {"b": 1}, "valid": true},

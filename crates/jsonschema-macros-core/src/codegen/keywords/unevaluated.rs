@@ -25,7 +25,8 @@ use super::super::{
 
 /// Break a self-referential eval-tracking cycle under an unevaluated keyword: a re-entry on
 /// the same (helper fn pointer, instance pointer) evaluates nothing, as the runtime's marking does.
-fn cycle_guarded_dispatch(node_address: &TokenStream, call: &TokenStream) -> TokenStream {
+fn cycle_guarded_dispatch<E: ValueEmitter>(call: &TokenStream) -> TokenStream {
+    let node_address = E::node_address(format_ident!("instance"));
     quote! {
         {
             let __mark = (target as usize, #node_address);
@@ -209,7 +210,7 @@ impl GuardHoist {
         if valid.is_trivially_true() {
             return quote! { true };
         }
-        let call = quote! { (|instance: #node| #valid)(instance) };
+        let call = quote! { __ignoring_loops(|| (|instance: #node| #valid)(instance)) };
         if !self.enabled {
             return call;
         }
@@ -257,7 +258,7 @@ impl ReportGuards {
             (#eval) && match #cell {
                 Some(valid) => valid,
                 None => {
-                    let valid = #valid;
+                    let valid = __ignoring_loops(|| #valid);
                     #cell = Some(valid);
                     valid
                 }
@@ -327,7 +328,7 @@ fn compile_one_of_evaluated(
             let mut __one_of_matches = 0usize;
             let mut __one_of_evaluates = false;
             #(
-                if (|instance: #node| #valid_exprs)(instance) {
+                if __ignoring_loops(|| (|instance: #node| #valid_exprs)(instance)) {
                     __one_of_matches += 1;
                     __one_of_evaluates = __one_of_evaluates || (#eval_exprs);
                 }
@@ -823,8 +824,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let stack = kind.recursive_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
                     let call = kind.kept_call(ctx, &quote! { target });
-                    let guarded =
-                        cycle_guarded_dispatch(&E::node_address(format_ident!("instance")), &call);
+                    let guarded = cycle_guarded_dispatch::<E>(&call);
                     let eval = quote! {
                         {
                             let __recursive_target = #stack.with(|stack| {
@@ -870,8 +870,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let stack = kind.dynamic_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
                     let call = kind.kept_call(ctx, &quote! { target });
-                    let guarded =
-                        cycle_guarded_dispatch(&E::node_address(format_ident!("instance")), &call);
+                    let guarded = cycle_guarded_dispatch::<E>(&call);
                     let eval = quote! {
                         {
                             let __dynamic_target = #stack.with(|stack| {
@@ -913,6 +912,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
     located: bool,
     mut report: Option<&mut ReportGuards>,
 ) -> TokenStream {
+    ctx.finds_evaluated_locations = true;
     let mut parts = Vec::new();
     let applicator_vocab_enabled = ctx.supports_applicator_vocabulary();
     let node = E::node_param(None);
@@ -992,7 +992,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
                 return quote! {
                     (#evaluated_without_unevaluated) || {
                         #get_by_key.is_some_and(|instance| {
-                            #schema_check
+                            __ignoring_loops(|| #schema_check)
                         })
                     }
                 };
@@ -1010,6 +1010,7 @@ pub(crate) fn compile_index_evaluated_expr<E: ValueEmitter>(
     hoist: &mut GuardHoist,
     mut report: Option<&mut ReportGuards>,
 ) -> TokenStream {
+    ctx.finds_evaluated_locations = true;
     let mut parts = Vec::new();
     let applicator_vocab_enabled = ctx.supports_applicator_vocabulary();
     let node = E::node_param(None);
@@ -1077,7 +1078,7 @@ pub(crate) fn compile_index_evaluated_expr<E: ValueEmitter>(
                 let node = E::node_param(None);
                 return quote! {
                     (#evaluated_without_unevaluated)
-                        || (|instance: #node| #schema_check)(item)
+                        || __ignoring_loops(|| (|instance: #node| #schema_check)(item))
                 };
             }
         }

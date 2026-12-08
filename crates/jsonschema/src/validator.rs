@@ -1,6 +1,11 @@
 //! The compiled `Validator`, the `Validate` trait its keywords implement, and the per-call
 //! `ValidationContext`.
-use std::{collections::hash_map::Entry, mem::ManuallyDrop, sync::Arc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::hash_map::Entry,
+    mem::ManuallyDrop,
+    sync::Arc,
+};
 
 use crate::{
     error::ErrorIterator,
@@ -9,10 +14,10 @@ use crate::{
         InstancePosition,
     },
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyLocation, Location, LocationSegment, RefTracker},
     regex::{RegexEngine, RegexError},
     unfinished_matches::{self, assume_each_outcome, MatchAssumptions, MatchSite},
-    Draft, Json, Node, NodeIdentity, SerdeJson, ValidationError, ValidationOptions,
+    Array, Draft, Json, Node, NodeIdentity, Object, SerdeJson, ValidationError, ValidationOptions,
 };
 use ahash::{AHashMap, AHashSet};
 use referencing::Uri;
@@ -80,6 +85,8 @@ pub struct ValidationContext {
     /// entries above the innermost errors-path visit, which starts it at `usize::MAX`.
     lowest_entangled: usize,
     evaluation_path_calls: u32,
+    /// Whether the call is an `evaluate`, which reports the loops it meets anywhere.
+    evaluating: bool,
     /// Instance location of the node being evaluated; only the `evaluate` path sets it.
     instance_location: Option<InstancePosition>,
     /// State most `is_valid` and `validate` calls never create, behind one pointer: each call
@@ -213,6 +220,186 @@ struct LazyState {
     /// `is_valid_cache` for scalars, by the scope of each.
     scalar_results: Option<AHashMap<(usize, u64), bool>>,
     scalar_scopes: ScalarScopes,
+    /// The first loop the call records: a schema applied again to the value it is already
+    /// validating.
+    looped: Option<LoopRecord>,
+    /// Whether each looped container holds itself among the values under it.
+    contains_itself: AHashMap<NodeIdentity, bool>,
+}
+
+/// A loop: the schema applied again, and the value it was applied to.
+pub(crate) struct LoopRecord {
+    location: Location,
+    absolute: Option<Arc<Uri<String>>>,
+    identity: Option<NodeIdentity>,
+}
+
+impl LoopRecord {
+    /// A loop back to the schema at `location` on `instance`; none when `instance` contains itself,
+    /// as the walk may then follow its data. `absolute` gives the schema's URI; `answers` caches
+    /// containment for the call.
+    pub(crate) fn new<F: Json>(
+        location: &Location,
+        absolute: impl FnOnce() -> Option<Arc<Uri<String>>>,
+        instance: &F::Node<'_>,
+        answers: &mut AHashMap<NodeIdentity, bool>,
+    ) -> Option<Self> {
+        (!contains_itself::<F>(instance, answers)).then(|| LoopRecord {
+            location: location.clone(),
+            absolute: absolute(),
+            identity: instance.identity(),
+        })
+    }
+}
+
+/// The error for `record`; the path of the value it names is found by searching `instance`.
+#[cold]
+#[inline(never)]
+pub(crate) fn loop_error<'i, F: Json>(
+    instance: &F::Node<'i>,
+    record: LoopRecord,
+) -> ValidationError<'i> {
+    let (path, value) = record
+        .identity
+        .and_then(|identity| find_by_identity::<F>(instance, identity))
+        .unwrap_or_else(|| (Location::new(), instance.clone()));
+    ValidationError::infinite_recursion(record.location, path, value.lazy_value())
+        .with_absolute_keyword_location(record.absolute)
+}
+
+/// A value reached while searching an instance.
+struct Reached<'i, F: Json> {
+    /// The index of the value holding it.
+    holder: usize,
+    /// The step to it from its holder; none for the instance itself.
+    step: Option<LocationSegment<'i>>,
+    value: F::Node<'i>,
+}
+
+/// The indices of the values from the instance down to the one at `index`.
+fn path_to<F: Json>(reached: &[Reached<'_, F>], mut index: usize) -> Vec<usize> {
+    let mut path = vec![index];
+    while index != 0 {
+        index = reached[index].holder;
+        path.push(index);
+    }
+    path.reverse();
+    path
+}
+
+/// The value in `instance` with `identity`, and its path. A value in several places, as when a
+/// representation shares one object between equal values, yields the closest value holding all of
+/// them, or the root when a container above it repeats too.
+fn find_by_identity<'i, F: Json>(
+    instance: &F::Node<'i>,
+    identity: NodeIdentity,
+) -> Option<(Location, F::Node<'i>)> {
+    let mut reached = vec![Reached::<F> {
+        holder: 0,
+        step: None,
+        value: instance.clone(),
+    }];
+    // Where each container is first reached, and the containers reached again from outside
+    // themselves; one reached again from inside itself is in the same place
+    let mut first = AHashMap::new();
+    let mut elsewhere = AHashSet::new();
+    let mut matches = Vec::new();
+    let mut next = 0;
+    while next < reached.len() {
+        let value = reached[next].value.clone();
+        if value.identity() == Some(identity) {
+            matches.push(next);
+        }
+        if let Some(container) = value.container_identity() {
+            if let Some(&earlier) = first.get(&container) {
+                if !path_to(&reached, reached[next].holder).contains(&earlier) {
+                    elsewhere.insert(container);
+                }
+            } else {
+                first.insert(container, next);
+                if let Some(object) = value.as_object() {
+                    for (name, child) in object.members() {
+                        reached.push(Reached {
+                            holder: next,
+                            step: Some(LocationSegment::Property(name.into())),
+                            value: child,
+                        });
+                    }
+                } else if let Some(array) = value.as_array() {
+                    for (index, child) in array.elements().enumerate() {
+                        reached.push(Reached {
+                            holder: next,
+                            step: Some(LocationSegment::Index(index)),
+                            value: child,
+                        });
+                    }
+                }
+            }
+        }
+        next += 1;
+    }
+    let mut common = path_to(&reached, *matches.first()?);
+    let mut repeated = false;
+    for &found in &matches {
+        let path = path_to(&reached, found);
+        repeated |= path[..path.len() - 1].iter().any(|&index| {
+            reached[index]
+                .value
+                .container_identity()
+                .is_some_and(|container| elsewhere.contains(&container))
+        });
+        let shared = common
+            .iter()
+            .zip(&path)
+            .take_while(|(left, right)| left == right)
+            .count();
+        common.truncate(shared);
+    }
+    if repeated {
+        common.truncate(1);
+    }
+    let holder = *common.last()?;
+    let location = common
+        .iter()
+        .filter_map(|&index| reached[index].step.clone())
+        .collect();
+    Some((location, reached[holder].value.clone()))
+}
+
+/// Whether `instance` holds itself among the values under it, kept in `answers` per container.
+// ponytail: one walk per container; a doubly linked list still walks the list at each node, find
+// the containers on cycles in one walk if such data shows up in profiles
+fn contains_itself<F: Json>(
+    instance: &F::Node<'_>,
+    answers: &mut AHashMap<NodeIdentity, bool>,
+) -> bool {
+    if F::ACYCLIC {
+        return false;
+    }
+    let Some(identity) = instance.container_identity() else {
+        return false;
+    };
+    *answers.entry(identity).or_insert_with(|| {
+        let mut entered = AHashSet::new();
+        let mut pending = vec![instance.clone()];
+        while let Some(node) = pending.pop() {
+            let Some(container) = node.container_identity() else {
+                continue;
+            };
+            if !entered.insert(container) {
+                if container == identity {
+                    return true;
+                }
+                continue;
+            }
+            if let Some(object) = node.as_object() {
+                pending.extend(object.members().map(|(_, child)| child));
+            } else if let Some(array) = node.as_array() {
+                pending.extend(array.elements());
+            }
+        }
+        false
+    })
 }
 
 /// Runs `run` in a fresh context that assumes the outcomes in `matches`.
@@ -308,6 +495,61 @@ impl ValidationContext {
         self.matches
             .get_or_insert_with(Box::default)
             .resolve(subject, error, site)
+    }
+
+    /// Records a loop back to the schema at `location` on `instance`; the call reports the first.
+    /// `absolute` gives the schema's URI.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn record_loop<F: Json>(
+        &mut self,
+        location: &Location,
+        absolute: impl FnOnce() -> Option<Arc<Uri<String>>>,
+        instance: &F::Node<'_>,
+    ) {
+        let state = self.lazy();
+        if state.looped.is_none() {
+            state.looped =
+                LoopRecord::new::<F>(location, absolute, instance, &mut state.contains_itself);
+        }
+    }
+
+    #[inline]
+    fn take_loop(&mut self) -> Option<LoopRecord> {
+        self.lazy.0.as_mut()?.looped.take()
+    }
+
+    /// Runs `walk`, dropping its loops outside an `evaluate`: finding what `unevaluated*` counts as
+    /// evaluated reports no loop, and an `evaluate` reaches the same subschemas.
+    #[inline]
+    pub(crate) fn ignoring_loops<T>(&mut self, walk: impl FnOnce(&mut Self) -> T) -> T {
+        if self.evaluating {
+            return walk(self);
+        }
+        let enclosing = self.take_loop();
+        let result = walk(self);
+        if let Some(state) = self.lazy.0.as_mut() {
+            state.looped = enclosing;
+        }
+        result
+    }
+
+    /// Runs `walk` over property names. A loop it records is on a name, which no path in the
+    /// instance reaches, so the record keeps no value, even when a value is the same object.
+    #[inline]
+    pub(crate) fn naming<T>(&mut self, walk: impl FnOnce(&mut Self) -> T) -> T {
+        let recorded = self
+            .lazy
+            .0
+            .as_ref()
+            .is_some_and(|state| state.looped.is_some());
+        let result = walk(self);
+        if !recorded {
+            if let Some(record) = self.lazy.0.as_mut().and_then(|state| state.looped.as_mut()) {
+                record.identity = None;
+            }
+        }
+        result
     }
 
     #[inline]
@@ -1091,6 +1333,9 @@ impl<F: Json> Validator<F> {
         let result = self
             .root
             .validate(&instance, &LazyLocation::new(), entry.as_ref(), &mut ctx);
+        if let Some(record) = ctx.take_loop() {
+            return Err(loop_error::<F>(&instance, record));
+        }
         match ctx.matches {
             None => result,
             Some(first) => self
@@ -1114,7 +1359,9 @@ impl<F: Json> Validator<F> {
             &mut ctx,
             &mut errors,
         );
-        if let Some(first) = ctx.matches {
+        if let Some(record) = ctx.take_loop() {
+            errors = vec![loop_error::<F>(&instance, record)];
+        } else if let Some(first) = ctx.matches {
             errors = self.errors_under_every_outcome(&instance, *first);
         }
         ErrorIterator::from_iterator(errors.into_iter())
@@ -1126,6 +1373,9 @@ impl<F: Json> Validator<F> {
     pub fn is_valid(&self, instance: F::Node<'_>) -> bool {
         let mut ctx = ValidationContext::new();
         let valid = self.root.is_valid(&instance, &mut ctx);
+        if ctx.take_loop().is_some() {
+            return false;
+        }
         match ctx.matches {
             None => valid,
             Some(first) => self.valid_under_every_outcome(&instance, *first),
@@ -1134,10 +1384,20 @@ impl<F: Json> Validator<F> {
 
     #[cold]
     fn valid_under_every_outcome(&self, instance: &F::Node<'_>, first: MatchAssumptions) -> bool {
-        unfinished_matches::validity(assume_each_outcome(
-            |matches| in_context(matches, |ctx| self.root.is_valid(instance, ctx)),
+        let looped = Cell::new(false);
+        let valid = unfinished_matches::validity(assume_each_outcome(
+            |matches| {
+                in_context(matches, |ctx| {
+                    let valid = self.root.is_valid(instance, ctx);
+                    if ctx.take_loop().is_some() {
+                        looped.set(true);
+                    }
+                    valid
+                })
+            },
             first,
-        ))
+        ));
+        valid && !looped.get()
     }
 
     #[cold]
@@ -1147,6 +1407,7 @@ impl<F: Json> Validator<F> {
         first: MatchAssumptions,
     ) -> Vec<ValidationError<'i>> {
         let entry = self.entry();
+        let looped = RefCell::new(None);
         let outcomes = assume_each_outcome(
             |matches| {
                 in_context(matches, |ctx| {
@@ -1158,22 +1419,37 @@ impl<F: Json> Validator<F> {
                         ctx,
                         &mut errors,
                     );
+                    if let Some(record) = ctx.take_loop() {
+                        looped.borrow_mut().get_or_insert(record);
+                    }
                     errors
                 })
             },
             first,
         );
+        if let Some(record) = looped.into_inner() {
+            return vec![loop_error::<F>(instance, record)];
+        }
         unfinished_matches::errors(outcomes, || instance.lazy_value())
     }
     /// Evaluate the schema and expose structured output formats.
     #[must_use]
     #[inline]
     pub fn evaluate(&self, instance: F::Node<'_>) -> Evaluation {
-        let mut ctx = ValidationContext::new();
+        let mut ctx = ValidationContext {
+            evaluating: true,
+            ..ValidationContext::new()
+        };
         let entry = self.entry();
         let root =
             self.root
                 .evaluate_instance(&instance, &LazyLocation::new(), entry.as_ref(), &mut ctx);
+        if let Some(record) = ctx.take_loop() {
+            return Self::evaluation_from_errors(
+                self.root.location(),
+                vec![loop_error::<F>(&instance, record)],
+            );
+        }
         match ctx.matches.take() {
             None => {
                 let arena = ctx.arena();
@@ -1191,7 +1467,10 @@ impl<F: Json> Validator<F> {
 
     /// A root at `location` with one child per error and no annotations.
     #[cold]
-    fn evaluation_from_errors(location: &Location, errors: Vec<ValidationError<'_>>) -> Evaluation {
+    pub(crate) fn evaluation_from_errors(
+        location: &Location,
+        errors: Vec<ValidationError<'_>>,
+    ) -> Evaluation {
         let root_location = crate::evaluation::format_keyword_location(location, None);
         let mut arena = EvaluationArena::default();
         let root = arena.rendered_position(Location::new());
@@ -1215,8 +1494,11 @@ impl<F: Json> Validator<F> {
                 &mut arena,
                 EvaluationNode::invalid(
                     error.evaluation_path().clone(),
-                    None,
-                    crate::evaluation::format_keyword_location(error.schema_path(), None),
+                    error.absolute_location().cloned(),
+                    crate::evaluation::format_keyword_location(
+                        error.schema_path(),
+                        error.absolute_location(),
+                    ),
                     position,
                     None,
                     vec![ErrorDescription::from_validation_error(error)],
@@ -2331,31 +2613,10 @@ mod tests {
     }
 
     #[test_case(
-        &json!({"$defs": {"x": {"not": {"$ref": "#/$defs/x"}}}}),
-        "#/$defs/x",
-        &json!(1) ;
-        "not over a self reference"
-    )]
-    #[test_case(
-        &json!({"$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}}),
-        "#/$defs/x",
-        &json!(1) ;
-        "allOf over a self reference"
-    )]
-    #[test_case(
         &json!({"$id": "https://example.com/doc", "$defs": {"x": {"minimum": 5}}}),
         "#/$defs/x",
         &json!(1) ;
         "document with a base URI"
-    )]
-    #[test_case(
-        &json!({
-            "$id": "https://example.com/doc",
-            "$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}
-        }),
-        "#/$defs/x",
-        &json!(1) ;
-        "self reference in a document with a base URI"
     )]
     #[test_case(
         &json!({"$defs": {"r": {"$id": "http://example.com/r", "properties": {"a": {"type": "integer"}}}}}),
@@ -2396,6 +2657,34 @@ mod tests {
             located_errors(entry.iter_errors(instance), ""),
             located_errors(reference.iter_errors(instance), "/$ref"),
         );
+    }
+
+    // A map entry for a schema that applies itself to the same value loops, as a `$ref` to it does.
+    #[test_case(
+        &json!({"$defs": {"x": {"not": {"$ref": "#/$defs/x"}}}}),
+        "#/$defs/x",
+        &json!(1) ;
+        "not over a self reference"
+    )]
+    #[test_case(
+        &json!({"$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}}),
+        "#/$defs/x",
+        &json!(1) ;
+        "allOf over a self reference"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/doc",
+            "$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}
+        }),
+        "#/$defs/x",
+        &json!(1) ;
+        "self reference in a document with a base URI"
+    )]
+    fn test_validator_map_entry_loops_like_ref(document: &Value, pointer: &str, instance: &Value) {
+        let map = crate::validator_map_for(document).expect("Valid schema");
+        crate::tests_util::assert_loops(&map[pointer], instance);
+        crate::tests_util::assert_loops(&via_ref(document, pointer), instance);
     }
 
     #[test]

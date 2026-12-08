@@ -73,7 +73,7 @@ match instance {
             __Value::Array(arr) => {
                 if let Some(__e) = '__first_error: {
                     if let __Value::Array(arr) = instance {
-                        let __guard_0 = (|instance: &__Value| match instance {
+                        let __guard_0 = __ignoring_loops(|| (|instance: &__Value| match instance {
                             __Value::Array(arr) => {
                                 arr.get(0usize)
                                     .map_or(
@@ -90,8 +90,8 @@ match instance {
                                     )
                             }
                             _ => true,
-                        })(instance);
-                        let __guard_1 = (|instance: &__Value| match instance {
+                        })(instance));
+                        let __guard_1 = __ignoring_loops(|| (|instance: &__Value| match instance {
                             __Value::Array(arr) => {
                                 arr.get(0usize)
                                     .map_or(
@@ -108,7 +108,7 @@ match instance {
                                     )
                             }
                             _ => true,
-                        })(instance);
+                        })(instance));
                         let __one_of_matches_0 = (__guard_0 as usize)
                             + (__guard_1 as usize);
                         let mut __unexpected: Vec<String> = Vec::new();

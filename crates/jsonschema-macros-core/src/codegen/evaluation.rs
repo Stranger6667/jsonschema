@@ -230,6 +230,8 @@ struct TreeSchema {
     count: usize,
     /// It is `false`.
     rejects: bool,
+    /// It holds a reference to itself, so it loops on every value.
+    loops: bool,
     /// The resource holding it, where it starts a resource of its own below a schema in another
     /// one.
     enclosing: Option<usize>,
@@ -373,6 +375,7 @@ impl Tree {
             first: 0,
             count: 0,
             rejects: false,
+            loops: false,
             enclosing: None,
         });
         self.by_pointer.insert(place, index);
@@ -789,6 +792,7 @@ impl Tree {
             first: self.units.len(),
             count: units.len(),
             rejects: self.schemas[index].rejects,
+            loops: self.schemas[index].loops,
             enclosing: self.schemas[index].enclosing,
         };
         self.units.extend(units);
@@ -841,6 +845,8 @@ impl Tree {
         // A `$recursiveRef` enters the schema it lands on, the one holding it too.
         let holder = (keyword != "$recursiveRef").then(|| std::ptr::from_ref(holder).addr());
         if anchor.is_none() && holder == Some(self.schemas[target].address) {
+            self.schemas[target].loops = true;
+            ctx.records_loops = true;
             return Ok(None);
         }
         Ok(Some(TreeUnit::Ref {
@@ -1288,6 +1294,7 @@ pub(super) fn compile<E: ValueEmitter>(
     }
     if !guarded.is_empty() {
         ctx.uses_ref_cycle = true;
+        ctx.records_loops = true;
     }
     let guard_names: Vec<_> = (0..guarded.len())
         .map(|index| format_ident!("__guard_{index}"))
@@ -1377,6 +1384,7 @@ pub(super) fn compile<E: ValueEmitter>(
         .iter()
         .map(|schema| {
             schema.annotations.is_none()
+                && !schema.loops
                 && tree.units[schema.first..schema.first + schema.count]
                     .iter()
                     .all(|unit| matches!(unit, TreeUnit::Leaf(unit) if unit.annotation.is_none()))
@@ -1648,7 +1656,7 @@ impl Code<'_> {
     /// to it.
     fn static_reference(&self, schema: usize) -> Option<(usize, usize)> {
         let entry = &self.tree.schemas[schema];
-        if entry.count != 1 || entry.rejects {
+        if entry.count != 1 || entry.rejects || entry.loops {
             return None;
         }
         match &self.tree.units[entry.first] {
@@ -1717,14 +1725,23 @@ impl Code<'_> {
         }
     }
 
+    /// Whether a schema may loop on one value.
+    fn loops(&self) -> bool {
+        !self.guards.is_empty() || self.tree.schemas.iter().any(|schema| schema.loops)
+    }
+
     /// The code evaluating the schema at `index` for `instance` at `__path` and `__position`.
     fn body<E: ValueEmitter>(&self, index: usize) -> TokenStream {
         let schema = &self.tree.schemas[index];
         let prelude = E::function_prelude();
         let units = (schema.first..schema.first + schema.count).map(|unit| self.unit::<E>(unit));
         let errors = self.schema_errors(index);
+        let record = schema
+            .loops
+            .then(|| quote! { __e.record_loop::<__J>(#index, &instance); });
         quote! {
             #prelude
+            #record
             let mut __units = __eval::ChildList::default();
             #(#units)*
             __e.schema(#index, #errors, __units, __position)
@@ -2330,8 +2347,15 @@ impl Code<'_> {
             } => {
                 let check = self.validity(*valid);
                 let child = self.child::<E>(*subschema);
+                // A loop the check stops short of still ends the run, so the schema runs whole.
+                let (run, child) = if self.loops() {
+                    (quote! { let __node = #child; }, quote! { __node })
+                } else {
+                    (TokenStream::new(), child)
+                };
                 quote! {
                     let __passed = #check;
+                    #run
                     {
                         let mut __children = __eval::ChildList::default();
                         if __passed {
@@ -2820,7 +2844,7 @@ fn candidates(discriminator: &BranchDiscriminator) -> TokenStream {
 }
 
 /// Whether `schema` has a reference anywhere in it.
-fn references(schema: &Value) -> bool {
+pub(crate) fn references(schema: &Value) -> bool {
     match schema {
         Value::Object(keywords) => keywords.iter().any(|(keyword, value)| {
             matches!(keyword.as_str(), "$ref" | "$dynamicRef" | "$recursiveRef")

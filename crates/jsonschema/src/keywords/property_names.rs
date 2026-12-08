@@ -35,15 +35,17 @@ impl<F: Json> Validate<F> for PropertyNamesObjectValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
             let mut buffer = F::StringBuffer::default();
-            return object
-                .try_for_each_name_node(&mut buffer, |node| {
-                    if self.node.is_valid_child(&node, ctx) {
-                        ControlFlow::Continue(())
-                    } else {
-                        ControlFlow::Break(())
-                    }
-                })
-                .is_continue();
+            return ctx.naming(|ctx| {
+                object
+                    .try_for_each_name_node(&mut buffer, |node| {
+                        if self.node.is_valid_child(&node, ctx) {
+                            ControlFlow::Continue(())
+                        } else {
+                            ControlFlow::Break(())
+                        }
+                    })
+                    .is_continue()
+            });
         }
         true
     }
@@ -57,11 +59,13 @@ impl<F: Json> Validate<F> for PropertyNamesObjectValidator<F> {
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
             let mut buffer = F::StringBuffer::default();
-            let flow = object.try_for_each_name_node(&mut buffer, |node| {
-                match self.node.validate(&node, location, tracker, ctx) {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(error) => ControlFlow::Break(error.to_owned()),
-                }
+            let flow = ctx.naming(|ctx| {
+                object.try_for_each_name_node(&mut buffer, |node| {
+                    match self.node.validate(&node, location, tracker, ctx) {
+                        Ok(()) => ControlFlow::Continue(()),
+                        Err(error) => ControlFlow::Break(error.to_owned()),
+                    }
+                })
             });
             if let ControlFlow::Break(error) = flow {
                 return Err(ValidationError::property_names(
@@ -86,7 +90,7 @@ impl<F: Json> Validate<F> for PropertyNamesObjectValidator<F> {
             return;
         };
         let mut buffer = F::StringBuffer::default();
-        let ControlFlow::Continue(()) =
+        let ControlFlow::Continue(()) = ctx.naming(|ctx| {
             object.try_for_each_name_node::<Infallible>(&mut buffer, |node| {
                 let mut collected = Vec::new();
                 self.node
@@ -99,7 +103,8 @@ impl<F: Json> Validate<F> for PropertyNamesObjectValidator<F> {
                     ));
                 }
                 ControlFlow::Continue(())
-            });
+            })
+        });
     }
 
     fn evaluate(
@@ -112,12 +117,13 @@ impl<F: Json> Validate<F> for PropertyNamesObjectValidator<F> {
         if let Some(object) = instance.as_object() {
             let mut children = ChildList::default();
             let mut buffer = F::StringBuffer::default();
-            let ControlFlow::Continue(()) =
+            let ControlFlow::Continue(()) = ctx.naming(|ctx| {
                 object.try_for_each_name_node::<Infallible>(&mut buffer, |node| {
                     let child = self.node.evaluate_instance(&node, location, tracker, ctx);
                     children.push(ctx.arena(), child);
                     ControlFlow::Continue(())
-                });
+                })
+            });
             EvaluationResult::from_children(children)
         } else {
             EvaluationResult::valid_empty()

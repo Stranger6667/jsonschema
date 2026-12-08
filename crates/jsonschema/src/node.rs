@@ -374,6 +374,11 @@ impl<F: Json> WeakTarget<F> {
             location: self.location.clone(),
         }
     }
+
+    /// The target's URI, in a resource that has one.
+    fn absolute_location(&self) -> Option<Arc<Uri<String>>> {
+        self.materialize().absolute_path().cloned()
+    }
 }
 
 /// `is_valid` of a memoized target, through the results kept for the run. A memoized target
@@ -566,7 +571,9 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         // The cycle guard comes first: while this node sits on the stack the cycle answer is the
         // one the other modes reach, and a cached value would override it here alone.
         if ctx.enter::<F>(node_id, identity) {
-            return true; // Cycle detected
+            // The call reports the loop; this answer stands only for a value that contains itself
+            ctx.record_loop::<F>(&target.location, || target.absolute_location(), instance);
+            return true;
         }
         let scope = MemoScope::container::<F>(instance);
         let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
@@ -603,6 +610,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         let node_id = target.node_id();
         let identity = instance.identity();
         if ctx.enter::<F>(node_id, identity) {
+            ctx.record_loop::<F>(&target.location, || target.absolute_location(), instance);
             return Ok(());
         }
         let scope = MemoScope::container::<F>(instance);
@@ -645,6 +653,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         let node_id = target.node_id();
         let identity = instance.identity();
         if ctx.enter::<F>(node_id, identity) {
+            ctx.record_loop::<F>(&target.location, || target.absolute_location(), instance);
             return;
         }
         let scope = MemoScope::container::<F>(instance);
@@ -689,6 +698,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         };
         let identity = instance.identity();
         if ctx.enter::<F>(target.node_id(), identity) {
+            ctx.record_loop::<F>(&target.location, || target.absolute_location(), instance);
             return EvaluationResult::valid_empty();
         }
         let result = target.materialize().evaluate_with_location(

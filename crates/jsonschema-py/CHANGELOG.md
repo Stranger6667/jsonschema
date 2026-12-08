@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A `ValidationErrorKind.InfiniteRecursion` error for `$ref`s that loop on one value, instead of passing the reference that closes the loop. Fix the schema.
+- `canonicalize()` raising `CanonicalizationError` for such schemas instead of returning a canonical form.
+
 ### Fixed
 
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.

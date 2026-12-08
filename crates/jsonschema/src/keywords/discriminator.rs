@@ -457,7 +457,9 @@ mod tests {
     use serde_json::{json, Map, Value};
     use test_case::test_case;
 
-    use crate::{error::ValidationErrorKind, Draft, Keyword, ValidationError, Validator};
+    use crate::{
+        error::ValidationErrorKind, tests_util, Draft, Keyword, ValidationError, Validator,
+    };
 
     // Counts the branches evaluated: members are visited in key order, so `aaa`, and the probe under
     // it, comes before the `kind` that rejects a branch.
@@ -668,7 +670,6 @@ mod tests {
     // None of these branches pins `kind`, so each accepts `z`.
     #[test_case(json!(true), Draft::Draft202012; "boolean subschema")]
     #[test_case(json!({"$ref": "#/definitions/open", "const": "a"}), Draft::Draft7; "const beside a reference in draft 7")]
-    #[test_case(json!({"$ref": "#/definitions/cycle"}), Draft::Draft202012; "reference cycle")]
     #[allow(clippy::needless_pass_by_value)]
     fn unpinned_value_is_not_dispatched(kind: Value, draft: Draft) {
         let schema = json!({
@@ -679,16 +680,16 @@ mod tests {
         assert!(validator.is_valid(&json!({"kind": "z"})));
     }
 
-    // A branch that is a reference cycle pins nothing and accepts everything.
-    #[test]
-    fn reference_cycle_branch_is_not_dispatched() {
+    // A branch that is a reference cycle pins nothing, so every value tries it and loops there.
+    #[test_case(&json!({"kind": "b"}); "fixed value")]
+    #[test_case(&json!({"kind": "z"}); "other value")]
+    fn reference_cycle_branch_is_not_dispatched(instance: &Value) {
         let schema = json!({
             "definitions": {"cycle": {"$ref": "#/definitions/cycle"}},
             "oneOf": [{"$ref": "#/definitions/cycle"}, branch("b"), branch("c")]
         });
         let (validator, _) = build(&schema, Draft::Draft202012);
-        assert!(!validator.is_valid(&json!({"kind": "b"})));
-        assert!(validator.is_valid(&json!({"kind": "z"})));
+        tests_util::assert_loops(&validator, instance);
     }
 
     // Draft 4 has no `const`; a one-item `enum` pins instead.
@@ -876,14 +877,11 @@ mod tests {
         }
     }
 
-    // `not` over a reference cycle stops at the depth limit and excludes nothing.
-    #[test_case(&json!({"aaa": 0, "kind": "b"}), true, 2; "fixed value")]
-    #[test_case(&json!({"aaa": 0, "kind": "z"}), false, 1; "other value")]
-    fn negated_reference_cycle_is_not_dispatched(
-        instance: &Value,
-        expected: bool,
-        expected_calls: usize,
-    ) {
+    // `not` over a reference cycle excludes nothing, so every value tries that branch and loops
+    // there.
+    #[test_case(&json!({"aaa": 0, "kind": "b"}), 2; "fixed value")]
+    #[test_case(&json!({"aaa": 0, "kind": "z"}), 1; "other value")]
+    fn negated_reference_cycle_is_not_dispatched(instance: &Value, expected_calls: usize) {
         let schema = json!({
             "$defs": {"cycle": {"$ref": "#/$defs/cycle"}},
             "oneOf": [
@@ -894,9 +892,9 @@ mod tests {
             ]
         });
         let (validator, calls) = build(&schema, Draft::Draft202012);
-        assert_eq!(validator.is_valid(instance), expected);
+        assert!(!validator.is_valid(instance));
         assert_eq!(calls.load(Ordering::Relaxed), expected_calls);
-        assert_eq!(validator.validate(instance).is_ok(), expected);
+        tests_util::assert_loops(&validator, instance);
     }
 
     // `not` over more than the values: `a` fails `minLength`, so the negation accepts it.
