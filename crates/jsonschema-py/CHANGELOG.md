@@ -12,6 +12,7 @@
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `CanonicalSchema.subtract()` keeping a difference `CanonicalSchema.satisfiability()` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
+- Stack overflow in `canonicalize` for long `$ref` chains.
 
 ## [0.65.0] - 2026-12-07
 
