@@ -5962,7 +5962,7 @@ fn subtract_keeps_what_a_narrower_pointer_target_rejects(referenced: &Value, inl
             .subtract(&referenced)
             .expect("subtracts")
             .satisfiability(),
-        Satisfiability::Unknown
+        Satisfiability::Yes
     );
     assert_eq!(
         referenced
