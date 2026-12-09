@@ -59,6 +59,11 @@ pub(crate) trait Replacement {
         branches_under(branches, SchemaKind::AnyOf)
     }
 
+    /// The node for the sorted branches of a `oneOf` some replacement changed.
+    fn one_of(&self, branches: Vec<Schema>) -> Schema {
+        Schema::new(SchemaKind::OneOf(branches))
+    }
+
     /// The node for an array leaf some replacement changed.
     fn array(&self, leaf: ArrayLeaf) -> Schema {
         array_node(leaf)
@@ -106,7 +111,7 @@ pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement)
             // Branches are held sorted, and a replacement orders differently from the name it
             // replaces. Duplicates stay: multiplicity is semantic.
             replaced.sort();
-            Schema::new(SchemaKind::OneOf(replaced))
+            replacement.one_of(replaced)
         }
         SchemaKind::Array(leaf) => replace_in_array(schema, leaf.get(), replacement),
         SchemaKind::Object(leaf) => replace_in_object(schema, leaf.get(), replacement),
