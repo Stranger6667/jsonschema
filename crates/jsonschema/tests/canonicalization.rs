@@ -3934,6 +3934,31 @@ fn covers_reads_a_choice_before_refuting_a_value() {
     assert!(validator.is_valid(&json!("")));
 }
 
+fn choice_between_tagged_objects(choice: &Value, typed: bool) -> Value {
+    let tagged = |tag: &str| {
+        let mut object = json!({"properties": {"type": {"const": tag}}, "required": ["type"]});
+        if typed {
+            object["type"] = json!("object");
+        }
+        object
+    };
+    let mut document = choice.clone();
+    document["$defs"] = json!({"a": tagged("a"), "b": tagged("b")});
+    document
+}
+
+// A value that is no object matches every untyped branch, so the choice turns it away as the typed
+// branches do.
+#[test_case(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}); "at the root")]
+#[test_case(&json!({"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}}); "under items")]
+fn covers_reads_the_targets_of_a_choice_between_references(choice: &Value) {
+    let untyped =
+        canonicalize(&choice_between_tagged_objects(choice, false)).expect("canonicalizes");
+    let typed = canonicalize(&choice_between_tagged_objects(choice, true)).expect("canonicalizes");
+    assert_eq!(typed.covers(&untyped).expect("compares"), Containment::Yes);
+    assert_eq!(untyped.covers(&typed).expect("compares"), Containment::Yes);
+}
+
 // Draft 4 cannot tell `1` from `1.0` by value equality, so an integer value set keeps a type guard
 // around it. A rename walks every body and hands the guard back as it found it: it names nothing.
 #[test]

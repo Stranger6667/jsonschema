@@ -164,6 +164,21 @@ impl Replacement for ReadTargets<'_> {
         }
     }
 
+    // Branches that were pointers exclude each other as the copies of their targets do. A pointer
+    // left in place keeps the `oneOf` as written.
+    fn one_of(&self, branches: Vec<Schema>) -> Schema {
+        let expanded = match self.ctx.definitions() {
+            Some(definitions) if !branches.iter().any(algebra::contains_reference) => {
+                let (expanded, inexact) = self
+                    .ctx
+                    .probe(|| algebra::concrete_one_of(branches.clone(), definitions, self.ctx));
+                expanded.filter(|_| !inexact)
+            }
+            _ => None,
+        };
+        expanded.unwrap_or_else(|| Schema::new(SchemaKind::OneOf(branches)))
+    }
+
     // A facet that was a pointer folds into the leaf as the copy of its target does; the union
     // reads a leaf left accepting every array as the bare type.
     fn array(&self, leaf: ArrayLeaf) -> Schema {
