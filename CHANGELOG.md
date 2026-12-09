@@ -15,6 +15,10 @@
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.
 
+### Performance
+
+- `enum`, `const` and `uniqueItems` up to 19% faster for arrays and objects.
+
 ## [0.65.0] - 2026-12-07
 
 ### Added
