@@ -356,6 +356,26 @@
     ]
   },
   {
+    "description": "ir: a URI reference format beside a URI format adds nothing",
+    "schema": {"allOf": [{"type": "string", "format": "uri"}, {"type": "string", "format": "uri-reference"}]},
+    "validate_formats": true,
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "uri"},
+    "tests": [
+      {"data": "http://example.com", "valid": true},
+      {"data": "/relative", "valid": false}
+    ]
+  },
+  {
+    "description": "ir: an IRI reference format beside an IRI format adds nothing",
+    "schema": {"allOf": [{"type": "string", "format": "iri"}, {"type": "string", "format": "iri-reference"}]},
+    "validate_formats": true,
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "iri"},
+    "tests": [
+      {"data": "http://example.com", "valid": true},
+      {"data": "/relative", "valid": false}
+    ]
+  },
+  {
     "description": "ir: a length window too short for the format accepts nothing",
     "schema": {"type": "string", "format": "ipv4", "maxLength": 5},
     "validate_formats": true,

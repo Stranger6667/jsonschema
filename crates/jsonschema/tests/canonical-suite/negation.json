@@ -2579,8 +2579,8 @@
   {
     "description": "not a two-format leaf keeps the strings failing either one",
     "validate_formats": true,
-    "schema": {"not": {"allOf": [{"type": "string", "format": "uri"}, {"format": "uri-reference"}]}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "allOf": [{"not": {"format": "uri"}}]}, {"type": "string", "allOf": [{"not": {"format": "uri-reference"}}]}]},
+    "schema": {"not": {"allOf": [{"type": "string", "format": "uri"}, {"format": "uri-template"}]}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "allOf": [{"not": {"format": "uri"}}]}, {"type": "string", "allOf": [{"not": {"format": "uri-template"}}]}]},
     "tests": [
       {"data": "http://example.com", "valid": false},
       {"data": "\\\\", "valid": true},

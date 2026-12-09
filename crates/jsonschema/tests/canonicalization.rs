@@ -1657,6 +1657,27 @@ fn uncheckable_format_keeps_the_value_beside_the_leaf(leaf: &Value, instance: &V
     assert!(build(&canonical.to_json_schema()).is_valid(instance));
 }
 
+#[test_case("uri", "uri-reference"; "a URI is a URI reference")]
+#[test_case("iri", "iri-reference"; "an IRI is an IRI reference")]
+fn covers_a_format_inside_its_reference_format(absolute: &str, reference: &str) {
+    let with_format = |format: &str| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(&json!({"type": "string", "format": format}))
+            .expect("canonicalizes")
+    };
+    let absolute = with_format(absolute);
+    let reference = with_format(reference);
+    assert_eq!(
+        reference.covers(&absolute).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        absolute.covers(&reference).expect("compares"),
+        Containment::No
+    );
+}
+
 #[test_case(Draft::Draft4; "draft 4")]
 #[test_case(Draft::Draft6; "draft 6")]
 #[test_case(Draft::Draft7; "draft 7")]

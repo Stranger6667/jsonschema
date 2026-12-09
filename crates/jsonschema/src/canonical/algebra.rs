@@ -3064,6 +3064,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
         return Schema::falsy();
     }
     absorb_empty_exclusion(&mut leaf);
+    prune_implied_formats(&mut leaf);
     // No barred-pattern counterpart: nothing prunes a barred pattern that cannot bite.
     prune_excluded_formats(&mut leaf);
     prune_excluded(&mut leaf, ctx);
@@ -3334,6 +3335,20 @@ fn absorb_empty_exclusion(leaf: &mut StringLeaf) {
     };
     leaf.excluded.remove(index);
     leaf.lengths.minimum = Some(BoundCardinality::from(1));
+}
+
+/// Drop a format every string of another demanded format meets, so one value set keeps one form.
+/// e.g.  allOf [
+///         {"type": "string", "format": "uri"},
+///         {"type": "string", "format": "uri-reference"}
+///       ]  =>  {"type": "string", "format": "uri"}
+fn prune_implied_formats(leaf: &mut StringLeaf) {
+    if leaf.formats.len() < 2 {
+        return;
+    }
+    let demanded = leaf.formats.clone();
+    leaf.formats
+        .retain(|format| !demanded.iter().any(|narrower| narrower.is_within(format)));
 }
 
 /// Drop a barred format no string the leaf accepts could match anyway, so one value set keeps one
