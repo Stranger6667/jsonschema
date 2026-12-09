@@ -1,0 +1,6 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+not narrowed: {FILE_2} accepts every value {FILE_1} accepts
+not widened: {FILE_2} accepts no value {FILE_1} rejects

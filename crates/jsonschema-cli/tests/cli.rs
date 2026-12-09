@@ -66,6 +66,7 @@ fn normalize_numbered_errors(output: &str) -> String {
 #[test_case(&["bundle"], "help_bundle"; "bundle")]
 #[test_case(&["dereference"], "help_dereference"; "dereference")]
 #[test_case(&["canonicalize"], "help_canonicalize"; "canonicalize")]
+#[test_case(&["compare"], "help_compare"; "compare")]
 fn test_help(subcommand: &[&str], snapshot: &str) {
     let output = cli().args(subcommand).arg("--help").output().unwrap();
     assert!(output.status.success());
@@ -3252,4 +3253,147 @@ fn test_self_describing_malformed_schema_uri() {
         ),
         "{FILE_1} - ERROR: invalid `$schema` value `http://[::1`: Invalid URI reference 'http://[::1': unexpected character at index 11\n"
     );
+}
+
+const SHORT_STRING: &str = r#"{"type": "string", "maxLength": 5}"#;
+const ANY_STRING: &str = r#"{"type": "string"}"#;
+const OPTIONAL_NAME: &str = r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#;
+const REQUIRED_NAME: &str =
+    r#"{"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}"#;
+const SECONDS_OR_MINUTES: &str = r#"{"type": "string", "pattern": "^(\\d+)(s|m)$"}"#;
+const ANY_DURATION: &str = r#"{"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}"#;
+const DRAFT7_STRING: &str =
+    r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"}"#;
+const DRAFT4_STRING: &str =
+    r#"{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}"#;
+
+#[test_case(SHORT_STRING, ANY_STRING, &[], 0, "compare_widened"; "widening passes by default")]
+#[test_case(OPTIONAL_NAME, REQUIRED_NAME, &[], 1, "compare_narrowed"; "narrowing fails by default")]
+#[test_case(ANY_STRING, ANY_STRING, &[], 0, "compare_equal"; "equal schemas")]
+#[test_case(SHORT_STRING, ANY_STRING, &["--fail-on", "widening"], 1, "compare_widened"; "widening fails on request")]
+#[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--fail-on", "widening"], 0, "compare_narrowed"; "narrowing passes when only widening fails")]
+#[test_case(SHORT_STRING, ANY_STRING, &["--fail-on", "any"], 1, "compare_widened"; "widening fails when any change fails")]
+#[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--fail-on", "any"], 1, "compare_narrowed"; "narrowing fails when any change fails")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &[], 4, "compare_undecided_narrowing"; "undecided narrowing fails")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--allow-undecided"], 0, "compare_undecided_narrowing"; "undecided narrowing allowed")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--fail-on", "widening"], 1, "compare_undecided_narrowing"; "widening beside an undecided narrowing")]
+#[test_case(ANY_DURATION, SECONDS_OR_MINUTES, &[], 1, "compare_undecided_widening"; "narrowing beside an undecided widening")]
+#[test_case(ANY_DURATION, SECONDS_OR_MINUTES, &["--fail-on", "widening"], 4, "compare_undecided_widening"; "undecided widening fails")]
+#[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--output", "json"], 1, "compare_json_narrowed"; "json report for a narrowed schema")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--output", "json", "--allow-undecided"], 0, "compare_json_undecided_narrowing"; "json report with an undecided narrowing")]
+#[test_case(DRAFT4_STRING, DRAFT7_STRING, &["--draft", "7"], 0, "compare_equal"; "one draft forced on both schemas")]
+fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &str) {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", old);
+    let new = create_temp_file(&dir, "new.json", new);
+
+    let output = cli()
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(exit_code),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_snapshot!(
+        snapshot,
+        sanitize_output(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+#[test_case(DRAFT4_STRING, DRAFT7_STRING, "compare_draft_mismatch"; "schemas of different drafts")]
+#[test_case(ANY_STRING, r#"{"type": 123}"#, "compare_invalid_schema"; "invalid new schema")]
+fn test_compare_errors(old: &str, new: &str, snapshot: &str) {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", old);
+    let new = create_temp_file(&dir, "new.json", new);
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_snapshot!(
+        snapshot,
+        sanitize_output(
+            String::from_utf8_lossy(&output.stderr).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+const REFERENCED_VALUE: &str =
+    r#"{"type": "object", "properties": {"value": {"$ref": "https://example.com/value.json"}}}"#;
+const REQUIRED_REFERENCED_VALUE: &str = r#"{"type": "object", "properties": {"value": {"$ref": "https://example.com/value.json"}}, "required": ["value"]}"#;
+
+#[test]
+fn test_compare_resolves_a_registered_resource() {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
+    let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
+    let resource = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+
+    let output = cli()
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .arg("--offline")
+        .arg("--resource")
+        .arg(format!("https://example.com/value.json={resource}"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_snapshot!(
+        "compare_registered_resource",
+        sanitize_output(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+#[test]
+fn test_compare_offline_refuses_remote_reference() {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
+    let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
+
+    let output = cli()
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_snapshot!(
+        "compare_offline_remote_reference",
+        sanitize_output(
+            String::from_utf8_lossy(&output.stderr).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+#[test]
+fn test_compare_reads_yaml() {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.yaml", "type: string\nmaxLength: 5\n");
+    let new = create_temp_file(&dir, "new.yaml", "type: string\n");
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
 }

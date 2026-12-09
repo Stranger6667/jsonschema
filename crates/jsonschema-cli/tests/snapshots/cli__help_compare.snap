@@ -1,0 +1,66 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: help
+---
+Compare two versions of a JSON Schema by the values they accept
+
+Usage: jsonschema-cli compare [OPTIONS] <OLD> <NEW>
+
+Arguments:
+  <OLD>
+          Path to the old version of the JSON Schema
+
+  <NEW>
+          Path to the new version of the JSON Schema
+
+Options:
+      --fail-on <FAIL_ON>
+          Which change makes the run fail
+
+          Possible values:
+          - narrowing: The new schema rejects a value the old one accepts
+          - widening:  The new schema accepts a value the old one rejects
+          - any:       Either of the two
+          
+          [default: narrowing]
+
+      --allow-undecided
+          Exit with `0` when a change `--fail-on` names is undecided
+
+  -d, --draft <DRAFT>
+          Which JSON Schema draft to enforce on both schemas (else auto-detected from $schema)
+          
+          [possible values: 4, 6, 7, 2019, 2020]
+
+      --assert-format
+          Turn ON format validation
+
+      --no-assert-format
+          Turn OFF format validation
+
+      --resource <URI=FILE>
+          Register an external schema resource (may be repeated)
+
+      --output <OUTPUT>
+          Report format
+          
+          [default: text]
+          [possible values: text, json]
+
+      --connect-timeout <SECONDS>
+          Timeout for establishing connections (in seconds)
+
+      --timeout <SECONDS>
+          Total timeout for HTTP requests (in seconds)
+
+  -k, --insecure
+          Skip TLS certificate verification (dangerous!)
+
+      --cacert <FILE>
+          Path to a custom CA certificate file (PEM format)
+
+      --offline
+          Refuse to fetch remote references
+
+  -h, --help
+          Print help (see a summary with '-h')

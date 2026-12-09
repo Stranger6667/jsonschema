@@ -14,6 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
+    canonical::{CanonicalSchema, CanonicalizationError, Containment},
     json::{Node, SerdeJson},
     Retrieve,
 };
@@ -42,6 +43,7 @@ enum Verdict {
 }
 
 const EXIT_USAGE: u8 = 2;
+const EXIT_UNDECIDED: u8 = 4;
 
 impl From<Verdict> for ExitCode {
     fn from(verdict: Verdict) -> ExitCode {
@@ -166,6 +168,8 @@ enum Command {
     Dereference(DereferenceArgs),
     /// Canonicalize a JSON Schema to its simplified canonical form.
     Canonicalize(CanonicalizeArgs),
+    /// Compare two versions of a JSON Schema by the values they accept.
+    Compare(CompareArgs),
 }
 
 #[derive(Args, Clone)]
@@ -357,6 +361,69 @@ struct CanonicalizeArgs {
     /// Write canonical output to FILE instead of stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     output: Option<PathBuf>,
+}
+
+#[derive(Args)]
+struct CompareArgs {
+    /// Path to the old version of the JSON Schema.
+    #[arg(value_parser)]
+    old: PathBuf,
+
+    /// Path to the new version of the JSON Schema.
+    #[arg(value_parser)]
+    new: PathBuf,
+
+    /// Which change makes the run fail.
+    #[arg(long = "fail-on", value_enum, default_value_t = FailOn::Narrowing)]
+    fail_on: FailOn,
+
+    /// Exit with `0` when a change `--fail-on` names is undecided.
+    #[arg(long = "allow-undecided", action = ArgAction::SetTrue)]
+    allow_undecided: bool,
+
+    /// Which JSON Schema draft to enforce on both schemas (else auto-detected from $schema).
+    #[arg(short = 'd', long = "draft", value_enum)]
+    draft: Option<Draft>,
+
+    #[command(flatten)]
+    format: FormatAssertionArgs,
+
+    /// Register an external schema resource (may be repeated).
+    #[arg(long = "resource", value_name = "URI=FILE", value_parser = parse_resource_pair)]
+    resources: Vec<(String, PathBuf)>,
+
+    /// Report format.
+    #[arg(long = "output", value_enum, default_value_t = CompareOutput::Text)]
+    output: CompareOutput,
+
+    #[command(flatten)]
+    http: HttpArgs,
+}
+
+#[derive(ValueEnum, Clone, Copy, PartialEq, Eq)]
+enum FailOn {
+    /// The new schema rejects a value the old one accepts.
+    Narrowing,
+    /// The new schema accepts a value the old one rejects.
+    Widening,
+    /// Either of the two.
+    Any,
+}
+
+impl FailOn {
+    fn names(self, change: Change) -> bool {
+        match self {
+            FailOn::Narrowing => change == Change::Narrowing,
+            FailOn::Widening => change == Change::Widening,
+            FailOn::Any => true,
+        }
+    }
+}
+
+#[derive(ValueEnum, Clone, Copy, PartialEq, Eq)]
+enum CompareOutput {
+    Text,
+    Json,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -1414,6 +1481,199 @@ fn run_canonicalize(args: CanonicalizeArgs) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// How the values a schema accepts differ between its old and new version.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Change {
+    /// The new schema rejects a value the old one accepts.
+    Narrowing,
+    /// The new schema accepts a value the old one rejects.
+    Widening,
+}
+
+/// Whether one [`Change`] happened between two versions of a schema.
+struct ChangeCheck {
+    change: Change,
+    /// `No` where the change happened: the side that had to cover the other does not.
+    covered: Containment,
+    /// The values the change concerns.
+    difference: Option<Value>,
+}
+
+impl ChangeCheck {
+    fn run(
+        change: Change,
+        old: &CanonicalSchema,
+        new: &CanonicalSchema,
+    ) -> Result<Self, CanonicalizationError> {
+        let (covering, other) = match change {
+            Change::Narrowing => (new, old),
+            Change::Widening => (old, new),
+        };
+        let covered = covering.covers(other)?;
+        let difference = if covered == Containment::No {
+            other.subtract(covering).ok().map(|difference| {
+                let mut emitted = difference.to_json_schema();
+                rename_definitions(&mut emitted);
+                emitted
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            change,
+            covered,
+            difference,
+        })
+    }
+
+    fn summary(&self, old: &str, new: &str) -> String {
+        match (self.change, self.covered) {
+            (Change::Narrowing, Containment::No) => {
+                format!("narrowed: {new} rejects values {old} accepts")
+            }
+            (Change::Narrowing, Containment::Yes) => {
+                format!("not narrowed: {new} accepts every value {old} accepts")
+            }
+            (Change::Narrowing, Containment::Unknown) => {
+                format!("undecided: {new} may reject values {old} accepts")
+            }
+            (Change::Widening, Containment::No) => {
+                format!("widened: {new} accepts values {old} rejects")
+            }
+            (Change::Widening, Containment::Yes) => {
+                format!("not widened: {new} accepts no value {old} rejects")
+            }
+            (Change::Widening, Containment::Unknown) => {
+                format!("undecided: {new} may accept values {old} rejects")
+            }
+        }
+    }
+
+    fn happened(&self) -> &'static str {
+        match self.covered {
+            Containment::Yes => "no",
+            Containment::No => "yes",
+            Containment::Unknown => "undecided",
+        }
+    }
+}
+
+/// The value `--draft` takes for `draft`.
+fn draft_flag(draft: jsonschema::Draft) -> String {
+    match draft {
+        jsonschema::Draft::Draft4 => "4".to_string(),
+        jsonschema::Draft::Draft6 => "6".to_string(),
+        jsonschema::Draft::Draft7 => "7".to_string(),
+        jsonschema::Draft::Draft201909 => "2019".to_string(),
+        jsonschema::Draft::Draft202012 => "2020".to_string(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn run_compare(args: CompareArgs) -> ExitCode {
+    let CompareArgs {
+        old,
+        new,
+        fail_on,
+        allow_undecided,
+        draft,
+        format,
+        resources,
+        output,
+        http,
+    } = args;
+
+    let offline = http.offline;
+    let http_options = http.into_http_options();
+    let retrieval = Retrieval {
+        http: http_options.as_ref(),
+        offline,
+    };
+    let registry = match build_resource_registry(&resources, retrieval) {
+        Ok(registry) => registry,
+        Err(error) => return fail_with_error(error),
+    };
+
+    let canonicalize = |path: &Path| -> Result<_, String> {
+        let schema = read_json_or_yaml(path).map_err(|error| error.to_string())?;
+        let mut options = jsonschema::canonical::options().with_registry(&registry);
+        if offline {
+            options = options.offline();
+        } else if let Some(http_options) = &http_options {
+            let retriever =
+                jsonschema::HttpRetriever::new(http_options).map_err(|error| error.to_string())?;
+            options = options.with_retriever(retriever);
+        }
+        if let Some(draft) = draft {
+            options = options.with_draft(draft.into());
+        }
+        if let Some(validate_formats) = format.validate_formats() {
+            options = options.should_validate_formats(validate_formats);
+        }
+        options
+            .canonicalize(&schema)
+            .map_err(|error| format!("{}: {error}", display_path(path)))
+    };
+    let (old_schema, new_schema) = match (canonicalize(&old), canonicalize(&new)) {
+        (Ok(old), Ok(new)) => (old, new),
+        (Err(error), _) | (_, Err(error)) => return fail_with_error(error),
+    };
+    let (old, new) = (display_path(&old), display_path(&new));
+    if old_schema.draft() != new_schema.draft() {
+        return fail_with_error(format!(
+            "{old} uses draft {} and {new} uses draft {}; pass `--draft` to compare them under one",
+            draft_flag(old_schema.draft()),
+            draft_flag(new_schema.draft())
+        ));
+    }
+
+    let narrowing = match ChangeCheck::run(Change::Narrowing, &old_schema, &new_schema) {
+        Ok(check) => check,
+        Err(error) => return fail_with_error(error),
+    };
+    let widening = match ChangeCheck::run(Change::Widening, &old_schema, &new_schema) {
+        Ok(check) => check,
+        Err(error) => return fail_with_error(error),
+    };
+
+    match output {
+        CompareOutput::Text => {
+            for check in [&narrowing, &widening] {
+                out!("{}", check.summary(&old, &new));
+                if let Some(difference) = &check.difference {
+                    out!("{difference:#}");
+                }
+            }
+        }
+        CompareOutput::Json => {
+            let report = json!({
+                "narrowing": narrowing.happened(),
+                "widening": widening.happened(),
+                "no_longer_accepted": narrowing.difference,
+                "newly_accepted": widening.difference,
+            });
+            out!("{report:#}");
+        }
+    }
+
+    let named = [&narrowing, &widening]
+        .into_iter()
+        .filter(|check| fail_on.names(check.change));
+    let mut undecided = false;
+    for check in named {
+        match check.covered {
+            Containment::No => return Verdict::Invalid.into(),
+            Containment::Unknown => undecided = true,
+            Containment::Yes => {}
+        }
+    }
+    if undecided && !allow_undecided {
+        ExitCode::from(EXIT_UNDECIDED)
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -1422,6 +1682,7 @@ fn main() -> ExitCode {
         Some(Command::Bundle(args)) => run_bundle(args),
         Some(Command::Dereference(args)) => run_dereference(args),
         Some(Command::Canonicalize(args)) => run_canonicalize(args),
+        Some(Command::Compare(args)) => run_compare(args),
         None => {
             // Flat invocation is deprecated — emit a warning, then proceed as `validate`
             if let Some(schema) = cli.schema {

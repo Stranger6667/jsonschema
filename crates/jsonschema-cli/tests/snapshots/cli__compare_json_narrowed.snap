@@ -1,0 +1,16 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+{
+  "narrowing": "yes",
+  "newly_accepted": null,
+  "no_longer_accepted": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "name": false
+    },
+    "type": "object"
+  },
+  "widening": "no"
+}

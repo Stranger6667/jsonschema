@@ -58,7 +58,7 @@ cargo install jsonschema-cli
 jsonschema-cli <COMMAND>
 ```
 
-Four subcommands are available: `validate`, `bundle`, `dereference` and `canonicalize`.
+Five subcommands are available: `validate`, `bundle`, `dereference`, `canonicalize` and `compare`.
 
 > ⚠️ **Deprecation notice:** The flat invocation `jsonschema-cli schema.json -i instance.json` still works but is deprecated. Migrate to `jsonschema-cli validate schema.json -i instance.json`.
 
@@ -265,6 +265,86 @@ whole document. A selection that refers to itself keeps the `$defs` it needs.
 
 ---
 
+## `jsonschema-cli compare` - detect breaking schema changes
+
+Compares two versions of a schema by the values they accept and reports two kinds of change:
+
+- **narrowing**: the new schema rejects a value the old one accepts
+- **widening**: the new schema accepts a value the old one rejects
+
+```
+jsonschema-cli compare [OPTIONS] <OLD> <NEW>
+```
+
+`OLD` and `NEW` may be JSON or YAML (`.yaml`/`.yml`).
+
+> ⚠️ **Experimental:** the comparison is experimental and its report may change in minor releases.
+
+### Options
+
+| Flag | Description |
+|---|---|
+| `--fail-on <CHANGE>` | The change that makes the run fail: `narrowing` (default), `widening` or `any` |
+| `--allow-undecided` | Exit with `0` when a change `--fail-on` names is undecided |
+| `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
+| `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
+| `--output <OUTPUT>` | `text` (default) or `json` |
+| `--resource <URI=FILE>` | Register an external schema resource (repeatable) |
+| `--offline` | Refuse to fetch references outside `--resource` |
+| `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
+
+Narrowing breaks whoever sends data the schema validates. Widening breaks whoever reads data the
+schema describes. Pick `--fail-on` by which of the two your schema is for.
+
+### Examples
+
+Making a property required rejects objects the old schema accepted. The report shows them as a
+schema:
+
+```console
+$ jsonschema-cli compare old.json new.json
+narrowed: new.json rejects values old.json accepts
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "name": false
+  },
+  "type": "object"
+}
+not widened: new.json accepts no value old.json rejects
+```
+
+The same report as JSON:
+
+```console
+$ jsonschema-cli compare old.json new.json --output json
+{
+  "narrowing": "yes",
+  "newly_accepted": null,
+  "no_longer_accepted": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "name": false
+    },
+    "type": "object"
+  },
+  "widening": "no"
+}
+```
+
+`narrowing` and `widening` are `yes`, `no` or `undecided`.
+
+In GitHub Actions, compare the schema with the one on the base branch:
+
+```yaml
+- run: |
+    git show "origin/${{ github.base_ref }}:schema.json" > old.json
+    jsonschema-cli compare old.json schema.json
+```
+
+A change the tool cannot decide is reported as `undecided`. It fails the run when `--fail-on`
+names that change, unless `--allow-undecided` is set.
+
 ## Output formats (`validate`)
 
 | Mode | Description |
@@ -284,11 +364,13 @@ change the meaning of an existing one. Ignore unknown keys when parsing.
 
 ## Exit Codes
 
-- `0` — all instances valid (or no instances provided)
-- `1` — one or more instances invalid, or the schema invalid when validated alone
+- `0` — all instances valid (or no instances provided); for `compare`, no change `--fail-on` names
+- `1` — one or more instances invalid, or the schema invalid when validated alone; for `compare`,
+  a change `--fail-on` names
 - `2` — invalid command-line usage
 - `3` — an error prevented a verdict: unreadable or unparsable input, a schema that fails to
   build, an unresolvable reference. Wins over `1` when both occur in one run.
+- `4` — `compare` could not decide a change `--fail-on` names
 
 Errors go to stderr; verdicts and structured records go to stdout.
 

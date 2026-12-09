@@ -1,0 +1,5 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stderr).to_string(),\n&[&old, &new])"
+---
+error: {FILE_1}: Resource 'https://example.com/value.json' is not present in a registry and retrieving it failed: Retrieval is disabled, cannot fetch https://example.com/value.json
