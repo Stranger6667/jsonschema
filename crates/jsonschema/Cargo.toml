@@ -154,6 +154,10 @@ name = "unevaluated_items"
 
 [[bench]]
 harness = false
+name = "equality"
+
+[[bench]]
+harness = false
 name = "metaschema"
 required-features = ["macros"]
 
