@@ -11,6 +11,7 @@
 - `CanonicalSchema.covers()` answering `UNKNOWN` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `$ref` under `propertyNames` compared with a wider copy of its target.
+- `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - `CanonicalSchema.subtract()` keeping a difference `CanonicalSchema.satisfiability()` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema.to_json_schema()` for deeply nested schemas.

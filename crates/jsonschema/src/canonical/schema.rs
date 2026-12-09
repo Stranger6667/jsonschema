@@ -540,6 +540,7 @@ impl CanonicalSchema {
                 (Satisfiability::No, _) => false,
                 (Satisfiability::Unknown, SchemaKind::Object(leaf)) => {
                     self.holds_required(leaf.get(), walked, depth, context, budget)
+                        || self.exhibited(node, context, budget) == Satisfiability::Yes
                 }
                 (Satisfiability::Unknown, _) => {
                     self.exhibited(node, context, budget) == Satisfiability::Yes

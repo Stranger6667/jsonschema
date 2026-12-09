@@ -3847,11 +3847,20 @@ fn between_adjacent_floats() -> Value {
 #[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown; "a required key whose additionalProperties schema shows no value")]
 #[test_case(&json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown; "a required key a pattern describes")]
 #[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown; "more keys demanded than required")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Unknown; "a rule the required keys alone do not break")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Yes; "a rule a key beyond the required ones breaks")]
 fn satisfiability_under_nested_required_properties(schema: &Value, expected: Satisfiability) {
     let nested =
         canonicalize(&nested_under_required_properties(schema.clone(), 8)).expect("canonicalizes");
     assert_eq!(nested.satisfiability(), expected);
+}
+
+#[test_case(&json!({"additionalProperties": {"type": "string"}}); "values additionalProperties describes")]
+#[test_case(&json!({"patternProperties": {"^a": {"type": "string"}}}); "values patternProperties describes")]
+fn covers_refutes_narrowed_values_of_an_object_under_a_property(narrowed: &Value) {
+    let wide = canonicalize(&json!({"properties": {"a": {}}})).expect("canonicalizes");
+    let narrow = canonicalize(&json!({"properties": {"a": narrowed}})).expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
@@ -3870,8 +3879,8 @@ fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
     assert_eq!(nested.satisfiability(), Satisfiability::Unknown);
 }
 
-#[test_case(64, Satisfiability::Yes; "within the depth")]
-#[test_case(65, Satisfiability::Unknown; "past the depth")]
+#[test_case(69, Satisfiability::Yes; "within the depth")]
+#[test_case(70, Satisfiability::Unknown; "past the depth")]
 fn satisfiability_follows_required_properties_to_a_depth(depth: usize, expected: Satisfiability) {
     let nested = canonicalize(&nested_under_required_properties(
         multiple_of_three(),
