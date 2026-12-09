@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.0,<2.0"]
+requires = ["maturin>=1.12,<2.0"]
 build-backend = "maturin"
 
 [project]
@@ -63,6 +63,17 @@ include = [{ path = "rust-toolchain.toml", format = ["sdist"] }]
 exclude = [
   { path = "tests-py/**", format = ["sdist"] },
   { path = "benches/**", format = ["sdist"] },
+  { path = "uv.lock", format = ["sdist"] },
+  { path = "tox.ini", format = ["sdist"] },
+  { path = "stubtest-allowlist.txt", format = ["sdist"] },
+  { path = "BENCHMARKS.md", format = ["sdist"] },
+  { path = "CHANGELOG.md", format = ["sdist"] },
+  { path = "MIGRATION.md", format = ["sdist"] },
+  { path = "MIGRATION_FROM_JSONSCHEMA.md", format = ["sdist"] },
+  { path = "**/crates/*/tests/**", format = ["sdist"] },
+  { path = "**/crates/*/benches/**", format = ["sdist"] },
+  { path = "**/crates/jsonschema-macros-core/src/tests.rs", format = ["sdist"] },
+  { path = "**/crates/jsonschema-macros-core/src/snapshots/**", format = ["sdist"] },
 ]
 
 [tool.ruff]
