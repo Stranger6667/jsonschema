@@ -130,13 +130,29 @@ pub fn equal(left: &Value, right: &Value) -> bool {
     }
 }
 
+// Scalars compare in place; only nested containers pay for a call.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn equal_member(left: &Value, right: &Value) -> bool {
+    match (left, right) {
+        (Value::String(left), Value::String(right)) => left == right,
+        (Value::Number(left), Value::Number(right)) => equal_numbers(left, right),
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Null, Value::Null) => true,
+        (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_)) => {
+            equal(left, right)
+        }
+        (_, _) => false,
+    }
+}
+
 #[inline]
 #[must_use]
 pub fn equal_arrays(left: &[Value], right: &[Value]) -> bool {
     left.len() == right.len() && {
         let mut idx = 0_usize;
         while idx < left.len() {
-            if !equal(&left[idx], &right[idx]) {
+            if !equal_member(&left[idx], &right[idx]) {
                 return false;
             }
             idx += 1;
@@ -159,7 +175,7 @@ pub fn equal_objects(left: &Map<String, Value>, right: &Map<String, Value>) -> b
                 .iter()
                 .all(|(key, value)| right.get(key).is_some_and(|other| equal(value, other)));
         }
-        if !equal(left_value, right_value) {
+        if !equal_member(left_value, right_value) {
             return false;
         }
     }
@@ -176,6 +192,7 @@ mod tests {
     #[test_case(&json!([2]), &json!([2.0]))]
     #[test_case(&json!([-3]), &json!([-3.0]))]
     #[test_case(&json!({"a": 1}), &json!({"a": 1.0}))]
+    #[test_case(&json!([[{"a": [1]}]]), &json!([[{"a": [1.0]}]]))]
     fn are_equal(left: &Value, right: &Value) {
         assert!(equal(left, right));
     }
@@ -185,6 +202,8 @@ mod tests {
     #[test_case(&json!([-3]), &json!([-4.0]))]
     #[test_case(&json!({"a": 1}), &json!({"a": 1.0, "b": 2}))]
     #[test_case(&json!({"a": 1, "b": 2}), &json!({"a": 1, "c": 2}))]
+    #[test_case(&json!([[1]]), &json!([{"0": 1}]))]
+    #[test_case(&json!({"a": {}}), &json!({"a": []}))]
     fn are_not_equal(left: &Value, right: &Value) {
         assert!(!equal(left, right));
     }
