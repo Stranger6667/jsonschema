@@ -1,0 +1,18 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+undecided: {FILE_2} may reject values {FILE_1} accepts
+widened: {FILE_2} accepts values {FILE_1} rejects
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "not": {
+        "pattern": "^(\\d+)(s|m)$"
+      }
+    }
+  ],
+  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+  "type": "string"
+}

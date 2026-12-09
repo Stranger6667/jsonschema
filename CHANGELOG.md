@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CLI**: `jsonschema-cli compare` for detecting breaking changes between two versions of a schema.
+
 ### Fixed
 
 - `covers` answering `Unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
