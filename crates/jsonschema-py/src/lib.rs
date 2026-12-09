@@ -350,6 +350,7 @@ enum ValidationErrorKind {
     FalseSchema {},
     Format { format: String },
     FromUtf8 { error: String },
+    InfiniteRecursion {},
     MaxContains { limit: u64 },
     MaxItems { limit: u64 },
     Maximum { limit: Py<PyAny> },
@@ -430,6 +431,9 @@ impl ValidationErrorKind {
             }
             jsonschema::error::ValidationErrorKind::FalseSchema => {
                 ValidationErrorKind::FalseSchema {}
+            }
+            jsonschema::error::ValidationErrorKind::InfiniteRecursion => {
+                ValidationErrorKind::InfiniteRecursion {}
             }
             jsonschema::error::ValidationErrorKind::Format { format } => {
                 ValidationErrorKind::Format { format }
@@ -584,7 +588,7 @@ impl ValidationErrorKind {
             Self::UnevaluatedItems { .. } => "unevaluatedItems",
             Self::UnevaluatedProperties { .. } => "unevaluatedProperties",
             Self::UniqueItems { .. } => "uniqueItems",
-            Self::Referencing { .. } => "$ref",
+            Self::InfiniteRecursion { .. } | Self::Referencing { .. } => "$ref",
         }
     }
 
@@ -602,7 +606,10 @@ impl ValidationErrorKind {
                 error.into_pyobject(py).unwrap().into_any().unbind()
             }
             Self::Constant { expected_value } => expected_value.clone_ref(py),
-            Self::Contains {} | Self::FalseSchema {} | Self::UniqueItems {} => py.None(),
+            Self::Contains {}
+            | Self::FalseSchema {}
+            | Self::InfiniteRecursion {}
+            | Self::UniqueItems {} => py.None(),
             Self::ContentEncoding { content_encoding } => content_encoding
                 .into_pyobject(py)
                 .unwrap()
@@ -653,7 +660,10 @@ impl ValidationErrorKind {
                 dict.set_item("error", error)?;
             }
             Self::Constant { expected_value } => dict.set_item("expected_value", expected_value)?,
-            Self::Contains {} | Self::FalseSchema {} | Self::UniqueItems {} => {}
+            Self::Contains {}
+            | Self::FalseSchema {}
+            | Self::InfiniteRecursion {}
+            | Self::UniqueItems {} => {}
             Self::ContentEncoding { content_encoding } => {
                 dict.set_item("content_encoding", content_encoding)?;
             }

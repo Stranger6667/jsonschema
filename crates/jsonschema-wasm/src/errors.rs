@@ -53,6 +53,7 @@ pub(crate) enum Kind {
     ExclusiveMaximum { limit: Value },
     ExclusiveMinimum { limit: Value },
     FalseSchema,
+    InfiniteRecursion,
     Format { format: String },
     FromUtf8 { message: String },
     MaxContains { limit: u64 },
@@ -122,6 +123,7 @@ impl From<&ValidationErrorKind> for Kind {
                 limit: limit.clone(),
             },
             ValidationErrorKind::FalseSchema => Kind::FalseSchema,
+            ValidationErrorKind::InfiniteRecursion => Kind::InfiniteRecursion,
             ValidationErrorKind::Format { format } => Kind::Format {
                 format: format.clone(),
             },
@@ -498,6 +500,11 @@ mod tests {
         &json!({"properties": {"a": {}}, "unevaluatedProperties": false}),
         &json!({"a": 1, "b": 2}),
         &json!([{"message": "Unevaluated properties are not allowed ('b' was unexpected)", "instancePath": [], "schemaPath": ["unevaluatedProperties"], "kind": {"type": "unevaluatedProperties", "unexpected": ["b"]}}])
+    )]
+    #[test_case(
+        &json!({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}),
+        &json!(1),
+        &json!([{"message": "Infinite recursion: `#/$defs/a` reaches itself on the same value", "instancePath": [], "schemaPath": ["$defs", "a"], "kind": {"type": "infiniteRecursion"}}])
     )]
     #[test_case(
         &json!({"prefixItems": [{}], "unevaluatedItems": false}),

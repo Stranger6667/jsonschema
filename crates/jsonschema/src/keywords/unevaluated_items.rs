@@ -834,8 +834,14 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(array) = instance.as_array() {
             let mut indexes = EvaluatedIndexes::new(array.len());
-            self.validators
-                .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Verdict);
+            ctx.ignoring_loops(|ctx| {
+                self.validators.mark_evaluated_indexes(
+                    instance,
+                    &mut indexes,
+                    ctx,
+                    Marking::Verdict,
+                );
+            });
 
             for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
                 if !is_evaluated {
@@ -859,8 +865,14 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
     ) -> Result<(), ValidationError<'i>> {
         if let Some(array) = instance.as_array() {
             let mut indexes = EvaluatedIndexes::new(array.len());
-            self.validators
-                .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Report);
+            ctx.ignoring_loops(|ctx| {
+                self.validators.mark_evaluated_indexes(
+                    instance,
+                    &mut indexes,
+                    ctx,
+                    Marking::Report,
+                );
+            });
             let mut unevaluated = vec![];
 
             for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
@@ -1081,16 +1093,11 @@ mod tests {
 
         let validator = crate::options().build(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!([])));
+        tests_util::assert_loops(&validator, &json!([]));
     }
 
-    // A `$ref` cycle back to the node evaluates exactly what the node evaluates
-    #[test_case(&json!({"$ref": "#"}); "self reference")]
-    #[test_case(&json!({"$id": "https://example.com/root.json", "$ref": "https://example.com/root.json"}); "self through id")]
-    #[test_case(&json!({"allOf": [{"$ref": "#"}]}); "self through allOf")]
+    // An `if` with no `then` or `else` applies nothing
     #[test_case(&json!({"if": {"$ref": "#"}}); "self through if")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "mutually recursive definitions")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
     fn ref_cycle_evaluates_what_the_node_evaluates(applicator: &Value) {
         let mut schema = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1106,6 +1113,28 @@ mod tests {
 
         assert!(validator.is_valid(&json!([1])));
         assert!(!validator.is_valid(&json!([1, 2])));
+    }
+
+    // A `$ref` cycle back to the node applies it to the same value again
+    #[test_case(&json!({"$ref": "#"}); "self reference")]
+    #[test_case(&json!({"$id": "https://example.com/root.json", "$ref": "https://example.com/root.json"}); "self through id")]
+    #[test_case(&json!({"allOf": [{"$ref": "#"}]}); "self through allOf")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "mutually recursive definitions")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
+    fn ref_cycle_back_to_the_node_loops(applicator: &Value) {
+        let mut schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "prefixItems": [true],
+            "unevaluatedItems": false
+        });
+        schema
+            .as_object_mut()
+            .expect("object schema")
+            .extend(applicator.as_object().expect("object applicator").clone());
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        tests_util::assert_loops(&validator, &json!([1]));
     }
 
     // The keyword inside a recursive definition sees the definition's own prefix
@@ -1125,8 +1154,8 @@ mod tests {
 
         let validator = crate::validator_for(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!([[[]]])));
-        assert!(!validator.is_valid(&json!([[[], 1]])));
+        tests_util::assert_loops(&validator, &json!([[[]]]));
+        tests_util::assert_loops(&validator, &json!([[[], 1]]));
     }
 
     #[test]
@@ -1172,7 +1201,7 @@ mod tests {
 
         let validator = crate::options().build(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!([])));
+        tests_util::assert_loops(&validator, &json!([]));
     }
 
     #[test]
@@ -1469,14 +1498,14 @@ mod tests {
         );
     }
 
-    // A cycle back to the root through a nested resource validates as it does without that resource
-    #[test_case("$ref", &json!([]), true; "ref empty")]
-    #[test_case("$ref", &json!([1]), true; "ref integer item")]
-    #[test_case("$ref", &json!(["a"]), false; "ref string item")]
-    #[test_case("$dynamicRef", &json!([]), true; "dynamic ref empty")]
-    #[test_case("$dynamicRef", &json!([1]), true; "dynamic ref integer item")]
-    #[test_case("$dynamicRef", &json!(["a"]), false; "dynamic ref string item")]
-    fn ref_cycle_across_resources(reference: &str, instance: &Value, expected: bool) {
+    // A cycle back to the root through a nested resource loops as it does without that resource
+    #[test_case("$ref", &json!([]); "ref empty")]
+    #[test_case("$ref", &json!([1]); "ref integer item")]
+    #[test_case("$ref", &json!(["a"]); "ref string item")]
+    #[test_case("$dynamicRef", &json!([]); "dynamic ref empty")]
+    #[test_case("$dynamicRef", &json!([1]); "dynamic ref integer item")]
+    #[test_case("$dynamicRef", &json!(["a"]); "dynamic ref string item")]
+    fn ref_cycle_across_resources_loops(reference: &str, instance: &Value) {
         let schema = |branch_id: Option<&str>| {
             let mut branch = json!({reference: "https://a.com", "unevaluatedItems": false});
             if let Some(id) = branch_id {
@@ -1494,9 +1523,8 @@ mod tests {
         let validator =
             crate::validator_for(&schema(Some("https://b.com"))).expect("schema compiles");
 
-        assert_eq!(validator.is_valid(instance), expected);
-        assert_eq!(validator.validate(instance).is_ok(), expected);
-        assert_eq!(without_resource.is_valid(instance), expected);
+        tests_util::assert_loops(&validator, instance);
+        tests_util::assert_loops(&without_resource, instance);
     }
 
     /// Items `unevaluatedItems` reports: through `iter_errors`, and as failing `evaluate()` units.

@@ -172,6 +172,119 @@ def test_recursive_list():
     assert is_valid(RECURSIVE_ARRAY_SCHEMA, instance)
 
 
+@pytest.mark.parametrize(
+    ["schema", "location"],
+    [
+        ({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}, "#/$defs/a"),
+        ({"$dynamicAnchor": "node", "not": {"$dynamicRef": "#node"}}, "#"),
+        (
+            {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$recursiveAnchor": True,
+                "not": {"$recursiveRef": "#"},
+            },
+            "#",
+        ),
+    ],
+)
+def test_loop_on_one_value_is_infinite_recursion(schema, location):
+    validator = validator_for(schema)
+    assert not validator.is_valid(1)
+    with pytest.raises(ValidationError) as exc:
+        validator.validate(1)
+    assert exc.value.message == f"Infinite recursion: `{location}` reaches itself on the same value"
+    assert exc.value.kind.name == "$ref"
+
+
+SHARED_OBJECT = {"key": 2}
+
+
+@pytest.mark.parametrize(
+    ["instance", "path"],
+    [
+        ({"x": 1, "y": 2}, ["x"]),
+        ({"x": 1, "y": 1}, []),
+        ({"x": True, "y": True}, []),
+        ({"x": SHARED_OBJECT, "y": SHARED_OBJECT}, []),
+    ],
+)
+def test_loop_on_a_value_held_in_several_places_names_the_closest_holder(instance, path):
+    validator = validator_for(
+        {"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}
+    )
+    assert [list(error.instance_path) for error in validator.iter_errors(instance)] == [path]
+
+
+def test_loop_on_a_property_name_names_the_object_not_an_equal_value():
+    instance = {"abc": 1, "other": "abc"}
+    validator = validator_for(
+        {"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "propertyNames": {"$ref": "#/$defs/a"}}
+    )
+    assert [list(error.instance_path) for error in validator.iter_errors(instance)] == [[]]
+
+
+def test_loop_inside_data_that_contains_itself_names_its_place():
+    instance = {"x": {}}
+    instance["self"] = instance
+    validator = validator_for(
+        {"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}
+    )
+    assert [list(error.instance_path) for error in validator.iter_errors(instance)] == [["x"]]
+
+
+def test_loop_under_a_container_held_in_several_places_names_the_root():
+    holder = {"x": {}}
+    validator = validator_for(
+        {
+            "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}},
+            "properties": {"w": {"properties": {"x": {"$ref": "#/$defs/a"}}}},
+        }
+    )
+    assert [list(error.instance_path) for error in validator.iter_errors({"v": holder, "w": holder})] == [[]]
+
+
+def test_loop_on_data_sharing_a_container_is_infinite_recursion():
+    shared = {}
+    validator = validator_for({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"})
+    assert not validator.is_valid({"a": shared, "b": shared})
+
+
+def test_loop_after_data_that_contains_itself_is_infinite_recursion():
+    looping = {}
+    looping["self"] = looping
+    validator = validator_for(
+        {
+            "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}},
+            "properties": {"x": {"properties": {"self": {"$ref": "#/properties/x"}}}, "y": {"$ref": "#/$defs/a"}},
+        }
+    )
+    assert not validator.is_valid({"x": looping, "y": {}})
+
+
+def test_self_containing_data_beside_a_same_value_cycle():
+    instance = {}
+    instance["self"] = instance
+    validator = validator_for({"properties": {"self": {"$ref": "#"}}, "if": {"const": 1}, "then": {"$ref": "#"}})
+    assert validator.is_valid(instance)
+    validator.validate(instance)
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"$ref": "#"},
+        {"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"},
+    ],
+    ids=["reference to the schema holding it", "two references"],
+)
+def test_loop_on_data_that_contains_itself_is_cut(schema):
+    instance = {}
+    instance["self"] = instance
+    validator = validator_for(schema)
+    assert validator.is_valid(instance)
+    validator.validate(instance)
+
+
 def test_recursive_dict_reports_nested_error():
     instance = {"a": {}}
     instance["a"]["b"] = instance
@@ -574,6 +687,12 @@ def test_validation_error_returns_whole_float_past_2_53(value):
         ({"exclusiveMinimum": 5}, 5, ValidationErrorKind.ExclusiveMinimum, {"limit": 5}),
         (False, "anything", ValidationErrorKind.FalseSchema, {}),
         ({"format": "email"}, "not-an-email", ValidationErrorKind.Format, {"format": "email"}),
+        (
+            {"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"},
+            1,
+            ValidationErrorKind.InfiniteRecursion,
+            {},
+        ),
         ({"maximum": 5}, 6, ValidationErrorKind.Maximum, {"limit": 5}),
         ({"maxLength": 5}, "too long string", ValidationErrorKind.MaxLength, {"limit": 5}),
         ({"maxProperties": 1}, {"a": 1, "b": 2}, ValidationErrorKind.MaxProperties, {"limit": 1}),
@@ -846,6 +965,7 @@ def test_kind_property_names_carries_the_name_error():
         ({"contains": {"type": "string"}}, [1, 2, 3]),
         (False, "anything"),
         ({"uniqueItems": True}, [1, 1]),
+        ({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}, 1),
     ],
 )
 def test_kind_value_none(schema, instance):
@@ -863,6 +983,7 @@ def test_kind_value_none(schema, instance):
         ({"contains": {"type": "string"}}, [1], {}),
         (False, 1, {}),
         ({"uniqueItems": True}, [1, 1], {}),
+        ({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}, 1, {}),
         ({"properties": {"x": {}}, "additionalProperties": False}, {"a": 1}, {"unexpected": ["a"]}),
         ({"const": 1}, 2, {"expected_value": 1}),
         ({"enum": [1, 2]}, 3, {"options": [1, 2]}),

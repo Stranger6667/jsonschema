@@ -26,7 +26,7 @@ __ref_memo::clear_evaluated();
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {
-                                        let valid = validate_ref_0(instance);
+                                        let valid = __ignoring_loops(|| validate_ref_0(instance));
                                         __report_guard_0 = Some(valid);
                                         valid
                                     }

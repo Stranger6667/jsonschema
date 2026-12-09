@@ -27,13 +27,13 @@ match instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (__key, __value) in obj.iter() {
                             let key_str = __key.as_str();
-                            if !((|instance: &__Value| validate_ref_0(
+                            if !(__ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                                 instance,
-                            ))(instance)
-                                && (if (|instance: &__Value| match instance {
+                            ))(instance))
+                                && (if __ignoring_loops(|| (|instance: &__Value| match instance {
                                     __Value::Object(obj) => obj.contains_key("a"),
                                     _ => true,
-                                })(instance) {
+                                })(instance)) {
                                     (false) || (matches!(key_str, "a"))
                                 } else {
                                     matches!(key_str, "b")

@@ -426,6 +426,10 @@ class ValidationErrorKind:
         error: str
 
     @final
+    class InfiniteRecursion(ValidationErrorKind):
+        __match_args__ = ()
+
+    @final
     class MaxContains(ValidationErrorKind):
         __match_args__ = ("limit",)
         limit: int

@@ -3129,6 +3129,18 @@ pub mod generated {
             self.errors_at::<F>(&self.built.schemas[schema], instance, location)
         }
 
+        /// Records a loop back to the schema at `schema` on `instance`.
+        #[cold]
+        #[inline(never)]
+        pub fn record_loop<F: Json>(&self, schema: usize, instance: &F::Node<'_>) {
+            let schema = &self.built.schemas[schema];
+            crate::__private::loops::record_at::<F>(
+                &schema.keyword,
+                || schema.absolute.clone(),
+                instance,
+            );
+        }
+
         /// The error of the `false` schema at `schema` for `value` at `location`, when units check.
         #[must_use]
         pub fn rejection<F: Json>(
@@ -3319,6 +3331,11 @@ pub mod generated {
             self.enter_reference(unit, target, pushed);
             let guarded = guard.filter(|_| self.compiling(function));
             let node = if guarded.is_some_and(|guard| guard(&instance, true)) {
+                crate::__private::loops::record_at::<F>(
+                    &self.built.schemas[target].keyword,
+                    || self.built.schemas[target].absolute.clone(),
+                    &instance,
+                );
                 self.reentered(target, position)
             } else {
                 let outer = self.function.replace(function);
@@ -3353,6 +3370,11 @@ pub mod generated {
             // In-place applicators pass the same location on, so its address identifies it.
             let entry = (landed, std::ptr::from_ref(location).addr());
             let node = if self.active.contains(&entry) {
+                crate::__private::loops::record_at::<F>(
+                    &self.built.schemas[landed].keyword,
+                    || self.built.schemas[landed].absolute.clone(),
+                    &instance,
+                );
                 self.reentered(landed, position)
             } else {
                 self.active.push(entry);

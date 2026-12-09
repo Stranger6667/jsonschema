@@ -1114,7 +1114,7 @@
     }
   },
   {
-    "description": "a $recursiveRef naming anything but `#` is not a recursive reference",
+    "description": "a $recursiveRef naming anything but `#` stays raw and reads the root on the same value",
     "draft": "draft2019-09",
     "schema": {
       "$schema": "https://json-schema.org/draft/2019-09/schema",
@@ -1142,11 +1142,11 @@
     "tests": [
       {
         "data": "x",
-        "valid": true
+        "valid": false
       },
       {
         "data": 1,
-        "valid": true
+        "valid": false
       }
     ]
   },

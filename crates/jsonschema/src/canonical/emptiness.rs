@@ -15,13 +15,13 @@ use crate::canonical::{
     ir::{BoundCardinality, ObjectViolation, Schema, SchemaKind},
     parse::{self, Assumptions, ParseOutput},
     schema::DefinitionMap,
-    CanonicalizationError, ROOT_DEFINITION_KEY,
+    CanonicalizationError, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
 };
 
 /// Where a reference sits relative to the instance being validated.
 ///
-/// A purely [`Position::InPlace`] cycle is ill-founded: what it accepts is the validator's answer,
-/// so it must never be assumed empty.
+/// A cycle of only [`Position::InPlace`] edges never ends at runtime; assuming it empty would hide
+/// the loop.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Position {
     /// Evaluated against the same instance: `allOf`, `anyOf`, `oneOf`, `not`, a bare `$ref`.
@@ -275,80 +275,38 @@ pub(crate) fn in_place_cycle_keys(
     root: &Schema,
     definitions: &DefinitionMap,
 ) -> AHashSet<Arc<str>> {
-    let edges = reference_edges(root, definitions);
-    strongly_connected(&edges)
-        .into_iter()
-        .filter(|component| is_cyclic(component, &edges))
-        .flat_map(|component| {
-            let internal = restrict(&component, &edges, Edges::All);
-            in_place_cycle_members(&component, &internal)
-        })
-        .collect()
+    in_place_cycles(&reference_edges(root, definitions))
 }
 
-/// Whether `root` reads itself back on the same value through a body that inverts its operand.
-///
-/// The root is the target of its own `#`. The validator answers a cycle through `not` or `oneOf`
-/// by where it enters the cycle, so on such a cycle a copy of the root's body accepts other values
-/// than the root does.
-pub(crate) fn root_inverts_on_an_in_place_cycle(
-    root: &Schema,
-    definitions: &DefinitionMap,
-) -> bool {
-    // A way back to the root on one value passes only bodies the root reaches on that value.
-    let mut bodies = DefinitionMap::new();
-    let mut reaches_root = false;
-    let mut pending = Vec::new();
-    collect_in_place_references(root, &mut pending);
-    while let Some(uri) = pending.pop() {
-        if uri.as_ref() == ROOT_DEFINITION_KEY {
-            reaches_root = true;
-            continue;
-        }
-        let Some((uri, body)) = definitions.get_key_value(uri.as_ref()) else {
-            continue;
-        };
-        if bodies.insert(Arc::clone(uri), body.clone()).is_none() {
-            collect_in_place_references(body, &mut pending);
-        }
-    }
-    if !reaches_root {
-        return false;
-    }
-    let edges = reference_edges(root, &bodies);
-    let nodes: Vec<Arc<str>> = edges.keys().cloned().collect();
-    let in_place = restrict(&nodes, &edges, Edges::InPlaceOnly);
-    strongly_connected(&in_place)
-        .into_iter()
-        .find(|component| {
-            component
-                .iter()
-                .any(|key| key.as_ref() == ROOT_DEFINITION_KEY)
-        })
-        .is_some_and(|component| {
-            is_cyclic(&component, &in_place)
-                && component.iter().any(|key| {
-                    // The graph's nodes are the root and the bodies it was built over.
-                    let body = if key.as_ref() == ROOT_DEFINITION_KEY {
-                        root
-                    } else {
-                        &bodies[key]
-                    };
-                    inverts(body)
-                })
-        })
+// In-place cycles lie in the in-place subgraph, far smaller than the whole graph.
+fn in_place_cycles(edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
+    let keys: Vec<Arc<str>> = edges.keys().cloned().collect();
+    in_place_cycle_members(&keys, edges)
 }
 
-/// The pointers `schema` reads against the value it is itself read on.
-fn collect_in_place_references(schema: &Schema, out: &mut Vec<Arc<str>>) {
-    let mut found = Vec::new();
-    collect_classified_references(schema, Position::InPlace, &mut found);
-    out.extend(
-        found
-            .into_iter()
-            .filter(|(_, position)| *position == Position::InPlace)
-            .map(|(uri, _)| Arc::clone(uri)),
-    );
+/// Refuses a schema whose references loop on one value, naming the smallest key on the loop:
+/// [`ROOT_DEFINITION_KEY`] when the root is on it.
+fn refuse_in_place_cycles(edges: &ReferenceEdges) -> Result<(), CanonicalizationError> {
+    match in_place_cycles(edges).into_iter().min() {
+        Some(key) => Err(CanonicalizationError::InfiniteRecursion {
+            location: key_location(&key),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// The location `key` names: for a generated key, the target's URI without its dynamic scope.
+fn key_location(key: &str) -> String {
+    let Some(encoded) = key.strip_prefix(CANONICAL_REFERENCE_PREFIX) else {
+        return key.to_owned();
+    };
+    let decoded = percent_encoding::percent_decode_str(encoded).decode_utf8_lossy();
+    match decoded.split_once("|dyn=") {
+        Some((target, _)) => percent_encoding::percent_decode_str(target)
+            .decode_utf8_lossy()
+            .into_owned(),
+        None => decoded.into_owned(),
+    }
 }
 
 /// Which edges a restricted subgraph keeps.
@@ -472,159 +430,30 @@ fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
 ///
 /// Applying a proof folds definitions it did not name, which can expose a cycle the previous round
 /// missed, so this repeats until nothing new settles and re-canonicalizing the result folds nothing
-/// further.
+/// further. A loop left on one value is refused with [`CanonicalizationError::InfiniteRecursion`].
 pub(crate) fn fold_definitions<'a>(
     mut parsed: ParseOutput,
     value: &'a Value,
     ctx: &CanonicalizationContext,
     resolver: &Resolver<'a>,
 ) -> Result<ParseOutput, CanonicalizationError> {
-    // Terminates because both sets only grow, into the document's finite set of keys.
+    // Terminates because the set only grows, into the document's finite set of keys.
     let mut assumptions = Assumptions::default();
     loop {
-        let mut grew = false;
         let edges = reference_edges(&parsed.root, &parsed.definitions);
-        // Proving a target empty can leave a cycle with nothing on it, and folding one away can
-        // leave a target provably empty, so neither ordering settles - only running both to a
-        // fixed point does.
-        // An inversion cannot appear on a cycle over a round that already resolved a target as
-        // `true`: that only ever replaces a reference with `true`, which neither closes a cycle nor,
-        // under `allOf` or `anyOf` - the only operators a qualifying body is built from - puts an
-        // inversion anywhere.
-        debug_assert!(
-            !inverts_on_a_cycle(&parsed, &edges) || assumptions.accepts_all.is_empty(),
-            "resolving a target as `true` never puts an inversion over a later round"
-        );
-        for uri in unconstrained_members(&parsed, &edges) {
-            grew |= assumptions.accepts_all.insert(uri);
-        }
+        let mut grew = false;
         for uri in resolve_empty_definitions(&parsed, &edges, value, ctx, resolver, &assumptions)? {
             grew |= assumptions.empty.insert(uri);
         }
-        if !grew {
-            return Ok(parsed);
+        if grew {
+            // Degrading to `Raw` leaves the proofs unapplied: an under-claim, and safe.
+            if let Some(refolded) = parse::parse_with(value, ctx, resolver, &assumptions)? {
+                parsed = refolded;
+                continue;
+            }
         }
-        // Degrading to `Raw` leaves the proofs unapplied: an under-claim, and safe.
-        let Some(refolded) = parse::parse_with(value, ctx, resolver, &assumptions)? else {
-            return Ok(parsed);
-        };
-        parsed = refolded;
-    }
-}
-
-/// Keys whose body names nothing but other such keys.
-///
-/// Closed under the reference edges and free of assertions, so every walk out of a member stays
-/// inside the set forever without meeting one.
-fn unconstrained_members(parsed: &ParseOutput, edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
-    // `reference_to_definition` is the only producer of `Reference`, so without one no body
-    // qualifies. A member accepts every value wherever it is named, `not` and `oneOf` included. A
-    // cycle through `not` or `oneOf` is another matter: it has no fixed point, so what it accepts
-    // is the validator's answer, and resolving a member it reads changes which answer that is.
-    // Both gates read the current IR, so a later round still folds what an earlier one declined.
-    //
-    // e.g.  {"$defs": {"a": {"$ref": "#/$defs/a"}}, "not": {"$ref": "#/$defs/a"}}  =>  false
-    if !parsed.has_references || inverts_on_a_cycle(parsed, edges) {
-        return AHashSet::default();
-    }
-    let mut members: AHashSet<Arc<str>> = edges.keys().cloned().collect();
-    // Who names each key, so dropping one revisits only the bodies that named it rather than
-    // re-testing every member - a plain alias chain drops one key per sweep otherwise.
-    let mut named_by: AHashMap<Arc<str>, Vec<Arc<str>>> = AHashMap::default();
-    for (key, targets) in edges {
-        for (target, _) in targets {
-            named_by
-                .entry(Arc::clone(target))
-                .or_default()
-                .push(Arc::clone(key));
-        }
-    }
-    // Terminates because a key is enqueued once at the start and once per removal, and removals
-    // are bounded by the member count.
-    let mut queue: Vec<Arc<str>> = members.iter().map(Arc::clone).collect();
-    while let Some(key) = queue.pop() {
-        if !members.contains(&key) {
-            continue;
-        }
-        if body_of(parsed, &key).is_some_and(|body| names_only(body, &members)) {
-            continue;
-        }
-        members.remove(&key);
-        if let Some(dependents) = named_by.get(&key) {
-            queue.extend(dependents.iter().map(Arc::clone));
-        }
-    }
-    members
-}
-
-/// Whether a body on a reference cycle inverts its operand.
-fn inverts_on_a_cycle(parsed: &ParseOutput, edges: &ReferenceEdges) -> bool {
-    strongly_connected(edges)
-        .iter()
-        .filter(|component| is_cyclic(component, edges))
-        .flatten()
-        .any(|key| body_of(parsed, key).is_some_and(inverts))
-}
-
-fn inverts(schema: &Schema) -> bool {
-    match schema.kind() {
-        SchemaKind::Not(_) | SchemaKind::OneOf(_) => true,
-        SchemaKind::TypedGroup { body, .. } => inverts(body),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            branches.as_slice().iter().any(inverts)
-        }
-        SchemaKind::Array(leaf) => {
-            let leaf = leaf.get();
-            leaf.prefix.iter().any(inverts)
-                || leaf.items.as_ref().is_some_and(inverts)
-                || leaf.contains.iter().any(|facet| inverts(&facet.schema))
-        }
-        SchemaKind::Object(leaf) => {
-            let leaf = leaf.get();
-            // `NameFails(S)` is `not(for every key, S(key))`: widening `S` narrows it, whatever
-            // `S` holds, so any violation demand at all inverts, not only one whose own body does.
-            leaf.property_names.as_ref().is_some_and(inverts)
-                || leaf.properties.values().any(inverts)
-                || leaf.pattern_properties.values().any(inverts)
-                || leaf.additional.as_ref().is_some_and(inverts)
-                || !leaf.violations.is_empty()
-        }
-        SchemaKind::Reference(_)
-        | SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Raw(_) => false,
-    }
-}
-
-/// Whether `schema` is built solely from references into `members`.
-fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
-    match schema.kind() {
-        SchemaKind::Reference(uri) => members.contains(uri.as_ref()),
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
-            .as_slice()
-            .iter()
-            .all(|branch| names_only(branch, members)),
-        // `not` and `oneOf` invert their operand, so a cycle through one has no fixed point at all.
-        SchemaKind::Not(_)
-        | SchemaKind::OneOf(_)
-        | SchemaKind::TypedGroup { .. }
-        | SchemaKind::Array(_)
-        | SchemaKind::Object(_)
-        | SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
-        | SchemaKind::Number(_)
-        | SchemaKind::Const(_)
-        | SchemaKind::Enum(_)
-        | SchemaKind::True
-        | SchemaKind::False
-        | SchemaKind::Raw(_) => false,
+        refuse_in_place_cycles(&edges)?;
+        return Ok(parsed);
     }
 }
 
@@ -651,16 +480,11 @@ fn resolve_empty_definitions<'a>(
     if !parsed.has_references {
         return Ok(AHashSet::default());
     }
-    let mut assumed = guarded_members(edges);
-    // A target resolved as `true` cannot also be resolved as `false`: `reference_to_definition`
-    // reads one set before the other, so an overlap would silently pick a winner.
-    assumed.retain(|key| !proven.accepts_all.contains(key));
-    let mut assumed = plausible_assumptions(parsed, assumed);
+    let mut assumed = plausible_assumptions(parsed, guarded_members(edges));
     // Terminates because a continuing round drops at least one assumption.
     while !assumed.is_empty() {
         let hypothesis = Assumptions {
             empty: proven.empty.union(&assumed).cloned().collect(),
-            accepts_all: proven.accepts_all.clone(),
             finished: proven.finished.clone(),
         };
         // A hypothesis that keeps the document `Raw` proves nothing; giving up is an under-claim.

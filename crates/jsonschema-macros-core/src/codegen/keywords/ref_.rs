@@ -2,27 +2,54 @@ use super::super::{
     expr::{call_errors, ErrorsBlock, RefErrors},
     helpers::{
         collect_dynamic_anchor_bindings, dynamic_ref_anchor_name, get_or_create_is_valid_fn,
-        DynamicAnchorBinding,
+        located_base, location_pointer, DynamicAnchorBinding,
     },
     refs::resolve_ref,
+    root_reference_target,
     stack_emit::{
         pop_dynamic_errors_n, pop_dynamic_is_valid_n, push_dynamic_errors, push_dynamic_is_valid,
     },
     CompileContext, CompiledExpr,
 };
-use crate::{codegen::emit::ValueEmitter, context::RefResultsKey};
+use crate::{
+    codegen::emit::ValueEmitter,
+    context::{LoopSite, RefResultsKey},
+};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
 /// Break a self-referential `$dynamicRef`/`$recursiveRef` `is_valid` cycle: a re-entry on
 /// the same (helper fn pointer, instance pointer) is valid, so the outer call's checks decide.
-fn cycle_guarded_is_valid(node_address: &TokenStream, call: &TokenStream) -> TokenStream {
+fn cycle_guarded_is_valid<E: ValueEmitter>(
+    node_address: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
     let mark_expr = quote! { (target as usize, #node_address) };
-    shared_cycle_guarded_is_valid(&mark_expr, call)
+    let record = record_loop::<E>(&quote! { __loop_location(target as usize) });
+    shared_cycle_guarded_is_valid(&mark_expr, call, &record)
 }
 
-fn shared_cycle_guarded_is_valid(mark_expr: &TokenStream, call: &TokenStream) -> TokenStream {
+/// The code recording a loop back to the schema at `location` on `instance`.
+pub(crate) fn record_loop<E: ValueEmitter>(location: &TokenStream) -> TokenStream {
+    let json = E::json_representation();
+    quote! { __loops::record::<#json>(#location, &instance); }
+}
+
+/// The code recording a loop back to the target whose `is_valid` function is `func_name`.
+fn record_loop_to<E: ValueEmitter>(ctx: &CompileContext<'_, E>, func_name: &str) -> TokenStream {
+    let site = ctx
+        .loop_sites
+        .get(func_name)
+        .expect("every target's code has a schema path");
+    record_loop::<E>(&quote! { #site })
+}
+
+fn shared_cycle_guarded_is_valid(
+    mark_expr: &TokenStream,
+    call: &TokenStream,
+    record: &TokenStream,
+) -> TokenStream {
     quote! {
         {
             let __mark = #mark_expr;
@@ -36,6 +63,7 @@ fn shared_cycle_guarded_is_valid(mark_expr: &TokenStream, call: &TokenStream) ->
                 }
             });
             if __reentered {
+                #record
                 true
             } else {
                 let __valid = #call;
@@ -47,12 +75,20 @@ fn shared_cycle_guarded_is_valid(mark_expr: &TokenStream, call: &TokenStream) ->
 }
 
 /// Same cycle guard for the error-reporting dispatch; a re-entry reports nothing.
-fn cycle_guarded_errors(node_address: &TokenStream, call: &TokenStream) -> TokenStream {
+fn cycle_guarded_errors<E: ValueEmitter>(
+    node_address: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
     let mark_expr = quote! { (target_errors as usize, #node_address) };
-    shared_cycle_guarded_errors(&mark_expr, call)
+    let record = record_loop::<E>(&quote! { __loop_location(target_errors as usize) });
+    shared_cycle_guarded_errors(&mark_expr, call, &record)
 }
 
-fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> TokenStream {
+fn shared_cycle_guarded_errors(
+    mark_expr: &TokenStream,
+    call: &TokenStream,
+    record: &TokenStream,
+) -> TokenStream {
     quote! {
         {
             let __mark = #mark_expr;
@@ -65,7 +101,9 @@ fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> T
                     false
                 }
             });
-            if !__reentered {
+            if __reentered {
+                #record
+            } else {
                 let __stop = #call;
                 __JSONSCHEMA_VALIDATE_MARK.with(|__marks| __marks.borrow_mut().pop());
                 if __stop {
@@ -162,6 +200,37 @@ impl CallScope {
     }
 }
 
+/// Whether `target` is the schema whose `keyword` is `value`. The code walks the configuration's
+/// root document, but references resolve into the registry's copy, so a root schema is matched by
+/// its path in that copy. A `$recursiveRef` resolves to the schema holding it and needs no mapping.
+fn holds_itself<E: ValueEmitter>(
+    ctx: &mut CompileContext<'_, E>,
+    value: &Value,
+    keyword: &str,
+    target: &Value,
+) -> bool {
+    if target
+        .get(keyword)
+        .is_some_and(|held| std::ptr::eq(held, value))
+    {
+        return true;
+    }
+    if keyword == "$recursiveRef" {
+        return false;
+    }
+    let holder = ctx.schema_path.clone();
+    let config = ctx.config;
+    let walks_root_document = config
+        .schema
+        .pointer(&format!("{holder}/{keyword}"))
+        .is_some_and(|held| std::ptr::eq(held, value));
+    walks_root_document
+        && root_reference_target(ctx, &config.schema)
+            .schema
+            .pointer(&holder)
+            .is_some_and(|holder| std::ptr::eq(holder, target))
+}
+
 /// A static reference, through the `keyword` that holds it.
 fn compile_at<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
@@ -183,16 +252,18 @@ fn compile_at<E: ValueEmitter>(
         }
     };
 
-    let is_direct_self_ref = ctx
-        .compiling_stack
-        .last()
-        .is_some_and(|location| location == &resolved.location)
-        && ctx
-            .helper_root_depths
-            .last()
-            .is_some_and(|depth| ctx.schema_depth == depth + 1);
+    let is_direct_self_ref = holds_itself(ctx, value, keyword, resolved.schema);
     if is_direct_self_ref {
-        return CompiledExpr::always_true();
+        ctx.records_loops = true;
+        let site = LoopSite {
+            schema_path: ctx.schema_path.clone(),
+            base: located_base(&resolved.base_uri),
+            pointer: location_pointer(ctx, &resolved.location, &resolved.base_uri)
+                [resolved.resource_start..]
+                .to_string(),
+        };
+        let record = record_loop::<E>(&quote! { #site });
+        return CompiledExpr::with_errors(quote! {{ #record true }}, quote! {{ #record }});
     }
 
     let func_name = get_or_create_is_valid_fn(
@@ -217,6 +288,7 @@ fn compile_at<E: ValueEmitter>(
     let same_instance_cycle = cycle && ctx.closes_same_instance_cycle(&resolved.location);
     if same_instance_cycle {
         ctx.uses_ref_cycle = true;
+        ctx.records_loops = true;
     }
     let call = ref_call(ctx, &func_ident, &resolved.location);
     if ctx.uses_dynamic_ref && !call_scope_bindings.is_empty() {
@@ -245,9 +317,14 @@ fn compile_at<E: ValueEmitter>(
             };
             if same_instance_cycle {
                 let mark = ref_mark(&node, &node_address, &func_ident);
+                let record = record_loop_to(ctx, &func_name);
                 ref_check(
-                    shared_cycle_guarded_is_valid(&mark, &is_valid),
-                    shared_cycle_guarded_errors(&mark, &quote! { { #scoped_errors __stop } }),
+                    shared_cycle_guarded_is_valid(&mark, &is_valid, &record),
+                    shared_cycle_guarded_errors(
+                        &mark,
+                        &quote! { { #scoped_errors __stop } },
+                        &record,
+                    ),
                 )
             } else {
                 ref_check(
@@ -270,13 +347,15 @@ fn compile_at<E: ValueEmitter>(
         let is_valid = call;
         if same_instance_cycle {
             let mark = ref_mark(&node, &node_address, &func_ident);
+            let record = record_loop_to(ctx, &func_name);
             // The guard comes before the memo, as in the runtime: a target re-entered on an
             // instance is valid there whatever its memo holds.
             ref_check(
-                shared_cycle_guarded_is_valid(&mark, &is_valid),
+                shared_cycle_guarded_is_valid(&mark, &is_valid, &record),
                 shared_cycle_guarded_errors(
                     &mark,
                     &quote! { #errors_ident(instance, __path, __errors, #site) },
+                    &record,
                 ),
             )
         } else if cycle || ctx.is_valid_fns.get_errors_body(&func_name).is_some() {
@@ -455,7 +534,8 @@ fn through_dynamic_scope<E: ValueEmitter>(
             }},
         )
     };
-    let guarded_is_valid = cycle_guarded_is_valid(&node_address, &landed_is_valid);
+    ctx.records_loops = true;
+    let guarded_is_valid = cycle_guarded_is_valid::<E>(&node_address, &landed_is_valid);
     let is_valid = quote! {
         {
             let __dynamic_target = #lookup;
@@ -475,7 +555,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
         ErrorsBlock::Expr(expr) => expr.clone(),
         ErrorsBlock::AlwaysValid => quote! {},
     };
-    let guarded_errors = cycle_guarded_errors(&node_address, &landed_errors);
+    let guarded_errors = cycle_guarded_errors::<E>(&node_address, &landed_errors);
     CompiledExpr::with_errors(
         is_valid,
         quote! {

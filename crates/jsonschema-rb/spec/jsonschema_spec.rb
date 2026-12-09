@@ -1587,6 +1587,29 @@ RSpec.describe JSONSchema::ValidationErrorKind do
     expect(e.kind.to_s).to eq("type")
   end
 
+  {
+    "$ref" => [{ "$defs" => { "a" => { "not" => { "$ref" => "#/$defs/a" } } }, "$ref" => "#/$defs/a" }, "#/$defs/a"],
+    "$dynamicRef" => [{ "$dynamicAnchor" => "node", "not" => { "$dynamicRef" => "#node" } }, "#"],
+    "$recursiveRef" => [
+      {
+        "$schema" => "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor" => true,
+        "not" => { "$recursiveRef" => "#" }
+      },
+      "#"
+    ]
+  }.each do |keyword, (schema, location)|
+    it "reports a #{keyword} loop on one value as infinite recursion" do
+      validator = JSONSchema.validator_for(schema)
+      expect(validator.valid?(1)).to be false
+      expect { validator.validate!(1) }.to raise_error(JSONSchema::ValidationError) { |error|
+        expect(error.message).to eq("Infinite recursion: `#{location}` reaches itself on the same value")
+        expect(error.kind.name).to eq("$ref")
+        expect(error.kind.value).to eq({})
+      }
+    end
+  end
+
   it "preserves anyOf context with sub-error details" do
     schema = { "anyOf" => [{ "type" => "string" }, { "type" => "integer" }] }
     errors = JSONSchema.each_error(schema, []).to_a
@@ -2702,6 +2725,51 @@ RSpec.describe "Native instance validation" do
 
     instance["toolong"] = {}
     expect(JSONSchema.valid?(schema, instance)).to be false
+  end
+
+  loop_under_x = {
+    "$defs" => { "a" => { "not" => { "$ref" => "#/$defs/a" } } },
+    "properties" => { "x" => { "$ref" => "#/$defs/a" } }
+  }
+  shared_hash = { "key" => 2 }
+  {
+    "a value in one place" => [{ "x" => 1, "y" => 2 }, ["x"]],
+    "equal integers" => [{ "x" => 1, "y" => 1 }, []],
+    "equal booleans" => [{ "x" => true, "y" => true }, []],
+    "one hash in two places" => [{ "x" => shared_hash, "y" => shared_hash }, []]
+  }.each do |description, (instance, path)|
+    it "names the closest holder of #{description} for a loop on it" do
+      validator = JSONSchema.validator_for(loop_under_x)
+      expect(validator.each_error(instance).map(&:instance_path)).to eq([path])
+    end
+  end
+
+  it "names the place of a loop inside a hash that contains itself" do
+    instance = { "x" => {} }
+    instance["self"] = instance
+    validator = JSONSchema.validator_for(loop_under_x)
+    expect(validator.each_error(instance).map(&:instance_path)).to eq([["x"]])
+  end
+
+  it "names the root for a loop under a hash held in several places" do
+    holder = { "x" => {} }
+    validator = JSONSchema.validator_for(
+      {
+        "$defs" => { "a" => { "not" => { "$ref" => "#/$defs/a" } } },
+        "properties" => { "w" => { "properties" => { "x" => { "$ref" => "#/$defs/a" } } } }
+      }
+    )
+    expect(validator.each_error({ "v" => holder, "w" => holder }).map(&:instance_path)).to eq([[]])
+  end
+
+  it "validates a self-referential hash beside a same-value reference cycle" do
+    instance = {}
+    instance["self"] = instance
+    validator = JSONSchema.validator_for(
+      { "properties" => { "self" => { "$ref" => "#" } }, "if" => { "const" => 1 }, "then" => { "$ref" => "#" } }
+    )
+    expect(validator.valid?(instance)).to be true
+    expect { validator.validate!(instance) }.not_to raise_error
   end
 
   BACKENDS.each do |backend_name, backend|

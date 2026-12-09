@@ -1,6 +1,5 @@
 ---
 source: crates/jsonschema-macros-core/src/tests.rs
-assertion_line: 1122
 expression: rendered
 ---
 struct Validator;
@@ -46,6 +45,11 @@ mod __validator_impl {
     type __Bound<'py> = __py3::Bound<'py, __py3::PyAny>;
     type __Map<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Object;
     type __Array<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Array;
+    /// `walk`'s answer, without the loops it records.
+    #[inline]
+    fn __ignoring_loops(walk: impl FnOnce() -> bool) -> bool {
+        walk()
+    }
     fn is_branch_valid_0(instance: __Value<'_>) -> bool {
         let __py = instance.py();
         match __json::narrow_object(instance) {
@@ -950,7 +954,9 @@ mod __validator_impl {
                                                     __ObjectExt::members(&obj)
                                                         .find(|(__name, _)| &**__name == key_str)
                                                         .map(|(_, __value)| __value)
-                                                        .is_some_and(|instance| { __NodeExt::is_string(&instance) })
+                                                        .is_some_and(|instance| {
+                                                            __ignoring_loops(|| __NodeExt::is_string(&instance))
+                                                        })
                                                 }
                                             {
                                                 true
@@ -1740,7 +1746,9 @@ mod __validator_impl {
                                                     __ObjectExt::members(&obj)
                                                         .find(|(__name, _)| &**__name == key_str)
                                                         .map(|(_, __value)| __value)
-                                                        .is_some_and(|instance| { __NodeExt::is_string(&instance) })
+                                                        .is_some_and(|instance| {
+                                                            __ignoring_loops(|| __NodeExt::is_string(&instance))
+                                                        })
                                                 }
                                             {
                                                 true
@@ -1817,12 +1825,16 @@ mod __validator_impl {
                                                             __ObjectExt::members(&obj)
                                                                 .find(|(__name, _)| &**__name == key_str)
                                                                 .map(|(_, __value)| __value)
-                                                                .is_some_and(|instance| { __NodeExt::is_string(&instance) })
+                                                                .is_some_and(|instance| {
+                                                                    __ignoring_loops(|| __NodeExt::is_string(&instance))
+                                                                })
                                                         })
                                                         && match __report_guard_0 {
                                                             Some(valid) => valid,
                                                             None => {
-                                                                let valid = match __json::narrow_object(instance) {
+                                                                let valid = __ignoring_loops(|| match __json::narrow_object(
+                                                                    instance,
+                                                                ) {
                                                                     Some(obj) => {
                                                                         __ObjectExt::members(&obj)
                                                                             .all(|(__key, __value)| {
@@ -1837,7 +1849,7 @@ mod __validator_impl {
                                                                             })
                                                                     }
                                                                     None => true,
-                                                                };
+                                                                });
                                                                 __report_guard_0 = Some(valid);
                                                                 valid
                                                             }

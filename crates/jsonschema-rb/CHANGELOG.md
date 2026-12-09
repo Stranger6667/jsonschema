@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+
+- An infinite recursion error (kind name `$ref`) for `$ref`s that loop on one value, instead of passing the reference that closes the loop. Fix the schema.
+- `JSONSchema.canonicalize` raising `CanonicalizationError` for such schemas instead of returning a canonical form.
+
 ### Fixed
 
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.

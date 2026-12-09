@@ -1693,16 +1693,12 @@
     ]
   },
   {
-    "description": "a recursive branch beside a terminating one leaves the schema satisfiable",
+    "description": "a recursive branch beside a terminating one loops on one value",
     "schema": {"anyOf": [{"type": "string"}, {"$ref": "#"}]},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "string"}, {"$ref": "#"}]},
-    "tests": [
-      {"data": "x", "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "mutual recursion with a terminating arm leaves the schema satisfiable",
+    "description": "mutual recursion with a terminating arm loops on one value",
     "schema": {
       "$ref": "#/$defs/a",
       "$defs": {
@@ -1710,20 +1706,12 @@
         "b": {"$ref": "#/$defs/a"}
       }
     },
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/b"}]}, "b": {"$ref": "#/$defs/a"}}},
-    "tests": [
-      {"data": null, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "an ill-founded in-place cycle stays satisfiable",
+    "description": "an in-place cycle with an assertion on it loops on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#/$defs/a"}, {"type": "integer"}]}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"type": "integer"}, {"$ref": "#/$defs/a"}]}}},
-    "tests": [
-      {"data": 1, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
     "description": "a recursive reference under not stays satisfiable",
@@ -1740,7 +1728,7 @@
     ]
   },
   {
-    "description": "a target reached both in place and through a property keeps its in-place edge",
+    "description": "a target reached both in place and through a property loops on one value",
     "schema": {
       "$ref": "#/$defs/a",
       "$defs": {
@@ -1752,11 +1740,7 @@
         }
       }
     },
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"type": "object", "required": ["x"], "properties": {"x": {"$ref": "#/$defs/a"}}}, {"$ref": "#/$defs/a"}]}}},
-    "tests": [
-      {"data": {"x": 1}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
     "description": "a cycle with the document root as a member accepts nothing",
@@ -2147,164 +2131,78 @@
     ]
   },
   {
-    "description": "a bare self-reference accepts every value",
+    "description": "a bare self-reference loops on one value",
     "schema": {"$ref": "#"},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": null, "valid": true},
-      {"data": [], "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a self-reference wrapped in allOf accepts every value",
+    "description": "a self-reference wrapped in allOf loops on one value",
     "schema": {"allOf": [{"$ref": "#"}]},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": [], "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a definition pointing back at the root accepts every value",
+    "description": "a definition pointing back at the root loops on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "two definitions pointing at each other accept every value",
+    "description": "two definitions pointing at each other loop on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": null, "valid": true},
-      {"data": [], "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "an allOf of references that all cycle accepts every value",
+    "description": "an allOf of references that all cycle loops on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/b"}]}, "b": {"$ref": "#"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "an anyOf of references that all cycle accepts every value",
+    "description": "an anyOf of references that all cycle loops on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"anyOf": [{"$ref": "#"}, {"$ref": "#/$defs/b"}]}, "b": {"$ref": "#"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a required key naming a self-referencing definition demands only the key",
+    "description": "a required key naming a self-referencing definition loops on one value",
     "schema": {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$ref": "#/$defs/x"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["a"]},
-    "tests": [
-      {"data": {"a": 1}, "valid": true},
-      {"data": {"a": null}, "valid": true},
-      {"data": {}, "valid": false},
-      {"data": 1, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "not over a self-referencing definition accepts nothing",
+    "description": "not over a self-referencing definition loops on one value",
     "schema": {"$defs": {"A": {"$ref": "#/$defs/A"}}, "not": {"$ref": "#/$defs/A"}},
-    "satisfiable": false,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "tests": [
-      {"data": 1, "valid": false},
-      {"data": null, "valid": false},
-      {"data": {}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "not over two definitions pointing at each other accepts nothing",
+    "description": "not over two definitions pointing at each other loops on one value",
     "schema": {"$defs": {"A": {"$ref": "#/$defs/B"}, "B": {"$ref": "#/$defs/A"}}, "not": {"$ref": "#/$defs/A"}},
-    "satisfiable": false,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "tests": [
-      {"data": 1, "valid": false},
-      {"data": "a", "valid": false},
-      {"data": {}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "not over a self-referencing definition beside other keywords accepts nothing",
+    "description": "not over a self-referencing definition beside other keywords loops on one value",
     "schema": {"$defs": {"A": {"$ref": "#/$defs/A"}}, "type": "object", "not": {"$ref": "#/$defs/A"}},
-    "satisfiable": false,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "tests": [
-      {"data": 1, "valid": false},
-      {"data": {}, "valid": false},
-      {"data": {"a": 1}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "draft4: not over a self-referencing definition accepts nothing",
+    "description": "draft4: not over a self-referencing definition loops on one value",
     "draft": "draft4",
     "schema": {"definitions": {"A": {"$ref": "#/definitions/A"}}, "type": "object", "not": {"$ref": "#/definitions/A"}},
-    "satisfiable": false,
-    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "not": {}},
-    "tests": [
-      {"data": 1, "valid": false},
-      {"data": {}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a dynamic reference closing on its own anchor accepts every value",
+    "description": "a dynamic reference closing on its own anchor loops on one value",
     "schema": {"$id": "https://example.com/dynamic-cycle", "$dynamicAnchor": "m", "$dynamicRef": "#m"},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a cycle closed across two resources accepts every value",
+    "description": "a cycle closed across two resources loops on one value",
     "schema": {"$id": "https://example.com/root", "$ref": "sub", "$defs": {"s": {"$id": "https://example.com/sub", "$ref": "https://example.com/root"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
-      {"data": {}, "valid": true}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a cycle sharing an allOf with a well-founded reference stays symbolic",
+    "description": "a cycle sharing an allOf with a well-founded reference loops on one value",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/s"}]}, "s": {"type": "string"}}},
-    "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/s"}]}, "s": {"type": "string"}}},
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": 1, "valid": false},
-      {"data": {}, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
-    "description": "a cycle referenced from inside a oneOf keeps its reference symbolic",
+    "description": "a cycle referenced from inside a oneOf loops on one value",
     "schema": {
       "$defs": {
         "d0": {"properties": {"p": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/d1"}]}}, "required": ["p"]},
@@ -2316,40 +2214,36 @@
         {"oneOf": [{"$ref": "#/$defs/d1"}, {"$ref": "#/$defs/d2"}]}
       ]
     },
+    "error": "InfiniteRecursion"
+  },
+  {
+    "description": "a recursive reference closing on the root loops on one value",
+    "draft": "draft2019-09",
+    "schema": {"$recursiveAnchor": true, "$recursiveRef": "#"},
+    "error": "InfiniteRecursion"
+  },
+  {
+    "description": "a loop in a definition nothing reads leaves the schema canonical",
+    "schema": {"type": "string", "$defs": {"a": {"$ref": "#/$defs/a"}}},
     "satisfiable": true,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {
-        "d0": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"p": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/d1"}]}}, "required": ["p"], "type": "object"}]},
-        "d1": {"$ref": "#/$defs/d1"},
-        "d2": {"$ref": "#"}
-      },
-      "oneOf": [
-        {"allOf": [{"$ref": "#/$defs/d0"}, {"$ref": "#/$defs/d1"}]},
-        {"oneOf": [{"$ref": "#/$defs/d1"}, {"$ref": "#/$defs/d2"}]}
-      ]
-    },
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"},
     "tests": [
-      {"data": {}, "valid": true},
-      {"data": 1, "valid": true},
       {"data": "a", "valid": true},
-      {"data": null, "valid": true}
+      {"data": 1, "valid": false}
     ]
   },
   {
-    "description": "a recursive reference closing on the root accepts every value",
-    "draft": "draft2019-09",
-    "schema": {"$recursiveAnchor": true, "$recursiveRef": "#"},
+    "description": "a loop behind a branch accepting every value is never reached",
+    "schema": {"anyOf": [true, {"$ref": "#"}]},
     "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2019-09/schema"},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
     "tests": [
       {"data": 1, "valid": true},
-      {"data": "a", "valid": true},
       {"data": {}, "valid": true}
     ]
   },
   {
-    "description": "a choice inside a reference cycle settles the same way on either pass",
+    "description": "a choice inside a reference cycle loops on one value",
     "schema": {
       "$defs": {
         "d0": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"]},
@@ -2362,23 +2256,7 @@
         {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]}
       ]
     },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$defs": {
-        "d0": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"]},
-        "d1": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]},
-        "d2": {"allOf": [{"type": "array", "contains": {"$ref": "#/$defs/d0"}}, {"$ref": "#/$defs/d4"}]},
-        "d4": {"oneOf": [{"$ref": "#/$defs/d1"}, {"$ref": "#/$defs/d2"}]}
-      },
-      "allOf": [
-        {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]},
-        {"$ref": "#/$defs/d1"}
-      ]
-    },
-    "tests": [
-      {"data": {}, "valid": false},
-      {"data": 3, "valid": false}
-    ]
+    "error": "InfiniteRecursion"
   },
   {
     "description": "a pattern value pointing at an accept-everything definition folds out of the named properties it matches",

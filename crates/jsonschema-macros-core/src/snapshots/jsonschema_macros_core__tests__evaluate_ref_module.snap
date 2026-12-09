@@ -22,6 +22,7 @@ mod __validator_impl {
     use jsonschema::__private::fancy_regex as __fancy;
     use jsonschema::__private::format as __fmt;
     use jsonschema::__private::numeric as __num;
+    use jsonschema::__private::loops as __loops;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
     use jsonschema::__private::types as __types;
@@ -222,152 +223,185 @@ mod __validator_impl {
         false
     }
     pub(super) fn run_is_valid(instance: &__Value) -> bool {
-        is_valid(instance)
+        let __run = __loops::start();
+        let __valid = (|| -> bool { is_valid(instance) })();
+        __run.finish().is_none() && __valid
     }
     pub(super) fn run_validate<'__i>(instance: &'__i __Value) -> Option<__VE<'__i>> {
-        let mut __errors = __err::Errors::new(true);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_first()
+        let __run = __loops::start();
+        let __error = (|| -> Option<__VE<'__i>> {
+            let mut __errors = __err::Errors::new(true);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_first()
+        })();
+        match __run.finish() {
+            Some(__looped) => {
+                Some(__looped.error::<jsonschema::json::SerdeJson>(&instance))
+            }
+            None => __error,
+        }
     }
     pub(super) fn run_collect_errors<'__i>(instance: &'__i __Value) -> Vec<__VE<'__i>> {
-        let mut __errors = __err::Errors::new(false);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_vec()
+        let __run = __loops::start();
+        let __errors = (|| -> Vec<__VE<'__i>> {
+            let mut __errors = __err::Errors::new(false);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_vec()
+        })();
+        match __run.finish() {
+            Some(__looped) => {
+                vec![__looped.error:: < jsonschema::json::SerdeJson > (& instance)]
+            }
+            None => __errors,
+        }
     }
     pub(super) fn evaluate(instance: &__Value) -> jsonschema::Evaluation {
-        fn __guard_0(
-            instance: &<jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<'_>,
-            enter: bool,
-        ) -> bool {
-            let instance = ::core::clone::Clone::clone(instance);
-            __eval::guard(
-                &__JSONSCHEMA_VALIDATE_MARK,
-                (
-                    (validate_ref_0 as fn(&__Value) -> bool) as usize,
-                    std::ptr::from_ref(instance) as usize,
-                ),
-                enter,
-            )
-        }
-        fn __not_of_type_0(
-            instance: &<jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<'_>,
-        ) -> Vec<__eval::ErrorDescription> {
-            if {
+        let __run = __loops::start_evaluation();
+        let __evaluation = {
+            fn __guard_0(
+                instance: &<jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<
+                    '_,
+                >,
+                enter: bool,
+            ) -> bool {
                 let instance = ::core::clone::Clone::clone(instance);
+                __eval::guard(
+                    &__JSONSCHEMA_VALIDATE_MARK,
+                    (
+                        (validate_ref_0 as fn(&__Value) -> bool) as usize,
+                        std::ptr::from_ref(instance) as usize,
+                    ),
+                    enter,
+                )
+            }
+            fn __not_of_type_0(
+                instance: &<jsonschema::json::SerdeJson as jsonschema::json::Json>::Node<
+                    '_,
+                >,
+            ) -> Vec<__eval::ErrorDescription> {
+                if {
+                    let instance = ::core::clone::Clone::clone(instance);
+                    match instance {
+                        __Value::Number(n) => __types::is_integer(n),
+                        _ => false,
+                    }
+                } {
+                    return Vec::new();
+                }
+                vec![
+                    __eval::ErrorDescription::not_of_type(& __eval::instance_value:: <
+                    jsonschema::json::SerdeJson > (instance), "integer",)
+                ]
+            }
+            type __J = jsonschema::json::SerdeJson;
+            fn __evaluate_0<'__i>(
+                __e: &mut __eval::Evaluator<'_, '_>,
+                instance: &'__i __Value,
+                __path: &__paths::LazyLocation,
+                __position: __eval::InstancePosition,
+            ) -> __eval::EvaluationNode {
+                let mut __units = __eval::ChildList::default();
                 match instance {
-                    __Value::Number(n) => __types::is_integer(n),
-                    _ => false,
+                    __Value::Object(obj) => {
+                        const __NAMES: [&str; 2usize] = ["next", "value"];
+                        let mut __matched = Vec::new();
+                        for (__key, __value) in obj.iter() {
+                            let __offset: usize = match __key.as_str() {
+                                "next" => 0usize,
+                                "value" => 1usize,
+                                _ => continue,
+                            };
+                            __matched.push((__offset, __value));
+                        }
+                        if __eval::in_declared_order::<__J>(obj.len(), 2usize) {
+                            __eval::sort_declared(&mut __matched);
+                        }
+                        let mut __names = Vec::with_capacity(__matched.len());
+                        let mut __children = __eval::ChildList::default();
+                        for (__offset, instance) in __matched {
+                            let __name = __NAMES[__offset];
+                            __names.push(__name);
+                            let __member = __path.push(__name);
+                            let __path = &__member;
+                            let __position = __e.position_below(__position, __path);
+                            let __child = match __offset {
+                                0usize => {
+                                    __e.reference_schema::<
+                                            __J,
+                                        >(
+                                        1usize,
+                                        Some(__guard_0),
+                                        __evaluate_0,
+                                        instance,
+                                        __path,
+                                        __position,
+                                    )
+                                }
+                                _ => {
+                                    __e.reference_schema::<
+                                            __J,
+                                        >(2usize, None, __evaluate_3, instance, __path, __position)
+                                }
+                            };
+                            __children = __e.push(__children, __child);
+                        }
+                        __units = __e
+                            .unit(
+                                __units,
+                                3usize,
+                                Vec::new(),
+                                Some(__eval::names(__names)),
+                                __children,
+                                __position,
+                            );
+                    }
+                    _ => {
+                        __units = __e
+                            .unit(
+                                __units,
+                                3usize,
+                                Vec::new(),
+                                None,
+                                __eval::ChildList::default(),
+                                __position,
+                            );
+                    }
                 }
-            } {
-                return Vec::new();
+                __e.schema(0usize, Vec::new(), __units, __position)
             }
-            vec![
-                __eval::ErrorDescription::not_of_type(& __eval::instance_value:: <
-                jsonschema::json::SerdeJson > (instance), "integer",)
-            ]
-        }
-        type __J = jsonschema::json::SerdeJson;
-        fn __evaluate_0<'__i>(
-            __e: &mut __eval::Evaluator<'_, '_>,
-            instance: &'__i __Value,
-            __path: &__paths::LazyLocation,
-            __position: __eval::InstancePosition,
-        ) -> __eval::EvaluationNode {
-            let mut __units = __eval::ChildList::default();
-            match instance {
-                __Value::Object(obj) => {
-                    const __NAMES: [&str; 2usize] = ["next", "value"];
-                    let mut __matched = Vec::new();
-                    for (__key, __value) in obj.iter() {
-                        let __offset: usize = match __key.as_str() {
-                            "next" => 0usize,
-                            "value" => 1usize,
-                            _ => continue,
-                        };
-                        __matched.push((__offset, __value));
-                    }
-                    if __eval::in_declared_order::<__J>(obj.len(), 2usize) {
-                        __eval::sort_declared(&mut __matched);
-                    }
-                    let mut __names = Vec::with_capacity(__matched.len());
-                    let mut __children = __eval::ChildList::default();
-                    for (__offset, instance) in __matched {
-                        let __name = __NAMES[__offset];
-                        __names.push(__name);
-                        let __member = __path.push(__name);
-                        let __path = &__member;
-                        let __position = __e.position_below(__position, __path);
-                        let __child = match __offset {
-                            0usize => {
-                                __e.reference_schema::<
-                                        __J,
-                                    >(
-                                    1usize,
-                                    Some(__guard_0),
-                                    __evaluate_0,
-                                    instance,
-                                    __path,
-                                    __position,
-                                )
-                            }
-                            _ => {
-                                __e.reference_schema::<
-                                        __J,
-                                    >(2usize, None, __evaluate_3, instance, __path, __position)
-                            }
-                        };
-                        __children = __e.push(__children, __child);
-                    }
-                    __units = __e
-                        .unit(
-                            __units,
-                            3usize,
-                            Vec::new(),
-                            Some(__eval::names(__names)),
-                            __children,
-                            __position,
-                        );
-                }
-                _ => {
-                    __units = __e
-                        .unit(
-                            __units,
-                            3usize,
-                            Vec::new(),
-                            None,
-                            __eval::ChildList::default(),
-                            __position,
-                        );
-                }
+            fn __evaluate_3<'__i>(
+                __e: &mut __eval::Evaluator<'_, '_>,
+                instance: &'__i __Value,
+                __path: &__paths::LazyLocation,
+                __position: __eval::InstancePosition,
+            ) -> __eval::EvaluationNode {
+                let mut __units = __eval::ChildList::default();
+                __units = __e
+                    .not_of_type::<
+                        __J,
+                    >(__units, 1usize, __not_of_type_0, &instance, __position);
+                __e.schema(3usize, Vec::new(), __units, __position)
             }
-            __e.schema(0usize, Vec::new(), __units, __position)
-        }
-        fn __evaluate_3<'__i>(
-            __e: &mut __eval::Evaluator<'_, '_>,
-            instance: &'__i __Value,
-            __path: &__paths::LazyLocation,
-            __position: __eval::InstancePosition,
-        ) -> __eval::EvaluationNode {
-            let mut __units = __eval::ChildList::default();
-            __units = __e
-                .not_of_type::<
-                    __J,
-                >(__units, 1usize, __not_of_type_0, &instance, __position);
-            __e.schema(3usize, Vec::new(), __units, __position)
-        }
-        static __SITES: __eval::Sites = __eval::Sites {
-            tables: "{\"functions\":[{},{\"parent\":0}],\"schemas\":[{\"count\":1,\"first\":3,\"pointer\":\"\"},{\"count\":1,\"first\":0,\"pointer\":\"/properties/next\"},{\"count\":1,\"first\":2,\"pointer\":\"/properties/value\"},{\"count\":1,\"first\":1,\"pointer\":\"/$defs/value\"}],\"units\":[{\"function\":0,\"keyword\":\"$ref\",\"target\":0},\"type\",{\"function\":1,\"keyword\":\"$ref\",\"target\":3},\"properties\"]}",
-            scope: None,
-            built: ::std::sync::OnceLock::new(),
+            static __SITES: __eval::Sites = __eval::Sites {
+                tables: "{\"functions\":[{},{\"parent\":0}],\"schemas\":[{\"count\":1,\"first\":3,\"pointer\":\"\"},{\"count\":1,\"first\":0,\"pointer\":\"/properties/next\"},{\"count\":1,\"first\":2,\"pointer\":\"/properties/value\"},{\"count\":1,\"first\":1,\"pointer\":\"/$defs/value\"}],\"units\":[{\"function\":0,\"keyword\":\"$ref\",\"target\":0},\"type\",{\"function\":1,\"keyword\":\"$ref\",\"target\":3},\"properties\"]}",
+                scope: None,
+                built: ::std::sync::OnceLock::new(),
+            };
+            let mut __e = __SITES.checking(is_valid(instance));
+            let __root = __evaluate_0(
+                &mut __e,
+                instance,
+                &__paths::LazyLocation::new(),
+                __eval::InstancePosition::ROOT,
+            );
+            __e.finish(__root)
         };
-        let mut __e = __SITES.checking(is_valid(instance));
-        let __root = __evaluate_0(
-            &mut __e,
-            instance,
-            &__paths::LazyLocation::new(),
-            __eval::InstancePosition::ROOT,
-        );
-        __e.finish(__root)
+        match __run.finish() {
+            Some(__looped) => {
+                __looped.evaluation::<jsonschema::json::SerdeJson>(&instance)
+            }
+            None => __evaluation,
+        }
     }
     pub(super) fn entry_is_valid(instance: &__Value) -> bool {
         run_is_valid(instance)

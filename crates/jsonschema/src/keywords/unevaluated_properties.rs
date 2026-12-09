@@ -1669,7 +1669,8 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            let evaluated = self.reported(instance, &object, location, tracker, ctx);
+            let evaluated =
+                ctx.ignoring_loops(|ctx| self.reported(instance, &object, location, tracker, ctx));
 
             // Early return if all properties are evaluated
             if evaluated.count() == object.len() {
@@ -1711,11 +1712,11 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                 }
                 let mut active = 0u64;
                 for (index, part) in contributions.parts.iter().enumerate() {
-                    if part
-                        .conditions
-                        .iter()
-                        .all(|condition| condition.holds(instance, &object, ctx))
-                    {
+                    if ctx.ignoring_loops(|ctx| {
+                        part.conditions
+                            .iter()
+                            .all(|condition| condition.holds(instance, &object, ctx))
+                    }) {
                         if part.evaluated.saturated {
                             return self.own_valid(instance, ctx);
                         }
@@ -1771,12 +1772,14 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                 return false;
             }
             let mut evaluated = Evaluated::new(object.len());
-            self.validators.mark_evaluated_properties(
-                instance,
-                &mut evaluated,
-                ctx,
-                Marking::Verdict,
-            );
+            ctx.ignoring_loops(|ctx| {
+                self.validators.mark_evaluated_properties(
+                    instance,
+                    &mut evaluated,
+                    ctx,
+                    Marking::Verdict,
+                );
+            });
 
             // Early return if all properties are evaluated
             if evaluated.count() == object.len() {
@@ -1916,14 +1919,21 @@ mod tests {
     #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({"kind": 1, LONG: 1}), true; "condition holds")]
     #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({"kind": 1, LONG_OTHER_MIDDLE: 1}), false; "condition holds, other middle")]
     #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({LONG: 1}), false; "condition fails")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"a": 1}), true; "named recursive reference, declared")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"b": 1}), false; "named recursive reference, undeclared")]
     fn names_evaluated_by_properties(schema: &Value, instance: &Value, valid: bool) {
         if valid {
             tests_util::is_valid(schema, instance);
         } else {
             tests_util::is_not_valid(schema, instance);
         }
+    }
+
+    // A `$recursiveRef` naming anything but `#` resolves as a `$ref` would, here to its own schema
+    #[test_case(&json!({"a": 1}); "declared")]
+    #[test_case(&json!({"b": 1}); "undeclared")]
+    fn named_recursive_reference_to_its_own_schema_loops(instance: &Value) {
+        let schema = json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false});
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        tests_util::assert_loops(&validator, instance);
     }
 
     // Declared properties stay checked where something else evaluates every name
@@ -2239,17 +2249,11 @@ mod tests {
 
         let validator = crate::options().build(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!({})));
+        tests_util::assert_loops(&validator, &json!({}));
     }
 
-    // A `$ref` cycle back to the node evaluates exactly what the node evaluates
-    #[test_case(&json!({"$ref": "#"}); "self reference")]
-    #[test_case(&json!({"$id": "https://example.com/root.json", "$ref": "https://example.com/root.json"}); "self through id")]
-    #[test_case(&json!({"allOf": [{"$ref": "#"}]}); "self through allOf")]
+    // An `if` with no `then` or `else` applies nothing
     #[test_case(&json!({"if": {"$ref": "#"}}); "self through if")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"$ref": "#"}}}); "self through dependentSchemas")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "mutually recursive definitions")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
     fn ref_cycle_evaluates_what_the_node_evaluates(applicator: &Value) {
         let mut schema = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2265,6 +2269,29 @@ mod tests {
 
         assert!(validator.is_valid(&json!({"a": 1})));
         assert!(!validator.is_valid(&json!({"b": 1})));
+    }
+
+    // A `$ref` cycle back to the node applies it to the same value again
+    #[test_case(&json!({"$ref": "#"}); "self reference")]
+    #[test_case(&json!({"$id": "https://example.com/root.json", "$ref": "https://example.com/root.json"}); "self through id")]
+    #[test_case(&json!({"allOf": [{"$ref": "#"}]}); "self through allOf")]
+    #[test_case(&json!({"dependentSchemas": {"a": {"$ref": "#"}}}); "self through dependentSchemas")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "mutually recursive definitions")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
+    fn ref_cycle_back_to_the_node_loops(applicator: &Value) {
+        let mut schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"a": true},
+            "unevaluatedProperties": false
+        });
+        schema
+            .as_object_mut()
+            .expect("object schema")
+            .extend(applicator.as_object().expect("object applicator").clone());
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        tests_util::assert_loops(&validator, &json!({"a": 1}));
     }
 
     // The keyword inside a recursive definition sees the definition's own properties
@@ -2284,8 +2311,8 @@ mod tests {
 
         let validator = crate::validator_for(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!({"child": {"child": {}}})));
-        assert!(!validator.is_valid(&json!({"child": {"other": 1}})));
+        tests_util::assert_loops(&validator, &json!({"child": {"child": {}}}));
+        tests_util::assert_loops(&validator, &json!({"child": {"other": 1}}));
     }
 
     #[test]
@@ -2332,7 +2359,7 @@ mod tests {
 
         let validator = crate::options().build(&schema).expect("schema compiles");
 
-        assert!(validator.is_valid(&json!({})));
+        tests_util::assert_loops(&validator, &json!({}));
     }
 
     #[test]
@@ -2545,14 +2572,14 @@ mod tests {
         );
     }
 
-    // A cycle back to the root through a nested resource validates as it does without that resource
-    #[test_case("$ref", &json!({}), true; "ref empty")]
-    #[test_case("$ref", &json!({"x": 1}), true; "ref integer property")]
-    #[test_case("$ref", &json!({"x": "a"}), false; "ref string property")]
-    #[test_case("$dynamicRef", &json!({}), true; "dynamic ref empty")]
-    #[test_case("$dynamicRef", &json!({"x": 1}), true; "dynamic ref integer property")]
-    #[test_case("$dynamicRef", &json!({"x": "a"}), false; "dynamic ref string property")]
-    fn ref_cycle_across_resources(reference: &str, instance: &Value, expected: bool) {
+    // A cycle back to the root through a nested resource loops as it does without that resource
+    #[test_case("$ref", &json!({}); "ref empty")]
+    #[test_case("$ref", &json!({"x": 1}); "ref integer property")]
+    #[test_case("$ref", &json!({"x": "a"}); "ref string property")]
+    #[test_case("$dynamicRef", &json!({}); "dynamic ref empty")]
+    #[test_case("$dynamicRef", &json!({"x": 1}); "dynamic ref integer property")]
+    #[test_case("$dynamicRef", &json!({"x": "a"}); "dynamic ref string property")]
+    fn ref_cycle_across_resources_loops(reference: &str, instance: &Value) {
         let schema = |branch_id: Option<&str>| {
             let mut branch = json!({reference: "https://a.com", "unevaluatedProperties": false});
             if let Some(id) = branch_id {
@@ -2570,9 +2597,8 @@ mod tests {
         let validator =
             crate::validator_for(&schema(Some("https://b.com"))).expect("schema compiles");
 
-        assert_eq!(validator.is_valid(instance), expected);
-        assert_eq!(validator.validate(instance).is_ok(), expected);
-        assert_eq!(without_resource.is_valid(instance), expected);
+        tests_util::assert_loops(&validator, instance);
+        tests_util::assert_loops(&without_resource, instance);
     }
 
     fn sharing_targets(applicator: &str, reference: &str) -> Value {

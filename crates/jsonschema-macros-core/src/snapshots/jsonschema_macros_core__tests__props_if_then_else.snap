@@ -27,9 +27,9 @@ match instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (__key, __value) in obj.iter() {
                             let key_str = __key.as_str();
-                            if !(if (|instance: &__Value| validate_ref_0(
+                            if !(if __ignoring_loops(|| (|instance: &__Value| validate_ref_0(
                                 instance,
-                            ))(instance) {
+                            ))(instance)) {
                                 (matches!(key_str, "kind")) || (matches!(key_str, "x_val"))
                             } else {
                                 matches!(key_str, "y_val")

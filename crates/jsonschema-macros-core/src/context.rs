@@ -1,15 +1,38 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     ops::{Deref, DerefMut},
     sync::Arc,
 };
 
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Span, TokenStream};
-use quote::format_ident;
+use quote::{format_ident, quote, ToTokens};
 use referencing::{write_escaped_str, Draft, Registry, Uri, VocabularySet};
 
 use crate::codegen::{emit::ValueEmitter, EvaluatedBound};
+
+/// A schema a loop can come back to, as the generated code names it.
+pub(crate) struct LoopSite {
+    pub(crate) schema_path: String,
+    /// The URI of the resource holding the schema, when that resource has one.
+    pub(crate) base: Option<String>,
+    /// The schema's pointer inside that resource.
+    pub(crate) pointer: String,
+}
+
+impl ToTokens for LoopSite {
+    fn to_tokens(&self, tokens: &mut TokenStream) {
+        let LoopSite {
+            schema_path,
+            base,
+            pointer,
+        } = self;
+        let base = base
+            .as_ref()
+            .map_or_else(|| quote! { None }, |base| quote! { Some(#base) });
+        tokens.extend(quote! { __loops::Site::new(#schema_path, #base, #pointer) });
+    }
+}
 
 /// `Deref`/`DerefMut` to `CompileContext` for a scope guard holding `ctx: &mut CompileContext`.
 macro_rules! impl_scope_guard {
@@ -243,6 +266,7 @@ pub(crate) enum RefResultsKey {
 }
 
 /// Mutable compilation state threaded through all `compile_*` calls.
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     backend: std::marker::PhantomData<E>,
     pub(crate) config: &'cfg CodegenConfig,
@@ -290,6 +314,12 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) uses_recursive_ref: bool,
     pub(crate) uses_dynamic_ref: bool,
     pub(crate) uses_ref_cycle: bool,
+    /// The code records loops on one value.
+    pub(crate) records_loops: bool,
+    /// The code finds the locations `unevaluated*` keywords count as evaluated.
+    pub(crate) finds_evaluated_locations: bool,
+    /// For each reference target, keyed by its function name, the schema a loop back to it reports.
+    pub(crate) loop_sites: BTreeMap<String, LoopSite>,
     /// How many `unevaluated*` calls to `$ref` targets keep their results.
     pub(crate) kept_evaluation_calls: usize,
     /// `$ref` targets in cycles one validation can take through the same instance more than once.
@@ -392,6 +422,9 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             uses_recursive_ref: false,
             uses_dynamic_ref: false,
             uses_ref_cycle: false,
+            records_loops: false,
+            finds_evaluated_locations: false,
+            loop_sites: BTreeMap::new(),
             kept_evaluation_calls: 0,
             revisited_ref_targets: HashSet::new(),
             compiled_within: HashMap::new(),

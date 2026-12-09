@@ -59,6 +59,9 @@ __JSONSCHEMA_DYNAMIC_STACK
                                                     }
                                                 });
                                             if __reentered {
+                                                __loops::record::<
+                                                    jsonschema::json::SerdeJson,
+                                                >(__loop_location(target as usize), &instance);
                                                 true
                                             } else {
                                                 let __valid = {
@@ -117,7 +120,11 @@ __JSONSCHEMA_DYNAMIC_STACK
                                                             false
                                                         }
                                                     });
-                                                if !__reentered {
+                                                if __reentered {
+                                                    __loops::record::<
+                                                        jsonschema::json::SerdeJson,
+                                                    >(__loop_location(target_errors as usize), &instance);
+                                                } else {
                                                     let __stop = {
                                                         __JSONSCHEMA_DYNAMIC_STACK
                                                             .with(|stack| {

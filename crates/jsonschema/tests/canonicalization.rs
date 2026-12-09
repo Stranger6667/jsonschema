@@ -1901,6 +1901,10 @@ fn named_backreference_under_the_regex_engine() {
 // The suite checks only the error variant; the `Display` message is exercised here.
 #[test_case(&json!(42), "schema must be a boolean or object, got: 42"; "invalid schema type")]
 #[test_case(&json!({"pattern": "["}), "invalid regular expression: \"[\""; "invalid pattern")]
+#[test_case(&json!({"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}), "Infinite recursion: `#/$defs/a` reaches itself on the same value"; "infinite recursion")]
+#[test_case(&json!({"$defs": {"a": {"$id": "https://example.com/a", "not": {"$ref": "#"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), "Infinite recursion: `https://example.com/a#` reaches itself on the same value"; "infinite recursion in an embedded resource")]
+#[test_case(&json!({"$id": "https://example.com/root", "$defs": {"a": {"not": {"$ref": "https://example.com/root#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), "Infinite recursion: `https://example.com/root#/$defs/a` reaches itself on the same value"; "infinite recursion through an absolute reference")]
+#[test_case(&json!({"$id": "https://example.com/root", "$dynamicAnchor": "n", "$defs": {"a": {"$dynamicAnchor": "n", "not": {"$dynamicRef": "#n"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}), "Infinite recursion: `https://example.com/root#n` reaches itself on the same value"; "infinite recursion through the dynamic scope")]
 fn error_display(schema: &Value, message: &str) {
     assert_eq!(canonicalize(schema).unwrap_err().to_string(), message);
 }
@@ -3577,75 +3581,8 @@ fn canonical_draft4(schema: &Value) -> CanonicalSchema {
         .expect("canonicalizes")
 }
 
-// The document root is the target of its own `#`. Reading itself back through `not` on the same
-// value, it accepts other values than a copy of its body does, so it takes part in a combination as
-// that target.
-#[test_case(&json!({"not": {"$ref": "#"}}), CanonicalSchema::union, |root, other| root || other; "union")]
-#[test_case(&json!({"not": {"$ref": "#"}}), CanonicalSchema::intersect, |root, other| root && other; "intersection")]
-#[test_case(&json!({"not": {"$ref": "#"}}), CanonicalSchema::subtract, |root, other| root && !other; "difference")]
-#[test_case(&json!({"not": {"$ref": "#"}}), |root, other| other.subtract(root), |root, other| other && !root; "difference from the root")]
-#[test_case(
-    &json!({"not": {"$ref": "#/definitions/x"}, "definitions": {"x": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}),
-    CanonicalSchema::union,
-    |root, other| root || other;
-    "union through a definition"
-)]
-#[test_case(
-    &json!({"not": {"$ref": "#/definitions/x"}, "definitions": {"x": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}),
-    CanonicalSchema::intersect,
-    |root, other| root && other;
-    "intersection through a definition"
-)]
-fn a_root_reading_itself_through_a_negation_combines_as_its_own_target(
-    root: &Value,
-    combine: fn(
-        &CanonicalSchema,
-        &CanonicalSchema,
-    ) -> Result<CanonicalSchema, CanonicalizationError>,
-    accepts: fn(bool, bool) -> bool,
-) {
-    let other = json!({"type": "integer"});
-    let build = |schema: &Value| {
-        jsonschema::options()
-            .with_draft(Draft::Draft4)
-            .build(schema)
-            .expect("builds")
-    };
-    let combined = combine(&canonical_draft4(root), &canonical_draft4(&other))
-        .expect("combines")
-        .to_json_schema();
-    let (root_validator, other_validator, combined_validator) =
-        (build(root), build(&other), build(&combined));
-    for instance in [json!(null), json!(1), json!("a")] {
-        assert_eq!(
-            combined_validator.is_valid(&instance),
-            accepts(
-                root_validator.is_valid(&instance),
-                other_validator.is_valid(&instance)
-            ),
-            "disagrees on {instance}\n  combined = {combined}"
-        );
-    }
-}
-
-// The root takes part as a pointer at its own body, which still reads itself as the root did.
-#[test]
-fn a_root_reading_itself_through_a_negation_unites_as_a_pointer() {
-    let union = canonical_draft4(&json!({"not": {"$ref": "#"}}))
-        .union(&canonical_draft4(&json!({"type": "integer"})))
-        .expect("unites");
-    assert_eq!(
-        union.to_json_schema(),
-        json!({
-            "$schema": "http://json-schema.org/draft-04/schema#",
-            "anyOf": [{"type": "integer"}, {"$ref": "#/definitions/root"}],
-            "definitions": {"root": {"not": {"$ref": "#/definitions/root"}}}
-        })
-    );
-}
-
-// Without a cycle on one value through `not` or `oneOf`, a copy of the root's body accepts what
-// the root does, so a combination holds that copy.
+// A root reading itself only on values inside the one it validates accepts what a copy of its body
+// does, so a combination holds that copy.
 #[test_case(
     &json!({"type": "object", "properties": {"a": {"not": {"$ref": "#"}}}}),
     &json!({"type": "integer"}),
@@ -3662,20 +3599,7 @@ fn a_root_reading_itself_through_a_negation_unites_as_a_pointer() {
     });
     "negated under a property"
 )]
-#[test_case(
-    &json!({"allOf": [{"$ref": "#"}, {"type": "integer"}]}),
-    &json!({"type": "string"}),
-    &json!({
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "anyOf": [
-            {"type": "string"},
-            {"allOf": [{"type": "integer"}, {"$ref": "#/definitions/root"}]}
-        ],
-        "definitions": {"root": {"allOf": [{"type": "integer"}, {"$ref": "#/definitions/root"}]}}
-    });
-    "in place without a negation"
-)]
-fn a_root_reading_itself_without_an_inverting_cycle_unites_as_its_body(
+fn a_root_reading_itself_on_inner_values_unites_as_its_body(
     root: &Value,
     other: &Value,
     expected: &Value,
@@ -3684,50 +3608,6 @@ fn a_root_reading_itself_without_an_inverting_cycle_unites_as_its_body(
         .union(&canonical_draft4(other))
         .expect("unites");
     assert_eq!(&union.to_json_schema(), expected);
-}
-
-// The difference is written exactly as the root's own body, yet reads `#` as a copy of that body
-// does, and a copy accepts other values than the root. A handle holding the root's node is the
-// root, so the difference is declined rather than handed back as the root.
-#[test_case(
-    &json!({"allOf": [{"not": {"$ref": "#"}}, {"type": "integer"}]}),
-    &json!({"type": "integer"});
-    "under allOf"
-)]
-#[test_case(
-    &json!({"not": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}),
-    &json!({"not": {"type": "null"}});
-    "under not over anyOf"
-)]
-fn a_difference_written_as_a_root_reading_itself_through_a_negation_declines(
-    root: &Value,
-    other: &Value,
-) {
-    assert!(matches!(
-        canonical_draft4(other).subtract(&canonical_draft4(root)),
-        Err(CanonicalizationError::UnsupportedResult)
-    ));
-}
-
-// Taking part as its own target, the root still comes back whole from an operation that leaves it
-// as it was.
-#[test_case(&json!(true), CanonicalSchema::intersect; "intersection with everything")]
-#[test_case(&json!(false), CanonicalSchema::union; "union with nothing")]
-#[test_case(&json!(false), CanonicalSchema::subtract; "difference with nothing")]
-fn a_root_reading_itself_through_a_negation_comes_back_as_itself(
-    other: &Value,
-    combine: fn(
-        &CanonicalSchema,
-        &CanonicalSchema,
-    ) -> Result<CanonicalSchema, CanonicalizationError>,
-) {
-    let root = canonical_draft4(&json!({"not": {"$ref": "#"}}));
-    assert_eq!(
-        combine(&root, &canonical_draft4(other))
-            .expect("combines")
-            .to_json_schema(),
-        root.to_json_schema()
-    );
 }
 
 // A pointer stands for the schema it references, so a member that schema accepts is accepted -
@@ -5316,23 +5196,6 @@ fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
     );
 }
 
-// A cycle closing in place re-enters its target on the same value, so assuming one target inside
-// the other there proves nothing.
-#[test]
-fn covers_stays_unknown_across_an_in_place_cycle() {
-    let cycle = |leaf: Value| json!({"$ref": "#/$defs/T", "$defs": {"T": {"anyOf": [{"$ref": "#/$defs/T"}, leaf]}}});
-    let wide = canonicalize(&cycle(json!({"type": "integer"}))).expect("canonicalizes");
-    let narrow =
-        canonicalize(&cycle(json!({"type": "integer", "minimum": 0}))).expect("canonicalizes");
-    assert_eq!(
-        (
-            wide.covers(&narrow).expect("compares"),
-            narrow.covers(&wide).expect("compares")
-        ),
-        (Containment::Unknown, Containment::Unknown)
-    );
-}
-
 #[test_case(true; "the wider side asks first")]
 #[test_case(false; "the narrower side asks first")]
 fn covers_answers_a_recursive_pair_alike_in_either_order(wider_first: bool) {
@@ -6843,13 +6706,6 @@ fn negate_rejects_an_unsupported_schema() {
     "barred root self-reference"
 )]
 #[test_case(
-    &json!({
-        "$defs": {"A": {"not": {"$ref": "#/$defs/A"}}},
-        "$ref": "#/$defs/A"
-    });
-    "reference through its own negation"
-)]
-#[test_case(
     &json!({"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}});
     "array tuple with an open tail"
 )]
@@ -6862,34 +6718,6 @@ fn negate_declines(schema: &Value) {
         canonicalize(schema).expect("canonicalizes").negate(),
         Err(CanonicalizationError::UnsupportedResult)
     ));
-}
-
-// A definition whose `if` reads it back is the validator's answer, not the algebra's, so negation
-// bars the pointer whole - as it does for a choice reading its own target.
-#[test]
-fn a_condition_reading_its_own_definition_is_barred_whole() {
-    let ill_founded = canonicalize(&json!({
-        "$defs": {"t": {
-            "if": {"$ref": "#/$defs/t"},
-            "then": {"type": "array"},
-            "else": {"type": "null"}
-        }},
-        "$ref": "#/$defs/t"
-    }))
-    .expect("canonicalizes");
-    let barred = ill_founded.negate().expect("negates");
-    let (whole, negation) = (
-        validator_for(&ill_founded.to_json_schema()).expect("builds"),
-        validator_for(&barred.to_json_schema()).expect("builds"),
-    );
-    for instance in [json!(null), json!([1]), json!({}), json!("x"), json!(1)] {
-        assert_eq!(
-            !whole.is_valid(&instance),
-            negation.is_valid(&instance),
-            "the negation disagrees on {instance}\n  negation = {}",
-            barred.to_json_schema()
-        );
-    }
 }
 
 // Each definition resolves twice per level, so the negation's size doubles with depth; the walk
@@ -7697,14 +7525,6 @@ fn satisfiability_reads_through_a_reference() {
     }))
     .expect("canonicalizes");
     assert_eq!(pointer.satisfiability(), Satisfiability::Yes);
-
-    // A target on a cycle is never read through: the walk would not terminate.
-    let recursive = canonicalize(&json!({
-        "$defs": {"r": {"anyOf": [{"$ref": "#/$defs/r"}, {"type": "string"}]}},
-        "$ref": "#/$defs/r"
-    }))
-    .expect("canonicalizes");
-    assert_eq!(recursive.satisfiability(), Satisfiability::Unknown);
 }
 
 // A `true`/`false` answer is returned directly: hiding it behind a `$ref`
@@ -7917,65 +7737,6 @@ fn an_additional_schema_no_key_reaches_says_nothing() {
             intersection.to_json_schema()
         );
     }
-}
-
-// What a purely in-place reference cycle accepts is left to the validator, not the algebra, so
-// the choice is barred whole rather than taken apart - the way its `anyOf` and `allOf` siblings are.
-#[test]
-fn a_choice_reading_its_own_target_is_barred_whole() {
-    let ill_founded = canonicalize(&json!({
-        "$defs": {"x": {"oneOf": [{"$ref": "#/$defs/x"}, {"type": "object", "required": ["a"]}]}},
-        "$ref": "#/$defs/x"
-    }))
-    .expect("canonicalizes");
-    let barred = ill_founded.negate().expect("negates");
-    let (whole, negation) = (
-        validator_for(&ill_founded.to_json_schema()).expect("builds"),
-        validator_for(&barred.to_json_schema()).expect("builds"),
-    );
-    for instance in [
-        json!({"a": 1}),
-        json!({"b": 2}),
-        json!("x"),
-        json!(5),
-        json!(null),
-    ] {
-        assert_eq!(
-            !whole.is_valid(&instance),
-            negation.is_valid(&instance),
-            "the negation disagrees on {instance}\n  negation = {}",
-            barred.to_json_schema()
-        );
-    }
-    // A difference does not replace the root, so its negation may stay symbolic under `not` -
-    // which is exact, and leaves what the cycle accepts to the validator that walks it.
-    let anything = canonicalize(&json!(true)).expect("canonicalizes");
-    let difference = anything.subtract(&ill_founded).expect("subtracts");
-    let (source, negation) = (
-        validator_for(&ill_founded.to_json_schema()).expect("builds"),
-        validator_for(&difference.to_json_schema()).expect("builds"),
-    );
-    for instance in [
-        json!({"a": 1}),
-        json!({"b": 2}),
-        json!("x"),
-        json!(5),
-        json!(null),
-    ] {
-        assert_eq!(
-            !source.is_valid(&instance),
-            negation.is_valid(&instance),
-            "the difference disagrees on {instance}"
-        );
-    }
-
-    // A choice naming a target off the negation path still has one.
-    let guarded = canonicalize(&json!({
-        "$defs": {"t": {"type": "string"}},
-        "oneOf": [{"$ref": "#/$defs/t"}, {"type": "integer"}]
-    }))
-    .expect("canonicalizes");
-    guarded.negate().expect("negates");
 }
 
 // A side the other leaves whole is returned as the pointer, whichever exit reached it.

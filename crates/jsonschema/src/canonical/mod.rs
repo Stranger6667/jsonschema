@@ -142,9 +142,8 @@
 //! makes every step mandatory, so only an infinitely nested value could satisfy it.
 //!
 //! A cycle made only of `$ref` and the applicators that stay on the same value (`allOf`, `anyOf`,
-//! `oneOf`, `not`) never steps into a child. When no keyword on such a cycle asserts anything, as in
-//! `{"$ref": "#"}`, nothing on it can reject a value and it canonicalizes to `true`. A cycle with
-//! an assertion on it keeps its references.
+//! `oneOf`, `not`), as in `{"$ref": "#"}`, never steps into a child, so validation never ends.
+//! Canonicalization refuses it with [`CanonicalizationError::InfiniteRecursion`].
 //!
 //! # Entry points
 //!

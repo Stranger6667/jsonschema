@@ -1,14 +1,31 @@
 #![cfg(not(target_arch = "wasm32"))]
 use hegel::{extras::serde_json as json_gs, generators as gs, generators::Generator, TestCase};
 use jsonschema::{
-    canonical::{CanonicalSchema, CanonicalView, Containment, Satisfiability},
-    Draft, JsonType,
+    canonical::{
+        CanonicalSchema, CanonicalView, CanonicalizationError, Containment, Satisfiability,
+    },
+    error::ValidationErrorKind,
+    Draft, JsonType, Validator,
 };
 use serde_json::{json, Map, Value};
 
 #[path = "generation/mod.rs"]
 mod generation;
 use generation::*;
+
+/// Whether some validation mode reaches a `$ref` loop on one value of `value`. The modes stop at
+/// different branches, so one may reach a loop another skips; a canonical form keeps no branch
+/// order, so it cannot answer as the mode that reached the loop does.
+fn reaches_a_loop(validator: &Validator, value: &Value) -> bool {
+    validator
+        .iter_errors(value)
+        .any(|error| matches!(error.kind(), ValidationErrorKind::InfiniteRecursion))
+        // Drawn schemas resolve every `$ref` while building, so a `$ref` error is a loop.
+        || validator
+            .evaluate(value)
+            .iter_errors()
+            .any(|entry| entry.error.keyword() == "$ref")
+}
 
 fn draw_draft(tc: &TestCase) -> Draft {
     tc.draw(
@@ -725,7 +742,11 @@ fn canonical_form_preserves_validation(tc: TestCase) {
     named_values(&schema, &mut named);
     named.push(draw_conditional_instance(&tc));
     named.push(draw_conditional_instance(&tc));
-    for instance in named.iter().chain(std::iter::once(&instance)) {
+    for instance in named
+        .iter()
+        .chain(std::iter::once(&instance))
+        .filter(|instance| !reaches_a_loop(&raw, instance))
+    {
         assert_eq!(
             raw.is_valid(instance),
             canonical.is_valid(instance),
@@ -789,6 +810,9 @@ fn negating_a_negation_restores_the_accepted_values(tc: TestCase) {
     let (Ok(raw), Ok(twice)) = (build(&schema), build(&emitted)) else {
         return;
     };
+    if reaches_a_loop(&raw, &instance) {
+        return;
+    }
     assert_eq!(
         raw.is_valid(&instance),
         twice.is_valid(&instance),
@@ -825,6 +849,9 @@ fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
     else {
         return;
     };
+    if reaches_a_loop(&left_validator, &instance) || reaches_a_loop(&right_validator, &instance) {
+        return;
+    }
     let in_left = left_validator.is_valid(&instance);
     let in_right = right_validator.is_valid(&instance);
     for (name, result, expected) in [
@@ -1873,27 +1900,30 @@ fn a_demanding_reference_ring_accepts_nothing(tc: TestCase) {
     );
 }
 
-// A ring of bare references asserts nothing anywhere, so every value walks it forever without ever
-// hitting a constraint that could reject it. Its canonical form is `true`.
+// A ring of bare references stays on the value it starts on, so every value walks it forever.
 #[hegel::test(test_cases = 5_000)]
-fn a_bare_reference_ring_accepts_everything(tc: TestCase) {
+fn a_bare_reference_ring_loops_on_one_value(tc: TestCase) {
     let schema = tc.draw(definition_graph(BARE_LINKS));
-    let canonical = jsonschema::canonical::options()
+    let result = jsonschema::canonical::options()
         .with_draft(Draft::Draft202012)
-        .canonicalize(&schema)
-        .unwrap_or_else(|error| panic!("a definition ring canonicalizes: {error}\n  {schema}"));
-    assert_eq!(
-        canonical.view(),
-        CanonicalView::True,
-        "a ring carrying no assertion accepts every value\n  schema = {schema}"
+        .canonicalize(&schema);
+    assert!(
+        matches!(result, Err(CanonicalizationError::InfiniteRecursion { .. })),
+        "a ring of bare references loops on one value, got {result:?}\n  schema = {schema}"
     );
 }
 
 #[hegel::test(test_cases = 30_000)]
 fn recursive_reference_form_is_idempotent(tc: TestCase) {
     let schema = tc.draw(definition_graph(ALL_LINKS));
-    let once = canonicalize(&schema, Draft::Draft202012)
-        .unwrap_or_else(|| panic!("a definition ring canonicalizes: {schema}"));
+    let once = match jsonschema::canonical::options()
+        .with_draft(Draft::Draft202012)
+        .canonicalize(&schema)
+    {
+        Ok(canonical) => canonical.to_json_schema(),
+        Err(CanonicalizationError::InfiniteRecursion { .. }) => return,
+        Err(error) => panic!("a definition ring canonicalizes: {error}\n  {schema}"),
+    };
     let twice = canonicalize(&once, Draft::Draft202012)
         .unwrap_or_else(|| panic!("a canonical form re-canonicalizes: {once}"));
     assert_eq!(once, twice, "schema = {schema}");
@@ -1923,6 +1953,9 @@ fn composed_set_operations_answer_about_the_values_their_operands_accept(tc: Tes
         let (Ok(operand), Ok(validator)) = (canonicalize(source), build(source)) else {
             return;
         };
+        if reaches_a_loop(&validator, &instance) {
+            return;
+        }
         accepted.push(validator.is_valid(&instance));
         operands.push(operand);
     }
@@ -2069,7 +2102,13 @@ fn set_operations_agree_with_their_operands_over_a_pool(tc: TestCase) {
     else {
         return;
     };
-    let pool = instance_pool();
+    let pool: Vec<Value> = instance_pool()
+        .into_iter()
+        .filter(|instance| {
+            !reaches_a_loop(&left_validator, instance)
+                && !reaches_a_loop(&right_validator, instance)
+        })
+        .collect();
     let verdicts: Vec<(bool, bool)> = pool
         .iter()
         .map(|instance| {
@@ -2278,6 +2317,9 @@ fn drawn_instances_are_accepted_by_the_original(tc: TestCase) {
     let Some(instance) = draw_valid_instance(&tc, &canonical, &modeled) else {
         return;
     };
+    if reaches_a_loop(&raw, &instance) {
+        return;
+    }
     assert!(
         raw.is_valid(&instance),
         "{schema} vs {emitted} on {instance}"
@@ -2597,7 +2639,7 @@ fn validation_modes_agree_on_drawn_instances(tc: TestCase) {
     if let Some(directed) = draw_valid_instance(&tc, &canonical, &modeled) {
         values.push(directed);
     }
-    for value in &values {
+    for value in values.iter().filter(|value| !reaches_a_loop(&raw, value)) {
         let valid = raw.is_valid(value);
         assert_eq!(valid, raw.validate(value).is_ok(), "{schema} on {value}");
         assert_eq!(

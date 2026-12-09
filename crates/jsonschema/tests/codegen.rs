@@ -1648,11 +1648,14 @@ fn test_ref_cycle_reaching_instances_twice_under_dynamic_scope_matches_runtime(
 }
 
 // Without the results kept for the run, the work grows by a constant factor at every level.
-#[test_case(DynamicScopeNestedThenSameInstance::is_valid ; "dynamic_nested_then_same_instance")]
-#[test_case(DynamicScopeTwoPaths::is_valid ; "dynamic_two_paths")]
-#[test_case(RecursiveScopeTwoPaths::is_valid ; "recursive_two_paths")]
-fn test_ref_cycle_reaching_instances_twice_under_dynamic_scope_keeps_results(is_valid: IsValidFn) {
-    assert!(is_valid(&chain_of_c(64)));
+#[test_case(DynamicScopeNestedThenSameInstance::is_valid, false ; "dynamic_nested_then_same_instance")]
+#[test_case(DynamicScopeTwoPaths::is_valid, true ; "dynamic_two_paths")]
+#[test_case(RecursiveScopeTwoPaths::is_valid, true ; "recursive_two_paths")]
+fn test_ref_cycle_reaching_instances_twice_under_dynamic_scope_keeps_results(
+    is_valid: IsValidFn,
+    expected: bool,
+) {
+    assert_eq!(is_valid(&chain_of_c(64)), expected);
 }
 
 // `tree` runs on each instance under scopes binding `leaf` to strings and to numbers. A result is
@@ -2251,7 +2254,7 @@ struct ContainsTargetsUnderUnevaluatedItems;
 #[test_case(ContainsTargetsUnderUnevaluatedItems::is_valid, ContainsTargetsUnderUnevaluatedItems::validate, serde_json::json!([1, "s"]), false ; "items_by_contains_rejected")]
 #[test_case(DynamicScopeOfSharedTarget::is_valid, DynamicScopeOfSharedTarget::validate, serde_json::json!({"q": 1}), true ; "dynamic_scope_accepted")]
 #[test_case(DynamicScopeOfSharedTarget::is_valid, DynamicScopeOfSharedTarget::validate, serde_json::json!({"r": 1}), false ; "dynamic_scope_rejected")]
-#[test_case(TargetFirstReachedInsideCycle::is_valid, TargetFirstReachedInsideCycle::validate, serde_json::json!({"q": 1}), true ; "outside_cycle_accepted")]
+#[test_case(TargetFirstReachedInsideCycle::is_valid, TargetFirstReachedInsideCycle::validate, serde_json::json!({"q": 1}), false ; "outside_cycle_accepted")]
 #[test_case(TargetFirstReachedInsideCycle::is_valid, TargetFirstReachedInsideCycle::validate, serde_json::json!({"r": 1}), false ; "outside_cycle_rejected")]
 fn test_shared_reference_targets_under_unevaluated(
     is_valid: IsValidFn,
@@ -4122,12 +4125,6 @@ fn test_bigint_bound_vs_huge_non_integer_decimal(
     assert_eq!(generated(&instance), runtime_valid(&schema, &instance));
 }
 
-#[test]
-fn test_self_ref_schema_does_not_emit_runtime_self_calls() {
-    assert!(SelfRefValidator::is_valid(&serde_json::json!({"a": 1})));
-    assert!(SelfRefValidator::is_valid(&serde_json::json!(null)));
-}
-
 #[test_case(serde_json::json!("x"); "string_instance")]
 #[test_case(serde_json::json!({"kind":"a"}); "object_discriminator_a")]
 #[test_case(serde_json::json!({"kind":"b"}); "object_discriminator_b")]
@@ -4467,11 +4464,234 @@ fn test_ref_cycle_into_nested_then_same_instance_matches_runtime(
 #[test]
 fn test_ref_cycle_into_nested_then_same_instance_keeps_results() {
     let instance = chain_of_c(64);
-    assert!(NestedThenSameInstanceTwoPaths::is_valid(&instance));
-    assert!(NestedThenSameInstanceTwoPaths::validate(&instance).is_ok());
+    assert!(!NestedThenSameInstanceTwoPaths::is_valid(&instance));
+    assert!(NestedThenSameInstanceTwoPaths::validate(&instance).is_err());
     assert_eq!(
         NestedThenSameInstanceTwoPaths::iter_errors(&instance).count(),
-        0
+        1
+    );
+}
+
+fn assert_loops(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    instance: &serde_json::Value,
+) {
+    assert!(!is_valid(instance), "{instance} (is_valid)");
+    assert!(validate(instance).is_err(), "{instance} (validate)");
+    let errors: Vec<_> = iter_errors(instance).collect();
+    assert!(
+        matches!(
+            errors.as_slice(),
+            [error] if matches!(error.kind(), jsonschema::error::ValidationErrorKind::InfiniteRecursion)
+        ),
+        "{instance}: {errors:?}"
+    );
+    assert!(!evaluate(instance).flag().valid, "{instance} (evaluate)");
+}
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}"##
+)]
+struct LoopChainClosedThroughNot;
+
+#[jsonschema::validator(schema = r##"{"allOf": [{"not": {"$ref": "#"}}, {"$ref": "#"}]}"##)]
+struct LoopRootUnderNotAndBesideIt;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"allOf": [{"$ref": "#/$defs/b"}]}, "b": {"allOf": [{"$ref": "#/$defs/a"}]}}, "$ref": "#/$defs/a"}"##
+)]
+struct LoopTwoDefinitionsThroughAllOf;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "$ref": "#/$defs/a"}"##
+)]
+struct LoopNegationOfItself;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"D0": {"allOf": [{"$ref": "#/$defs/D4"}]}, "D2": {"allOf": [{"$ref": "#/$defs/D4"}], "anyOf": [{"$ref": "#/$defs/D0"}, true]}, "D3": {"not": {"$ref": "#/$defs/D3"}, "oneOf": [{"$ref": "#/$defs/D2"}, true]}, "D4": {"allOf": [{"$ref": "#/$defs/D3"}, {"$ref": "#/$defs/D4"}]}}, "$ref": "#/$defs/D0"}"##
+)]
+struct LoopSharedTargets;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}"##
+)]
+struct LoopRingOfTwo;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}"##
+)]
+struct LoopRingOfThree;
+
+#[jsonschema::validator(schema = r##"{"if": {"const": 1}, "then": {"$ref": "#"}}"##)]
+struct LoopOnOneValueOnly;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"node": {"properties": {"next": {"$ref": "#/$defs/node"}}}}, "$ref": "#/$defs/node"}"##
+)]
+struct DeepThroughAProperty;
+
+#[test_case(LoopChainClosedThroughNot::is_valid, LoopChainClosedThroughNot::validate, LoopChainClosedThroughNot::iter_errors, LoopChainClosedThroughNot::evaluate, serde_json::json!(1) ; "chain closed through not, number")]
+#[test_case(LoopChainClosedThroughNot::is_valid, LoopChainClosedThroughNot::validate, LoopChainClosedThroughNot::iter_errors, LoopChainClosedThroughNot::evaluate, serde_json::json!({}) ; "chain closed through not, object")]
+#[test_case(LoopRootUnderNotAndBesideIt::is_valid, LoopRootUnderNotAndBesideIt::validate, LoopRootUnderNotAndBesideIt::iter_errors, LoopRootUnderNotAndBesideIt::evaluate, serde_json::json!([]) ; "root under not and beside it")]
+#[test_case(SelfRefValidator::is_valid, SelfRefValidator::validate, SelfRefValidator::iter_errors, SelfRefValidator::evaluate, serde_json::json!(1) ; "only a reference to itself")]
+#[test_case(LoopTwoDefinitionsThroughAllOf::is_valid, LoopTwoDefinitionsThroughAllOf::validate, LoopTwoDefinitionsThroughAllOf::iter_errors, LoopTwoDefinitionsThroughAllOf::evaluate, serde_json::json!(1) ; "two definitions through allOf")]
+#[test_case(LoopNegationOfItself::is_valid, LoopNegationOfItself::validate, LoopNegationOfItself::iter_errors, LoopNegationOfItself::evaluate, serde_json::json!(1) ; "negation of itself")]
+#[test_case(LoopSharedTargets::is_valid, LoopSharedTargets::validate, LoopSharedTargets::iter_errors, LoopSharedTargets::evaluate, serde_json::json!(1) ; "shared targets on the loop")]
+#[test_case(LoopRingOfTwo::is_valid, LoopRingOfTwo::validate, LoopRingOfTwo::iter_errors, LoopRingOfTwo::evaluate, serde_json::json!(42) ; "ring of two references")]
+#[test_case(EvaluateRefCycleThroughIf::is_valid, EvaluateRefCycleThroughIf::validate, EvaluateRefCycleThroughIf::iter_errors, EvaluateRefCycleThroughIf::evaluate, serde_json::json!({"b": 0}) ; "if with branches that only annotate")]
+#[test_case(LoopRingOfThree::is_valid, LoopRingOfThree::validate, LoopRingOfThree::iter_errors, LoopRingOfThree::evaluate, serde_json::json!({"any": "value"}) ; "ring of three references")]
+fn macro_loop_on_one_value_is_infinite_recursion(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    instance: serde_json::Value,
+) {
+    assert_loops(is_valid, validate, iter_errors, evaluate, &instance);
+}
+
+#[test]
+fn macro_loop_error_names_the_schema() {
+    let instance = serde_json::json!(1);
+    let error = LoopNegationOfItself::validate(&instance).expect_err("the schema loops");
+    assert_eq!(
+        error.to_string(),
+        "Infinite recursion: `#/$defs/a` reaches itself on the same value"
+    );
+}
+
+#[jsonschema::validator(
+    schema = r##"{"$id": "https://example.com/root", "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##
+)]
+struct LoopInDocumentWithIdentifier;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs": {"a": {"$id": "https://example.com/a", "not": {"$ref": "#"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##
+)]
+struct LoopInEmbeddedResource;
+
+#[jsonschema::validator(
+    schema = r##"{"$id": "https://example.com/root", "properties": {"x": {"$ref": "#/properties/x"}}}"##
+)]
+struct LoopThroughReferenceToItsHolderWithIdentifier;
+
+#[jsonschema::validator(
+    schema = r##"{"$id": "https://example.com/root", "$defs": {"a": {"$dynamicAnchor": "n", "not": {"$dynamicRef": "#n"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##
+)]
+struct LoopThroughDynamicReferenceWithIdentifier;
+
+#[test_case(LoopInDocumentWithIdentifier::is_valid, LoopInDocumentWithIdentifier::validate, LoopInDocumentWithIdentifier::iter_errors, LoopInDocumentWithIdentifier::evaluate, r##"{"$id": "https://example.com/root", "$defs": {"a": {"not": {"$ref": "#/$defs/a"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##, "https://example.com/root#/$defs/a" ; "in a document with an identifier")]
+#[test_case(LoopInEmbeddedResource::is_valid, LoopInEmbeddedResource::validate, LoopInEmbeddedResource::iter_errors, LoopInEmbeddedResource::evaluate, r##"{"$defs": {"a": {"$id": "https://example.com/a", "not": {"$ref": "#"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##, "https://example.com/a#" ; "in an embedded resource")]
+#[test_case(LoopThroughReferenceToItsHolderWithIdentifier::is_valid, LoopThroughReferenceToItsHolderWithIdentifier::validate, LoopThroughReferenceToItsHolderWithIdentifier::iter_errors, LoopThroughReferenceToItsHolderWithIdentifier::evaluate, r##"{"$id": "https://example.com/root", "properties": {"x": {"$ref": "#/properties/x"}}}"##, "https://example.com/root#/properties/x" ; "through a reference to the schema holding it")]
+#[test_case(LoopThroughDynamicReferenceWithIdentifier::is_valid, LoopThroughDynamicReferenceWithIdentifier::validate, LoopThroughDynamicReferenceWithIdentifier::iter_errors, LoopThroughDynamicReferenceWithIdentifier::evaluate, r##"{"$id": "https://example.com/root", "$defs": {"a": {"$dynamicAnchor": "n", "not": {"$dynamicRef": "#n"}}}, "properties": {"x": {"$ref": "#/$defs/a"}}}"##, "https://example.com/root#/$defs/a" ; "through a dynamic reference")]
+fn macro_loop_error_has_the_absolute_location(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    schema: &str,
+    expected: &str,
+) {
+    let instance = serde_json::json!({"x": 1});
+    let error = validate(&instance).expect_err("the schema loops");
+    assert_eq!(
+        error
+            .absolute_keyword_location()
+            .map(jsonschema::Uri::as_str),
+        Some(expected)
+    );
+    let schema = serde_json::from_str(schema).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+#[test]
+fn macro_loop_does_not_leak_into_the_next_call() {
+    assert!(LoopOnOneValueOnly::validate(&serde_json::json!(1)).is_err());
+    assert!(LoopOnOneValueOnly::is_valid(&serde_json::json!(2)));
+    assert!(LoopOnOneValueOnly::validate(&serde_json::json!(2)).is_ok());
+}
+
+#[test]
+fn macro_deep_data_through_a_property_is_not_a_loop() {
+    let instance = (0..120).fold(
+        serde_json::json!({}),
+        |child, _| serde_json::json!({"next": child}),
+    );
+    assert!(DeepThroughAProperty::is_valid(&instance));
+    assert!(DeepThroughAProperty::validate(&instance).is_ok());
+}
+
+#[jsonschema::validator(
+    schema = r##"{"properties": {"a": true}, "unevaluatedProperties": false, "anyOf": [true, {"$ref": "#"}]}"##
+)]
+struct LoopUnderUnevaluatedPropertiesThroughRef;
+
+#[jsonschema::validator(
+    schema = r##"{"$dynamicAnchor": "n", "properties": {"a": true}, "unevaluatedProperties": false, "anyOf": [true, {"$dynamicRef": "#n"}]}"##
+)]
+struct LoopUnderUnevaluatedPropertiesThroughDynamicRef;
+
+#[jsonschema::validator(
+    schema = r##"{"unevaluatedItems": false, "anyOf": [{"prefixItems": [true]}, {"$ref": "#"}]}"##
+)]
+struct LoopUnderUnevaluatedItemsThroughRef;
+
+#[jsonschema::validator(
+    schema = r##"{"unevaluatedProperties": false, "anyOf": [true, {"$ref": "#/$defs/x"}], "$defs": {"x": {"properties": {"c": true}, "$ref": "#/$defs/x"}}}"##
+)]
+struct LoopUnderUnevaluatedPropertiesThroughDefinition;
+
+#[jsonschema::validator(
+    schema = r##"{"unevaluatedProperties": false, "anyOf": [true, {"properties": {"b": true}, "$ref": "#/anyOf/1"}]}"##
+)]
+struct LoopUnderUnevaluatedPropertiesThroughReferenceToItsHolder;
+
+#[test]
+fn macro_loop_through_reference_to_its_holder_met_only_while_finding_evaluated_locations_is_cut() {
+    let instance = serde_json::json!({"b": 1});
+    assert!(LoopUnderUnevaluatedPropertiesThroughReferenceToItsHolder::is_valid(&instance));
+    assert!(LoopUnderUnevaluatedPropertiesThroughReferenceToItsHolder::validate(&instance).is_ok());
+}
+
+// Finding what was evaluated stops at the loop, so only the `unevaluated*` error remains.
+#[test_case(LoopUnderUnevaluatedPropertiesThroughRef::is_valid, LoopUnderUnevaluatedPropertiesThroughRef::validate, LoopUnderUnevaluatedPropertiesThroughRef::iter_errors, LoopUnderUnevaluatedPropertiesThroughRef::evaluate, r##"{"properties": {"a": true}, "unevaluatedProperties": false, "anyOf": [true, {"$ref": "#"}]}"##, serde_json::json!({"b": 1}) ; "properties through ref")]
+#[test_case(LoopUnderUnevaluatedPropertiesThroughDynamicRef::is_valid, LoopUnderUnevaluatedPropertiesThroughDynamicRef::validate, LoopUnderUnevaluatedPropertiesThroughDynamicRef::iter_errors, LoopUnderUnevaluatedPropertiesThroughDynamicRef::evaluate, r##"{"$dynamicAnchor": "n", "properties": {"a": true}, "unevaluatedProperties": false, "anyOf": [true, {"$dynamicRef": "#n"}]}"##, serde_json::json!({"b": 1}) ; "properties through dynamic ref")]
+#[test_case(LoopUnderUnevaluatedItemsThroughRef::is_valid, LoopUnderUnevaluatedItemsThroughRef::validate, LoopUnderUnevaluatedItemsThroughRef::iter_errors, LoopUnderUnevaluatedItemsThroughRef::evaluate, r##"{"unevaluatedItems": false, "anyOf": [{"prefixItems": [true]}, {"$ref": "#"}]}"##, serde_json::json!([1]) ; "items through ref")]
+#[test_case(LoopUnderUnevaluatedPropertiesThroughDefinition::is_valid, LoopUnderUnevaluatedPropertiesThroughDefinition::validate, LoopUnderUnevaluatedPropertiesThroughDefinition::iter_errors, LoopUnderUnevaluatedPropertiesThroughDefinition::evaluate, r##"{"unevaluatedProperties": false, "anyOf": [true, {"$ref": "#/$defs/x"}], "$defs": {"x": {"properties": {"c": true}, "$ref": "#/$defs/x"}}}"##, serde_json::json!({"c": 1}) ; "properties through a definition")]
+fn macro_loop_seen_only_while_finding_evaluated_locations_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    schema: &str,
+    instance: serde_json::Value,
+) {
+    let schema = serde_json::from_str(schema).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
     );
 }
 

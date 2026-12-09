@@ -171,7 +171,7 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
 }
 
 /// The target of a `$ref` naming the root by `#` from within it.
-fn root_reference_target<'cfg, E: ValueEmitter>(
+pub(crate) fn root_reference_target<'cfg, E: ValueEmitter>(
     ctx: &mut CompileContext<'cfg, E>,
     root: &Value,
 ) -> refs::ResolvedRef<'cfg> {

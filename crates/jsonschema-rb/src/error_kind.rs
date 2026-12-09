@@ -153,7 +153,9 @@ impl ValidationErrorKind {
                 ID_EXPECTED_VALUE.to_symbol(),
                 value_to_ruby(ruby, expected_value)?,
             )?,
-            K::Contains | K::FalseSchema | K::UniqueItems => ruby.hash_new().as_value(),
+            K::Contains | K::FalseSchema | K::InfiniteRecursion | K::UniqueItems => {
+                ruby.hash_new().as_value()
+            }
             K::ContentEncoding { content_encoding } => rb_hash1(
                 ruby,
                 ID_CONTENT_ENCODING.to_symbol(),

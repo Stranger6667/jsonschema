@@ -1,6 +1,5 @@
 ---
 source: crates/jsonschema-macros-core/src/tests.rs
-assertion_line: 226
 description: "{\"$defs\":{\"node\":{\"$dynamicAnchor\":\"node\",\"type\":[\"object\",\"boolean\"]},\"plain\":{\"type\":\"integer\"}},\"properties\":{\"child\":{\"$dynamicRef\":\"#node\"},\"other\":{\"$ref\":\"#/$defs/plain\"}},\"type\":\"object\"}"
 expression: schema_to_code(schema)
 ---
@@ -23,6 +22,7 @@ mod __validator_impl {
     use jsonschema::__private::fancy_regex as __fancy;
     use jsonschema::__private::format as __fmt;
     use jsonschema::__private::numeric as __num;
+    use jsonschema::__private::loops as __loops;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
     use jsonschema::__private::types as __types;
@@ -52,6 +52,26 @@ mod __validator_impl {
         std::cell::RefCell::new(Vec::new()); static __JSONSCHEMA_EVAL_MARK :
         std::cell::RefCell < Vec < (usize, usize) >> =
         std::cell::RefCell::new(Vec::new());
+    }
+    /// The schema of the code at `target`, entered through the dynamic scope.
+    #[cold]
+    fn __loop_location(target: usize) -> __loops::Site {
+        if target == (validate_ref_0 as fn(&__Value) -> bool) as usize
+            || target == validate_ref_0_errors as usize
+        {
+            return __loops::Site::new("/$defs/node", None, "/$defs/node");
+        }
+        if target == (validate_ref_1 as fn(&__Value) -> bool) as usize
+            || target == validate_ref_1_errors as usize
+        {
+            return __loops::Site::new("/$defs/plain", None, "/$defs/plain");
+        }
+        __loops::Site::new("", None, "")
+    }
+    /// `walk`'s answer, without the loops it records.
+    #[inline]
+    fn __ignoring_loops(walk: impl FnOnce() -> bool) -> bool {
+        __loops::ignoring(walk)
     }
     fn validate_ref_0(instance: &__Value) -> bool {
         matches!(instance, __Value::Object(_) | __Value::Bool(_))
@@ -330,6 +350,9 @@ mod __validator_impl {
                                                 }
                                             });
                                         if __reentered {
+                                            __loops::record::<
+                                                jsonschema::json::SerdeJson,
+                                            >(__loop_location(target as usize), &instance);
                                             true
                                         } else {
                                             let __valid = {
@@ -465,6 +488,9 @@ mod __validator_impl {
                                                     }
                                                 });
                                             if __reentered {
+                                                __loops::record::<
+                                                    jsonschema::json::SerdeJson,
+                                                >(__loop_location(target as usize), &instance);
                                                 true
                                             } else {
                                                 let __valid = {
@@ -523,7 +549,11 @@ mod __validator_impl {
                                                             false
                                                         }
                                                     });
-                                                if !__reentered {
+                                                if __reentered {
+                                                    __loops::record::<
+                                                        jsonschema::json::SerdeJson,
+                                                    >(__loop_location(target_errors as usize), &instance);
+                                                } else {
                                                     let __stop = {
                                                         __JSONSCHEMA_DYNAMIC_STACK
                                                             .with(|stack| {
@@ -664,17 +694,37 @@ mod __validator_impl {
         __stop
     }
     pub(super) fn run_is_valid(instance: &__Value) -> bool {
-        is_valid(instance)
+        let __run = __loops::start();
+        let __valid = (|| -> bool { is_valid(instance) })();
+        __run.finish().is_none() && __valid
     }
     pub(super) fn run_validate<'__i>(instance: &'__i __Value) -> Option<__VE<'__i>> {
-        let mut __errors = __err::Errors::new(true);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_first()
+        let __run = __loops::start();
+        let __error = (|| -> Option<__VE<'__i>> {
+            let mut __errors = __err::Errors::new(true);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_first()
+        })();
+        match __run.finish() {
+            Some(__looped) => {
+                Some(__looped.error::<jsonschema::json::SerdeJson>(&instance))
+            }
+            None => __error,
+        }
     }
     pub(super) fn run_collect_errors<'__i>(instance: &'__i __Value) -> Vec<__VE<'__i>> {
-        let mut __errors = __err::Errors::new(false);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_vec()
+        let __run = __loops::start();
+        let __errors = (|| -> Vec<__VE<'__i>> {
+            let mut __errors = __err::Errors::new(false);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_vec()
+        })();
+        match __run.finish() {
+            Some(__looped) => {
+                vec![__looped.error:: < jsonschema::json::SerdeJson > (& instance)]
+            }
+            None => __errors,
+        }
     }
     pub(super) fn entry_is_valid(instance: &__Value) -> bool {
         run_is_valid(instance)
