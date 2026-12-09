@@ -1720,6 +1720,15 @@ impl BuiltinFormat {
         }
     }
 
+    /// Whether every string this format accepts is one `other` accepts too.
+    #[must_use]
+    pub(crate) const fn is_within(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Uri, Self::UriReference) | (Self::Iri, Self::IriReference)
+        )
+    }
+
     /// A string this format accepts. The test below checks every one against `is_valid`.
     #[must_use]
     pub(crate) const fn example(self) -> &'static str {

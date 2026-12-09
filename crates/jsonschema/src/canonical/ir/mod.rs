@@ -89,6 +89,15 @@ impl StringFormat {
             Self::Unknown(_) => None,
         }
     }
+
+    /// Whether every string this format accepts is one `other` accepts too.
+    #[must_use]
+    pub(crate) fn is_within(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Builtin(format), Self::Builtin(other)) => format.is_within(*other),
+            _ => false,
+        }
+    }
 }
 
 impl PartialOrd for StringFormat {

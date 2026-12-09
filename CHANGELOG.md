@@ -6,6 +6,7 @@
 
 - `covers` answering `Unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
 - `covers` answering `Unknown` for a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
+- `covers` answering `Unknown` for a `uri` format compared with `uri-reference`, and an `iri` format compared with `iri-reference`.
 - `covers` and `satisfiability` answering `Unknown` for objects nested more than five levels deep through required properties.
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
