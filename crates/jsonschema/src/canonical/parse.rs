@@ -2532,6 +2532,26 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
             )));
         }
 
+        // A node inside its own rewrite is read as written, or it would be rewritten without end.
+        if !state.rewriting.iter().flatten().any(|outer| outer == map) {
+            if let Some(split) = split_on_discriminating_key(map, ctx) {
+                state.keep_next_parts = self.keep;
+                let nested = !state.rewriting.is_empty();
+                state.rewriting.push(nested.then(|| map.clone()));
+                let rewritten = written.keep(split);
+                self.stage = Stage::Rewrite {
+                    rewritten,
+                    declined: ctx.enter_rewritten(),
+                };
+                return Ok(Step::Parse(PendingSchema::new(
+                    rewritten,
+                    self.is_root,
+                    self.resolver.clone(),
+                    Recorded::ByCaller,
+                )));
+            }
+        }
+
         // An untracked attempt stops before resolving a dynamic reference. Re-running it with the
         // scope tracked gives every reachable target the environment-specialized key it requires.
         let has_dynamic_reference = has_dynamic_reference(map, ctx.draft());
@@ -3081,6 +3101,110 @@ fn discriminator(condition: &Value) -> Option<(&str, &Value)> {
         Value::Null | Value::Bool(_) | Value::String(_) => Some((key.as_str(), constant)),
         Value::Number(_) | Value::Array(_) | Value::Object(_) => None,
     }
+}
+
+/// An object schema whose `allOf` holds several `if`/`then` pairs pinning one key to distinct
+/// constants, rewritten as one alternative per constant and one for the objects pinning none.
+/// Intersected as written, every pair doubles the branches; the conditions exclude each other, so
+/// the alternatives are all there is.
+/// ```text
+/// e.g.  {"type": "object", "allOf": [
+///         {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": A},
+///         {"if": {"properties": {"t": {"const": "b"}}, "required": ["t"]}, "then": B}]}
+///       =>  anyOf: [{"type": "object", "allOf": [<t is "a">, A]},
+///                   {"type": "object", "allOf": [<t is "b">, B]},
+///                   {"type": "object", "allOf": [{"not": <t is "a" or "b">}]}]
+/// ```
+fn split_on_discriminating_key(
+    map: &Map<String, Value>,
+    ctx: &CanonicalizationContext,
+) -> Option<Value> {
+    let draft = ctx.draft();
+    // A value that is no object meets every condition, which the alternatives do not model. A
+    // `$ref` beside other keywords overrides them before 2019-09.
+    if !draft.is_known_keyword("if")
+        || map.get("type").and_then(Value::as_str) != Some("object")
+        || ["$ref", "$dynamicRef", "$recursiveRef"]
+            .iter()
+            .any(|keyword| map.contains_key(*keyword))
+    {
+        return None;
+    }
+    let mut key = None;
+    let mut cases: Vec<(&Value, &Value)> = Vec::new();
+    let mut others = Vec::new();
+    for branch in map.get("allOf")?.as_array()? {
+        match pinned_case(branch) {
+            Some((pinned, constant, then))
+                if key.is_none_or(|key| key == pinned)
+                    && cases.iter().all(|(seen, _)| *seen != constant) =>
+            {
+                key = Some(pinned);
+                cases.push((constant, then));
+            }
+            _ => others.push(branch.clone()),
+        }
+    }
+    let key = key?;
+    if cases.len() < 2 {
+        return None;
+    }
+    let mut wrapper = Map::new();
+    let mut base = Map::new();
+    for (keyword, value) in map {
+        match keyword.as_str() {
+            "allOf" => {}
+            "$id" | "id" | "$schema" | "$anchor" | "$dynamicAnchor" | "$recursiveAnchor"
+            | "$vocabulary" | "$defs" | "definitions" => {
+                wrapper.insert(keyword.clone(), value.clone());
+            }
+            _ => {
+                base.insert(keyword.clone(), value.clone());
+            }
+        }
+    }
+    // Every alternative carries a copy of the node's other keywords and `allOf` branches.
+    base.insert("allOf".to_string(), Value::Array(others));
+    let base = Value::Object(base);
+    if !hoistable(&base, false, draft)
+        || !ctx.take_variants(u64::try_from(cases.len() + 1).unwrap_or(u64::MAX))
+    {
+        return None;
+    }
+    let pinned_to = |accepted: Value| json!({"required": [key], "properties": {key: accepted}});
+    let alternative = |extra: Vec<Value>| {
+        let mut alternative = base.clone();
+        alternative["allOf"]
+            .as_array_mut()
+            .expect("the base holds its `allOf`")
+            .extend(extra);
+        alternative
+    };
+    let constants: Vec<Value> = cases
+        .iter()
+        .map(|(constant, _)| (*constant).clone())
+        .collect();
+    let mut alternatives: Vec<Value> = cases
+        .iter()
+        .map(|(constant, then)| {
+            alternative(vec![pinned_to(json!({"const": constant})), (*then).clone()])
+        })
+        .collect();
+    alternatives.push(alternative(vec![
+        json!({"not": pinned_to(json!({"enum": constants}))}),
+    ]));
+    wrapper.insert("anyOf".to_string(), Value::Array(alternatives));
+    Some(Value::Object(wrapper))
+}
+
+/// The key, constant and consequent of an `allOf` branch that is one `if`/`then` pinning a key.
+fn pinned_case(branch: &Value) -> Option<(&str, &Value, &Value)> {
+    let map = branch.as_object()?;
+    if map.len() != 2 {
+        return None;
+    }
+    let (key, constant) = discriminator(map.get("if")?)?;
+    Some((key, constant, map.get("then")?))
 }
 
 /// Whether a subschema can be copied onto the node being split: an identity keyword would register

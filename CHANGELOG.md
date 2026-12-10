@@ -6,6 +6,10 @@
 
 - **CLI**: `jsonschema-cli compare` for detecting breaking changes between two versions of a schema.
 
+### Changed
+
+- Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
+
 ### Fixed
 
 #### `covers` answering `Unknown`
