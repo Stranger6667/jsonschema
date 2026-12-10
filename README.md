@@ -44,8 +44,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    // Compile-time validators (`macros` feature) are faster than runtime ones; prefer them when the
-    // schema is known at build time. `path = "schema.json"` reads the schema from a file
+    // Compile-time validator (`macros` feature), faster when
+    // the schema is known at build time
     #[jsonschema::validator(schema = r#"{"maxLength": 5}"#)]
     struct Short;
 
@@ -148,8 +148,10 @@ By default, `jsonschema` uses `aws-lc-rs` as the TLS cryptography provider, whic
 You can opt into using `ring` as the TLS provider:
 
 ```toml
-[dependencies]
-jsonschema = { version = "0.60", default-features = false, features = ["resolve-http", "resolve-file", "tls-ring", "idna"] }
+[dependencies.jsonschema]
+version = "0.65"
+default-features = false
+features = ["resolve-http", "resolve-file", "tls-ring", "idna"]
 ```
 
 **NOTE:** If both `tls-aws-lc-rs` and `tls-ring` features are enabled, `aws-lc-rs` takes precedence.
