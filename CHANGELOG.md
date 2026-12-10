@@ -44,6 +44,7 @@
 
 ### Performance
 
+- `required` with more than 16 names up to 30% faster on objects of a similar size.
 - `enum`, `const` and `uniqueItems` up to 19% faster for arrays and objects.
 - `validate` and `iter_errors` of `#[jsonschema::validator]` validators faster on valid instances.
 - `iter_errors` faster on valid objects of schemas with `required`.

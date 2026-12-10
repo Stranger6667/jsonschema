@@ -123,6 +123,9 @@ pub trait Json: Sized + Send + Sync + 'static {
     /// one cheap compare per member, against a tree descent or a key hash per lookup.
     const MEMBERS_PER_PROPERTY: usize = 4;
 
+    /// [`Object::members`] yields names in ascending byte order.
+    const SORTED_MEMBERS: bool = false;
+
     /// No node is ever its own descendant, so a `$ref` cycle can only revisit the instance being
     /// validated.
     const ACYCLIC: bool = false;
