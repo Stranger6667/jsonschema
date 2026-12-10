@@ -38,6 +38,10 @@
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema.to_json_schema()` for deeply nested schemas.
 
+### Performance
+
+- `iter_errors` faster on valid objects of schemas with `required`.
+
 ## [0.65.0] - 2026-12-07
 
 ### Added

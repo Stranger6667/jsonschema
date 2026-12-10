@@ -6,7 +6,7 @@ use crate::{
     compiler,
     error::ValidationError,
     keywords::{BoxedValidator, CompilationResult},
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{evaluation_path_on_demand, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName, HASHMAP_THRESHOLD},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -306,7 +306,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let eval_path = crate::paths::capture_evaluation_path(tracker, &self.location);
+            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
             let found = self.scanned(&object);
             for (index, (property_name, key)) in self.required.iter().enumerate() {
                 let present = match found {
@@ -316,7 +316,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
                 if !present {
                     errors.push(ValidationError::required(
                         self.location.clone(),
-                        eval_path.clone(),
+                        eval_path(),
                         location.into(),
                         instance.lazy_value(),
                         Value::String(property_name.as_str().to_owned()),
@@ -459,11 +459,11 @@ impl<F: Json> Validate<F> for Required2Validator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let eval_path = crate::paths::capture_evaluation_path(tracker, &self.location);
+            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
             if object.get(&self.first_key).is_none() {
                 errors.push(ValidationError::required(
                     self.location.clone(),
-                    eval_path.clone(),
+                    eval_path(),
                     location.into(),
                     instance.lazy_value(),
                     Value::String(self.first.as_str().to_owned()),
@@ -472,7 +472,7 @@ impl<F: Json> Validate<F> for Required2Validator<F> {
             if object.get(&self.second_key).is_none() {
                 errors.push(ValidationError::required(
                     self.location.clone(),
-                    eval_path,
+                    eval_path(),
                     location.into(),
                     instance.lazy_value(),
                     Value::String(self.second.as_str().to_owned()),
@@ -598,12 +598,12 @@ impl<F: Json> Validate<F> for Required3Validator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let eval_path = crate::paths::capture_evaluation_path(tracker, &self.location);
+            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
             let found = self.found(&object);
             if found & 0b001 == 0 {
                 errors.push(ValidationError::required(
                     self.location.clone(),
-                    eval_path.clone(),
+                    eval_path(),
                     location.into(),
                     instance.lazy_value(),
                     Value::String(self.first.as_str().to_owned()),
@@ -612,7 +612,7 @@ impl<F: Json> Validate<F> for Required3Validator<F> {
             if found & 0b010 == 0 {
                 errors.push(ValidationError::required(
                     self.location.clone(),
-                    eval_path.clone(),
+                    eval_path(),
                     location.into(),
                     instance.lazy_value(),
                     Value::String(self.second.as_str().to_owned()),
@@ -621,7 +621,7 @@ impl<F: Json> Validate<F> for Required3Validator<F> {
             if found & 0b100 == 0 {
                 errors.push(ValidationError::required(
                     self.location.clone(),
-                    eval_path,
+                    eval_path(),
                     location.into(),
                     instance.lazy_value(),
                     Value::String(self.third.as_str().to_owned()),
