@@ -2988,7 +2988,7 @@ fn intersect_flattens_a_narrowed_branch_that_distributes_over_a_reference() {
 // The proofs that a sibling covers each `null` alternative spend the difference's intersection
 // allowance partway through; the branch is still narrowed, and rebuilding it gets `true` back.
 #[test]
-fn covers_answers_unknown_where_narrowing_a_branch_spends_the_allowance() {
+fn covers_refutes_where_narrowing_a_branch_spends_the_allowance() {
     let mut definitions = json!({
         "r": {"anyOf": [{"type": "object", "required": ["p"]}, {"type": "object", "required": ["q"]}]}
     });
@@ -3018,7 +3018,7 @@ fn covers_answers_unknown_where_narrowing_a_branch_spends_the_allowance() {
     .expect("canonicalizes");
     let narrow =
         canonicalize(&json!({"type": "object", "required": ["zzz"]})).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("covers"), Containment::Unknown);
+    assert_eq!(narrow.covers(&wide).expect("covers"), Containment::No);
 }
 
 #[test]
@@ -3882,6 +3882,33 @@ fn covers_refutes_narrowed_values_of_an_object_under_a_property(narrowed: &Value
     let narrow = canonicalize(&json!({"properties": {"a": narrowed}})).expect("canonicalizes");
     assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
     assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+}
+
+fn recursive_node(restriction: &Value) -> Value {
+    let mut node = json!({"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}});
+    node.as_object_mut()
+        .expect("an object")
+        .extend(restriction.as_object().expect("an object").clone());
+    json!({"$defs": {"Node": node}, "$ref": "#/$defs/Node"})
+}
+
+#[test_case(&json!({"required": ["span"]}); "a required property")]
+#[test_case(&json!({"minProperties": 1}); "a size")]
+fn covers_refutes_a_restriction_added_to_a_recursive_definition(restriction: &Value) {
+    let wide = canonicalize(&recursive_node(&json!({}))).expect("canonicalizes");
+    let narrow = canonicalize(&recursive_node(restriction)).expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+}
+
+#[test_case(&json!({"allOf": [{"type": "object", "properties": {"span": false}}, {"$ref": "#/$defs/Node"}]}); "beside another restriction")]
+fn satisfiability_reads_a_value_against_a_recursive_definition(schema: &Value) {
+    let mut document = recursive_node(&json!({}));
+    let document_map = document.as_object_mut().expect("an object");
+    document_map.remove("$ref");
+    document_map.extend(schema.as_object().expect("an object").clone());
+    let canonical = canonicalize(&document).expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
 
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
@@ -7753,13 +7780,13 @@ fn satisfiability_reads_through_a_reference() {
     .expect("canonicalizes");
     assert_eq!(pointer.satisfiability(), Satisfiability::Yes);
 
-    // A target on a cycle is never read through: the walk would not terminate.
+    // A target naming itself in place is not read through: the branch beside it holds the value.
     let recursive = canonicalize(&json!({
         "$defs": {"r": {"anyOf": [{"$ref": "#/$defs/r"}, {"type": "string"}]}},
         "$ref": "#/$defs/r"
     }))
     .expect("canonicalizes");
-    assert_eq!(recursive.satisfiability(), Satisfiability::Unknown);
+    assert_eq!(recursive.satisfiability(), Satisfiability::Yes);
 }
 
 // A `true`/`false` answer is returned directly: hiding it behind a `$ref`
