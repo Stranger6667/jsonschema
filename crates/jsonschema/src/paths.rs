@@ -410,6 +410,21 @@ pub(crate) fn capture_evaluation_path(
     }
 }
 
+/// Capture evaluation path state on the first call, for validators that need it only once they
+/// find an error.
+#[inline]
+pub(crate) fn evaluation_path_on_demand<'a, 'b>(
+    tracker: Option<&'a RefTracker<'b>>,
+    location: &'a Location,
+) -> impl FnMut() -> LazyEvaluationPath + use<'a, 'b> {
+    let mut captured = None;
+    move || {
+        captured
+            .get_or_insert_with(|| capture_evaluation_path(tracker, location))
+            .clone()
+    }
+}
+
 /// Lazily-computed evaluation path stored in validation errors.
 ///
 /// Validators like `anyOf` discard the branch errors they collect once a branch succeeds, so the
