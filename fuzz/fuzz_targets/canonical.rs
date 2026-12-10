@@ -191,7 +191,7 @@ fuzz_target!(|data: (&[u8], &[u8], &[u8])| {
             "covers yes: left = {left}\n  right = {right}\n  instance = {instance}"
         ),
         // `No` is a claim that some such value exists, which one instance cannot refute.
-        Ok(Containment::No | Containment::Unknown) | Err(_) => {}
+        Ok(Containment::No | Containment::Unknown(_)) | Err(_) => {}
     }
 });
 

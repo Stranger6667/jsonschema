@@ -1,0 +1,8 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+undecided: {FILE_2} may reject values {FILE_1} accepts
+  reason: the schemas combine keywords that cannot be compared exactly
+undecided: {FILE_2} may accept values {FILE_1} rejects
+  reason: the schemas combine keywords that cannot be compared exactly

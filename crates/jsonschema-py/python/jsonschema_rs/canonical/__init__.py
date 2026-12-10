@@ -5,6 +5,7 @@ import sys
 from ..jsonschema_rs import canonical as _canonical
 
 Containment = _canonical.Containment
+Undecided = _canonical.Undecided
 Satisfiability = _canonical.Satisfiability
 Distinctness = _canonical.Distinctness
 RawReason = _canonical.RawReason
@@ -127,6 +128,7 @@ __all__ = [
     "TrueView",
     "TypedGroupView",
     "UndeclaredValueFailsView",
+    "Undecided",
     "UnsatisfiableReason",
     "UnsupportedOperand",
     "UnsupportedResult",

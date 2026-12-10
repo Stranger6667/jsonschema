@@ -7,7 +7,7 @@ use std::{
 
 use jsonschema::canonical::{
     CanonicalKind, CanonicalSchema, CanonicalView, Cause, Containment, Distinctness,
-    ObjectViolationView, RawReason, Satisfiability, UnsatisfiableReason,
+    ObjectViolationView, RawReason, Satisfiability, Undecided, UnsatisfiableReason,
 };
 
 use pyo3::prelude::*;
@@ -68,12 +68,50 @@ macro_rules! label_enum {
     };
 }
 
+/// Whether one schema accepts every value another accepts, where that is decided.
+#[pyclass(
+    eq,
+    hash,
+    frozen,
+    module = "jsonschema_rs.canonical",
+    name = "Containment"
+)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum PyContainment {
+    #[pyo3(name = "YES")]
+    Yes,
+    #[pyo3(name = "NO")]
+    No,
+}
+
+#[pymethods]
+impl PyContainment {
+    /// Stable `snake_case` label of this member (e.g. `"yes"`).
+    #[getter]
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn value(&self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::No => "no",
+        }
+    }
+
+    /// The label, so a member reads as itself in text.
+    #[allow(clippy::trivially_copy_pass_by_ref)]
+    fn __str__(&self) -> &'static str {
+        self.value()
+    }
+}
+
 label_enum! {
-    /// Whether one schema accepts every value another accepts.
-    PyContainment => Containment as "Containment" {
-        Yes = "YES",
-        No = "NO",
-        Unknown = "UNKNOWN",
+    /// Why ``covers`` could not decide.
+    PyUndecided => Undecided as "Undecided" {
+        TooManyRecursiveReferences = "TOO_MANY_RECURSIVE_REFERENCES",
+        TooManyCombinations = "TOO_MANY_COMBINATIONS",
+        InexactKeywordCombination = "INEXACT_KEYWORD_COMBINATION",
+        DifferenceTooLarge = "DIFFERENCE_TOO_LARGE",
+        DifferenceNotExpressible = "DIFFERENCE_NOT_EXPRESSIBLE",
+        CounterexampleNotFound = "COUNTEREXAMPLE_NOT_FOUND",
     }
 }
 
@@ -460,13 +498,22 @@ impl PyCanonicalSchema {
 
     /// Whether this schema accepts every value ``other`` accepts.
     ///
-    /// Only ``YES`` proves containment; ``UNKNOWN`` means undecided, not disproved. Test for
-    /// ``YES``, and treat ``UNKNOWN`` like ``NO``.
-    fn covers(&self, py: Python<'_>, other: &Self) -> PyResult<PyContainment> {
-        self.inner
+    /// ``Containment.YES`` or ``Containment.NO`` where that is decided, and otherwise the
+    /// ``Undecided`` member saying why it is not. Only ``YES`` proves containment: test for it,
+    /// and treat an ``Undecided`` answer like ``NO``.
+    fn covers(&self, py: Python<'_>, other: &Self) -> PyResult<Py<PyAny>> {
+        let answer = self
+            .inner
             .covers(&other.inner)
-            .map(PyContainment::from)
-            .map_err(|error| canonicalization_error(py, error))
+            .map_err(|error| canonicalization_error(py, error))?;
+        Ok(match answer {
+            Containment::Yes => PyContainment::Yes.into_pyobject(py)?.into_any().unbind(),
+            Containment::No => PyContainment::No.into_pyobject(py)?.into_any().unbind(),
+            Containment::Unknown(reason) => PyUndecided::from(reason)
+                .into_pyobject(py)?
+                .into_any()
+                .unbind(),
+        })
     }
 
     /// Every value this schema rejects.
@@ -1237,6 +1284,7 @@ pub(crate) fn init_module(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRes
     canonical_module.add_class::<EnumView>()?;
     canonical_module.add_class::<RawView>()?;
     canonical_module.add_class::<PyContainment>()?;
+    canonical_module.add_class::<PyUndecided>()?;
     canonical_module.add_class::<PySatisfiability>()?;
     canonical_module.add_class::<PyDistinctness>()?;
     canonical_module.add_class::<PyRawReason>()?;

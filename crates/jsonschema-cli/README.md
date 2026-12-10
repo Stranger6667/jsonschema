@@ -285,7 +285,7 @@ jsonschema-cli compare [OPTIONS] <OLD> <NEW>
 | Flag | Description |
 |---|---|
 | `--fail-on <CHANGE>` | The change that makes the run fail: `narrowing` (default), `widening` or `any` |
-| `--allow-undecided` | Exit with `0` when a change `--fail-on` names is undecided |
+| `--allow-undecided` | Exit with `0` when a change named by `--fail-on` could not be decided |
 | `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
 | `--output <OUTPUT>` | `text` (default) or `json` |
@@ -367,14 +367,21 @@ In GitHub Actions, compare the schema with the one on the base branch:
     jsonschema-cli compare old.json schema.json
 ```
 
-A change the tool cannot decide is reported as `undecided`. It fails the run when `--fail-on`
-names that change, unless `--allow-undecided` is set. A schema the comparison does not support is
-undecided too, with the reason on the next line:
+A change the tool cannot decide is reported as `undecided`, with the reason on the next line. It
+fails the run when `--fail-on` names that change, unless `--allow-undecided` is set:
 
 ```console
 $ jsonschema-cli compare old.json new.json
 undecided: new.json may reject values old.json accepts
-  reason: old.json cannot be compared: it uses a construct the comparison does not support, at #
+  reason: found no value old.json accepts and new.json rejects, but could not prove there is none
+```
+
+A schema with keywords that are not supported is undecided too:
+
+```console
+$ jsonschema-cli compare old.json new.json
+undecided: new.json may reject values old.json accepts
+  reason: old.json cannot be compared: it uses keywords that are not supported, at #
 ```
 
 ## Output formats (`validate`)

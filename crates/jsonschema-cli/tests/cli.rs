@@ -1,6 +1,6 @@
 use assert_cmd::{cargo::cargo_bin_cmd, Command};
 use insta::assert_snapshot;
-use serde_json::Value;
+use serde_json::{json, Value};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, fs};
@@ -3331,6 +3331,115 @@ fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &
         &[&escaped[0], &escaped[1]],
     );
     assert_snapshot!(snapshot, sanitize_output(stdout, &[&old, &new]));
+}
+
+fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> Value {
+    let alternatives: Vec<Value> = (0..alternatives)
+        .map(|index| json!({"type": "object", "required": [format!("{prefix}{index}")]}))
+        .collect();
+    json!({"anyOf": alternatives})
+}
+
+fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
+    let alternatives: Vec<Value> = (0..kinds)
+        .map(|kind| {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "type": {"const": format!("kind{kind}")},
+                    "operands": {"type": "array", "items": {"$ref": "#/$defs/Root"}}
+                },
+                "required": ["type"]
+            })
+        })
+        .collect();
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "required": required
+            },
+            "Node": {"oneOf": alternatives}
+        }
+    })
+}
+
+#[test_case(
+    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}}}),
+    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": {"oneOf": [
+        {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
+        {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
+        {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
+    ]}}}),
+    "compare_undecided_difference_too_large";
+    "a difference too large to work out"
+)]
+#[test_case(
+    &json!({"type": "array"}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
+    "compare_undecided_difference_not_expressible";
+    "a difference that is not a schema"
+)]
+#[test_case(
+    &any_of_objects_requiring_one_key_each(1001, "first"),
+    &any_of_objects_requiring_one_key_each(1001, "second"),
+    "compare_undecided_too_many_combinations";
+    "too many alternatives to combine"
+)]
+#[test_case(
+    &expression_tree_of_many_kinds(128, &["expr"]),
+    &expression_tree_of_many_kinds(128, &["expr", "span"]),
+    "compare_undecided_too_many_recursive_references";
+    "too many recursive references"
+)]
+#[test_case(
+    &json!({"const": format!("{}!", "a".repeat(40))}),
+    &json!({"type": "string", "pattern": "^(a|aa)+\\1$"}),
+    "compare_undecided_inexact_keyword_combination";
+    "a pattern match that does not finish"
+)]
+#[test_case(
+    &json!({"allOf": [
+        {"additionalProperties": {"type": "string"}, "patternProperties": {"^a": {"minLength": 2}}},
+        {"additionalProperties": {"type": "string"}, "patternProperties": {"^b": {"maxLength": 5}}}
+    ]}),
+    &json!({"type": "object"}),
+    "compare_unsupported_inexact_keywords";
+    "keywords with no exact combination"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "dependentSchemas": {
+            "a": {"properties": {"a1": {}}}, "b": {"properties": {"b1": {}}},
+            "c": {"properties": {"c1": {}}}, "d": {"properties": {"d1": {}}},
+            "e": {"properties": {"e1": {}}}, "f": {"properties": {"f1": {}}},
+            "g": {"properties": {"g1": {}}}, "h": {"properties": {"h1": {}}}
+        },
+        "unevaluatedProperties": false
+    }),
+    &json!({"type": "object"}),
+    "compare_unsupported_too_many_alternatives";
+    "too many alternatives in one schema"
+)]
+fn test_compare_reports_why_a_change_is_undecided(old: &Value, new: &Value, snapshot: &str) {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", &old.to_string());
+    let new = create_temp_file(&dir, "new.json", &new.to_string());
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_snapshot!(
+        snapshot,
+        sanitize_output(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            &[&old, &new]
+        )
+    );
 }
 
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, "compare_draft_mismatch"; "schemas of different drafts")]

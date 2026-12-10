@@ -9,6 +9,7 @@ from jsonschema_rs.canonical import (
     Containment,
     Distinctness,
     Satisfiability,
+    Undecided,
     UnsatisfiableReason,
     find_unsatisfiable,
 )
@@ -852,10 +853,40 @@ def test_covers_rejects_draft_mismatch():
         canonicalize({"type": "string"}, draft=7).covers(canonicalize({"type": "string"}, draft=20))
 
 
+@pytest.mark.parametrize(
+    ("receiver", "argument", "expected"),
+    [
+        (
+            {"type": "string", "pattern": r"^(\d+(?:\.\d+)?)(ms|s|m)?$"},
+            {"type": "string", "pattern": r"^(\d+)(s|m)$"},
+            Undecided.COUNTEREXAMPLE_NOT_FOUND,
+        ),
+        (
+            {
+                "type": "array",
+                "uniqueItems": True,
+                "contains": {"type": "integer"},
+                "minContains": 3,
+                "items": {"enum": [1, 2, "a"]},
+            },
+            {"type": "array"},
+            Undecided.DIFFERENCE_NOT_EXPRESSIBLE,
+        ),
+    ],
+)
+def test_covers_answers_with_the_reason_where_it_is_undecided(receiver, argument, expected):
+    assert canonicalize(receiver).covers(canonicalize(argument)) is expected
+
+
 LABEL_MEMBERS = [
     (Containment.YES, "yes"),
     (Containment.NO, "no"),
-    (Containment.UNKNOWN, "unknown"),
+    (Undecided.TOO_MANY_RECURSIVE_REFERENCES, "too_many_recursive_references"),
+    (Undecided.TOO_MANY_COMBINATIONS, "too_many_combinations"),
+    (Undecided.INEXACT_KEYWORD_COMBINATION, "inexact_keyword_combination"),
+    (Undecided.DIFFERENCE_TOO_LARGE, "difference_too_large"),
+    (Undecided.DIFFERENCE_NOT_EXPRESSIBLE, "difference_not_expressible"),
+    (Undecided.COUNTEREXAMPLE_NOT_FOUND, "counterexample_not_found"),
     (Satisfiability.YES, "yes"),
     (Satisfiability.NO, "no"),
     (Satisfiability.UNKNOWN, "unknown"),
@@ -904,7 +935,7 @@ def test_label_members_are_hashable(member, label):
 
 
 def test_label_members_hash_apart():
-    assert len({Containment.YES, Containment.NO, Containment.UNKNOWN}) == 3
+    assert len({Containment.YES, Containment.NO, Undecided.COUNTEREXAMPLE_NOT_FOUND}) == 3
     assert len({CanonicalKind.RAW, CanonicalKind.OBJECT}) == 2
 
 

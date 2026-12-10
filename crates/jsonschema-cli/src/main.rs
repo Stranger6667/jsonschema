@@ -16,7 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
-    canonical::{CanonicalSchema, CanonicalView, Containment, RawReason},
+    canonical::{CanonicalSchema, CanonicalView, Containment, RawReason, Undecided},
     json::{Node, SerdeJson},
     Retrieve,
 };
@@ -396,7 +396,7 @@ struct CompareArgs {
     #[arg(long = "fail-on", value_enum, default_value_t = FailOn::Narrowing)]
     fail_on: FailOn,
 
-    /// Exit with `0` when a change `--fail-on` names is undecided.
+    /// Exit with `0` when a change named by `--fail-on` could not be decided.
     #[arg(long = "allow-undecided", action = ArgAction::SetTrue)]
     allow_undecided: bool,
 
@@ -1531,13 +1531,13 @@ impl Compared<'_> {
             return None;
         };
         let why = match raw.reason {
-            RawReason::UnknownDialect => "its `$schema` names a dialect this tool does not know",
-            RawReason::Unmodeled => "it uses a construct the comparison does not support",
+            RawReason::UnknownDialect => "its `$schema` names an unknown dialect",
+            RawReason::Unmodeled => "it uses keywords that are not supported",
             RawReason::OutgrewIntersections | RawReason::OutgrewCases => {
-                "it combines too many alternatives to reduce"
+                "it combines too many alternatives"
             }
             RawReason::InexactIntersection => {
-                "it combines keywords the comparison cannot express exactly"
+                "it combines keywords that cannot be compared exactly"
             }
         };
         Some(match raw.pointer {
@@ -1547,15 +1547,28 @@ impl Compared<'_> {
     }
 }
 
+/// Why a [`Change`] is neither shown nor ruled out.
+enum Unresolved {
+    /// The comparison ran and did not settle.
+    Comparison(Undecided),
+    /// The two versions could not be compared at all, for the reason given.
+    Incomparable(String),
+}
+
+/// Whether a [`Change`] happened.
+enum Outcome {
+    /// It happened; the values it concerns, where they can be written as a schema.
+    Happened {
+        difference: Option<Value>,
+    },
+    Absent,
+    Undecided(Unresolved),
+}
+
 /// Whether one [`Change`] happened between two versions of a schema.
 struct ChangeCheck {
     change: Change,
-    /// `No` where the change happened: the side that had to cover the other does not.
-    covered: Containment,
-    /// The values the change concerns.
-    difference: Option<Value>,
-    /// Why the two versions could not be compared at all.
-    reason: Option<String>,
+    outcome: Outcome,
 }
 
 impl ChangeCheck {
@@ -1565,62 +1578,98 @@ impl ChangeCheck {
             Change::Widening => (old.schema, new.schema),
         };
         // Versions the comparison cannot read are as undecided as a comparison that ran out.
-        let (covered, reason) = match covering.covers(other) {
-            Ok(covered) => (covered, None),
-            Err(error) => (
-                Containment::Unknown,
-                Some(
-                    old.unsupported()
-                        .or_else(|| new.unsupported())
-                        .unwrap_or_else(|| error.to_string()),
-                ),
-            ),
+        let outcome = match covering.covers(other) {
+            Ok(Containment::Yes) => Outcome::Absent,
+            Ok(Containment::No) => Outcome::Happened {
+                difference: other.subtract(covering).ok().map(|difference| {
+                    let mut emitted = difference.to_json_schema();
+                    rename_definitions(&mut emitted);
+                    emitted
+                }),
+            },
+            Ok(Containment::Unknown(reason)) => Outcome::Undecided(Unresolved::Comparison(reason)),
+            Err(error) => Outcome::Undecided(Unresolved::Incomparable(
+                old.unsupported()
+                    .or_else(|| new.unsupported())
+                    .unwrap_or_else(|| error.to_string()),
+            )),
         };
-        let difference = if covered == Containment::No {
-            other.subtract(covering).ok().map(|difference| {
-                let mut emitted = difference.to_json_schema();
-                rename_definitions(&mut emitted);
-                emitted
-            })
-        } else {
-            None
-        };
-        Self {
-            change,
-            covered,
-            difference,
-            reason,
+        Self { change, outcome }
+    }
+
+    fn happened(&self) -> bool {
+        matches!(self.outcome, Outcome::Happened { .. })
+    }
+
+    fn difference(&self) -> Option<&Value> {
+        match &self.outcome {
+            Outcome::Happened { difference } => difference.as_ref(),
+            Outcome::Absent | Outcome::Undecided(_) => None,
         }
     }
 
+    /// Why the change is undecided.
+    fn reason(&self, old: &str, new: &str) -> Option<String> {
+        let reason = match &self.outcome {
+            Outcome::Undecided(Unresolved::Incomparable(reason)) => return Some(reason.clone()),
+            Outcome::Undecided(Unresolved::Comparison(reason)) => *reason,
+            Outcome::Happened { .. } | Outcome::Absent => return None,
+        };
+        // The values the change is about: the ones one version accepts and the other rejects.
+        let (accepting, rejecting) = match self.change {
+            Change::Narrowing => (old, new),
+            Change::Widening => (new, old),
+        };
+        Some(match reason {
+            Undecided::CounterexampleNotFound => format!(
+                "found no value {accepting} accepts and {rejecting} rejects, but could not prove there is none"
+            ),
+            Undecided::DifferenceTooLarge => format!(
+                "the schemas are too large to work out which values {accepting} accepts and {rejecting} rejects"
+            ),
+            Undecided::DifferenceNotExpressible => format!(
+                "the values {accepting} accepts and {rejecting} rejects cannot be written as a JSON Schema"
+            ),
+            Undecided::TooManyCombinations => {
+                "the schemas combine too many alternatives to compare".to_string()
+            }
+            Undecided::TooManyRecursiveReferences => {
+                "the schemas refer to themselves in too many ways to compare".to_string()
+            }
+            Undecided::InexactKeywordCombination => {
+                "the schemas combine keywords that cannot be compared exactly".to_string()
+            }
+        })
+    }
+
     fn summary(&self, old: &str, new: &str) -> String {
-        match (self.change, self.covered) {
-            (Change::Narrowing, Containment::No) => {
+        match (self.change, &self.outcome) {
+            (Change::Narrowing, Outcome::Happened { .. }) => {
                 format!("narrowed: {new} rejects values {old} accepts")
             }
-            (Change::Narrowing, Containment::Yes) => {
+            (Change::Narrowing, Outcome::Absent) => {
                 format!("not narrowed: {new} accepts every value {old} accepts")
             }
-            (Change::Narrowing, Containment::Unknown) => {
+            (Change::Narrowing, Outcome::Undecided(_)) => {
                 format!("undecided: {new} may reject values {old} accepts")
             }
-            (Change::Widening, Containment::No) => {
+            (Change::Widening, Outcome::Happened { .. }) => {
                 format!("widened: {new} accepts values {old} rejects")
             }
-            (Change::Widening, Containment::Yes) => {
+            (Change::Widening, Outcome::Absent) => {
                 format!("not widened: {new} accepts no value {old} rejects")
             }
-            (Change::Widening, Containment::Unknown) => {
+            (Change::Widening, Outcome::Undecided(_)) => {
                 format!("undecided: {new} may accept values {old} rejects")
             }
         }
     }
 
-    fn happened(&self) -> &'static str {
-        match self.covered {
-            Containment::Yes => "no",
-            Containment::No => "yes",
-            Containment::Unknown => "undecided",
+    fn label(&self) -> &'static str {
+        match self.outcome {
+            Outcome::Absent => "no",
+            Outcome::Happened { .. } => "yes",
+            Outcome::Undecided(_) => "undecided",
         }
     }
 }
@@ -1906,22 +1955,27 @@ impl Located {
             return located;
         }
         for edit in &edits {
+            // `None` where the edited document cannot be read or compared.
             let (keeps_old, adds_nothing) = match canonicalize(&with_edit(old, new, edit)) {
                 Ok(edited) => (
-                    edited.covers(old_schema).unwrap_or(Containment::Unknown),
-                    old_schema.covers(&edited).unwrap_or(Containment::Unknown),
+                    edited.covers(old_schema).ok(),
+                    old_schema.covers(&edited).ok(),
                 ),
-                Err(_) => (Containment::Unknown, Containment::Unknown),
+                Err(_) => (None, None),
             };
             match keeps_old {
-                Containment::No => located.narrowed.push(edit.location()),
-                Containment::Unknown => located.narrowing_undecided.push(edit.location()),
-                Containment::Yes => {}
+                Some(Containment::No) => located.narrowed.push(edit.location()),
+                Some(Containment::Unknown(_)) | None => {
+                    located.narrowing_undecided.push(edit.location());
+                }
+                Some(Containment::Yes) => {}
             }
             match adds_nothing {
-                Containment::No => located.widened.push(edit.location()),
-                Containment::Unknown => located.widening_undecided.push(edit.location()),
-                Containment::Yes => {}
+                Some(Containment::No) => located.widened.push(edit.location()),
+                Some(Containment::Unknown(_)) | None => {
+                    located.widening_undecided.push(edit.location());
+                }
+                Some(Containment::Yes) => {}
             }
         }
         located
@@ -2023,7 +2077,7 @@ fn run_compare(args: CompareArgs) -> ExitCode {
     let narrowing = ChangeCheck::run(Change::Narrowing, &old_version, &new_version);
     let widening = ChangeCheck::run(Change::Widening, &old_version, &new_version);
 
-    let located = if narrowing.covered == Containment::No || widening.covered == Containment::No {
+    let located = if narrowing.happened() || widening.happened() {
         Located::find(&old_document, &new_document, &old_schema, &canonicalize)
     } else {
         Located::default()
@@ -2033,10 +2087,10 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         CompareOutput::Text => {
             for check in [&narrowing, &widening] {
                 out!("{}", check.summary(&old, &new));
-                if let Some(reason) = &check.reason {
+                if let Some(reason) = check.reason(&old, &new) {
                     out!("  reason: {reason}");
                 }
-                if check.covered == Containment::No {
+                if check.happened() {
                     let (responsible, undecided) = located.of(check.change);
                     for location in responsible {
                         out!("  at {}", location.display(&old, &new));
@@ -2045,20 +2099,18 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                         out!("  undecided at {}", location.display(&old, &new));
                     }
                 }
-                if let Some(difference) = &check.difference {
+                if let Some(difference) = check.difference() {
                     out!("{difference:#}");
                 }
             }
         }
         CompareOutput::Json => {
             let locations = |change: Change, responsible: bool| -> Value {
-                if (match change {
+                let check = match change {
                     Change::Narrowing => &narrowing,
                     Change::Widening => &widening,
-                })
-                .covered
-                    != Containment::No
-                {
+                };
+                if !check.happened() {
                     return json!([]);
                 }
                 let (decided, undecided) = located.of(change);
@@ -2066,12 +2118,12 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                 listed.iter().map(Location::as_json).collect()
             };
             let report = json!({
-                "narrowing": narrowing.happened(),
-                "widening": widening.happened(),
-                "no_longer_accepted": narrowing.difference,
-                "newly_accepted": widening.difference,
-                "narrowing_reason": narrowing.reason,
-                "widening_reason": widening.reason,
+                "narrowing": narrowing.label(),
+                "widening": widening.label(),
+                "no_longer_accepted": narrowing.difference(),
+                "newly_accepted": widening.difference(),
+                "narrowing_reason": narrowing.reason(&old, &new),
+                "widening_reason": widening.reason(&old, &new),
                 "narrowed_at": locations(Change::Narrowing, true),
                 "widened_at": locations(Change::Widening, true),
                 "narrowing_undecided_at": locations(Change::Narrowing, false),
@@ -2086,10 +2138,10 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         .filter(|check| fail_on.names(check.change));
     let mut undecided = false;
     for check in named {
-        match check.covered {
-            Containment::No => return Verdict::Invalid.into(),
-            Containment::Unknown => undecided = true,
-            Containment::Yes => {}
+        match check.outcome {
+            Outcome::Happened { .. } => return Verdict::Invalid.into(),
+            Outcome::Undecided(_) => undecided = true,
+            Outcome::Absent => {}
         }
     }
     if undecided && !allow_undecided {

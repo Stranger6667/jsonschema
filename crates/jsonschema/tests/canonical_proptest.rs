@@ -912,7 +912,7 @@ fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
                 "covers said no over an empty difference\n  left = {left_source}\n  right = {right_source}"
             );
         }
-        Ok(Containment::Unknown) | Err(_) => {}
+        Ok(Containment::Unknown(_)) | Err(_) => {}
     }
 }
 

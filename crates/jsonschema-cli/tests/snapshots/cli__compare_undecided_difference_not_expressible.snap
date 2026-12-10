@@ -1,0 +1,7 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+undecided: {FILE_2} may reject values {FILE_1} accepts
+  reason: the values {FILE_1} accepts and {FILE_2} rejects cannot be written as a JSON Schema
+not widened: {FILE_2} accepts no value {FILE_1} rejects

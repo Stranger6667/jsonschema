@@ -31,19 +31,53 @@ use crate::{
 pub(crate) type DefinitionMap = BTreeMap<Arc<str>, Schema>;
 
 /// Whether one schema accepts every value another does, as [`CanonicalSchema::covers`] reports it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Containment {
     /// Every value the argument accepts, the receiver accepts too.
     Yes,
     /// Some value the argument accepts, the receiver rejects.
     No,
-    /// Neither was established.
-    Unknown,
+    /// Neither was established, for the reason it carries.
+    Unknown(Undecided),
 }
 
 impl Containment {
-    /// Stable `snake_case` label of this answer (e.g. `"yes"`).
+    /// Stable `snake_case` label of this answer (e.g. `"yes"`); `"unknown"` whatever the reason.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::No => "no",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+/// Why [`CanonicalSchema::covers`] left a question undecided.
+///
+/// Exhaustive on purpose: a new reason must break every consumer that reads it, the bindings
+/// included, rather than reaching a runtime fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "snake_case")]
+pub enum Undecided {
+    /// The schemas refer to themselves in more ways than a comparison follows.
+    TooManyRecursiveReferences,
+    /// The schemas combine more alternatives than a comparison works through.
+    TooManyCombinations,
+    /// Two keywords combine into a restriction with no exact form, or a pattern match did not
+    /// finish.
+    InexactKeywordCombination,
+    /// The values the argument accepts and the receiver rejects take more work to describe than a
+    /// comparison spends.
+    DifferenceTooLarge,
+    /// The values the argument accepts and the receiver rejects cannot be written as a schema.
+    DifferenceNotExpressible,
+    /// No value the argument accepts and the receiver rejects was found, and none was ruled out.
+    CounterexampleNotFound,
+}
+
+impl Undecided {
+    /// Stable `snake_case` label of this reason (e.g. `"counterexample_not_found"`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -956,8 +990,8 @@ impl CanonicalSchema {
 
     /// Whether this schema accepts every value `other` accepts.
     ///
-    /// Only `Yes` proves containment; `Unknown` means undecided, not disproved. Test for `Yes`,
-    /// and treat `Unknown` like `No`.
+    /// Only `Yes` proves containment; `Unknown` means undecided, not disproved, and carries why.
+    /// Test for `Yes`, and treat `Unknown` like `No`.
     ///
     /// # Errors
     ///
@@ -1010,8 +1044,11 @@ impl CanonicalSchema {
         // A walk that approximated, or that ran out of intersections and left whatever it had
         // reached, carries no verdict - each answer below is read only where its own walk finished.
         let decided = |verdict: Verdict, decided: Containment| {
-            if context.saw_inexact_intersection() || context.outgrew_distribution() {
-                return Some(Containment::Unknown);
+            if context.outgrew_distribution() {
+                return Some(Containment::Unknown(Undecided::TooManyCombinations));
+            }
+            if context.saw_inexact_intersection() {
+                return Some(Containment::Unknown(Undecided::InexactKeywordCombination));
             }
             (verdict == Verdict::Accepts).then_some(decided)
         };
@@ -1052,26 +1089,37 @@ impl CanonicalSchema {
         // Bounded: the difference is a side question, and one over two wide schemas costs more than
         // the answer is worth. Out of allowance it says `Unknown`, where the long walk almost always
         // lands anyway.
+        // Why the whole difference said `Unknown`: the walks over single restrictions that follow
+        // it are a second attempt, and what ends them says nothing about the first.
+        let reason = Cell::new(Undecided::CounterexampleNotFound);
         let left_over = |removed: &Schema, budget: u64| {
             let ((difference, inexact), outgrew) = context.capped(budget, || {
                 context.probe(|| {
                     Self::difference(&merged.right, removed, &context, definitions, same_document)
                 })
             });
-            if inexact || outgrew || context.outgrew_distribution() {
+            if outgrew || context.outgrew_distribution() {
+                reason.set(Undecided::DifferenceTooLarge);
                 return Satisfiability::Unknown;
             }
-            difference.map_or(Satisfiability::Unknown, |difference| {
-                let document = Self::combined_document(&flipped, &difference, definitions);
-                Self::within(
-                    difference,
-                    self.draft,
-                    self.pattern_options,
-                    self.validate_formats,
-                    document,
-                )
-                .satisfiability()
-            })
+            if inexact {
+                reason.set(Undecided::InexactKeywordCombination);
+                return Satisfiability::Unknown;
+            }
+            let Some(difference) = difference else {
+                reason.set(Undecided::DifferenceNotExpressible);
+                return Satisfiability::Unknown;
+            };
+            reason.set(Undecided::CounterexampleNotFound);
+            let document = Self::combined_document(&flipped, &difference, definitions);
+            Self::within(
+                difference,
+                self.draft,
+                self.pattern_options,
+                self.validate_formats,
+                document,
+            )
+            .satisfiability()
         };
         Ok(match left_over(&merged.left, COVERS_DIFFERENCE_BUDGET) {
             Satisfiability::Yes => Containment::No,
@@ -1080,6 +1128,12 @@ impl CanonicalSchema {
             // A value that breaks one restriction of this schema is a value it rejects, whatever
             // the restrictions that stayed undecided say.
             Satisfiability::Unknown => {
+                // A proof that ran out may still hold, which no failed refutation tells.
+                let reason = if context.proof_outgrew() {
+                    Undecided::TooManyRecursiveReferences
+                } else {
+                    reason.get()
+                };
                 let (refuted, _) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
                     single_restrictions(&merged.left, &context, RESTRICTION_DEPTH)
                         .iter()
@@ -1090,7 +1144,7 @@ impl CanonicalSchema {
                 if refuted {
                     Containment::No
                 } else {
-                    Containment::Unknown
+                    Containment::Unknown(reason)
                 }
             }
         })

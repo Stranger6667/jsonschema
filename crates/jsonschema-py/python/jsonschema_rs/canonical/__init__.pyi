@@ -7,11 +7,24 @@ from . import schema as schema
 
 @final
 class Containment:
-    """Whether one schema accepts every value another accepts."""
+    """Whether one schema accepts every value another accepts, where that is decided."""
 
     YES: Containment
     NO: Containment
-    UNKNOWN: Containment
+    @property
+    def value(self) -> str: ...
+    def __str__(self) -> str: ...
+
+@final
+class Undecided:
+    """Why ``CanonicalSchema.covers`` could not decide."""
+
+    TOO_MANY_RECURSIVE_REFERENCES: Undecided
+    TOO_MANY_COMBINATIONS: Undecided
+    INEXACT_KEYWORD_COMBINATION: Undecided
+    DIFFERENCE_TOO_LARGE: Undecided
+    DIFFERENCE_NOT_EXPRESSIBLE: Undecided
+    COUNTEREXAMPLE_NOT_FOUND: Undecided
     @property
     def value(self) -> str: ...
     def __str__(self) -> str: ...
@@ -477,6 +490,7 @@ __all__ = [
     "TrueView",
     "TypedGroupView",
     "UndeclaredValueFailsView",
+    "Undecided",
     "UnsatisfiableReason",
     "UnsupportedOperand",
     "UnsupportedResult",

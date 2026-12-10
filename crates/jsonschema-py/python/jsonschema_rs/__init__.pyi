@@ -984,11 +984,12 @@ class CanonicalSchema:
         """
         ...
 
-    def covers(self, other: CanonicalSchema) -> canonical.Containment:
+    def covers(self, other: CanonicalSchema) -> canonical.Containment | canonical.Undecided:
         """Whether this schema accepts every value ``other`` accepts.
 
-        Only ``YES`` proves containment; ``UNKNOWN`` means undecided, not disproved. Test for
-        ``YES``, and treat ``UNKNOWN`` like ``NO``.
+        ``Containment.YES`` or ``Containment.NO`` where that is decided, and otherwise the
+        ``Undecided`` member saying why it is not. Only ``YES`` proves containment: test for it,
+        and treat an ``Undecided`` answer like ``NO``.
         """
         ...
 

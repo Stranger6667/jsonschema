@@ -2,7 +2,7 @@ use jsonschema::{
     canonical::{
         CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizationError, Cause as CoreCause,
         Containment, ContainsView as CoreContainsView, Distinctness,
-        ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability,
+        ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability, Undecided,
         UnsatisfiableReason as CoreUnsatisfiableReason,
     },
     JsonType,
@@ -265,7 +265,13 @@ impl RbCanonicalSchema {
         rb_self
             .inner
             .covers(&other.inner)
-            .map(|containment| ruby.sym_new(containment.as_str()).as_value())
+            .map(|containment| {
+                let label = match containment {
+                    Containment::Yes | Containment::No => containment.as_str(),
+                    Containment::Unknown(reason) => reason.as_str(),
+                };
+                ruby.sym_new(label).as_value()
+            })
             .map_err(|error| canonicalization_error(ruby, error))
     }
 
@@ -1649,8 +1655,9 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         ruby,
         &canonical_module,
         "Containment",
-        Containment::VARIANTS,
+        &[Containment::Yes.as_str(), Containment::No.as_str()],
     )?;
+    define_labels(ruby, &canonical_module, "Undecided", Undecided::VARIANTS)?;
     define_labels(
         ruby,
         &canonical_module,
