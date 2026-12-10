@@ -124,8 +124,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "recursive via property: leaf narrowed",

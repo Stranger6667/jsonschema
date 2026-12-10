@@ -13,6 +13,7 @@
 - `CanonicalSchema#covers` answering `:unknown` for `oneOf` schemas whose branches are `$ref`s.
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `propertyNames` compared with a wider copy of its target.
+- `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for schemas with a recursive `$ref`.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - `CanonicalSchema#subtract` keeping a difference `CanonicalSchema#satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.

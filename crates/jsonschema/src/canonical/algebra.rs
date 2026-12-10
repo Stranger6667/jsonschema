@@ -4786,10 +4786,10 @@ fn accepts_spelling(
     spelling: Spelling,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
-    // An unresolvable pointer says nothing about the value; a resolvable one is handled by the
-    // intersection below like any other node.
+    // The intersection below reads no target on a cycle, so a schema naming one is read against
+    // the value keyword by keyword.
     if holds_unreadable_reference(schema, ctx) {
-        return Verdict::Unknown;
+        return accepts_through_cycles(schema, value, uncheckable, spelling, ctx);
     }
     let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
     // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
@@ -4822,6 +4822,77 @@ fn accepts_spelling(
         return Verdict::Unknown;
     }
     Verdict::Accepts
+}
+
+/// Whether a schema naming a target on a cycle accepts `value`. A target opens where the value
+/// reaches it; every cycle through a guarded one passes a property or an element, which the value
+/// has finitely many of.
+fn accepts_through_cycles(
+    schema: &Schema,
+    value: &Value,
+    uncheckable: UncheckableFacet,
+    spelling: Spelling,
+    ctx: &CanonicalizationContext,
+) -> Verdict {
+    let accepts = |schema: &Schema| accepts_spelling(schema, value, uncheckable, spelling, ctx);
+    match schema.kind() {
+        SchemaKind::Reference(uri) => ctx
+            .definition(uri)
+            .or_else(|| ctx.guarded_target(uri))
+            .map_or(Verdict::Unknown, accepts),
+        // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one spelling is not an
+        // acceptance of the other under `not`.
+        SchemaKind::Not(inner) if !matches!(ctx.draft(), Draft::Draft4) => match accepts(inner) {
+            Verdict::Accepts => Verdict::Rejects,
+            Verdict::Rejects => Verdict::Accepts,
+            Verdict::Unknown => Verdict::Unknown,
+        },
+        SchemaKind::AllOf(branches) => Verdict::all(branches.as_slice().iter().map(accepts)),
+        SchemaKind::AnyOf(branches) => Verdict::any(branches.as_slice().iter().map(accepts)),
+        SchemaKind::OneOf(branches) => {
+            let mut accepted = 0_usize;
+            let mut undecided = false;
+            for branch in branches {
+                match accepts(branch) {
+                    Verdict::Accepts => accepted += 1,
+                    Verdict::Unknown => undecided = true,
+                    Verdict::Rejects => {}
+                }
+            }
+            match (accepted, undecided) {
+                (2.., _) | (0, false) => Verdict::Rejects,
+                (1, false) => Verdict::Accepts,
+                (_, true) => Verdict::Unknown,
+            }
+        }
+        SchemaKind::Object(leaf) => match value {
+            Value::Object(map) => object_leaf_accepts(leaf.get(), map, spelling, ctx),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_) => Verdict::Rejects,
+        },
+        SchemaKind::Array(leaf) => match value {
+            Value::Array(items) => array_leaf_accepts(leaf.get(), items, spelling, ctx),
+            Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Object(_) => Verdict::Rejects,
+        },
+        SchemaKind::Not(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::MultiType(_)
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => Verdict::Unknown,
+    }
 }
 
 /// Whether `value` as written is among `accepted`, the part of its equality class a Draft 4 schema

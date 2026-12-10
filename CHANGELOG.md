@@ -17,6 +17,7 @@
 - `covers` answering `Unknown` for `oneOf` schemas whose branches are `$ref`s.
 - `covers` answering `Unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `propertyNames` compared with a wider copy of its target.
+- `covers` and `satisfiability` answering `Unknown` for schemas with a recursive `$ref`.
 - `covers` answering `Unknown` instead of `No` for narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
