@@ -4021,6 +4021,44 @@ fn covers_a_recursive_choice_whose_cycle_passes_another_definition(choice: &str)
     assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
+fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
+    let alternatives: Vec<Value> = (0..kinds)
+        .map(|kind| {
+            json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "type": {"const": format!("kind{kind}")},
+                    "operands": {"type": "array", "items": {"$ref": "#/$defs/Root"}}
+                },
+                "required": ["type"]
+            })
+        })
+        .collect();
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "required": required
+            },
+            "Node": {"oneOf": alternatives}
+        }
+    })
+}
+
+#[test]
+fn covers_a_recursive_choice_between_many_kinds() {
+    let kinds = 32;
+    let wide =
+        canonicalize(&expression_tree_of_many_kinds(kinds, &["expr"])).expect("canonicalizes");
+    let narrow = canonicalize(&expression_tree_of_many_kinds(kinds, &["expr", "span"]))
+        .expect("canonicalizes");
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+}
+
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
 #[test]
 fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
