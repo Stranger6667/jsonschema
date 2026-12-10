@@ -111,9 +111,10 @@ fn intersected(
     }
     // Both sides are compared through what their pointers name, or a pointer would never be found
     // to cover what it names - itself included.
+    let inner = algebra::resolved(inner.clone(), ctx);
     Some((
         algebra::resolved(intersection, ctx),
-        algebra::resolved(inner.clone(), ctx),
+        algebra::disjoint_one_of(&inner, ctx).unwrap_or(inner),
     ))
 }
 

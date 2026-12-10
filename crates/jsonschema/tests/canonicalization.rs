@@ -3974,10 +3974,11 @@ fn expression_tree(choice: &str, required: &[&str]) -> Value {
 
 #[test_case("anyOf")]
 #[test_case("oneOf")]
-fn covers_refutes_a_required_property_added_above_a_recursive_choice(choice: &str) {
+fn covers_compares_a_required_property_added_above_a_recursive_choice(choice: &str) {
     let wide = canonicalize(&expression_tree(choice, &["expr"])).expect("canonicalizes");
     let narrow = canonicalize(&expression_tree(choice, &["expr", "span"])).expect("canonicalizes");
     assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
