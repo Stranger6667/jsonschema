@@ -4225,6 +4225,10 @@ pub mod __private {
             ErrorIterator::from_iterator(errors.into_iter())
         }
 
+        fn parse_base(base: &str) -> referencing::Uri<String> {
+            referencing::uri::from_str(base).expect("the generator writes a URI base")
+        }
+
         /// Errors reported by generated code: all of them for `iter_errors`, or only the first
         /// one for `validate`.
         pub enum Errors<'i> {
@@ -4303,15 +4307,14 @@ pub mod __private {
                 if errors.is_empty() {
                     return;
                 }
-                let base = base.map(|base| {
-                    referencing::uri::from_str(base).expect("the generator writes a URI base")
-                });
+                let mut parsed = None;
                 let mut buffer = referencing::uri::EncodedBuffer::new();
                 let moves = !pointer.is_empty() || !site.is_empty();
                 for error in errors {
                     error.edit_all(&mut |error| {
-                        if let Some(base) = &base {
+                        if let Some(base) = base {
                             if error.is_unlocated() {
+                                let base = parsed.get_or_insert_with(|| parse_base(base));
                                 error.locate_in(Some(base), offset, &mut buffer);
                             }
                         }
@@ -4334,13 +4337,12 @@ pub mod __private {
             /// `base` (the default base for `None`), which starts `offset` bytes into their schema
             /// paths.
             pub fn within(&mut self, start: usize, base: Option<&str>, offset: usize) {
-                let base = base.map(|base| {
-                    referencing::uri::from_str(base).expect("the generator writes a URI base")
-                });
+                let mut parsed = None;
                 let mut buffer = referencing::uri::EncodedBuffer::new();
                 for error in self.since(start) {
                     error.edit_all(&mut |error| {
                         if error.is_unlocated() {
+                            let base = parsed.get_or_insert_with(|| base.map(parse_base));
                             error.locate_in(base.as_ref(), offset, &mut buffer);
                         }
                     });
