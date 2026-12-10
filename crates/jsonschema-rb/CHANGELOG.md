@@ -5,6 +5,7 @@
 ### Changed
 
 - Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
+- **BREAKING**: `CanonicalSchema#covers` to answer with the reason it could not decide, one of `Canonical::Undecided::ALL`, in place of `:unknown`.
 
 ### Fixed
 

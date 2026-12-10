@@ -270,6 +270,9 @@ fn contained_by_assumption(
     let (proven, outgrew) = ctx.capped(PROOF_BUDGET, || {
         ctx.assuming_contained(inner, outer, || covers(outer_body, inner_body, ctx))
     });
+    if outgrew {
+        ctx.record_proof_outgrew();
+    }
     let held = !outgrew && proven == Some(Verdict::Accepts);
     ctx.settle_containment(inner, outer, held);
     held

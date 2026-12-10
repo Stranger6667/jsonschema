@@ -8,7 +8,7 @@ use jsonschema::{
     canonical::{
         options, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions, Cause,
         Containment, Distinctness, ObjectViolationView, OperandMismatch, RawReason, Satisfiability,
-        UnsatisfiableReason,
+        Undecided, UnsatisfiableReason,
     },
     canonicalize, validator_for, CanonicalizationError, Draft, JsonType, PatternOptions,
     PatternSyntax, Registry, Retrieve, Uri,
@@ -4080,6 +4080,16 @@ fn covers_a_recursive_choice_whose_cycle_passes_another_definition(choice: &str)
     assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
+fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> Value {
+    let alternatives: Vec<Value> = (0..alternatives)
+        .map(|index| {
+            let key = format!("{prefix}{index}");
+            json!({"type": "object", "required": [key]})
+        })
+        .collect();
+    json!({"anyOf": alternatives})
+}
+
 fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
     let alternatives: Vec<Value> = (0..kinds)
         .map(|kind| {
@@ -4185,6 +4195,46 @@ fn covers_refutes_an_optional_property_added_to_a_closed_recursive_object() {
     .expect("canonicalizes");
     assert_eq!(closed.covers(&wider).expect("compares"), Containment::No);
     assert_eq!(wider.covers(&closed).expect("compares"), Containment::Yes);
+}
+
+#[test_case(
+    &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
+    &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"}),
+    Undecided::CounterexampleNotFound;
+    "two patterns"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
+    &json!({"type": "array"}),
+    Undecided::DifferenceNotExpressible;
+    "a contains demand to negate"
+)]
+#[test_case(
+    &expression_tree_of_many_kinds(128, &["expr"]),
+    &expression_tree_of_many_kinds(128, &["expr", "span"]),
+    Undecided::TooManyRecursiveReferences;
+    "a recursive choice between more kinds than a proof may compare"
+)]
+#[test_case(
+    &any_of_objects_requiring_one_key_each(1001, "first"),
+    &any_of_objects_requiring_one_key_each(1001, "second"),
+    Undecided::TooManyCombinations;
+    "two choices with more pairs of alternatives than a comparison may intersect"
+)]
+// The match of the pattern against the value takes more steps than the pattern engine allows.
+#[test_case(
+    &json!({"type": "string", "pattern": "^(a|aa)+\\1$"}),
+    &json!({"const": format!("{}!", "a".repeat(40))}),
+    Undecided::InexactKeywordCombination;
+    "a pattern match that does not finish"
+)]
+fn covers_says_why_it_is_undecided(receiver: &Value, argument: &Value, expected: Undecided) {
+    let receiver = canonicalize(receiver).expect("canonicalizes");
+    let argument = canonicalize(argument).expect("canonicalizes");
+    assert_eq!(
+        receiver.covers(&argument).expect("compares"),
+        Containment::Unknown(expected)
+    );
 }
 
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
@@ -5166,7 +5216,7 @@ fn three_valued_answers_carry_stable_labels() {
         [
             Containment::Yes.as_str(),
             Containment::No.as_str(),
-            Containment::Unknown.as_str()
+            Containment::Unknown(Undecided::CounterexampleNotFound).as_str()
         ],
         ["yes", "no", "unknown"]
     );
@@ -5391,7 +5441,7 @@ fn covers_declines_what_only_an_unsupported_intersection_would_prove() {
     ));
     assert_eq!(
         wide.covers(&narrow).expect("compares"),
-        Containment::Unknown
+        Containment::Unknown(Undecided::CounterexampleNotFound)
     );
 }
 
@@ -5702,7 +5752,7 @@ fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(
         outer.covers(&inner).expect("compares"),
-        Containment::Unknown
+        Containment::Unknown(Undecided::DifferenceTooLarge)
     );
 }
 
@@ -5719,7 +5769,10 @@ fn covers_stays_unknown_across_an_in_place_cycle() {
             wide.covers(&narrow).expect("compares"),
             narrow.covers(&wide).expect("compares")
         ),
-        (Containment::Unknown, Containment::Unknown)
+        (
+            Containment::Unknown(Undecided::CounterexampleNotFound),
+            Containment::Unknown(Undecided::CounterexampleNotFound)
+        )
     );
 }
 
@@ -6240,7 +6293,7 @@ fn covers_tells_apart_recursive_targets_that_differ_below(narrow_uri: &str, wide
     let (narrow, wide) = (canonical(narrow_uri), canonical(wide_uri));
     assert_eq!(
         narrow.covers(&wide).expect("compares"),
-        Containment::Unknown
+        Containment::Unknown(Undecided::CounterexampleNotFound)
     );
 }
 
@@ -6727,7 +6780,7 @@ fn covers_declines_over_an_unread_pointer() {
     let value = canonicalize(&json!({"const": {"next": {}}})).expect("canonicalizes");
     assert_eq!(
         recursive.covers(&value).expect("compares"),
-        Containment::Unknown
+        Containment::Unknown(Undecided::CounterexampleNotFound)
     );
 }
 
@@ -8560,7 +8613,7 @@ fn a_bound_a_difference_computed_decides_nothing() {
         canonicalize(&json!({"type": "string", "pattern": "^a"})).expect("canonicalizes");
     assert_eq!(
         wide.covers(&patterned).expect("covers"),
-        Containment::Unknown
+        Containment::Unknown(Undecided::CounterexampleNotFound)
     );
 }
 

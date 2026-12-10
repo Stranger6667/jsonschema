@@ -25,7 +25,7 @@ Options:
           [default: narrowing]
 
       --allow-undecided
-          Exit with `0` when a change `--fail-on` names is undecided
+          Exit with `0` when a change named by `--fail-on` could not be decided
 
   -d, --draft <DRAFT>
           Which JSON Schema draft to enforce on both schemas (else auto-detected from $schema)

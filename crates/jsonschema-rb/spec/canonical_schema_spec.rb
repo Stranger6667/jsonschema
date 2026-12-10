@@ -747,7 +747,11 @@ RSpec.describe "JSONSchema.canonicalize" do
   end
 
   it "lists the members of each label" do
-    expect(JSONSchema::Canonical::Containment::ALL).to eq(%i[yes no unknown])
+    expect(JSONSchema::Canonical::Containment::ALL).to eq(%i[yes no])
+    expect(JSONSchema::Canonical::Undecided::ALL).to eq(
+      %i[too_many_recursive_references too_many_combinations inexact_keyword_combination
+         difference_too_large difference_not_expressible counterexample_not_found]
+    )
     expect(JSONSchema::Canonical::Satisfiability::ALL).to eq(%i[yes no unknown])
     expect(JSONSchema::Canonical::Distinctness::ALL).to eq(%i[unconstrained all_distinct some_repeated])
     expect(JSONSchema::Canonical::Kind::ALL).to eq(
@@ -766,6 +770,13 @@ RSpec.describe "JSONSchema.canonicalize" do
     expect(JSONSchema.canonicalize({ "type" => "array", "uniqueItems" => true }).view.distinctness)
       .to be(JSONSchema::Canonical::Distinctness::ALL_DISTINCT)
     expect(JSONSchema.canonicalize(UNSUPPORTED).kind).to be(JSONSchema::Canonical::Kind::RAW)
+  end
+
+  it "answers coverage with the reason where it is undecided" do
+    any_duration = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$" })
+    seconds_or_minutes = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+)(s|m)$" })
+    expect(any_duration.covers(seconds_or_minutes))
+      .to be(JSONSchema::Canonical::Undecided::COUNTEREXAMPLE_NOT_FOUND)
   end
 
   it "combines one document canonicalized twice" do

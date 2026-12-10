@@ -33,9 +33,13 @@ module JSONSchema
     type raw_reason = :unknown_dialect | :unmodeled | :outgrew_intersections
                     | :outgrew_cases | :inexact_intersection
 
-    # Whether one schema accepts every value another does. Only `:yes` proves containment: test
-    # for `:yes`, and treat `:unknown` like `:no`.
-    type containment = :yes | :no | :unknown
+    # Whether one schema accepts every value another does, where that is decided.
+    type containment = :yes | :no
+
+    # Why `covers` could not decide.
+    type undecided = :too_many_recursive_references | :too_many_combinations
+                   | :inexact_keyword_combination | :difference_too_large
+                   | :difference_not_expressible | :counterexample_not_found
 
     # Whether any value satisfies a schema. Only `:no` proves it accepts nothing: test for `:no`,
     # and treat `:unknown` like `:yes`.
@@ -49,8 +53,17 @@ module JSONSchema
     module Containment
       YES: :yes
       NO: :no
-      UNKNOWN: :unknown
       ALL: Array[containment]
+    end
+
+    module Undecided
+      TOO_MANY_RECURSIVE_REFERENCES: :too_many_recursive_references
+      TOO_MANY_COMBINATIONS: :too_many_combinations
+      INEXACT_KEYWORD_COMBINATION: :inexact_keyword_combination
+      DIFFERENCE_TOO_LARGE: :difference_too_large
+      DIFFERENCE_NOT_EXPRESSIBLE: :difference_not_expressible
+      COUNTEREXAMPLE_NOT_FOUND: :counterexample_not_found
+      ALL: Array[undecided]
     end
 
     module Satisfiability
@@ -124,7 +137,9 @@ module JSONSchema
       def intersect: (CanonicalSchema other) -> CanonicalSchema
       def union: (CanonicalSchema other) -> CanonicalSchema
       def subtract: (CanonicalSchema other) -> CanonicalSchema
-      def covers: (CanonicalSchema other) -> containment
+      # `:yes` or `:no` where that is decided, and otherwise the reason it is not. Only `:yes`
+      # proves containment: test for it, and treat a reason like `:no`.
+      def covers: (CanonicalSchema other) -> (containment | undecided)
       def negate: () -> CanonicalSchema
       def definition: (String uri) -> CanonicalSchema?
       def definitions: () -> Hash[String, CanonicalSchema]

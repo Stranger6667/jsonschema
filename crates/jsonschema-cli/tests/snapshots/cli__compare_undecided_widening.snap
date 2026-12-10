@@ -17,3 +17,4 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
   "type": "string"
 }
 undecided: {FILE_2} may accept values {FILE_1} rejects
+  reason: found no value {FILE_2} accepts and {FILE_1} rejects, but could not prove there is none

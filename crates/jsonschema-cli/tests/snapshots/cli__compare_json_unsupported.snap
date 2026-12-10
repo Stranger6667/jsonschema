@@ -5,12 +5,12 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
 {
   "narrowed_at": [],
   "narrowing": "undecided",
-  "narrowing_reason": "{FILE_2} cannot be compared: it uses a construct the comparison does not support, at #",
+  "narrowing_reason": "{FILE_2} cannot be compared: it uses keywords that are not supported, at #",
   "narrowing_undecided_at": [],
   "newly_accepted": null,
   "no_longer_accepted": null,
   "widened_at": [],
   "widening": "undecided",
-  "widening_reason": "{FILE_2} cannot be compared: it uses a construct the comparison does not support, at #",
+  "widening_reason": "{FILE_2} cannot be compared: it uses keywords that are not supported, at #",
   "widening_undecided_at": []
 }

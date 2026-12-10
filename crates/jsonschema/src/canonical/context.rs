@@ -99,6 +99,8 @@ pub(crate) struct CanonicalizationContext {
     attempted: RefCell<Vec<TargetPair>>,
     /// The targets whose bodies are being read in place of their pointers, outermost first.
     opened: RefCell<Vec<Arc<str>>>,
+    /// Whether a containment proof took every intersection it was allowed.
+    proof_outgrew: Cell<bool>,
     /// Intersections this run may still take before giving up. An `allOf` over unions multiplies them.
     intersections_left: Cell<u64>,
     /// Variants the conditional splits of this run may still produce. Nesting multiplies them.
@@ -150,6 +152,7 @@ impl CanonicalizationContext {
             settled: RefCell::new(Vec::new()),
             attempted: RefCell::new(Vec::new()),
             opened: RefCell::new(Vec::new()),
+            proof_outgrew: Cell::new(false),
         }
     }
 
@@ -376,6 +379,14 @@ impl CanonicalizationContext {
             .borrow_mut()
             .insert(one_of.clone(), union.clone());
         union
+    }
+
+    pub(crate) fn record_proof_outgrew(&self) {
+        self.proof_outgrew.set(true);
+    }
+
+    pub(crate) fn proof_outgrew(&self) -> bool {
+        self.proof_outgrew.get()
     }
 
     /// Whether a containment proof in progress assumes `inner` inside `outer`.
