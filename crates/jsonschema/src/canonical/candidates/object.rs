@@ -3,7 +3,7 @@ use std::ops::ControlFlow;
 
 use serde_json::{Map, Value};
 
-use super::{demanded_length, holds, keep_accepted, shortest_instance, Visit, Walk};
+use super::{demanded_length, holds, keep_accepted, shortest_instance, Keys, Visit, Walk};
 use crate::{
     canonical::{
         algebra,
@@ -79,6 +79,25 @@ pub(super) fn object<'a>(
                 varied.insert(key.clone(), value);
                 visit(Value::Object(varied))
             })?;
+        }
+        // A key the leaf declares without demanding it is what tells two objects apart where
+        // only one of them allows it: each joins the demanded keys in turn.
+        let room =
+            leaf.sizes.maximum.as_ref().is_none_or(|maximum| {
+                *maximum >= BoundCardinality::from(demanded.len() as u64 + 1)
+            });
+        if room && walk.keys() == Keys::WithOptional {
+            for (key, schema) in leaf.properties.as_slice() {
+                if demanded.contains_key(key.as_ref()) || !accepts_name(leaf, key, ctx) {
+                    continue;
+                }
+                let Some(value) = walk.first(schema) else {
+                    continue;
+                };
+                let mut extended = demanded.clone();
+                extended.insert(key.to_string(), value);
+                visit(Value::Object(extended))?;
+            }
         }
         return ControlFlow::Continue(());
     }
@@ -356,6 +375,7 @@ mod tests {
             target: &|_| None,
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
+            keys: super::super::Keys::Demanded,
             budget: &budget,
             ctx: &ctx,
         };

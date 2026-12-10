@@ -2189,6 +2189,7 @@ fn holds_a_value_the_siblings_miss(
         packed,
         &|uri| ctx.definition(uri),
         candidates::DEPTH,
+        candidates::Keys::Demanded,
         &Cell::new(candidates::NODES),
         ctx,
         &mut |candidate| {

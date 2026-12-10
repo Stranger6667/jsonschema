@@ -236,6 +236,7 @@ mod tests {
             target: &|uri| ctx.definition(uri),
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
+            keys: super::super::Keys::Demanded,
             budget: &budget,
             ctx: &ctx,
         };

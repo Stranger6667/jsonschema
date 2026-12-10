@@ -429,7 +429,21 @@ impl CanonicalSchema {
                 return Satisfiability::Yes;
             }
         }
-        self.exhibited(node, &context, &Cell::new(candidates::NODES))
+        let exhibited = self.exhibited(node, &context, &Cell::new(candidates::NODES));
+        if exhibited != Satisfiability::Unknown {
+            return exhibited;
+        }
+        // A key a schema declares without demanding it is what tells two objects apart where only
+        // one of them allows it. Objects holding one are tried last, on a count of their own.
+        if self.accepts_candidate(
+            node,
+            candidates::Keys::WithOptional,
+            &context,
+            &Cell::new(candidates::NODES),
+        ) {
+            return Satisfiability::Yes;
+        }
+        Satisfiability::Unknown
     }
 
     /// The schema `node` stands for once every pointer is followed, with the pointers followed
@@ -594,7 +608,7 @@ impl CanonicalSchema {
         context: &CanonicalizationContext,
         budget: &Cell<u32>,
     ) -> Satisfiability {
-        if self.accepts_candidate(node, context, budget) {
+        if self.accepts_candidate(node, candidates::Keys::Demanded, context, budget) {
             return Satisfiability::Yes;
         }
         // A key checked against a name schema holding a pointer decides nothing. The node with each
@@ -603,9 +617,10 @@ impl CanonicalSchema {
             let read = algebra::computed_exactly(context, || {
                 containment::read_through_pointers(node, context)
             });
-            if read
-                .is_some_and(|read| read != *node && self.accepts_candidate(&read, context, budget))
-            {
+            if read.is_some_and(|read| {
+                read != *node
+                    && self.accepts_candidate(&read, candidates::Keys::Demanded, context, budget)
+            }) {
                 return Satisfiability::Yes;
             }
         }
@@ -616,6 +631,7 @@ impl CanonicalSchema {
     fn accepts_candidate(
         &self,
         node: &Schema,
+        keys: candidates::Keys,
         context: &CanonicalizationContext,
         budget: &Cell<u32>,
     ) -> bool {
@@ -625,6 +641,7 @@ impl CanonicalSchema {
             node,
             &|uri| self.document.target(uri),
             candidates::DEPTH,
+            keys,
             budget,
             context,
             &mut |candidate| {

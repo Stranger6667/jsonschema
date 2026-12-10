@@ -52,11 +52,30 @@ pub(crate) fn search<'a>(
     node: &'a Schema,
     target: &dyn Fn(&str) -> Option<&'a Schema>,
     depth: u32,
+    keys: Keys,
     budget: &Cell<u32>,
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    search_on_one_value(node, target, depth, IN_PLACE_STEPS, budget, ctx, visit)
+    search_on_one_value(
+        node,
+        target,
+        depth,
+        IN_PLACE_STEPS,
+        keys,
+        budget,
+        ctx,
+        visit,
+    )
+}
+
+/// Which keys a candidate object holds.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keys {
+    /// The keys its schema demands.
+    Demanded,
+    /// Those, then one key the schema declares without demanding it, each in turn.
+    WithOptional,
 }
 
 /// [`search`] with `in_place` references and combinators left to read through on this value.
@@ -65,6 +84,7 @@ fn search_on_one_value<'a>(
     target: &dyn Fn(&str) -> Option<&'a Schema>,
     depth: u32,
     in_place: u32,
+    keys: Keys,
     budget: &Cell<u32>,
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
@@ -77,6 +97,7 @@ fn search_on_one_value<'a>(
         target,
         depth,
         in_place,
+        keys,
         budget,
         ctx,
     };
@@ -116,6 +137,7 @@ pub(super) struct Walk<'a, 'c> {
     target: &'c dyn Fn(&str) -> Option<&'a Schema>,
     depth: u32,
     in_place: u32,
+    keys: Keys,
     budget: &'c Cell<u32>,
     ctx: &'c CanonicalizationContext,
 }
@@ -132,6 +154,7 @@ impl<'a> Walk<'a, '_> {
             self.target,
             self.depth,
             in_place,
+            self.keys,
             self.budget,
             self.ctx,
             visit,
@@ -140,10 +163,12 @@ impl<'a> Walk<'a, '_> {
 
     /// Offer the instances worth trying against `schema`, one level down, to `visit`.
     pub(super) fn each(&self, schema: &'a Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
-        search(
+        search_on_one_value(
             schema,
             self.target,
             self.depth - 1,
+            IN_PLACE_STEPS,
+            self.keys,
             self.budget,
             self.ctx,
             visit,
@@ -154,10 +179,12 @@ impl<'a> Walk<'a, '_> {
     /// down, to `visit`.
     pub(super) fn each_owned(&self, schema: &Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
         let target = |uri: &str| -> Option<&Schema> { (self.target)(uri) };
-        search(
+        search_on_one_value(
             schema,
             &target,
             self.depth - 1,
+            IN_PLACE_STEPS,
+            self.keys,
             self.budget,
             self.ctx,
             visit,
@@ -181,6 +208,10 @@ impl<'a> Walk<'a, '_> {
 
     pub(super) fn ctx(&self) -> &CanonicalizationContext {
         self.ctx
+    }
+
+    pub(super) fn keys(&self) -> Keys {
+        self.keys
     }
 }
 
