@@ -53,18 +53,34 @@ pub(super) fn object<'a>(
         keys[..count].to_vec()
     };
     let mut demanded = Map::new();
-    for key in keys {
+    for key in &keys {
         // Where several entries apply to one key, the caller's check turns down a value that
         // satisfies only the one taken here.
         let Some(value) =
-            governing(leaf, &key, ctx).map_or(Some(Value::Null), |schema| walk.first(schema))
+            governing(leaf, key, ctx).map_or(Some(Value::Null), |schema| walk.first(schema))
         else {
             return ControlFlow::Continue(());
         };
-        demanded.insert(key, value);
+        demanded.insert(key.clone(), value);
     }
     if leaf.violations.is_empty() {
-        return visit(Value::Object(demanded));
+        visit(Value::Object(demanded.clone()))?;
+        // The first value of a key is one of several its schema offers, and the one the caller
+        // wants may sit under another: each key takes its other values in turn.
+        for key in &keys {
+            let Some(schema) = governing(leaf, key, ctx) else {
+                continue;
+            };
+            walk.each(schema, &mut |value| {
+                if demanded.get(key) == Some(&value) {
+                    return ControlFlow::Continue(());
+                }
+                let mut varied = demanded.clone();
+                varied.insert(key.clone(), value);
+                visit(Value::Object(varied))
+            })?;
+        }
+        return ControlFlow::Continue(());
     }
     let mut object: Map<String, Value> = head
         .into_iter()

@@ -4059,6 +4059,41 @@ fn covers_a_recursive_choice_between_many_kinds() {
     assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
+fn choice_between_two_kinds(first_value: &Value, second_value: &Value) -> Value {
+    let kind = |name: &str, value: &Value| {
+        json!({
+            "type": "object",
+            "properties": {
+                "type": {"const": name},
+                "value": value,
+                "operands": {"type": "array", "items": {"$ref": "#/$defs/Root"}}
+            },
+            "required": ["type", "value"]
+        })
+    };
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "properties": {"expr": {"$ref": "#/$defs/Node"}},
+                "required": ["expr"]
+            },
+            "Node": {"oneOf": [kind("a", first_value), kind("b", second_value)]}
+        }
+    })
+}
+
+#[test_case(&choice_between_two_kinds(&json!({"type": "string"}), &json!({})); "the first kind")]
+#[test_case(&choice_between_two_kinds(&json!({}), &json!({"type": "string"})); "the second kind")]
+fn covers_refutes_a_value_narrowed_in_one_kind_of_a_required_choice(narrow: &Value) {
+    let wide =
+        canonicalize(&choice_between_two_kinds(&json!({}), &json!({}))).expect("canonicalizes");
+    let narrow = canonicalize(narrow).expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+}
+
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
 #[test]
 fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
