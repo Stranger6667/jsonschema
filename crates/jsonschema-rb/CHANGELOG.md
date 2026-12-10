@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
+
 ### Fixed
 
 #### `CanonicalSchema#covers` answering `:unknown`

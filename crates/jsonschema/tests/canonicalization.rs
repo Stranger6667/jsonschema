@@ -2985,6 +2985,65 @@ fn intersect_flattens_a_narrowed_branch_that_distributes_over_a_reference() {
     );
 }
 
+const PAYLOAD_TAGS: usize = 15;
+
+fn payload_definitions() -> Value {
+    let mut definitions = json!({});
+    for tag in 0..PAYLOAD_TAGS {
+        definitions[format!("Payload{tag}")] =
+            json!({"type": "string", "pattern": format!("^a{{{}}}b+$", tag + 1)});
+    }
+    definitions
+}
+
+fn tagged_envelope_with_conditionals() -> Value {
+    let tags: Vec<String> = (0..PAYLOAD_TAGS).map(|tag| format!("tag{tag}")).collect();
+    let conditionals: Vec<Value> = tags
+        .iter()
+        .enumerate()
+        .map(|(index, tag)| {
+            json!({
+                "if": {"required": ["t"], "properties": {"t": {"const": tag}}},
+                "then": {"properties": {"v": {"$ref": format!("#/$defs/Payload{index}")}}}
+            })
+        })
+        .collect();
+    json!({
+        "type": "object",
+        "required": ["t", "v"],
+        "additionalProperties": false,
+        "properties": {"t": {"enum": tags}, "v": {}},
+        "allOf": conditionals,
+        "$defs": payload_definitions()
+    })
+}
+
+fn tagged_envelope_with_alternatives() -> Value {
+    let alternatives: Vec<Value> = (0..PAYLOAD_TAGS)
+        .map(|tag| {
+            json!({
+                "type": "object",
+                "required": ["t", "v"],
+                "additionalProperties": false,
+                "properties": {
+                    "t": {"const": format!("tag{tag}")},
+                    "v": {"$ref": format!("#/$defs/Payload{tag}")}
+                }
+            })
+        })
+        .collect();
+    json!({"anyOf": alternatives, "$defs": payload_definitions()})
+}
+
+// One `if`/`then` per tag is one alternative per tag: both spellings reduce to one form.
+#[test]
+fn conditionals_on_one_tag_reduce_to_one_alternative_per_tag() {
+    let conditionals = canonicalize(&tagged_envelope_with_conditionals()).expect("canonicalizes");
+    let alternatives = canonicalize(&tagged_envelope_with_alternatives()).expect("canonicalizes");
+    assert_ne!(conditionals.kind(), CanonicalKind::Raw);
+    assert_eq!(conditionals.to_json_schema(), alternatives.to_json_schema());
+}
+
 // The proofs that a sibling covers each `null` alternative spend the difference's intersection
 // allowance partway through; the branch is still narrowed, and rebuilding it gets `true` back.
 #[test]
