@@ -145,7 +145,7 @@ jsonschema-cli bundle [OPTIONS] <SCHEMA>
 
 | Flag | Description |
 |---|---|
-| `--resource <URI=FILE>` | Register an external schema resource (repeatable) |
+| `--resource <[URI=]FILE>` | Register an external schema resource under `URI`, or under its own `$id` (repeatable) |
 | `-o, --output <FILE>` | Write result to file instead of stdout |
 | `--offline` | Refuse to fetch references outside `--resource` |
 | `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
@@ -289,7 +289,7 @@ jsonschema-cli compare [OPTIONS] <OLD> <NEW>
 | `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
 | `--output <OUTPUT>` | `text` (default) or `json` |
-| `--resource <URI=FILE>` | Register an external schema resource (repeatable) |
+| `--resource <[URI=]FILE>` | Register an external schema resource under `URI`, or under its own `$id` (repeatable) |
 | `--offline` | Refuse to fetch references outside `--resource` |
 | `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
 

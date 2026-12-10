@@ -2,10 +2,12 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},
+    convert::Infallible,
     fs,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::ExitCode,
+    str::FromStr,
     time::Duration,
 };
 
@@ -97,11 +99,28 @@ fn parse_non_negative_timeout(s: &str) -> Result<f64, String> {
     Ok(value)
 }
 
-fn parse_resource_pair(s: &str) -> Result<(String, PathBuf), String> {
-    let (uri, path) = s
-        .split_once('=')
-        .ok_or_else(|| format!("expected URI=FILE, got '{s}'"))?;
-    Ok((uri.to_string(), PathBuf::from(path)))
+/// A schema file to register, under the URI given with it or else under its own `$id`.
+#[derive(Clone)]
+struct Resource {
+    uri: Option<String>,
+    path: PathBuf,
+}
+
+impl FromStr for Resource {
+    type Err = Infallible;
+
+    fn from_str(argument: &str) -> Result<Self, Self::Err> {
+        Ok(match argument.split_once('=') {
+            Some((uri, path)) => Resource {
+                uri: Some(uri.to_string()),
+                path: PathBuf::from(path),
+            },
+            None => Resource {
+                uri: None,
+                path: PathBuf::from(argument),
+            },
+        })
+    }
 }
 
 #[derive(Parser)]
@@ -311,8 +330,8 @@ struct BundleArgs {
     schema: PathBuf,
 
     /// Register an external schema resource (may be repeated).
-    #[arg(long = "resource", value_name = "URI=FILE", value_parser = parse_resource_pair)]
-    resources: Vec<(String, PathBuf)>,
+    #[arg(long = "resource", value_name = "[URI=]FILE")]
+    resources: Vec<Resource>,
 
     /// Write bundled output to FILE instead of stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE")]
@@ -329,8 +348,8 @@ struct DereferenceArgs {
     schema: PathBuf,
 
     /// Register an external schema resource (may be repeated).
-    #[arg(long = "resource", value_name = "URI=FILE", value_parser = parse_resource_pair)]
-    resources: Vec<(String, PathBuf)>,
+    #[arg(long = "resource", value_name = "[URI=]FILE")]
+    resources: Vec<Resource>,
 
     /// Write dereferenced output to FILE instead of stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE")]
@@ -389,8 +408,8 @@ struct CompareArgs {
     format: FormatAssertionArgs,
 
     /// Register an external schema resource (may be repeated).
-    #[arg(long = "resource", value_name = "URI=FILE", value_parser = parse_resource_pair)]
-    resources: Vec<(String, PathBuf)>,
+    #[arg(long = "resource", value_name = "[URI=]FILE")]
+    resources: Vec<Resource>,
 
     /// Report format.
     #[arg(long = "output", value_enum, default_value_t = CompareOutput::Text)]
@@ -704,10 +723,10 @@ fn options_for_schema<'a>(
     options_for_base_uri(file_uri(schema_path)?, retrieval)
 }
 
-// Read `--resource URI=FILE` pairs into a prepared Registry, seeded with an HTTP retriever
+// Read `--resource` files into a prepared Registry, seeded with an HTTP retriever
 // when HTTP options are set. Shared by bundle and dereference.
 fn build_resource_registry(
-    resources: &[(String, PathBuf)],
+    resources: &[Resource],
     retrieval: Retrieval<'_>,
 ) -> Result<jsonschema::Registry<'static>, Box<dyn std::error::Error>> {
     let mut builder = match (retrieval.offline, retrieval.http) {
@@ -716,8 +735,17 @@ fn build_resource_registry(
         }
         _ => jsonschema::Registry::new(),
     };
-    for (uri, path) in resources {
+    for Resource { uri, path } in resources {
         let resource_json = read_json(path)?;
+        let own = || {
+            ["$id", "id"]
+                .into_iter()
+                .find_map(|keyword| resource_json.get(keyword).and_then(Value::as_str))
+                .map(str::to_string)
+        };
+        let Some(uri) = uri.clone().or_else(own) else {
+            return Err(format!("{} has no `$id`; pass it as URI=FILE", display_path(path)).into());
+        };
         builder = builder.add(uri, resource_json)?;
     }
     Ok(builder.prepare()?)

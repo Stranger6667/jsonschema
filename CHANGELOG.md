@@ -5,6 +5,7 @@
 ### Added
 
 - **CLI**: `jsonschema-cli compare` for detecting breaking changes between two versions of a schema.
+- **CLI**: `--resource FILE` to register a schema under its own `$id`.
 
 ### Changed
 
