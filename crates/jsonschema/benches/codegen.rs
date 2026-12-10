@@ -20,6 +20,8 @@ mod bench {
     struct FHIRValidator;
     #[jsonschema::validator(path = "../benchmark/data/recursive_schema.json")]
     struct RecursiveValidator;
+    #[jsonschema::validator(path = "../benchmark/data/wide_object_schema.json")]
+    struct WideObjectValidator;
 
     #[jsonschema::validator(schema = r#"{"items": {"type": "integer"}}"#)]
     struct ItemsValidator;
@@ -86,6 +88,12 @@ mod bench {
                         RecursiveValidator::validate,
                         RecursiveValidator::iter_errors,
                         RecursiveValidator::evaluate,
+                    ),
+                    "Wide object" => (
+                        WideObjectValidator::is_valid,
+                        WideObjectValidator::validate,
+                        WideObjectValidator::iter_errors,
+                        WideObjectValidator::evaluate,
                     ),
                     _ => return,
                 };
