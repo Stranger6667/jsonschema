@@ -3,7 +3,9 @@ source: crates/jsonschema-cli/tests/cli.rs
 expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
 ---
 {
+  "narrowed_at": [],
   "narrowing": "undecided",
+  "narrowing_undecided_at": [],
   "newly_accepted": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "allOf": [
@@ -17,5 +19,12 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
     "type": "string"
   },
   "no_longer_accepted": null,
-  "widening": "yes"
+  "widened_at": [
+    {
+      "document": "new",
+      "pointer": ""
+    }
+  ],
+  "widening": "yes",
+  "widening_undecided_at": []
 }

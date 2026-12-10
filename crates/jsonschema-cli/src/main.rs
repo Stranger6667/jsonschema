@@ -1558,6 +1558,317 @@ impl ChangeCheck {
     }
 }
 
+/// Which version of the schema a pointer leads into.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Version {
+    Old,
+    New,
+}
+
+/// A subschema of one version, as a JSON Pointer into its document.
+struct Location {
+    version: Version,
+    pointer: String,
+}
+
+impl Location {
+    fn display(&self, old: &str, new: &str) -> String {
+        let document = match self.version {
+            Version::Old => old,
+            Version::New => new,
+        };
+        format!("{document}#{}", self.pointer)
+    }
+
+    fn as_json(&self) -> Value {
+        json!({
+            "document": match self.version {
+                Version::Old => "old",
+                Version::New => "new",
+            },
+            "pointer": self.pointer,
+        })
+    }
+}
+
+/// The keywords holding a document's definitions.
+const DEFINITION_KEYWORDS: [&str; 2] = ["$defs", "definitions"];
+
+/// The keywords holding the alternatives of a choice.
+const CHOICE_KEYWORDS: [&str; 2] = ["oneOf", "anyOf"];
+
+/// More parts than this differ between two versions that share little: they are not compared one
+/// by one.
+const MAX_EDITS: usize = 64;
+
+/// One part of a schema that differs between its versions and can be taken from the new one alone:
+/// the root's own keywords, one definition, or one alternative of a definition's choice.
+enum Edit {
+    Root,
+    Definition {
+        container: &'static str,
+        name: String,
+    },
+    Alternative {
+        container: &'static str,
+        name: String,
+        choice: &'static str,
+        /// The alternative's place in each version, absent where that version does not hold it.
+        old: Option<usize>,
+        new: Option<usize>,
+    },
+}
+
+impl Edit {
+    fn location(&self) -> Location {
+        match self {
+            Edit::Root => Location {
+                version: Version::New,
+                pointer: String::new(),
+            },
+            Edit::Definition { container, name } => Location {
+                version: Version::New,
+                pointer: format!("/{container}/{}", pointer_token(name)),
+            },
+            Edit::Alternative {
+                container,
+                name,
+                choice,
+                old,
+                new,
+            } => {
+                let (version, index) = match (new, old) {
+                    (Some(index), _) => (Version::New, *index),
+                    (None, Some(index)) => (Version::Old, *index),
+                    (None, None) => unreachable!("an alternative is held by a version"),
+                };
+                Location {
+                    version,
+                    pointer: format!("/{container}/{}/{choice}/{index}", pointer_token(name)),
+                }
+            }
+        }
+    }
+}
+
+/// `name` as one token of a JSON Pointer.
+fn pointer_token(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
+/// The choice keyword a definition holds its alternatives under.
+fn choice_of(definition: &Value) -> Option<(&'static str, &Vec<Value>)> {
+    CHOICE_KEYWORDS.into_iter().find_map(|keyword| {
+        definition
+            .get(keyword)
+            .and_then(Value::as_array)
+            .map(|alternatives| (keyword, alternatives))
+    })
+}
+
+/// `schema` without `keywords`.
+fn without(schema: &Value, keywords: &[&str]) -> Value {
+    match schema {
+        Value::Object(map) => Value::Object(
+            map.iter()
+                .filter(|(keyword, _)| !keywords.contains(&keyword.as_str()))
+                .map(|(keyword, value)| (keyword.clone(), value.clone()))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
+}
+
+/// The parts differing between the versions. Alternatives equal in both are the same alternative
+/// wherever they sit; the rest pair up in order, and what is left over was added or removed.
+fn edits(old: &Value, new: &Value) -> Vec<Edit> {
+    let mut found = Vec::new();
+    if without(old, &DEFINITION_KEYWORDS) != without(new, &DEFINITION_KEYWORDS) {
+        found.push(Edit::Root);
+    }
+    for container in DEFINITION_KEYWORDS {
+        let (Some(old_definitions), Some(new_definitions)) = (
+            old.get(container).and_then(Value::as_object),
+            new.get(container).and_then(Value::as_object),
+        ) else {
+            continue;
+        };
+        for (name, old_body) in old_definitions {
+            let Some(new_body) = new_definitions.get(name) else {
+                continue;
+            };
+            let (old_choice, new_choice) = (choice_of(old_body), choice_of(new_body));
+            let (Some((choice, old_alternatives)), Some((_, new_alternatives))) =
+                (old_choice, new_choice)
+            else {
+                if old_body != new_body {
+                    found.push(Edit::Definition {
+                        container,
+                        name: name.clone(),
+                    });
+                }
+                continue;
+            };
+            if old_choice.map(|(keyword, _)| keyword) != new_choice.map(|(keyword, _)| keyword) {
+                found.push(Edit::Definition {
+                    container,
+                    name: name.clone(),
+                });
+                continue;
+            }
+            if without(old_body, &[choice]) != without(new_body, &[choice]) {
+                found.push(Edit::Definition {
+                    container,
+                    name: name.clone(),
+                });
+            }
+            let mut unmatched_new: Vec<usize> = (0..new_alternatives.len()).collect();
+            let mut unmatched_old = Vec::new();
+            for (index, alternative) in old_alternatives.iter().enumerate() {
+                match unmatched_new
+                    .iter()
+                    .position(|candidate| new_alternatives[*candidate] == *alternative)
+                {
+                    Some(position) => {
+                        unmatched_new.remove(position);
+                    }
+                    None => unmatched_old.push(index),
+                }
+            }
+            let paired = unmatched_old.len().max(unmatched_new.len());
+            for position in 0..paired {
+                found.push(Edit::Alternative {
+                    container,
+                    name: name.clone(),
+                    choice,
+                    old: unmatched_old.get(position).copied(),
+                    new: unmatched_new.get(position).copied(),
+                });
+            }
+        }
+    }
+    found
+}
+
+/// The old version with one part taken from the new one. Definitions only the new version holds
+/// come along, since the part may refer to them; a definition nothing refers to changes nothing.
+fn with_edit(old: &Value, new: &Value, edit: &Edit) -> Value {
+    let mut hybrid = old.clone();
+    for container in DEFINITION_KEYWORDS {
+        let Some(new_definitions) = new.get(container).and_then(Value::as_object) else {
+            continue;
+        };
+        if hybrid.get(container).is_none() {
+            hybrid[container] = json!({});
+        }
+        let Some(definitions) = hybrid[container].as_object_mut() else {
+            continue;
+        };
+        for (name, body) in new_definitions {
+            if !definitions.contains_key(name) {
+                definitions.insert(name.clone(), body.clone());
+            }
+        }
+    }
+    match edit {
+        Edit::Root => {
+            let mut root = without(new, &DEFINITION_KEYWORDS);
+            for container in DEFINITION_KEYWORDS {
+                if let Some(definitions) = hybrid.get(container) {
+                    root[container] = definitions.clone();
+                }
+            }
+            root
+        }
+        Edit::Definition { container, name } => {
+            let mut body = new[container][name].clone();
+            if let (Some((choice, alternatives)), Some((new_choice, _))) =
+                (choice_of(&old[container][name]), choice_of(&body))
+            {
+                if choice == new_choice {
+                    body[choice] = Value::Array(alternatives.clone());
+                }
+            }
+            hybrid[container][name] = body;
+            hybrid
+        }
+        Edit::Alternative {
+            container,
+            name,
+            choice,
+            old: old_index,
+            new: new_index,
+        } => {
+            let taken = new_index.map(|index| new[container][name][choice][index].clone());
+            if let Some(alternatives) = hybrid[container][name][choice].as_array_mut() {
+                match (old_index, taken) {
+                    (Some(index), Some(alternative)) => alternatives[*index] = alternative,
+                    (None, Some(alternative)) => alternatives.push(alternative),
+                    (Some(index), None) => {
+                        alternatives.remove(*index);
+                    }
+                    (None, None) => {}
+                }
+            }
+            hybrid
+        }
+    }
+}
+
+/// The parts of the schema whose change alone narrows or widens it, and those left undecided.
+#[derive(Default)]
+struct Located {
+    narrowed: Vec<Location>,
+    narrowing_undecided: Vec<Location>,
+    widened: Vec<Location>,
+    widening_undecided: Vec<Location>,
+}
+
+impl Located {
+    /// Take each differing part from the new version alone and compare the result with the old
+    /// version.
+    fn find(
+        old: &Value,
+        new: &Value,
+        old_schema: &CanonicalSchema,
+        canonicalize: &dyn Fn(&Value) -> Result<CanonicalSchema, String>,
+    ) -> Self {
+        let mut located = Self::default();
+        let edits = edits(old, new);
+        if edits.len() > MAX_EDITS {
+            return located;
+        }
+        for edit in &edits {
+            let (keeps_old, adds_nothing) = match canonicalize(&with_edit(old, new, edit)) {
+                Ok(edited) => (
+                    edited.covers(old_schema).unwrap_or(Containment::Unknown),
+                    old_schema.covers(&edited).unwrap_or(Containment::Unknown),
+                ),
+                Err(_) => (Containment::Unknown, Containment::Unknown),
+            };
+            match keeps_old {
+                Containment::No => located.narrowed.push(edit.location()),
+                Containment::Unknown => located.narrowing_undecided.push(edit.location()),
+                Containment::Yes => {}
+            }
+            match adds_nothing {
+                Containment::No => located.widened.push(edit.location()),
+                Containment::Unknown => located.widening_undecided.push(edit.location()),
+                Containment::Yes => {}
+            }
+        }
+        located
+    }
+
+    /// The parts responsible for `change`, then those left undecided.
+    fn of(&self, change: Change) -> (&[Location], &[Location]) {
+        match change {
+            Change::Narrowing => (&self.narrowed, &self.narrowing_undecided),
+            Change::Widening => (&self.widened, &self.widening_undecided),
+        }
+    }
+}
+
 /// The value `--draft` takes for `draft`.
 fn draft_flag(draft: jsonschema::Draft) -> String {
     match draft {
@@ -1594,8 +1905,7 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         Err(error) => return fail_with_error(error),
     };
 
-    let canonicalize = |path: &Path| -> Result<_, String> {
-        let schema = read_json_or_yaml(path).map_err(|error| error.to_string())?;
+    let canonicalize = |schema: &Value| -> Result<CanonicalSchema, String> {
         let mut options = jsonschema::canonical::options().with_registry(&registry);
         if offline {
             options = options.offline();
@@ -1611,10 +1921,16 @@ fn run_compare(args: CompareArgs) -> ExitCode {
             options = options.should_validate_formats(validate_formats);
         }
         options
-            .canonicalize(&schema)
-            .map_err(|error| format!("{}: {error}", display_path(path)))
+            .canonicalize(schema)
+            .map_err(|error| error.to_string())
     };
-    let (old_schema, new_schema) = match (canonicalize(&old), canonicalize(&new)) {
+    let read = |path: &Path| -> Result<(Value, CanonicalSchema), String> {
+        let document = read_json_or_yaml(path).map_err(|error| error.to_string())?;
+        let schema =
+            canonicalize(&document).map_err(|error| format!("{}: {error}", display_path(path)))?;
+        Ok((document, schema))
+    };
+    let ((old_document, old_schema), (new_document, new_schema)) = match (read(&old), read(&new)) {
         (Ok(old), Ok(new)) => (old, new),
         (Err(error), _) | (_, Err(error)) => return fail_with_error(error),
     };
@@ -1636,21 +1952,54 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         Err(error) => return fail_with_error(error),
     };
 
+    let located = if narrowing.covered == Containment::No || widening.covered == Containment::No {
+        Located::find(&old_document, &new_document, &old_schema, &canonicalize)
+    } else {
+        Located::default()
+    };
+
     match output {
         CompareOutput::Text => {
             for check in [&narrowing, &widening] {
                 out!("{}", check.summary(&old, &new));
+                if check.covered == Containment::No {
+                    let (responsible, undecided) = located.of(check.change);
+                    for location in responsible {
+                        out!("  at {}", location.display(&old, &new));
+                    }
+                    for location in undecided {
+                        out!("  undecided at {}", location.display(&old, &new));
+                    }
+                }
                 if let Some(difference) = &check.difference {
                     out!("{difference:#}");
                 }
             }
         }
         CompareOutput::Json => {
+            let locations = |change: Change, responsible: bool| -> Value {
+                if (match change {
+                    Change::Narrowing => &narrowing,
+                    Change::Widening => &widening,
+                })
+                .covered
+                    != Containment::No
+                {
+                    return json!([]);
+                }
+                let (decided, undecided) = located.of(change);
+                let listed = if responsible { decided } else { undecided };
+                listed.iter().map(Location::as_json).collect()
+            };
             let report = json!({
                 "narrowing": narrowing.happened(),
                 "widening": widening.happened(),
                 "no_longer_accepted": narrowing.difference,
                 "newly_accepted": widening.difference,
+                "narrowed_at": locations(Change::Narrowing, true),
+                "widened_at": locations(Change::Widening, true),
+                "narrowing_undecided_at": locations(Change::Narrowing, false),
+                "widening_undecided_at": locations(Change::Widening, false),
             });
             out!("{report:#}");
         }
