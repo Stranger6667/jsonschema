@@ -410,8 +410,9 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
         }
         // Two object leaves: keep the objects both accept.
         (SchemaKind::Object(first), SchemaKind::Object(second)) => {
-            // Decided by one key, so the other keywords are never intersected.
-            if pinned_apart(left, right) {
+            // Decided by one key, so the other keywords are never intersected. Only a containment
+            // proof asks: it pays for every intersection out of a small allowance.
+            if ctx.assumes_any() && pinned_apart(left, right) {
                 return Schema::falsy();
             }
             object_leaf(
