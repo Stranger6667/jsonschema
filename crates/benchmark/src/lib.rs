@@ -9,6 +9,8 @@ pub static FAST_SCHEMA: &[u8] = include_bytes!("../data/fast_schema.json");
 pub static FHIR_SCHEMA: &[u8] = include_bytes!("../data/fhir.schema.json");
 pub static RECURSIVE_SCHEMA: &[u8] = include_bytes!("../data/recursive_schema.json");
 pub static OPEN_API_31: &[u8] = include_bytes!("../data/openapi31.json");
+/// One object with 1000 properties, about half of them required.
+pub static WIDE_OBJECT_SCHEMA: &[u8] = include_bytes!("../data/wide_object_schema.json");
 /// Parameter, property and branch schemas of the size a data generator canonicalizes.
 pub static SMALL_SCHEMAS: &[u8] = include_bytes!("../data/small_schemas.json");
 
@@ -21,6 +23,8 @@ static FAST_INVALID: &[u8] = include_bytes!("../data/fast_invalid.json");
 static FHIR: &[u8] = include_bytes!("../data/patient-example-d.json");
 static RECURSIVE_INSTANCE: &[u8] = include_bytes!("../data/recursive_instance.json");
 static PETSTORE_31: &[u8] = include_bytes!("../data/petstore31.json");
+static WIDE_OBJECT_VALID: &[u8] = include_bytes!("../data/wide_object_valid.json");
+static WIDE_OBJECT_INVALID: &[u8] = include_bytes!("../data/wide_object_invalid.json");
 
 /// Parses the given JSON fixture slice into a `serde_json::Value`.
 ///
@@ -42,6 +46,7 @@ pub enum Benchmark {
     Fhir,
     Recursive,
     OpenAPI31,
+    WideObject,
 }
 
 type BenchFunc<'a> = dyn FnMut(&str, &Value, &[BenchInstance]) + 'a;
@@ -57,6 +62,7 @@ impl Benchmark {
             Benchmark::Fhir,
             Benchmark::Recursive,
             Benchmark::OpenAPI31,
+            Benchmark::WideObject,
         ]
         .into_iter()
     }
@@ -79,7 +85,7 @@ pub struct BenchInstance {
 }
 
 pub struct BenchmarkSuite {
-    benchmarks: [LazyLock<BenchData>; 8],
+    benchmarks: [LazyLock<BenchData>; 9],
 }
 
 impl BenchmarkSuite {
@@ -164,6 +170,22 @@ impl BenchmarkSuite {
                         data: read_json(PETSTORE_31),
                         valid: true,
                     }],
+                }),
+                LazyLock::new(|| BenchData {
+                    name: "Wide object",
+                    schema: read_json(WIDE_OBJECT_SCHEMA),
+                    instances: vec![
+                        BenchInstance {
+                            name: "Valid".to_string(),
+                            data: read_json(WIDE_OBJECT_VALID),
+                            valid: true,
+                        },
+                        BenchInstance {
+                            name: "Invalid".to_string(),
+                            data: read_json(WIDE_OBJECT_INVALID),
+                            valid: false,
+                        },
+                    ],
                 }),
             ],
         }
