@@ -5,6 +5,7 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
 {
   "narrowed_at": [],
   "narrowing": "undecided",
+  "narrowing_reason": null,
   "narrowing_undecided_at": [],
   "newly_accepted": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -26,5 +27,6 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
     }
   ],
   "widening": "yes",
+  "widening_reason": null,
   "widening_undecided_at": []
 }

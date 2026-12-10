@@ -327,6 +327,7 @@ $ jsonschema-cli compare old.json new.json --output json
     }
   ],
   "narrowing": "yes",
+  "narrowing_reason": null,
   "narrowing_undecided_at": [],
   "newly_accepted": null,
   "no_longer_accepted": {
@@ -338,6 +339,7 @@ $ jsonschema-cli compare old.json new.json --output json
   },
   "widened_at": [],
   "widening": "no",
+  "widening_reason": null,
   "widening_undecided_at": []
 }
 ```
@@ -366,7 +368,14 @@ In GitHub Actions, compare the schema with the one on the base branch:
 ```
 
 A change the tool cannot decide is reported as `undecided`. It fails the run when `--fail-on`
-names that change, unless `--allow-undecided` is set.
+names that change, unless `--allow-undecided` is set. A schema the comparison does not support is
+undecided too, with the reason on the next line:
+
+```console
+$ jsonschema-cli compare old.json new.json
+undecided: new.json may reject values old.json accepts
+  reason: old.json cannot be compared: it uses a construct the comparison does not support, at #
+```
 
 ## Output formats (`validate`)
 

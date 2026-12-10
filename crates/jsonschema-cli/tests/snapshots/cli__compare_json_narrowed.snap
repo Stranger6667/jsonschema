@@ -10,6 +10,7 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
     }
   ],
   "narrowing": "yes",
+  "narrowing_reason": null,
   "narrowing_undecided_at": [],
   "newly_accepted": null,
   "no_longer_accepted": {
@@ -21,5 +22,6 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
   },
   "widened_at": [],
   "widening": "no",
+  "widening_reason": null,
   "widening_undecided_at": []
 }
