@@ -165,8 +165,14 @@ fn names_every_declared(required: &[Value], properties: &Map<String, Value>) -> 
             .all(|name| required.iter().any(|item| item.as_str() == Some(name)))
 }
 
+/// Object members one ordered pass may visit per required name, before lookups cost less.
+const MEMBERS_PER_ORDERED_NAME: usize = 4;
+
 pub(crate) struct RequiredValidator<F: Json = SerdeJson> {
     required: Vec<(PropertyName, F::PreparedKey)>,
+    /// The distinct names in ascending byte order, when members come in that order and the names
+    /// are too many for the bit scan.
+    ordered: Box<[PropertyName]>,
     location: Location,
 }
 
@@ -193,7 +199,22 @@ impl RequiredValidator {
                 }
             }
         }
-        Ok(Box::new(RequiredValidator { required, location }))
+        let ordered = if F::SORTED_MEMBERS && required.len() > MAX_SCANNED_REQUIRED {
+            let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+                .into_iter()
+                .map(|name| PropertyName::new(name.to_owned()))
+                .collect()
+        } else {
+            Box::default()
+        };
+        Ok(Box::new(RequiredValidator {
+            required,
+            ordered,
+            location,
+        }))
     }
 }
 
@@ -201,6 +222,27 @@ impl<F: Json> RequiredValidator<F> {
     #[inline]
     fn target(&self) -> u32 {
         (1_u32 << self.required.len()) - 1
+    }
+
+    /// Whether every required name is a member, decided by one pass over members in ascending
+    /// order; `None` to use lookups instead.
+    #[inline]
+    fn has_all_ordered<'a, O: Object<'a, F>>(&self, object: &O) -> Option<bool> {
+        if self.ordered.is_empty() || object.len() > MEMBERS_PER_ORDERED_NAME * self.ordered.len() {
+            return None;
+        }
+        let mut pending = self.ordered.iter();
+        let mut next = pending.next()?;
+        for (name, _) in object.members() {
+            let name: &str = name.as_ref();
+            if next.matches(KeyHead::of(name), name) {
+                match pending.next() {
+                    Some(following) => next = following,
+                    None => return Some(true),
+                }
+            }
+        }
+        Some(false)
     }
 
     /// One members pass marking each required name found, or `None` to use lookups instead.
@@ -260,6 +302,9 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
                 }
                 return found == target;
             }
+            if let Some(present) = self.has_all_ordered(&object) {
+                return present;
+            }
             self.required
                 .iter()
                 .all(|(_, key)| object.get(key).is_some())
@@ -279,6 +324,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
             let missing = match self.scanned(&object) {
                 Some(found) if found == self.target() => None,
                 Some(found) => Some(&self.required[found.trailing_ones() as usize].0),
+                None if self.has_all_ordered(&object) == Some(true) => None,
                 None => self
                     .required
                     .iter()
@@ -308,6 +354,9 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
         if let Some(object) = instance.as_object() {
             let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
             let found = self.scanned(&object);
+            if found.is_none() && self.has_all_ordered(&object) == Some(true) {
+                return;
+            }
             for (index, (property_name, key)) in self.required.iter().enumerate() {
                 let present = match found {
                     Some(found) => found & (1 << index) != 0,
@@ -918,6 +967,47 @@ mod tests {
         let schema = closed(&["a", "b", "c"], HASHMAP_THRESHOLD + 5, &json!({}));
         assert!(!outcome(&schema, &json!({"a": 1, "b": 2, "z": 3})).0);
         assert!(outcome(&schema, &json!({"a": 1, "b": 2, "c": 3})).0);
+    }
+
+    // More names than one bit scan covers: one pass over the sorted members, or lookups when the
+    // object is much larger than the list
+    #[test_case(&[], 0, &[]; "every name present")]
+    #[test_case(&[], 40, &[]; "every name present among other members")]
+    #[test_case(&["n00"], 0, &["n00"]; "first name missing")]
+    #[test_case(&["n10"], 40, &["n10"]; "middle name missing among other members")]
+    #[test_case(&["n19"], 0, &["n19"]; "last name missing")]
+    #[test_case(&["n03", "n17"], 0, &["n03", "n17"]; "two names missing")]
+    #[test_case(&["n10"], 200, &["n10"]; "name missing from an object much larger than the list")]
+    fn many_names(missing: &[&str], others: usize, expected: &[&str]) {
+        let names: Vec<String> = (0..20).map(|index| format!("n{index:02}")).collect();
+        let mut instance = Map::new();
+        for name in &names {
+            if !missing.contains(&name.as_str()) {
+                instance.insert(name.clone(), json!(1));
+            }
+        }
+        // Members sorting before, between and after the required names
+        for index in 0..others {
+            let prefix = ["a", "n05x", "z"][index % 3];
+            instance.insert(format!("{prefix}{index:03}"), json!(1));
+        }
+        let messages: Vec<String> = expected
+            .iter()
+            .map(|name| format!("\"{name}\" is a required property"))
+            .collect();
+        let errors: Vec<(String, String)> = messages
+            .iter()
+            .map(|message| ("/required".to_owned(), message.clone()))
+            .collect();
+        assert_eq!(
+            outcome(&json!({"required": names}), &Value::Object(instance)),
+            (
+                expected.is_empty(),
+                messages.first().cloned(),
+                errors.clone(),
+                errors
+            )
+        );
     }
 
     #[test_case(&json!({"required": ["a"]}), &json!({}), "/required")]
