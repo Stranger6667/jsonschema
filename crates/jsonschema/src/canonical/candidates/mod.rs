@@ -19,6 +19,10 @@ mod string;
 /// How far a candidate walks into a node before giving up.
 pub(crate) const DEPTH: u32 = 6;
 
+/// References and combinators a walk reads through on one value before giving up. They go no
+/// level down into the candidate, so they are counted apart from [`DEPTH`].
+const IN_PLACE_STEPS: u32 = 8;
+
 /// The longest instance worth building; past it the answer is left undecided instead of
 /// allocating what a keyword asks for.
 const CANDIDATE_LENGTH: u64 = 64;
@@ -52,6 +56,19 @@ pub(crate) fn search<'a>(
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
+    search_on_one_value(node, target, depth, IN_PLACE_STEPS, budget, ctx, visit)
+}
+
+/// [`search`] with `in_place` references and combinators left to read through on this value.
+fn search_on_one_value<'a>(
+    node: &'a Schema,
+    target: &dyn Fn(&str) -> Option<&'a Schema>,
+    depth: u32,
+    in_place: u32,
+    budget: &Cell<u32>,
+    ctx: &CanonicalizationContext,
+    visit: &mut Visit<'_>,
+) -> ControlFlow<()> {
     if depth == 0 || budget.get() == 0 {
         return ControlFlow::Continue(());
     }
@@ -59,13 +76,14 @@ pub(crate) fn search<'a>(
     let walk = Walk {
         target,
         depth,
+        in_place,
         budget,
         ctx,
     };
     match node.kind() {
         // A pointer accepts what its target does, so the instances worth trying are the target's.
         SchemaKind::Reference(uri) => match target(uri) {
-            Some(named) => walk.each(named, visit),
+            Some(named) => walk.same_value(named, visit),
             None => ControlFlow::Continue(()),
         },
         SchemaKind::True => visit(Value::Null),
@@ -75,7 +93,7 @@ pub(crate) fn search<'a>(
             .iter()
             .try_for_each(|value| visit(value.as_value().clone())),
         SchemaKind::MultiType(set) => set.iter().try_for_each(|ty| visit(shortest_instance(ty))),
-        SchemaKind::TypedGroup { body, .. } => walk.each(body, visit),
+        SchemaKind::TypedGroup { body, .. } => walk.same_value(body, visit),
         SchemaKind::String(leaf) => string::string(leaf.get()).into_iter().try_for_each(visit),
         SchemaKind::Integer(leaf) => number::integer(leaf.get(), visit),
         SchemaKind::Number(leaf) => number::number(leaf.get(), visit),
@@ -85,10 +103,10 @@ pub(crate) fn search<'a>(
         SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
             .as_slice()
             .iter()
-            .try_for_each(|branch| walk.each(branch, visit)),
+            .try_for_each(|branch| walk.same_value(branch, visit)),
         SchemaKind::OneOf(branches) => branches
             .iter()
-            .try_for_each(|branch| walk.each(branch, visit)),
+            .try_for_each(|branch| walk.same_value(branch, visit)),
         SchemaKind::False | SchemaKind::Not(_) | SchemaKind::Raw(_) => ControlFlow::Continue(()),
     }
 }
@@ -97,11 +115,29 @@ pub(crate) fn search<'a>(
 pub(super) struct Walk<'a, 'c> {
     target: &'c dyn Fn(&str) -> Option<&'a Schema>,
     depth: u32,
+    in_place: u32,
     budget: &'c Cell<u32>,
     ctx: &'c CanonicalizationContext,
 }
 
 impl<'a> Walk<'a, '_> {
+    /// Offer the instances worth trying against `schema`, which the value this walk is at answers
+    /// to as a whole.
+    fn same_value(&self, schema: &'a Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
+        let Some(in_place) = self.in_place.checked_sub(1) else {
+            return ControlFlow::Continue(());
+        };
+        search_on_one_value(
+            schema,
+            self.target,
+            self.depth,
+            in_place,
+            self.budget,
+            self.ctx,
+            visit,
+        )
+    }
+
     /// Offer the instances worth trying against `schema`, one level down, to `visit`.
     pub(super) fn each(&self, schema: &'a Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
         search(

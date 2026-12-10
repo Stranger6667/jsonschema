@@ -21,6 +21,7 @@
 - For a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - For a `$ref` under `propertyNames` compared with a wider copy of its target.
 - For narrowed `additionalProperties` or `patternProperties` of an object under a property.
+- For a difference reachable only through several `$ref`s and `anyOf` or `oneOf` branches.
 
 #### Canonicalization
 
