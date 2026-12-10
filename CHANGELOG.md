@@ -15,6 +15,7 @@
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `covers` answering `Unknown` for `oneOf` schemas whose branches are `$ref`s.
+- `covers` returning an `IncompatibleOperands` error for two schemas that each use `$ref: "#"`.
 - `covers` answering `Unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `covers` answering `Unknown` instead of `No` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `covers` and `satisfiability` answering `Unknown` for schemas with a recursive `$ref`.

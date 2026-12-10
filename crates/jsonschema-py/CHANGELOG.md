@@ -11,6 +11,7 @@
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for `oneOf` schemas whose branches are `$ref`s.
+- `CanonicalSchema.covers()` raising an error for two schemas that each use `$ref: "#"`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `CanonicalSchema.covers()` and `CanonicalSchema.satisfiability()` answering `UNKNOWN` for schemas with a recursive `$ref`.

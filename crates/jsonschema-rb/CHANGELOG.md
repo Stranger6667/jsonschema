@@ -11,6 +11,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
 - `CanonicalSchema#covers` answering `:unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
 - `CanonicalSchema#covers` answering `:unknown` for `oneOf` schemas whose branches are `$ref`s.
+- `CanonicalSchema#covers` raising an error for two schemas that each use `$ref: "#"`.
 - `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `propertyNames` compared with a wider copy of its target.
 - `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for schemas with a recursive `$ref`.
