@@ -3589,6 +3589,29 @@ fn covers_compares_two_documents_reading_their_own_roots(restriction: &Value) {
     assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
+fn definition_reading_the_document_root(restriction: &Value) -> Value {
+    let mut node = json!({"type": "object", "properties": {"parent": {"$ref": "#"}}});
+    node.as_object_mut()
+        .expect("an object")
+        .extend(restriction.as_object().expect("an object").clone());
+    json!({
+        "type": "object",
+        "properties": {"child": {"$ref": "#/$defs/Node"}},
+        "$defs": {"Node": node}
+    })
+}
+
+#[test_case(&json!({"required": ["span"]}); "a required property")]
+#[test_case(&json!({"minProperties": 1}); "a size")]
+fn covers_compares_two_documents_whose_definitions_read_their_roots(restriction: &Value) {
+    let wide =
+        canonicalize(&definition_reading_the_document_root(&json!({}))).expect("canonicalizes");
+    let narrow =
+        canonicalize(&definition_reading_the_document_root(restriction)).expect("canonicalizes");
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+    assert_ne!(narrow.covers(&wide).expect("compares"), Containment::Yes);
+}
+
 // Two operands reading `#` against different documents decline with `DocumentRoots`.
 #[test]
 fn two_documents_binding_the_root_differently_decline() {

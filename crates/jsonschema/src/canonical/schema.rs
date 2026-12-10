@@ -950,7 +950,7 @@ impl CanonicalSchema {
         self.check_operands(other)?;
         // The answer names no target, so where both sides read a root of their own, each reads
         // its root under a key instead: a containment proof assumes keys, and `#` is none.
-        if self.document.root != other.document.root
+        if self.document != other.document
             && reads_document_root(&self.inner, &self.document.definitions)
             && reads_document_root(&other.inner, &other.document.definitions)
         {
