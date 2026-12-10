@@ -29,6 +29,7 @@
 - For narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - For a difference reachable only through several `$ref`s and `anyOf` or `oneOf` branches.
 - For a difference in a later value of a required property, such as its second `anyOf` or `oneOf` branch.
+- For an optional property added to an object with `additionalProperties: false`.
 
 #### Canonicalization
 

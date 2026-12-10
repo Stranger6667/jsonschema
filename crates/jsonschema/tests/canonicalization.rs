@@ -4094,6 +4094,40 @@ fn covers_refutes_a_value_narrowed_in_one_kind_of_a_required_choice(narrow: &Val
     assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
+fn closed_recursive_tree(optional: &Value) -> Value {
+    let mut properties = json!({"expr": {"$ref": "#/$defs/Node"}});
+    properties
+        .as_object_mut()
+        .expect("an object")
+        .extend(optional.as_object().expect("an object").clone());
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": properties,
+                "required": ["expr"]
+            },
+            "Node": {
+                "type": "object",
+                "properties": {"operands": {"type": "array", "items": {"$ref": "#/$defs/Root"}}}
+            }
+        }
+    })
+}
+
+#[test]
+fn covers_refutes_an_optional_property_added_to_a_closed_recursive_object() {
+    let closed = canonicalize(&closed_recursive_tree(&json!({}))).expect("canonicalizes");
+    let wider = canonicalize(&closed_recursive_tree(
+        &json!({"comment": {"type": "string"}}),
+    ))
+    .expect("canonicalizes");
+    assert_eq!(closed.covers(&wider).expect("compares"), Containment::No);
+    assert_eq!(wider.covers(&closed).expect("compares"), Containment::Yes);
+}
+
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
 #[test]
 fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
