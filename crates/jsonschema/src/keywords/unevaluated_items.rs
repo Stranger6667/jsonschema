@@ -12,8 +12,9 @@ use std::{
 use crate::{
     compiler,
     evaluation::{ChildList, ErrorDescription},
+    keywords::BuiltinKeyword,
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     validator::{EvaluationResult, Validate, ValidationContext},
     Array, Json, Node, SerdeJson, ValidationError,
 };
@@ -811,7 +812,6 @@ fn compile_one_of<'a, F: Json>(
 
 /// Validator for the `unevaluatedItems` keyword.
 pub(crate) struct UnevaluatedItemsValidator<F: Json = SerdeJson> {
-    location: Location,
     validators: ItemsValidators<F>,
 }
 
@@ -823,10 +823,7 @@ impl UnevaluatedItemsValidator {
         let validators =
             compile_items_validators(ctx, parent, true).map_err(ValidationError::to_owned)?;
 
-        Ok(Box::new(UnevaluatedItemsValidator {
-            location: ctx.location().join("unevaluatedItems"),
-            validators,
-        }))
+        Ok(Box::new(UnevaluatedItemsValidator { validators }))
     }
 }
 
@@ -854,7 +851,7 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(array) = instance.as_array() {
@@ -875,8 +872,8 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
 
             if !unevaluated.is_empty() {
                 return Err(ValidationError::unevaluated_items(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::UnevaluatedItems),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     unevaluated,
@@ -920,8 +917,8 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
             if !unevaluated.is_empty() {
                 errors.push(ErrorDescription::from_validation_error(
                     &ValidationError::unevaluated_items(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
+                        Location::at_keyword(&BuiltinKeyword::UnevaluatedItems),
+                        LazyEvaluationPath::SameAsSchemaPath,
                         location.into(),
                         instance.lazy_value(),
                         unevaluated,

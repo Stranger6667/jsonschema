@@ -1186,17 +1186,45 @@ impl<F: Json> SchemaNode<F> {
     }
 }
 
-/// `uri` is resolved only when the keyword reported errors.
-fn stamp_absolute_location<'a>(
+/// Writes the location of the keyword an error stands for, when its validator left it to the node.
+#[inline]
+fn locate_keyword_error(
+    error: &mut ValidationError<'_>,
+    node: &Location,
+    metadata: &KeywordMetadata,
+    tracker: Option<&RefTracker>,
+) {
+    let own = match &metadata.keyword {
+        Keyword::Builtin(keyword) => Location::keyword_placeholder(keyword),
+        Keyword::Custom(_) => None,
+    };
+    if own.is_some_and(|placeholder| error.has_keyword_placeholder(placeholder)) {
+        error.set_keyword_location(metadata.location(node).clone(), tracker);
+    } else if let Some(keyword) = error.keyword_placeholder() {
+        let location = node.join(keyword);
+        error.set_keyword_location(location, tracker);
+    }
+}
+
+/// Locates the errors a keyword reported itself; those a deeper node already located pass
+/// through untouched. `uri` is resolved only when there is one to locate.
+fn locate_new_errors<'a>(
     errors: &mut [ValidationError<'_>],
     uri: impl FnOnce() -> Option<&'a Arc<Uri<String>>>,
+    mut locate: impl FnMut(&mut ValidationError<'_>),
 ) {
-    if errors.is_empty() {
+    let Some(first) = errors
+        .iter()
+        .position(ValidationError::is_unlocated_by_node)
+    else {
         return;
-    }
+    };
     let uri = uri();
-    for error in errors {
-        error.set_absolute_keyword_location(uri);
+    for error in &mut errors[first..] {
+        if error.is_unlocated_by_node() {
+            locate(error);
+            error.set_absolute_keyword_location(uri);
+        }
     }
 }
 
@@ -1295,7 +1323,8 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                 return entry
                     .validator
                     .validate(instance, location, tracker, ctx)
-                    .map_err(|e| {
+                    .map_err(|mut e| {
+                        locate_keyword_error(&mut e, &self.location, &kvs.metadata[0], tracker);
                         e.with_absolute_keyword_location(
                             kvs.metadata[0]
                                 .absolute_location(
@@ -1314,7 +1343,8 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                     entry
                         .validator
                         .validate(instance, location, tracker, ctx)
-                        .map_err(|e| {
+                        .map_err(|mut e| {
+                            locate_keyword_error(&mut e, &self.location, metadata, tracker);
                             e.with_absolute_keyword_location(
                                 metadata
                                     .absolute_location(
@@ -1331,7 +1361,11 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                     entry
                         .validator
                         .validate(instance, location, tracker, ctx)
-                        .map_err(|e| {
+                        .map_err(|mut e| {
+                            if let Some(keyword) = e.keyword_placeholder() {
+                                let location = self.location.join(keyword);
+                                e.set_keyword_location(location, tracker);
+                            }
                             e.with_absolute_keyword_location(
                                 entry
                                     .absolute_location(self.inner.absolute_base.as_ref())
@@ -1373,10 +1407,16 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                     entry
                         .validator
                         .collect_errors(instance, location, tracker, ctx, errors);
-                    stamp_absolute_location(&mut errors[start..], || {
-                        metadata
-                            .absolute_location(self.inner.absolute_base.as_ref(), &self.location)
-                    });
+                    locate_new_errors(
+                        &mut errors[start..],
+                        || {
+                            metadata.absolute_location(
+                                self.inner.absolute_base.as_ref(),
+                                &self.location,
+                            )
+                        },
+                        |error| locate_keyword_error(error, &self.location, metadata, tracker),
+                    );
                 }
             }
             NodeValidators::Boolean {
@@ -1384,7 +1424,7 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
             } => {
                 let start = errors.len();
                 v.collect_errors(instance, location, tracker, ctx, errors);
-                stamp_absolute_location(&mut errors[start..], || self.absolute_path());
+                locate_new_errors(&mut errors[start..], || self.absolute_path(), |_| {});
             }
             NodeValidators::Boolean {
                 validator: None, ..
@@ -1395,9 +1435,16 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                     entry
                         .validator
                         .collect_errors(instance, location, tracker, ctx, errors);
-                    stamp_absolute_location(&mut errors[start..], || {
-                        entry.absolute_location(self.inner.absolute_base.as_ref())
-                    });
+                    locate_new_errors(
+                        &mut errors[start..],
+                        || entry.absolute_location(self.inner.absolute_base.as_ref()),
+                        |error| {
+                            if let Some(keyword) = error.keyword_placeholder() {
+                                let location = self.location.join(keyword);
+                                error.set_keyword_location(location, tracker);
+                            }
+                        },
+                    );
                 }
             }
         }

@@ -4,9 +4,9 @@ use crate::{
     evaluation::{ChildList, ErrorDescription, InstancePosition},
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit, unit, SchemaSite},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Json, Node,
 };
@@ -14,7 +14,6 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MinLengthValidator {
     limit: u64,
-    location: Location,
 }
 
 impl<F: Json> Validate<F> for MinLengthValidator {
@@ -26,13 +25,13 @@ impl<F: Json> Validate<F> for MinLengthValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if instance.string_length_within(self.limit, u64::MAX) == Some(false) {
             return Err(ValidationError::min_length(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MinLength),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.limit,
@@ -195,10 +194,7 @@ pub(crate) fn compile<'a, F: Json>(
             max_site: SchemaSite::new(ctx, ctx.location().join("maxLength")),
         })));
     }
-    Some(Ok(Box::new(MinLengthValidator {
-        limit: minimum,
-        location,
-    })))
+    Some(Ok(Box::new(MinLengthValidator { limit: minimum })))
 }
 
 #[cfg(test)]

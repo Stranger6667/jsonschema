@@ -37,7 +37,7 @@
 //! value is longer than 5 characters
 //! ```
 use crate::{
-    paths::{LazyLocation, Location},
+    paths::{capture_evaluation_path, LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
     validator::LazyEvaluationPath,
     LazyInstance,
@@ -478,6 +478,10 @@ impl<'a> ValidationError<'a> {
     #[inline]
     #[must_use]
     pub fn schema_path(&self) -> &Location {
+        debug_assert!(
+            self.repr.schema_path.placeholder_keyword().is_none(),
+            "keyword location left unset"
+        );
         &self.repr.schema_path
     }
 
@@ -592,6 +596,45 @@ impl<'a> ValidationError<'a> {
     pub(crate) fn with_instance_path_prefix(mut self, prefix: &Location) -> Self {
         self.repr.instance_path = prefix.join_raw_suffix(self.repr.instance_path.as_str());
         self
+    }
+
+    /// The keyword whose location its validator left to the schema node. Only an error no node
+    /// has located yet can hold one, so errors passing up through parent nodes skip the check.
+    #[inline]
+    pub(crate) fn keyword_placeholder(&self) -> Option<&str> {
+        if self.is_unlocated_by_node() {
+            self.repr.schema_path.placeholder_keyword()
+        } else {
+            None
+        }
+    }
+
+    /// Whether no node has located this error and its schema path is `placeholder`.
+    #[inline]
+    pub(crate) fn has_keyword_placeholder(&self, placeholder: &Location) -> bool {
+        self.is_unlocated_by_node() && self.repr.schema_path.is_same(placeholder)
+    }
+
+    /// Whether no schema node has located this error yet.
+    #[inline]
+    pub(crate) fn is_unlocated_by_node(&self) -> bool {
+        matches!(
+            self.repr.absolute_keyword_location,
+            AbsoluteKeywordLocation::Unlocated
+        )
+    }
+
+    /// Validators leave the evaluation path as the schema path; only a `$ref` on the way changes it.
+    #[inline]
+    pub(crate) fn set_keyword_location(
+        &mut self,
+        location: Location,
+        tracker: Option<&RefTracker<'_>>,
+    ) {
+        if tracker.is_some() {
+            self.repr.tracker = capture_evaluation_path(tracker, &location);
+        }
+        self.repr.schema_path = location;
     }
 
     /// [`Self::with_absolute_keyword_location`] in place.

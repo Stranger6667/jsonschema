@@ -304,7 +304,7 @@ impl<F: Json> Validate<F> for ItemsObjectSkipPrefixValidator<F> {
 pub(crate) trait ItemType: Send + Sync + 'static {
     fn matches<F: Json>(item: &F::Node<'_>) -> bool;
     /// The validator the draft's `type` keyword compiles to for this type.
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F>;
+    fn compile_type<F: Json>() -> CompilationResult<'static, F>;
 }
 
 pub(crate) struct NumberItems;
@@ -320,8 +320,8 @@ impl ItemType for NumberItems {
         item.is_number()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
-        super::type_::NumberTypeValidator::compile(location)
+    fn compile_type<F: Json>() -> CompilationResult<'static, F> {
+        super::type_::NumberTypeValidator::compile()
     }
 }
 
@@ -331,8 +331,8 @@ impl ItemType for StringItems {
         item.is_string()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
-        super::type_::StringTypeValidator::compile(location)
+    fn compile_type<F: Json>() -> CompilationResult<'static, F> {
+        super::type_::StringTypeValidator::compile()
     }
 }
 
@@ -342,8 +342,8 @@ impl ItemType for BooleanItems {
         item.as_boolean().is_some()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
-        super::type_::BooleanTypeValidator::compile(location)
+    fn compile_type<F: Json>() -> CompilationResult<'static, F> {
+        super::type_::BooleanTypeValidator::compile()
     }
 }
 
@@ -354,8 +354,8 @@ impl ItemType for IntegerItems {
             .is_some_and(|n| super::type_::is_integer(&n))
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
-        super::type_::IntegerTypeValidator::compile(location)
+    fn compile_type<F: Json>() -> CompilationResult<'static, F> {
+        super::type_::IntegerTypeValidator::compile()
     }
 }
 
@@ -366,8 +366,8 @@ impl ItemType for IntegerItemsDraft4 {
             .is_some_and(|n| super::legacy::type_draft_4::is_integer(&n))
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
-        super::legacy::type_draft_4::IntegerTypeValidator::compile(location)
+    fn compile_type<F: Json>() -> CompilationResult<'static, F> {
+        super::legacy::type_draft_4::IntegerTypeValidator::compile()
     }
 }
 
@@ -388,7 +388,7 @@ impl<T: ItemType> ItemsTypeValidator<T> {
         let items = ctx.location().join("items");
         let type_ = items.join("type");
         Ok(Box::new(ItemsTypeValidator::<T, F> {
-            type_validator: T::compile_type(type_.clone())?,
+            type_validator: T::compile_type()?,
             items: SchemaSite::new(ctx, items),
             type_: SchemaSite::new(ctx, type_),
             item_type: PhantomData,
@@ -501,7 +501,10 @@ impl<T: ItemType, F: Json> Validate<F> for ItemsTypeValidator<T, F> {
             if !T::matches::<F>(&item) {
                 self.type_validator
                     .validate(&item, &location.push(idx), tracker, ctx)
-                    .map_err(|error| {
+                    .map_err(|mut error| {
+                        if error.keyword_placeholder().is_some() {
+                            error.set_keyword_location(self.type_.location.clone(), tracker);
+                        }
                         error
                             .with_absolute_keyword_location(self.type_.absolute_location().cloned())
                     })?;
@@ -533,6 +536,9 @@ impl<T: ItemType, F: Json> Validate<F> for ItemsTypeValidator<T, F> {
                 );
                 let uri = self.type_.absolute_location();
                 for error in &mut errors[start..] {
+                    if error.keyword_placeholder().is_some() {
+                        error.set_keyword_location(self.type_.location.clone(), tracker);
+                    }
                     error.set_absolute_keyword_location(uri);
                 }
             }

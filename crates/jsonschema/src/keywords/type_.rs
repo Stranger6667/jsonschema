@@ -3,7 +3,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::ErrorDescription,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     paths::Location,
     types::{JsonType, JsonTypeSet},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -12,11 +12,10 @@ use crate::{
 use serde_json::{json, Map, Value};
 use std::{borrow::Cow, str::FromStr, sync::Arc};
 
-use crate::paths::{LazyLocation, RefTracker};
+use crate::paths::{LazyEvaluationPath, LazyLocation, RefTracker};
 
 pub(crate) struct MultipleTypesValidator {
     types: JsonTypeSet,
-    location: Location,
 }
 
 impl MultipleTypesValidator {
@@ -54,7 +53,7 @@ impl MultipleTypesValidator {
                 }
             }
         }
-        Ok(Box::new(MultipleTypesValidator { types, location }))
+        Ok(Box::new(MultipleTypesValidator { types }))
     }
 }
 
@@ -70,15 +69,15 @@ impl<F: Json> Validate<F> for MultipleTypesValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::multiple_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.types,
@@ -96,14 +95,12 @@ impl<F: Json> Validate<F> for MultipleTypesValidator {
     }
 }
 
-pub(crate) struct NullTypeValidator {
-    location: Location,
-}
+pub(crate) struct NullTypeValidator;
 
 impl NullTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(NullTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(NullTypeValidator))
     }
 }
 
@@ -119,15 +116,15 @@ impl<F: Json> Validate<F> for NullTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Null,
@@ -152,14 +149,12 @@ impl<F: Json> Validate<F> for NullTypeValidator {
     }
 }
 
-pub(crate) struct BooleanTypeValidator {
-    location: Location,
-}
+pub(crate) struct BooleanTypeValidator;
 
 impl BooleanTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(BooleanTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(BooleanTypeValidator))
     }
 }
 
@@ -175,15 +170,15 @@ impl<F: Json> Validate<F> for BooleanTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Boolean,
@@ -208,14 +203,12 @@ impl<F: Json> Validate<F> for BooleanTypeValidator {
     }
 }
 
-pub(crate) struct StringTypeValidator {
-    location: Location,
-}
+pub(crate) struct StringTypeValidator;
 
 impl StringTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(StringTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(StringTypeValidator))
     }
 }
 
@@ -232,15 +225,15 @@ impl<F: Json> Validate<F> for StringTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::String,
@@ -265,14 +258,12 @@ impl<F: Json> Validate<F> for StringTypeValidator {
     }
 }
 
-pub(crate) struct ArrayTypeValidator {
-    location: Location,
-}
+pub(crate) struct ArrayTypeValidator;
 
 impl ArrayTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(ArrayTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(ArrayTypeValidator))
     }
 }
 
@@ -289,15 +280,15 @@ impl<F: Json> Validate<F> for ArrayTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Array,
@@ -322,14 +313,12 @@ impl<F: Json> Validate<F> for ArrayTypeValidator {
     }
 }
 
-pub(crate) struct ObjectTypeValidator {
-    location: Location,
-}
+pub(crate) struct ObjectTypeValidator;
 
 impl ObjectTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(ObjectTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(ObjectTypeValidator))
     }
 }
 
@@ -350,15 +339,15 @@ impl<F: Json> Validate<F> for ObjectTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Object,
@@ -383,14 +372,12 @@ impl<F: Json> Validate<F> for ObjectTypeValidator {
     }
 }
 
-pub(crate) struct NumberTypeValidator {
-    location: Location,
-}
+pub(crate) struct NumberTypeValidator;
 
 impl NumberTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(NumberTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(NumberTypeValidator))
     }
 }
 
@@ -406,15 +393,15 @@ impl<F: Json> Validate<F> for NumberTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Number,
@@ -439,14 +426,12 @@ impl<F: Json> Validate<F> for NumberTypeValidator {
     }
 }
 
-pub(crate) struct IntegerTypeValidator {
-    location: Location,
-}
+pub(crate) struct IntegerTypeValidator;
 
 impl IntegerTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(IntegerTypeValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(IntegerTypeValidator))
     }
 }
 
@@ -462,15 +447,15 @@ impl<F: Json> Validate<F> for IntegerTypeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::single_type_error(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Type),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 JsonType::Integer,
@@ -545,13 +530,13 @@ fn compile_single_type<'a, F: Json>(
     instance: &'a Value,
 ) -> CompilationResult<'a, F> {
     match JsonType::from_str(item) {
-        Ok(JsonType::Array) => ArrayTypeValidator::compile(location),
-        Ok(JsonType::Boolean) => BooleanTypeValidator::compile(location),
-        Ok(JsonType::Integer) => IntegerTypeValidator::compile(location),
-        Ok(JsonType::Null) => NullTypeValidator::compile(location),
-        Ok(JsonType::Number) => NumberTypeValidator::compile(location),
-        Ok(JsonType::Object) => ObjectTypeValidator::compile(location),
-        Ok(JsonType::String) => StringTypeValidator::compile(location),
+        Ok(JsonType::Array) => ArrayTypeValidator::compile(),
+        Ok(JsonType::Boolean) => BooleanTypeValidator::compile(),
+        Ok(JsonType::Integer) => IntegerTypeValidator::compile(),
+        Ok(JsonType::Null) => NullTypeValidator::compile(),
+        Ok(JsonType::Number) => NumberTypeValidator::compile(),
+        Ok(JsonType::Object) => ObjectTypeValidator::compile(),
+        Ok(JsonType::String) => StringTypeValidator::compile(),
         Err(()) => Err(ValidationError::compile_error(
             location.clone(),
             location,

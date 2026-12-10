@@ -1,9 +1,9 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     numeric,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
@@ -12,6 +12,22 @@ use jsonschema_value::num_cmp::NumCmp;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
+/// The keyword whose limit a validator checks, from the name of its error.
+macro_rules! limit_keyword {
+    (minimum) => {
+        BuiltinKeyword::Minimum
+    };
+    (maximum) => {
+        BuiltinKeyword::Maximum
+    };
+    (exclusive_minimum) => {
+        BuiltinKeyword::ExclusiveMinimum
+    };
+    (exclusive_maximum) => {
+        BuiltinKeyword::ExclusiveMaximum
+    };
+}
+
 macro_rules! define_numeric_keywords {
     ($($struct_name:ident => $fn_name:path => $error_fn_name:ident),* $(,)?) => {
         $(
@@ -19,12 +35,11 @@ macro_rules! define_numeric_keywords {
             pub(crate) struct $struct_name<T> {
                 pub(super) limit: T,
                 limit_val: Value,
-                location: Location,
             }
 
-            impl<T> From<(T, Value, Location)> for $struct_name<T> {
-                fn from((limit, limit_val, location): (T, Value, Location)) -> Self {
-                    Self { limit, limit_val, location }
+            impl<T> From<(T, Value)> for $struct_name<T> {
+                fn from((limit, limit_val): (T, Value)) -> Self {
+                    Self { limit, limit_val }
                 }
             }
 
@@ -40,15 +55,15 @@ macro_rules! define_numeric_keywords {
                     &self,
                     instance: &F::Node<'i>,
                     location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
+                    _tracker: Option<&RefTracker>,
                     ctx: &mut ValidationContext,
                 ) -> Result<(), ValidationError<'i>> {
                     if Validate::<F>::is_valid(self, instance, ctx) {
                         Ok(())
                     } else {
                         Err(ValidationError::$error_fn_name(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
+                            Location::at_keyword(&limit_keyword!($error_fn_name)),
+                            LazyEvaluationPath::SameAsSchemaPath,
                             location.into(),
                             instance.lazy_value(),
                             self.limit_val.clone(),
@@ -80,8 +95,8 @@ pub(crate) mod bigint_validators {
     use jsonschema_value::JsonNumber;
 
     use super::{
-        numeric, Json, LazyLocation, Location, Node, RefTracker, Validate, ValidationContext,
-        ValidationError, Value,
+        numeric, BuiltinKeyword, Json, LazyEvaluationPath, LazyLocation, Location, Node,
+        RefTracker, Validate, ValidationContext, ValidationError, Value,
     };
     use crate::numeric::bignum::{
         f64_ge_bigfrac, f64_ge_bigint, f64_gt_bigfrac, f64_gt_bigint, f64_le_bigfrac,
@@ -99,12 +114,11 @@ pub(crate) mod bigint_validators {
             pub(crate) struct $struct_name {
                 pub(super) limit: BigInt,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: BigInt, limit_val: Value, location: Location) -> Self {
-                    Self { limit, limit_val, location }
+                pub(crate) fn new(limit: BigInt, limit_val: Value) -> Self {
+                    Self { limit, limit_val }
                 }
             }
 
@@ -113,15 +127,15 @@ pub(crate) mod bigint_validators {
                     &self,
                     instance: &F::Node<'i>,
                     location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
+                    _tracker: Option<&RefTracker>,
                     ctx: &mut ValidationContext,
                 ) -> Result<(), ValidationError<'i>> {
                     if Validate::<F>::is_valid(self, instance, ctx) {
                         Ok(())
                     } else {
                         Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
+                            Location::at_keyword(&limit_keyword!($error_fn)),
+                            LazyEvaluationPath::SameAsSchemaPath,
                             location.into(),
                             instance.lazy_value(),
                             self.limit_val.clone(),
@@ -211,12 +225,11 @@ pub(crate) mod bigint_validators {
             pub(crate) struct $struct_name {
                 pub(super) limit: BigFraction,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: BigFraction, limit_val: Value, location: Location) -> Self {
-                    Self { limit, limit_val, location }
+                pub(crate) fn new(limit: BigFraction, limit_val: Value) -> Self {
+                    Self { limit, limit_val }
                 }
             }
 
@@ -225,15 +238,15 @@ pub(crate) mod bigint_validators {
                     &self,
                     instance: &F::Node<'i>,
                     location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
+                    _tracker: Option<&RefTracker>,
                     ctx: &mut ValidationContext,
                 ) -> Result<(), ValidationError<'i>> {
                     if Validate::<F>::is_valid(self, instance, ctx) {
                         Ok(())
                     } else {
                         Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
+                            Location::at_keyword(&limit_keyword!($error_fn)),
+                            LazyEvaluationPath::SameAsSchemaPath,
                             location.into(),
                             instance.lazy_value(),
                             self.limit_val.clone(),
@@ -315,12 +328,11 @@ pub(crate) mod bigint_validators {
             pub(crate) struct $struct_name {
                 pub(super) limit: Decimal,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: Decimal, limit_val: Value, location: Location) -> Self {
-                    Self { limit, limit_val, location }
+                pub(crate) fn new(limit: Decimal, limit_val: Value) -> Self {
+                    Self { limit, limit_val }
                 }
             }
 
@@ -329,15 +341,15 @@ pub(crate) mod bigint_validators {
                     &self,
                     instance: &F::Node<'i>,
                     location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
+                    _tracker: Option<&RefTracker>,
                     ctx: &mut ValidationContext,
                 ) -> Result<(), ValidationError<'i>> {
                     if Validate::<F>::is_valid(self, instance, ctx) {
                         Ok(())
                     } else {
                         Err(ValidationError::$error_fn(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
+                            Location::at_keyword(&limit_keyword!($error_fn)),
+                            LazyEvaluationPath::SameAsSchemaPath,
                             location.into(),
                             instance.lazy_value(),
                             self.limit_val.clone(),
@@ -361,17 +373,11 @@ pub(crate) mod bigint_validators {
 }
 
 #[inline]
-fn create_validator<T, V, F: Json>(
-    ctx: &compiler::Context<F>,
-    keyword: &str,
-    limit: T,
-    schema: &Value,
-) -> CompilationResult<'static, F>
+fn create_validator<T, V, F: Json>(limit: T, schema: &Value) -> CompilationResult<'static, F>
 where
-    V: From<(T, Value, Location)> + Validate<F> + 'static,
+    V: From<(T, Value)> + Validate<F> + 'static,
 {
-    let location = ctx.location().join(keyword);
-    Ok(Box::new(V::from((limit, schema.clone(), location))))
+    Ok(Box::new(V::from((limit, schema.clone()))))
 }
 
 fn number_type_error<'a, F: Json>(
@@ -393,22 +399,22 @@ macro_rules! create_numeric_validator {
     ($validator_type:ident, $ctx:expr, $keyword:expr, $limit:expr, $schema:expr) => {
         if let Some(limit) = $limit.as_u64() {
             Some(create_validator::<_, $validator_type<u64>, _>(
-                $ctx, $keyword, limit, $schema,
+                limit, $schema,
             ))
         } else if let Some(limit) = $limit.as_i64() {
             Some(create_validator::<_, $validator_type<i64>, _>(
-                $ctx, $keyword, limit, $schema,
+                limit, $schema,
             ))
         } else {
             #[cfg(feature = "arbitrary-precision")]
             {
-                if let Some(result) = create_bigint_validator($ctx, $keyword, $limit, $schema) {
+                if let Some(result) = create_bigint_validator($keyword, $limit, $schema) {
                     return Some(result);
                 }
             }
             if let Some(limit_f64) = $limit.as_f64() {
                 Some(create_validator::<_, $validator_type<f64>, _>(
-                    $ctx, $keyword, limit_f64, $schema,
+                    limit_f64, $schema,
                 ))
             } else {
                 // Past `f64` and not placed exactly (e.g. `1e10000`), so the limit becomes the
@@ -421,8 +427,6 @@ macro_rules! create_numeric_validator {
                     f64::INFINITY
                 };
                 Some(create_validator::<_, $validator_type<f64>, _>(
-                    $ctx,
-                    $keyword,
                     infinity_limit,
                     $schema,
                 ))
@@ -433,7 +437,6 @@ macro_rules! create_numeric_validator {
 
 #[cfg(feature = "arbitrary-precision")]
 fn create_bigint_validator<F: Json>(
-    ctx: &compiler::Context<F>,
     keyword: &str,
     limit: &serde_json::Number,
     schema: &Value,
@@ -445,20 +448,15 @@ fn create_bigint_validator<F: Json>(
     };
 
     if let Some(decimal_limit) = numeric::bignum::past_digit_budget(limit.as_str()) {
-        let location = ctx.location().join(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(DecimalMinimum::new(decimal_limit, schema.clone(), location)),
-            "maximum" => Box::new(DecimalMaximum::new(decimal_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(DecimalExclusiveMinimum::new(
-                decimal_limit,
-                schema.clone(),
-                location,
-            )),
-            "exclusiveMaximum" => Box::new(DecimalExclusiveMaximum::new(
-                decimal_limit,
-                schema.clone(),
-                location,
-            )),
+            "minimum" => Box::new(DecimalMinimum::new(decimal_limit, schema.clone())),
+            "maximum" => Box::new(DecimalMaximum::new(decimal_limit, schema.clone())),
+            "exclusiveMinimum" => {
+                Box::new(DecimalExclusiveMinimum::new(decimal_limit, schema.clone()))
+            }
+            "exclusiveMaximum" => {
+                Box::new(DecimalExclusiveMaximum::new(decimal_limit, schema.clone()))
+            }
             _ => return None,
         };
         return Some(Ok(validator));
@@ -466,20 +464,15 @@ fn create_bigint_validator<F: Json>(
 
     // Try BigInt first for large integers
     if let Some(bigint_limit) = numeric::bignum::try_parse_bigint(limit) {
-        let location = ctx.location().join(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(BigIntMinimum::new(bigint_limit, schema.clone(), location)),
-            "maximum" => Box::new(BigIntMaximum::new(bigint_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(BigIntExclusiveMinimum::new(
-                bigint_limit,
-                schema.clone(),
-                location,
-            )),
-            "exclusiveMaximum" => Box::new(BigIntExclusiveMaximum::new(
-                bigint_limit,
-                schema.clone(),
-                location,
-            )),
+            "minimum" => Box::new(BigIntMinimum::new(bigint_limit, schema.clone())),
+            "maximum" => Box::new(BigIntMaximum::new(bigint_limit, schema.clone())),
+            "exclusiveMinimum" => {
+                Box::new(BigIntExclusiveMinimum::new(bigint_limit, schema.clone()))
+            }
+            "exclusiveMaximum" => {
+                Box::new(BigIntExclusiveMaximum::new(bigint_limit, schema.clone()))
+            }
             _ => return None,
         };
         return Some(Ok(validator));
@@ -487,20 +480,15 @@ fn create_bigint_validator<F: Json>(
 
     // If not a BigInt, try BigFraction for exact decimal precision
     if let Some(bigfrac_limit) = numeric::bignum::try_parse_bigfraction(limit) {
-        let location = ctx.location().join(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(BigFracMinimum::new(bigfrac_limit, schema.clone(), location)),
-            "maximum" => Box::new(BigFracMaximum::new(bigfrac_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(BigFracExclusiveMinimum::new(
-                bigfrac_limit,
-                schema.clone(),
-                location,
-            )),
-            "exclusiveMaximum" => Box::new(BigFracExclusiveMaximum::new(
-                bigfrac_limit,
-                schema.clone(),
-                location,
-            )),
+            "minimum" => Box::new(BigFracMinimum::new(bigfrac_limit, schema.clone())),
+            "maximum" => Box::new(BigFracMaximum::new(bigfrac_limit, schema.clone())),
+            "exclusiveMinimum" => {
+                Box::new(BigFracExclusiveMinimum::new(bigfrac_limit, schema.clone()))
+            }
+            "exclusiveMaximum" => {
+                Box::new(BigFracExclusiveMaximum::new(bigfrac_limit, schema.clone()))
+            }
             _ => return None,
         };
         return Some(Ok(validator));

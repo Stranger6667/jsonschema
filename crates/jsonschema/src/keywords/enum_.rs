@@ -1,8 +1,8 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{CompilationResult, NotNullable, Nullability, Nullable},
-    paths::{LazyLocation, Location, RefTracker},
+    keywords::{BuiltinKeyword, CompilationResult, NotNullable, Nullability, Nullable},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName},
     types::{JsonType, JsonTypeSet},
     validator::{Validate, ValidationContext},
@@ -21,7 +21,6 @@ pub(crate) struct EnumValidator {
     // Types that occur in items
     types: JsonTypeSet,
     items: Vec<Value>,
-    location: Location,
 }
 
 impl EnumValidator {
@@ -29,7 +28,6 @@ impl EnumValidator {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
     ) -> CompilationResult<'a, F> {
         let mut types = JsonTypeSet::empty();
         for item in items {
@@ -39,7 +37,6 @@ impl EnumValidator {
             options: Arc::new(schema.clone()),
             items: items.to_vec(),
             types,
-            location,
         }))
     }
 }
@@ -49,15 +46,15 @@ impl<F: Json> Validate<F> for EnumValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::enumeration(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Enum),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.options,
@@ -79,7 +76,6 @@ impl<F: Json> Validate<F> for EnumValidator {
 pub(crate) struct SingleValueEnumValidator {
     value: Value,
     options: Arc<Value>,
-    location: Location,
 }
 
 impl SingleValueEnumValidator {
@@ -87,12 +83,10 @@ impl SingleValueEnumValidator {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         value: &'a Value,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(SingleValueEnumValidator {
             options: Arc::new(schema.clone()),
             value: value.clone(),
-            location,
         }))
     }
 }
@@ -102,15 +96,15 @@ impl<F: Json> Validate<F> for SingleValueEnumValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::enumeration(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Enum),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.options,
@@ -127,7 +121,6 @@ impl<F: Json> Validate<F> for SingleValueEnumValidator {
 pub(crate) struct SmallStringEnumValidator<N> {
     options: Arc<Value>,
     items: Vec<PropertyName>,
-    location: Location,
     nullability: PhantomData<N>,
 }
 
@@ -136,7 +129,6 @@ impl<N: Nullability> SmallStringEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(SmallStringEnumValidator::<N> {
             options: Arc::new(schema.clone()),
@@ -145,7 +137,6 @@ impl<N: Nullability> SmallStringEnumValidator<N> {
                 .filter_map(Value::as_str)
                 .map(|item| PropertyName::new(item.to_owned()))
                 .collect(),
-            location,
             nullability: PhantomData,
         }))
     }
@@ -156,15 +147,15 @@ impl<F: Json, N: Nullability> Validate<F> for SmallStringEnumValidator<N> {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::enumeration(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Enum),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.options,
@@ -187,7 +178,6 @@ impl<F: Json, N: Nullability> Validate<F> for SmallStringEnumValidator<N> {
 pub(crate) struct BigStringEnumValidator<N> {
     options: Arc<Value>,
     items: AHashSet<Box<str>>,
-    location: Location,
     nullability: PhantomData<N>,
 }
 
@@ -196,7 +186,6 @@ impl<N: Nullability> BigStringEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(BigStringEnumValidator::<N> {
             options: Arc::new(schema.clone()),
@@ -205,7 +194,6 @@ impl<N: Nullability> BigStringEnumValidator<N> {
                 .filter_map(Value::as_str)
                 .map(Into::into)
                 .collect(),
-            location,
             nullability: PhantomData,
         }))
     }
@@ -216,15 +204,15 @@ impl<F: Json, N: Nullability> Validate<F> for BigStringEnumValidator<N> {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::enumeration(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Enum),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.options,
@@ -247,7 +235,6 @@ pub(crate) struct IntegerEnumValidator<N> {
     items: Vec<Value>,
     /// Sorted and deduplicated; answers for instances written as an `i64`.
     integers: Vec<i64>,
-    location: Location,
     nullability: PhantomData<N>,
 }
 
@@ -256,7 +243,6 @@ impl<N: Nullability> IntegerEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
     ) -> CompilationResult<'a, F> {
         let mut integers: Vec<i64> = items.iter().filter_map(Value::as_i64).collect();
         integers.sort_unstable();
@@ -265,7 +251,6 @@ impl<N: Nullability> IntegerEnumValidator<N> {
             options: Arc::new(schema.clone()),
             items: items.iter().filter(|v| !v.is_null()).cloned().collect(),
             integers,
-            location,
             nullability: PhantomData,
         }))
     }
@@ -276,15 +261,15 @@ impl<F: Json, N: Nullability> Validate<F> for IntegerEnumValidator<N> {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::enumeration(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Enum),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.options,
@@ -313,41 +298,32 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::Array(items) = schema {
-        let location = ctx.location().join("enum");
         if items.len() == 1 {
             let value = items.iter().next().expect("Vec is not empty");
-            Some(SingleValueEnumValidator::compile(schema, value, location))
+            Some(SingleValueEnumValidator::compile(schema, value))
         } else if items
             .iter()
             .all(|v| matches!(v, Value::String(_) | Value::Null))
         {
             let small = items.len() <= STRING_ENUM_THRESHOLD;
             match (small, items.iter().any(Value::is_null)) {
-                (true, true) => Some(SmallStringEnumValidator::<Nullable>::compile(
-                    schema, items, location,
-                )),
+                (true, true) => Some(SmallStringEnumValidator::<Nullable>::compile(schema, items)),
                 (true, false) => Some(SmallStringEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
+                    schema, items,
                 )),
-                (false, true) => Some(BigStringEnumValidator::<Nullable>::compile(
-                    schema, items, location,
-                )),
+                (false, true) => Some(BigStringEnumValidator::<Nullable>::compile(schema, items)),
                 (false, false) => Some(BigStringEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
+                    schema, items,
                 )),
             }
         } else if items.iter().all(|v| v.is_null() || v.as_i64().is_some()) {
             if items.iter().any(Value::is_null) {
-                Some(IntegerEnumValidator::<Nullable>::compile(
-                    schema, items, location,
-                ))
+                Some(IntegerEnumValidator::<Nullable>::compile(schema, items))
             } else {
-                Some(IntegerEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
-                ))
+                Some(IntegerEnumValidator::<NotNullable>::compile(schema, items))
             }
         } else {
-            Some(EnumValidator::compile(schema, items, location))
+            Some(EnumValidator::compile(schema, items))
         }
     } else {
         let location = ctx.location().join("enum");

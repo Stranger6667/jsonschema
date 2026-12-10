@@ -3,9 +3,9 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Json, Node,
 };
@@ -13,7 +13,6 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MaxLengthValidator {
     limit: u64,
-    location: Location,
 }
 
 impl MaxLengthValidator {
@@ -21,12 +20,14 @@ impl MaxLengthValidator {
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         schema: &'a Value,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         let Some(limit) = size_limit(ctx, schema) else {
-            return Err(fail_on_non_positive_integer(schema, location));
+            return Err(fail_on_non_positive_integer(
+                schema,
+                ctx.location().join("maxLength"),
+            ));
         };
-        Ok(Box::new(MaxLengthValidator { limit, location }))
+        Ok(Box::new(MaxLengthValidator { limit }))
     }
 }
 
@@ -39,13 +40,13 @@ impl<F: Json> Validate<F> for MaxLengthValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if instance.string_length_within(0, self.limit) == Some(false) {
             return Err(ValidationError::max_length(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MaxLength),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.limit,
@@ -81,8 +82,7 @@ pub(crate) fn compile<'a, F: Json>(
     {
         return None;
     }
-    let location = ctx.location().join("maxLength");
-    Some(MaxLengthValidator::compile(ctx, schema, location))
+    Some(MaxLengthValidator::compile(ctx, schema))
 }
 
 #[cfg(test)]

@@ -1,7 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     paths::Location,
     validator::{Validate, ValidationContext},
     Array, Json, Node,
@@ -9,18 +9,16 @@ use crate::{
 use serde_json::{Map, Number, Value};
 use std::sync::Arc;
 
-use crate::paths::{LazyLocation, RefTracker};
+use crate::paths::{LazyEvaluationPath, LazyLocation, RefTracker};
 
 struct ConstArrayValidator {
     value: Arc<Value>,
-    location: Location,
 }
 impl ConstArrayValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(value: &Value, location: Location) -> CompilationResult<'_, F> {
+    pub(crate) fn compile<F: Json>(value: &Value) -> CompilationResult<'_, F> {
         Ok(Box::new(ConstArrayValidator {
             value: Arc::new(value.clone()),
-            location,
         }))
     }
 }
@@ -29,15 +27,15 @@ impl<F: Json> Validate<F> for ConstArrayValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -61,17 +59,12 @@ impl<F: Json> Validate<F> for ConstArrayValidator {
 
 struct ConstBooleanValidator {
     value: Arc<Value>,
-    location: Location,
 }
 impl ConstBooleanValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        value: bool,
-        location: Location,
-    ) -> CompilationResult<'a, F> {
+    pub(crate) fn compile<'a, F: Json>(value: bool) -> CompilationResult<'a, F> {
         Ok(Box::new(ConstBooleanValidator {
             value: Arc::new(Value::Bool(value)),
-            location,
         }))
     }
 }
@@ -80,15 +73,15 @@ impl<F: Json> Validate<F> for ConstBooleanValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -104,14 +97,12 @@ impl<F: Json> Validate<F> for ConstBooleanValidator {
 
 struct ConstNullValidator {
     value: Arc<Value>,
-    location: Location,
 }
 impl ConstNullValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
         Ok(Box::new(ConstNullValidator {
             value: Arc::new(Value::Null),
-            location,
         }))
     }
 }
@@ -120,15 +111,15 @@ impl<F: Json> Validate<F> for ConstNullValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -144,15 +135,13 @@ impl<F: Json> Validate<F> for ConstNullValidator {
 struct ConstNumberValidator {
     // The original `Number` keeps the error message free of precision loss
     value: Arc<Value>,
-    location: Location,
 }
 
 impl ConstNumberValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(value: &Number, location: Location) -> CompilationResult<'_, F> {
+    pub(crate) fn compile<F: Json>(value: &Number) -> CompilationResult<'_, F> {
         Ok(Box::new(ConstNumberValidator {
             value: Arc::new(Value::Number(value.clone())),
-            location,
         }))
     }
 }
@@ -162,15 +151,15 @@ impl<F: Json> Validate<F> for ConstNumberValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -190,15 +179,13 @@ impl<F: Json> Validate<F> for ConstNumberValidator {
 
 pub(crate) struct ConstObjectValidator {
     value: Arc<Value>,
-    location: Location,
 }
 
 impl ConstObjectValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(value: &Value, location: Location) -> CompilationResult<'_, F> {
+    pub(crate) fn compile<F: Json>(value: &Value) -> CompilationResult<'_, F> {
         Ok(Box::new(ConstObjectValidator {
             value: Arc::new(value.clone()),
-            location,
         }))
     }
 }
@@ -208,15 +195,15 @@ impl<F: Json> Validate<F> for ConstObjectValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -232,15 +219,13 @@ impl<F: Json> Validate<F> for ConstObjectValidator {
 
 pub(crate) struct ConstStringValidator {
     value: Arc<Value>,
-    location: Location,
 }
 
 impl ConstStringValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(value: &Value, location: Location) -> CompilationResult<'_, F> {
+    pub(crate) fn compile<F: Json>(value: &Value) -> CompilationResult<'_, F> {
         Ok(Box::new(ConstStringValidator {
             value: Arc::new(value.clone()),
-            location,
         }))
     }
 }
@@ -250,15 +235,15 @@ impl<F: Json> Validate<F> for ConstStringValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::constant(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Const),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 &self.value,
@@ -278,18 +263,17 @@ impl<F: Json> Validate<F> for ConstStringValidator {
 
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
-    ctx: &compiler::Context<F>,
+    _ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("const");
     match schema {
-        Value::Array(_) => Some(ConstArrayValidator::compile(schema, location)),
-        Value::Bool(item) => Some(ConstBooleanValidator::compile(*item, location)),
-        Value::Null => Some(ConstNullValidator::compile(location)),
-        Value::Number(item) => Some(ConstNumberValidator::compile(item, location)),
-        Value::Object(_) => Some(ConstObjectValidator::compile(schema, location)),
-        Value::String(_) => Some(ConstStringValidator::compile(schema, location)),
+        Value::Array(_) => Some(ConstArrayValidator::compile(schema)),
+        Value::Bool(item) => Some(ConstBooleanValidator::compile(*item)),
+        Value::Null => Some(ConstNullValidator::compile()),
+        Value::Number(item) => Some(ConstNumberValidator::compile(item)),
+        Value::Object(_) => Some(ConstObjectValidator::compile(schema)),
+        Value::String(_) => Some(ConstStringValidator::compile(schema)),
     }
 }
 

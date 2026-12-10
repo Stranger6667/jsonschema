@@ -41,6 +41,7 @@
 ### Performance
 
 - `iter_errors` faster on valid objects of schemas with `required`.
+- Lower memory use of compiled validators.
 
 ## [0.65.0] - 2026-12-07
 

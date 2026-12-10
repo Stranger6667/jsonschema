@@ -10,7 +10,7 @@ use referencing::{
     unescape_segment, write_escaped_str, write_index, JsonPointerNode, JsonPointerSegment,
 };
 
-use crate::keywords::Keyword;
+use crate::keywords::{BuiltinKeyword, Keyword};
 
 /// A location segment.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -41,6 +41,10 @@ const _: () = assert!(std::mem::size_of::<LazyLocation<'static, 'static>>() == 3
 
 /// Cached empty location - very common for root-level errors.
 static EMPTY_LOCATION: OnceLock<Location> = OnceLock::new();
+/// Real locations are empty or start with `/`.
+const KEYWORD_PLACEHOLDER_MARK: char = '\0';
+static KEYWORD_PLACEHOLDERS: [OnceLock<Location>; 64] = [const { OnceLock::new() }; 64];
+const _: () = assert!((BuiltinKeyword::DynamicRef as usize) < 64);
 
 /// Cached single-index paths for indices 0-15.
 /// Cloning these is just an atomic increment (Arc clone).
@@ -593,6 +597,33 @@ impl Location {
     /// The cached empty `Location`, borrowed.
     pub(crate) fn empty() -> &'static Location {
         EMPTY_LOCATION.get_or_init(|| Self(Arc::from("")))
+    }
+
+    /// Stands in for the location of `keyword` in an error; the schema node running the keyword's
+    /// validator writes the real one in, so validators need not keep it.
+    pub(crate) fn at_keyword(keyword: &BuiltinKeyword) -> Self {
+        KEYWORD_PLACEHOLDERS[keyword.clone() as usize]
+            .get_or_init(|| {
+                let mut placeholder = String::with_capacity(keyword.as_str().len() + 1);
+                placeholder.push(KEYWORD_PLACEHOLDER_MARK);
+                placeholder.push_str(keyword.as_str());
+                Self(Arc::from(placeholder))
+            })
+            .clone()
+    }
+
+    /// The location [`Location::at_keyword`] returns for `keyword`, once created.
+    pub(crate) fn keyword_placeholder(keyword: &BuiltinKeyword) -> Option<&'static Location> {
+        KEYWORD_PLACEHOLDERS[keyword.clone() as usize].get()
+    }
+
+    pub(crate) fn is_same(&self, other: &Location) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    /// The keyword a location from [`Location::at_keyword`] stands in for.
+    pub(crate) fn placeholder_keyword(&self) -> Option<&str> {
+        self.0.strip_prefix(KEYWORD_PLACEHOLDER_MARK)
     }
 
     pub(crate) fn from_escaped(escaped: &str) -> Self {

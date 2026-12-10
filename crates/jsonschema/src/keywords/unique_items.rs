@@ -1,8 +1,8 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
-    paths::{LazyLocation, Location, RefTracker},
+    keywords::{BuiltinKeyword, CompilationResult},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     validator::{Validate, ValidationContext},
     Array, Json, Node,
 };
@@ -15,14 +15,12 @@ fn has_unique_items<F: Json>(instance: &F::Node<'_>) -> bool {
     array.is_unique()
 }
 
-pub(crate) struct UniqueItemsValidator {
-    location: Location,
-}
+pub(crate) struct UniqueItemsValidator;
 
 impl UniqueItemsValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
-        Ok(Box::new(UniqueItemsValidator { location }))
+    pub(crate) fn compile<'a, F: Json>() -> CompilationResult<'a, F> {
+        Ok(Box::new(UniqueItemsValidator))
     }
 }
 
@@ -35,15 +33,15 @@ impl<F: Json> Validate<F> for UniqueItemsValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if has_unique_items::<F>(instance) {
             Ok(())
         } else {
             Err(ValidationError::unique_items(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::UniqueItems),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
             ))
@@ -53,14 +51,13 @@ impl<F: Json> Validate<F> for UniqueItemsValidator {
 
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
-    ctx: &compiler::Context<F>,
+    _ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::Bool(value) = schema {
         if *value {
-            let location = ctx.location().join("uniqueItems");
-            Some(UniqueItemsValidator::compile(location))
+            Some(UniqueItemsValidator::compile())
         } else {
             None
         }

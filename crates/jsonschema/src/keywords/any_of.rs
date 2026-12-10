@@ -1,4 +1,4 @@
-use crate::{evaluation::InstancePosition, LazyInstance};
+use crate::{evaluation::InstancePosition, keywords::BuiltinKeyword, LazyInstance};
 use std::borrow::Cow;
 
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
     evaluation::ChildList,
     keywords::discriminator::{Candidates, Discriminator, Dispatch, NoDispatch},
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, SerdeJson,
@@ -19,7 +19,6 @@ use super::CompilationResult;
 pub(crate) struct AnyOfValidator<F: Json, D = NoDispatch> {
     schemas: Vec<SchemaNode<F>>,
     dispatch: D,
-    location: Location,
 }
 
 impl AnyOfValidator<SerdeJson> {
@@ -36,17 +35,11 @@ impl AnyOfValidator<SerdeJson> {
                 let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
                 schemas.push(node);
             }
-            let location = ctx.location().clone();
             Ok(match Discriminator::compile(&ctx, items) {
-                Some(dispatch) => Box::new(AnyOfValidator {
-                    schemas,
-                    dispatch,
-                    location,
-                }),
+                Some(dispatch) => Box::new(AnyOfValidator { schemas, dispatch }),
                 None => Box::new(AnyOfValidator {
                     schemas,
                     dispatch: NoDispatch,
-                    location,
                 }),
             })
         } else {
@@ -87,8 +80,8 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for AnyOfValidator<F, D> {
             Ok(())
         } else {
             Err(ValidationError::any_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AnyOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.schemas
@@ -121,8 +114,8 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for AnyOfValidator<F, D> {
             branches.push(branch);
         }
         errors.push(ValidationError::any_of(
-            self.location.clone(),
-            crate::paths::capture_evaluation_path(tracker, &self.location),
+            Location::at_keyword(&BuiltinKeyword::AnyOf),
+            LazyEvaluationPath::SameAsSchemaPath,
             location.into(),
             instance.lazy_value(),
             branches,
@@ -184,7 +177,6 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for AnyOfValidator<F, D> {
 /// Optimized validator for `anyOf` with a single subschema.
 pub(crate) struct SingleAnyOfValidator<F: Json> {
     node: SchemaNode<F>,
-    location: Location,
 }
 
 impl SingleAnyOfValidator<SerdeJson> {
@@ -196,10 +188,7 @@ impl SingleAnyOfValidator<SerdeJson> {
         let any_of_ctx = ctx.new_at_location("anyOf");
         let item_ctx = any_of_ctx.new_at_location(0);
         let node = compiler::compile(&item_ctx, item_ctx.as_resource_ref(schema))?;
-        Ok(Box::new(SingleAnyOfValidator {
-            node,
-            location: any_of_ctx.location().clone(),
-        }))
+        Ok(Box::new(SingleAnyOfValidator { node }))
     }
 }
 
@@ -219,8 +208,8 @@ impl<F: Json> Validate<F> for SingleAnyOfValidator<F> {
             Ok(())
         } else {
             Err(ValidationError::any_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AnyOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 vec![{
@@ -248,8 +237,8 @@ impl<F: Json> Validate<F> for SingleAnyOfValidator<F> {
         self.node
             .collect_errors(instance, location, tracker, ctx, &mut branch);
         errors.push(ValidationError::any_of(
-            self.location.clone(),
-            crate::paths::capture_evaluation_path(tracker, &self.location),
+            Location::at_keyword(&BuiltinKeyword::AnyOf),
+            LazyEvaluationPath::SameAsSchemaPath,
             location.into(),
             instance.lazy_value(),
             vec![branch],

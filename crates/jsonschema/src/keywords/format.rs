@@ -18,9 +18,9 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::Annotations,
-    keywords::{rfc3986, CompilationResult},
+    keywords::{rfc3986, BuiltinKeyword, CompilationResult},
     options::{PatternEngineOptions, PatternSyntax},
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Draft, Json, Node,
@@ -1216,16 +1216,14 @@ macro_rules! format_validators {
         $(
             $(#[$meta])*
             struct $validator {
-                location: Location,
                 annotation: Annotations,
             }
 
             $(#[$meta])*
             impl $validator {
-                pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-                    let location = ctx.location().join("format");
+                pub(crate) fn compile<'a, F: Json>(_ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
                     let annotation = Annotations::new(Value::String($format.to_owned()));
-                    Ok(Box::new($validator { location, annotation }))
+                    Ok(Box::new($validator { annotation }))
                 }
             }
 
@@ -1243,14 +1241,14 @@ macro_rules! format_validators {
                     &self,
                     instance: &F::Node<'i>,
                     location: &LazyLocation,
-                    tracker: Option<&RefTracker>,
+                    _tracker: Option<&RefTracker>,
                     ctx: &mut ValidationContext,
                 ) -> Result<(), ValidationError<'i>> {
                     if instance.is_string() {
                         if !Validate::<F>::is_valid(self, instance, ctx) {
                             return Err(ValidationError::format(
-                                self.location.clone(),
-                                crate::paths::capture_evaluation_path(tracker, &self.location),
+                                Location::at_keyword(&BuiltinKeyword::Format),
+                                LazyEvaluationPath::SameAsSchemaPath,
                                 location.into(),
                                 instance.lazy_value(),
                                 $format,
@@ -1304,17 +1302,14 @@ format_validators!(
 
 // `format: regex`, with each string's verdict cached in `ValidationContext`
 struct RegexValidator {
-    location: Location,
     annotation: Annotations,
     pattern_options: PatternEngineOptions,
 }
 
 impl RegexValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
         let annotation = Annotations::new(Value::String("regex".to_owned()));
         Ok(Box::new(RegexValidator {
-            location,
             annotation,
             pattern_options: ctx.config().pattern_options(),
         }))
@@ -1337,13 +1332,13 @@ impl<F: Json> Validate<F> for RegexValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if instance.is_string() && !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::format(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Format),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 "regex",
@@ -1356,18 +1351,15 @@ impl<F: Json> Validate<F> for RegexValidator {
 }
 
 struct EmailValidator {
-    location: Location,
     annotation: Annotations,
     email_options: Option<EmailAddressOptions>,
 }
 
 impl EmailValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
         let annotation = Annotations::new(Value::String("email".to_owned()));
         let email_options = ctx.config().email_options().copied();
         Ok(Box::new(EmailValidator {
-            location,
             annotation,
             email_options,
         }))
@@ -1387,13 +1379,13 @@ impl<F: Json> Validate<F> for EmailValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if instance.is_string() && !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::format(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Format),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 "email",
@@ -1407,7 +1399,6 @@ impl<F: Json> Validate<F> for EmailValidator {
 
 #[cfg(feature = "idna")]
 struct IdnEmailValidator {
-    location: Location,
     annotation: Annotations,
     email_options: Option<EmailAddressOptions>,
 }
@@ -1415,11 +1406,9 @@ struct IdnEmailValidator {
 #[cfg(feature = "idna")]
 impl IdnEmailValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
         let annotation = Annotations::new(Value::String("idn-email".to_owned()));
         let email_options = ctx.config().email_options().copied();
         Ok(Box::new(IdnEmailValidator {
-            location,
             annotation,
             email_options,
         }))
@@ -1440,13 +1429,13 @@ impl<F: Json> Validate<F> for IdnEmailValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if instance.is_string() && !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::format(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Format),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 "idn-email",
@@ -1459,21 +1448,17 @@ impl<F: Json> Validate<F> for IdnEmailValidator {
 }
 
 struct CustomFormatValidator {
-    location: Location,
     annotation: Annotations,
     format_name: String,
     check: CustomFormat,
 }
 impl CustomFormatValidator {
     pub(crate) fn compile<'a, F: Json>(
-        ctx: &compiler::Context<F>,
         format_name: String,
         check: CustomFormat,
     ) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
         let annotation = Annotations::new(Value::String(format_name.clone()));
         Ok(Box::new(CustomFormatValidator {
-            location,
             annotation,
             format_name,
             check,
@@ -1486,15 +1471,15 @@ impl<F: Json> Validate<F> for CustomFormatValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if Validate::<F>::is_valid(self, instance, ctx) {
             Ok(())
         } else {
             Err(ValidationError::format(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::Format),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.format_name.clone(),
@@ -1792,11 +1777,7 @@ pub(crate) fn compile<'a, F: Json>(
         if ctx.validates_formats_by_default() {
             // Format validation is enabled: each specific validator carries its own annotation
             if let Some((name, func)) = ctx.get_format(format) {
-                return Some(CustomFormatValidator::compile(
-                    ctx,
-                    name.clone(),
-                    func.clone(),
-                ));
+                return Some(CustomFormatValidator::compile(name.clone(), func.clone()));
             }
             let draft = ctx.draft();
             match builtin_format(draft, format) {

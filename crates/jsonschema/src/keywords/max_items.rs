@@ -3,9 +3,9 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Array, Json, Node,
 };
@@ -13,7 +13,6 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MaxItemsValidator {
     limit: u64,
-    location: Location,
 }
 
 impl MaxItemsValidator {
@@ -21,12 +20,14 @@ impl MaxItemsValidator {
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         schema: &'a Value,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         let Some(limit) = size_limit(ctx, schema) else {
-            return Err(fail_on_non_positive_integer(schema, location));
+            return Err(fail_on_non_positive_integer(
+                schema,
+                ctx.location().join("maxItems"),
+            ));
         };
-        Ok(Box::new(MaxItemsValidator { limit, location }))
+        Ok(Box::new(MaxItemsValidator { limit }))
     }
 }
 
@@ -44,14 +45,14 @@ impl<F: Json> Validate<F> for MaxItemsValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(array) = instance.as_array() {
             if (array.len() as u64) > self.limit {
                 return Err(ValidationError::max_items(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::MaxItems),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     self.limit,
@@ -78,8 +79,7 @@ pub(crate) fn compile<'a, F: Json>(
     _parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("maxItems");
-    Some(MaxItemsValidator::compile(ctx, schema, location))
+    Some(MaxItemsValidator::compile(ctx, schema))
 }
 
 #[cfg(test)]

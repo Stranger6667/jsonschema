@@ -7,11 +7,11 @@ use crate::{
     evaluation::{Annotations, ChildList, EvaluationNode, InstancePosition},
     keywords::{
         helpers::{false_schema_unit, unit_over, SchemaSite},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
     node::SchemaNode,
     options::PatternEngineOptions,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     properties::{
         are_properties_valid, compile_big_map, compile_dynamic_prop_map_validator,
         compile_fancy_regex_patterns, compile_regex_patterns, compile_small_map, BigValidatorsMap,
@@ -390,7 +390,6 @@ impl<F: Json> Validate<F> for AdditionalPropertiesFalseValidator {
 /// `additionalProperties: false` beside `properties`.
 pub(crate) struct AdditionalPropertiesNotEmptyFalseValidator<M> {
     properties: M,
-    location: Location,
     sites: ObjectSites,
 }
 impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<SmallValidatorsMap<F>> {
@@ -401,7 +400,6 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<SmallValidatorsMap<F>> 
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator {
             properties: compile_small_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         }))
     }
@@ -414,7 +412,6 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<BigValidatorsMap<F>> {
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator {
             properties: compile_big_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         }))
     }
@@ -460,7 +457,6 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<SmallValida
     ) -> CompilationResult<'a, F> {
         let closed = AdditionalPropertiesNotEmptyFalseValidator {
             properties: compile_small_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         };
         let by_entry = required_bits(
@@ -479,7 +475,6 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<BigValidato
     ) -> CompilationResult<'a, F> {
         let closed = AdditionalPropertiesNotEmptyFalseValidator {
             properties: compile_big_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         };
         let by_entry = required_bits(
@@ -518,8 +513,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
                     node.validate(&value, &location.push(name), tracker, ctx)?;
                 } else {
                     return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
+                        Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                        LazyEvaluationPath::SameAsSchemaPath,
                         location.into(),
                         instance.lazy_value(),
                         vec![property.as_ref().to_owned()],
@@ -551,8 +546,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -673,7 +668,6 @@ pub(crate) struct AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
     properties: M,
     /// Checked by `is_valid` only; the `required` validator beside this one reports it.
     required: String,
-    location: Location,
     sites: ObjectSites,
 }
 impl<M> AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
@@ -681,7 +675,6 @@ impl<M> AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
         AdditionalPropertiesNotEmptyFalseWithRequired1Validator {
             properties,
             required,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         }
     }
@@ -767,8 +760,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
                     node.validate(&value, &location.push(name), tracker, ctx)?;
                 } else {
                     return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
+                        Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                        LazyEvaluationPath::SameAsSchemaPath,
                         location.into(),
                         instance.lazy_value(),
                         vec![property.as_ref().to_owned()],
@@ -800,8 +793,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -1145,7 +1138,6 @@ impl<F: Json, R: PropertyPattern> Validate<F> for AdditionalPropertiesWithPatter
 /// `additionalProperties: false` beside `patternProperties`.
 pub(crate) struct AdditionalPropertiesWithPatternsFalseValidator<R, F: Json = SerdeJson> {
     patterns: Vec<(R, SchemaNode<F>)>,
-    location: Location,
     sites: ObjectSites,
 }
 
@@ -1195,8 +1187,8 @@ impl<F: Json, R: PropertyPattern> Validate<F>
                 }
                 if !has_match {
                     return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
+                        Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                        LazyEvaluationPath::SameAsSchemaPath,
                         location.into(),
                         instance.lazy_value(),
                         vec![property.as_ref().to_owned()],
@@ -1241,8 +1233,8 @@ impl<F: Json, R: PropertyPattern> Validate<F>
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -1576,7 +1568,6 @@ pub(crate) struct AdditionalPropertiesWithPatternsNotEmptyFalseValidator<M, R, F
     /// Maps property name -> indices into `patterns` Vec for patterns that match.
     /// Matches that did not finish at compile time run again at validation.
     property_pattern_indices: AHashMap<String, Box<[PatternIndex]>>,
-    location: Location,
     sites: ObjectSites,
 }
 
@@ -1688,8 +1679,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
                     }
                     if !has_match {
                         return Err(ValidationError::additional_properties(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
+                            Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                            LazyEvaluationPath::SameAsSchemaPath,
                             location.into(),
                             instance.lazy_value(),
                             vec![property.as_ref().to_owned()],
@@ -1771,8 +1762,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::AdditionalProperties),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -1932,7 +1923,6 @@ fn compile_pattern_non_empty_false<'a, R, F: Json>(
 where
     R: PropertyPattern + 'static,
 {
-    let kctx = ctx.new_at_location("additionalProperties");
     let property_pattern_indices = precompute_property_pattern_indices(map.keys(), &patterns);
 
     if map.len() < HASHMAP_THRESHOLD {
@@ -1942,7 +1932,6 @@ where
                 patterns,
                 property_pattern_indices,
                 sites: ObjectSites::new(ctx, true, true),
-                location: kctx.location().clone(),
             },
         )))
     } else {
@@ -1952,7 +1941,6 @@ where
                 patterns,
                 property_pattern_indices,
                 sites: ObjectSites::new(ctx, true, true),
-                location: kctx.location().clone(),
             },
         )))
     }
@@ -1997,7 +1985,6 @@ pub(crate) fn compile<'a, F: Json>(
                                 Some(Ok(Box::new(
                                     AdditionalPropertiesWithPatternsFalseValidator {
                                         patterns,
-                                        location: ctx.location().join("additionalProperties"),
                                         sites: ObjectSites::new(ctx, false, true),
                                     },
                                 )))
@@ -2062,7 +2049,6 @@ pub(crate) fn compile<'a, F: Json>(
                                 Some(Ok(Box::new(
                                     AdditionalPropertiesWithPatternsFalseValidator {
                                         patterns,
-                                        location: ctx.location().join("additionalProperties"),
                                         sites: ObjectSites::new(ctx, false, true),
                                     },
                                 )))

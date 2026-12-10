@@ -7,10 +7,10 @@ use crate::{
     evaluation::{ChildList, ErrorDescription},
     keywords::{
         discriminator::{Candidates, Discriminator, Dispatch, NoDispatch},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, SerdeJson,
@@ -20,7 +20,6 @@ use serde_json::{Map, Value};
 pub(crate) struct OneOfValidator<F: Json, D = NoDispatch> {
     schemas: Vec<SchemaNode<F>>,
     dispatch: D,
-    location: Location,
 }
 
 impl OneOfValidator<SerdeJson> {
@@ -37,17 +36,11 @@ impl OneOfValidator<SerdeJson> {
                 let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
                 schemas.push(node);
             }
-            let location = ctx.location().clone();
             Ok(match Discriminator::compile(&ctx, items) {
-                Some(dispatch) => Box::new(OneOfValidator {
-                    schemas,
-                    dispatch,
-                    location,
-                }),
+                Some(dispatch) => Box::new(OneOfValidator { schemas, dispatch }),
                 None => Box::new(OneOfValidator {
                     schemas,
                     dispatch: NoDispatch,
-                    location,
                 }),
             })
         } else {
@@ -120,7 +113,6 @@ impl<F: Json, D: Dispatch<F>> OneOfValidator<F, D> {
 /// With exactly one schema, `oneOf` behaves identically to `anyOf`.
 pub(crate) struct SingleOneOfValidator<F: Json> {
     node: SchemaNode<F>,
-    location: Location,
 }
 
 impl SingleOneOfValidator<SerdeJson> {
@@ -132,10 +124,7 @@ impl SingleOneOfValidator<SerdeJson> {
         let one_of_ctx = ctx.new_at_location("oneOf");
         let item_ctx = one_of_ctx.new_at_location(0);
         let node = compiler::compile(&item_ctx, item_ctx.as_resource_ref(schema))?;
-        Ok(Box::new(SingleOneOfValidator {
-            node,
-            location: one_of_ctx.location().clone(),
-        }))
+        Ok(Box::new(SingleOneOfValidator { node }))
     }
 }
 
@@ -155,8 +144,8 @@ impl<F: Json> Validate<F> for SingleOneOfValidator<F> {
             Ok(())
         } else {
             Err(ValidationError::one_of_not_valid(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::OneOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 vec![{
@@ -207,8 +196,8 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for OneOfValidator<F, D> {
         if let Some(idx) = first_valid_idx {
             if self.are_others_valid(instance, candidates, idx, ctx) {
                 return Err(ValidationError::one_of_multiple_valid(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::OneOf),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     self.schemas
@@ -224,8 +213,8 @@ impl<F: Json, D: Dispatch<F>> Validate<F> for OneOfValidator<F, D> {
             Ok(())
         } else {
             Err(ValidationError::one_of_not_valid(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::OneOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.schemas

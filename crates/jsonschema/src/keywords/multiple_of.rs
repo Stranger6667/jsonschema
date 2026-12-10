@@ -1,9 +1,9 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     numeric,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
@@ -20,7 +20,6 @@ pub(crate) struct MultipleOfFloatValidator {
     multiple_of: f64,
     #[cfg(feature = "arbitrary-precision")]
     original_value: serde_json::Number,
-    location: Location,
 }
 
 impl MultipleOfFloatValidator {
@@ -28,13 +27,11 @@ impl MultipleOfFloatValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: f64,
         #[cfg(feature = "arbitrary-precision")] original_value: &serde_json::Number,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfFloatValidator {
             multiple_of,
             #[cfg(feature = "arbitrary-precision")]
             original_value: original_value.clone(),
-            location,
         }))
     }
 }
@@ -52,15 +49,15 @@ impl<F: Json> Validate<F> for MultipleOfFloatValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             #[cfg(feature = "arbitrary-precision")]
             {
                 return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     Value::Number(self.original_value.clone()),
@@ -69,8 +66,8 @@ impl<F: Json> Validate<F> for MultipleOfFloatValidator {
             #[cfg(not(feature = "arbitrary-precision"))]
             {
                 return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     self.multiple_of,
@@ -87,7 +84,6 @@ pub(crate) struct MultipleOfWholeValidator {
     multiple_of: u64,
     // The divisor as `ValidationErrorKind::MultipleOf` reports it.
     reported: f64,
-    location: Location,
 }
 
 #[cfg(not(feature = "arbitrary-precision"))]
@@ -102,13 +98,13 @@ impl<F: Json> Validate<F> for MultipleOfWholeValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 self.reported,
@@ -122,7 +118,6 @@ pub(crate) struct MultipleOfIntegerValidator {
     multiple_of: f64,
     #[cfg(feature = "arbitrary-precision")]
     original_value: serde_json::Number,
-    location: Location,
 }
 
 impl MultipleOfIntegerValidator {
@@ -130,13 +125,11 @@ impl MultipleOfIntegerValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: f64,
         #[cfg(feature = "arbitrary-precision")] original_value: &serde_json::Number,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfIntegerValidator {
             multiple_of,
             #[cfg(feature = "arbitrary-precision")]
             original_value: original_value.clone(),
-            location,
         }))
     }
 }
@@ -154,15 +147,15 @@ impl<F: Json> Validate<F> for MultipleOfIntegerValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             #[cfg(feature = "arbitrary-precision")]
             {
                 return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     Value::Number(self.original_value.clone()),
@@ -171,8 +164,8 @@ impl<F: Json> Validate<F> for MultipleOfIntegerValidator {
             #[cfg(not(feature = "arbitrary-precision"))]
             {
                 return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
+                    Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                    LazyEvaluationPath::SameAsSchemaPath,
                     location.into(),
                     instance.lazy_value(),
                     self.multiple_of,
@@ -187,7 +180,6 @@ impl<F: Json> Validate<F> for MultipleOfIntegerValidator {
 pub(crate) struct MultipleOfBigIntValidator {
     multiple_of: num_bigint::BigInt,
     original_value: serde_json::Number,
-    location: Location,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -196,12 +188,10 @@ impl MultipleOfBigIntValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: num_bigint::BigInt,
         original_value: &serde_json::Number,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfBigIntValidator {
             multiple_of,
             original_value: original_value.clone(),
-            location,
         }))
     }
 }
@@ -236,13 +226,13 @@ impl<F: Json> Validate<F> for MultipleOfBigIntValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 Value::Number(self.original_value.clone()),
@@ -256,7 +246,6 @@ impl<F: Json> Validate<F> for MultipleOfBigIntValidator {
 pub(crate) struct MultipleOfBigFracValidator {
     multiple_of: fraction::BigFraction,
     original_value: serde_json::Number,
-    location: Location,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -265,12 +254,10 @@ impl MultipleOfBigFracValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: fraction::BigFraction,
         original_value: &serde_json::Number,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfBigFracValidator {
             multiple_of,
             original_value: original_value.clone(),
-            location,
         }))
     }
 }
@@ -315,13 +302,13 @@ impl<F: Json> Validate<F> for MultipleOfBigFracValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 Value::Number(self.original_value.clone()),
@@ -336,7 +323,6 @@ impl<F: Json> Validate<F> for MultipleOfBigFracValidator {
 pub(crate) struct MultipleOfDecimalValidator {
     multiple_of: numeric::bignum::Decimal,
     original_value: serde_json::Number,
-    location: Location,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -351,13 +337,13 @@ impl<F: Json> Validate<F> for MultipleOfDecimalValidator {
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,
-        tracker: Option<&RefTracker>,
+        _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
             return Err(ValidationError::multiple_of(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                Location::at_keyword(&BuiltinKeyword::MultipleOf),
+                LazyEvaluationPath::SameAsSchemaPath,
                 location.into(),
                 instance.lazy_value(),
                 Value::Number(self.original_value.clone()),
@@ -374,15 +360,12 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::Number(multiple_of) = schema {
-        let location = ctx.location().join("multipleOf");
-
         #[cfg(feature = "arbitrary-precision")]
         {
             if let Some(decimal) = numeric::bignum::past_digit_budget(multiple_of.as_str()) {
                 return Some(Ok(Box::new(MultipleOfDecimalValidator {
                     multiple_of: decimal,
                     original_value: multiple_of.clone(),
-                    location,
                 })));
             }
             // Try BigInt first for large integers
@@ -390,7 +373,6 @@ pub(crate) fn compile<'a, F: Json>(
                 return Some(MultipleOfBigIntValidator::compile(
                     bigint_multiple,
                     multiple_of,
-                    location,
                 ));
             }
             // Then try BigFraction for exact decimal precision
@@ -398,7 +380,6 @@ pub(crate) fn compile<'a, F: Json>(
                 return Some(MultipleOfBigFracValidator::compile(
                     bigfrac_multiple,
                     multiple_of,
-                    location,
                 ));
             }
         }
@@ -409,17 +390,9 @@ pub(crate) fn compile<'a, F: Json>(
             #[cfg(feature = "arbitrary-precision")]
             {
                 if f64_value.fract() == 0. {
-                    Some(MultipleOfIntegerValidator::compile(
-                        f64_value,
-                        multiple_of,
-                        location,
-                    ))
+                    Some(MultipleOfIntegerValidator::compile(f64_value, multiple_of))
                 } else {
-                    Some(MultipleOfFloatValidator::compile(
-                        f64_value,
-                        multiple_of,
-                        location,
-                    ))
+                    Some(MultipleOfFloatValidator::compile(f64_value, multiple_of))
                 }
             }
             #[cfg(not(feature = "arbitrary-precision"))]
@@ -431,12 +404,11 @@ pub(crate) fn compile<'a, F: Json>(
                     Some(Ok(Box::new(MultipleOfWholeValidator {
                         multiple_of,
                         reported: f64_value,
-                        location,
                     })))
                 } else if f64_value.fract() == 0. {
-                    Some(MultipleOfIntegerValidator::compile(f64_value, location))
+                    Some(MultipleOfIntegerValidator::compile(f64_value))
                 } else {
-                    Some(MultipleOfFloatValidator::compile(f64_value, location))
+                    Some(MultipleOfFloatValidator::compile(f64_value))
                 }
             }
         } else {
