@@ -14,7 +14,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
-    canonical::{CanonicalSchema, CanonicalizationError, Containment},
+    canonical::{CanonicalSchema, CanonicalView, Containment, RawReason},
     json::{Node, SerdeJson},
     Retrieve,
 };
@@ -1490,6 +1490,35 @@ enum Change {
     Widening,
 }
 
+/// One version of the schema under the name its report line uses.
+struct Compared<'a> {
+    name: &'a str,
+    schema: &'a CanonicalSchema,
+}
+
+impl Compared<'_> {
+    /// Why this version cannot be compared, where it is one the comparison does not support.
+    fn unsupported(&self) -> Option<String> {
+        let CanonicalView::Raw(raw) = self.schema.view() else {
+            return None;
+        };
+        let why = match raw.reason {
+            RawReason::UnknownDialect => "its `$schema` names a dialect this tool does not know",
+            RawReason::Unmodeled => "it uses a construct the comparison does not support",
+            RawReason::OutgrewIntersections | RawReason::OutgrewCases => {
+                "it combines too many alternatives to reduce"
+            }
+            RawReason::InexactIntersection => {
+                "it combines keywords the comparison cannot express exactly"
+            }
+        };
+        Some(match raw.pointer {
+            Some(pointer) => format!("{} cannot be compared: {why}, at #{pointer}", self.name),
+            None => format!("{} cannot be compared: {why}", self.name),
+        })
+    }
+}
+
 /// Whether one [`Change`] happened between two versions of a schema.
 struct ChangeCheck {
     change: Change,
@@ -1497,19 +1526,28 @@ struct ChangeCheck {
     covered: Containment,
     /// The values the change concerns.
     difference: Option<Value>,
+    /// Why the two versions could not be compared at all.
+    reason: Option<String>,
 }
 
 impl ChangeCheck {
-    fn run(
-        change: Change,
-        old: &CanonicalSchema,
-        new: &CanonicalSchema,
-    ) -> Result<Self, CanonicalizationError> {
+    fn run(change: Change, old: &Compared<'_>, new: &Compared<'_>) -> Self {
         let (covering, other) = match change {
-            Change::Narrowing => (new, old),
-            Change::Widening => (old, new),
+            Change::Narrowing => (new.schema, old.schema),
+            Change::Widening => (old.schema, new.schema),
         };
-        let covered = covering.covers(other)?;
+        // Versions the comparison cannot read are as undecided as a comparison that ran out.
+        let (covered, reason) = match covering.covers(other) {
+            Ok(covered) => (covered, None),
+            Err(error) => (
+                Containment::Unknown,
+                Some(
+                    old.unsupported()
+                        .or_else(|| new.unsupported())
+                        .unwrap_or_else(|| error.to_string()),
+                ),
+            ),
+        };
         let difference = if covered == Containment::No {
             other.subtract(covering).ok().map(|difference| {
                 let mut emitted = difference.to_json_schema();
@@ -1519,11 +1557,12 @@ impl ChangeCheck {
         } else {
             None
         };
-        Ok(Self {
+        Self {
             change,
             covered,
             difference,
-        })
+            reason,
+        }
     }
 
     fn summary(&self, old: &str, new: &str) -> String {
@@ -1943,14 +1982,18 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         ));
     }
 
-    let narrowing = match ChangeCheck::run(Change::Narrowing, &old_schema, &new_schema) {
-        Ok(check) => check,
-        Err(error) => return fail_with_error(error),
-    };
-    let widening = match ChangeCheck::run(Change::Widening, &old_schema, &new_schema) {
-        Ok(check) => check,
-        Err(error) => return fail_with_error(error),
-    };
+    let (old_version, new_version) = (
+        Compared {
+            name: &old,
+            schema: &old_schema,
+        },
+        Compared {
+            name: &new,
+            schema: &new_schema,
+        },
+    );
+    let narrowing = ChangeCheck::run(Change::Narrowing, &old_version, &new_version);
+    let widening = ChangeCheck::run(Change::Widening, &old_version, &new_version);
 
     let located = if narrowing.covered == Containment::No || widening.covered == Containment::No {
         Located::find(&old_document, &new_document, &old_schema, &canonicalize)
@@ -1962,6 +2005,9 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         CompareOutput::Text => {
             for check in [&narrowing, &widening] {
                 out!("{}", check.summary(&old, &new));
+                if let Some(reason) = &check.reason {
+                    out!("  reason: {reason}");
+                }
                 if check.covered == Containment::No {
                     let (responsible, undecided) = located.of(check.change);
                     for location in responsible {
@@ -1996,6 +2042,8 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                 "widening": widening.happened(),
                 "no_longer_accepted": narrowing.difference,
                 "newly_accepted": widening.difference,
+                "narrowing_reason": narrowing.reason,
+                "widening_reason": widening.reason,
                 "narrowed_at": locations(Change::Narrowing, true),
                 "widened_at": locations(Change::Widening, true),
                 "narrowing_undecided_at": locations(Change::Narrowing, false),

@@ -1,0 +1,8 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+undecided: {FILE_2} may reject values {FILE_1} accepts
+  reason: {FILE_1} cannot be compared: it uses a construct the comparison does not support, at #
+undecided: {FILE_2} may accept values {FILE_1} rejects
+  reason: {FILE_1} cannot be compared: it uses a construct the comparison does not support, at #

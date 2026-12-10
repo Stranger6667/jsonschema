@@ -3293,6 +3293,12 @@ const TREE_WITH_NOTES: &str = r##"{
     }
 }"##;
 
+const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
+const ANY_OBJECT: &str = r#"{"type": "object"}"#;
+
+#[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
+#[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
+#[test_case(ANY_OBJECT, UNSUPPORTED, &["--output", "json"], 4, "compare_json_unsupported"; "json report for an unsupported schema")]
 #[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &[], 1, "compare_definition_narrowed"; "narrowing located in a definition")]
 #[test_case(TREE, TREE_WITH_NOTES, &["--fail-on", "widening"], 1, "compare_alternative_added"; "widening located in an added alternative")]
 #[test_case(TREE_WITH_NOTES, TREE, &[], 1, "compare_alternative_removed"; "narrowing located in a removed alternative")]
@@ -3331,13 +3337,13 @@ fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
-    assert_snapshot!(
-        snapshot,
-        sanitize_output(
-            String::from_utf8_lossy(&output.stdout).to_string(),
-            &[&old, &new]
-        )
+    // A JSON report writes a Windows path with its backslashes escaped.
+    let escaped = [old.replace('\\', "\\\\"), new.replace('\\', "\\\\")];
+    let stdout = sanitize_output(
+        String::from_utf8_lossy(&output.stdout).to_string(),
+        &[&escaped[0], &escaped[1]],
     );
+    assert_snapshot!(snapshot, sanitize_output(stdout, &[&old, &new]));
 }
 
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, "compare_draft_mismatch"; "schemas of different drafts")]
