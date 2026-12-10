@@ -3267,6 +3267,36 @@ const DRAFT7_STRING: &str =
 const DRAFT4_STRING: &str =
     r#"{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}"#;
 
+const TREE: &str = r##"{
+    "$ref": "#/$defs/Node",
+    "$defs": {
+        "Node": {"oneOf": [{"$ref": "#/$defs/Leaf"}, {"$ref": "#/$defs/Branch"}]},
+        "Leaf": {"type": "object", "properties": {"kind": {"const": "leaf"}, "value": {"type": "integer"}}, "required": ["kind"]},
+        "Branch": {"type": "object", "properties": {"kind": {"const": "branch"}, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}, "required": ["kind"]}
+    }
+}"##;
+const TREE_WITH_REQUIRED_VALUE: &str = r##"{
+    "$ref": "#/$defs/Node",
+    "$defs": {
+        "Node": {"oneOf": [{"$ref": "#/$defs/Leaf"}, {"$ref": "#/$defs/Branch"}]},
+        "Leaf": {"type": "object", "properties": {"kind": {"const": "leaf"}, "value": {"type": "integer"}}, "required": ["kind", "value"]},
+        "Branch": {"title": "A branch", "type": "object", "properties": {"kind": {"const": "branch"}, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}, "required": ["kind"]}
+    }
+}"##;
+const TREE_WITH_NOTES: &str = r##"{
+    "$ref": "#/$defs/Node",
+    "$defs": {
+        "Node": {"oneOf": [{"$ref": "#/$defs/Leaf"}, {"$ref": "#/$defs/Branch"}, {"$ref": "#/$defs/Note"}]},
+        "Leaf": {"type": "object", "properties": {"kind": {"const": "leaf"}, "value": {"type": "integer"}}, "required": ["kind"]},
+        "Branch": {"type": "object", "properties": {"kind": {"const": "branch"}, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}, "required": ["kind"]},
+        "Note": {"type": "object", "properties": {"kind": {"const": "note"}}, "required": ["kind"]}
+    }
+}"##;
+
+#[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &[], 1, "compare_definition_narrowed"; "narrowing located in a definition")]
+#[test_case(TREE, TREE_WITH_NOTES, &["--fail-on", "widening"], 1, "compare_alternative_added"; "widening located in an added alternative")]
+#[test_case(TREE_WITH_NOTES, TREE, &[], 1, "compare_alternative_removed"; "narrowing located in a removed alternative")]
+#[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &["--output", "json"], 1, "compare_json_definition_narrowed"; "json report locating a narrowing")]
 #[test_case(SHORT_STRING, ANY_STRING, &[], 0, "compare_widened"; "widening passes by default")]
 #[test_case(OPTIONAL_NAME, REQUIRED_NAME, &[], 1, "compare_narrowed"; "narrowing fails by default")]
 #[test_case(ANY_STRING, ANY_STRING, &[], 0, "compare_equal"; "equal schemas")]

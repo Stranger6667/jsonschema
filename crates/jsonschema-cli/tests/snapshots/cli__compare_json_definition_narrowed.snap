@@ -1,0 +1,116 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+{
+  "narrowed_at": [
+    {
+      "document": "new",
+      "pointer": "/$defs/Leaf"
+    }
+  ],
+  "narrowing": "yes",
+  "narrowing_undecided_at": [],
+  "newly_accepted": null,
+  "no_longer_accepted": {
+    "$defs": {
+      "Branch": {
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/$defs/Node"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "const": "branch"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Branch-2": {
+        "properties": {
+          "children": {
+            "items": {
+              "$ref": "#/$defs/Node-2"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "const": "branch"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Leaf": {
+        "properties": {
+          "kind": {
+            "const": "leaf"
+          },
+          "value": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Leaf-2": {
+        "properties": {
+          "kind": {
+            "const": "leaf"
+          },
+          "value": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Node": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Branch"
+          },
+          {
+            "$ref": "#/$defs/Leaf"
+          }
+        ]
+      },
+      "Node-2": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/Branch-2"
+          },
+          {
+            "$ref": "#/$defs/Leaf-2"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "allOf": [
+      {
+        "not": {
+          "$ref": "#/$defs/Node-2"
+        }
+      },
+      {
+        "$ref": "#/$defs/Node"
+      }
+    ]
+  },
+  "widened_at": [],
+  "widening": "no",
+  "widening_undecided_at": []
+}

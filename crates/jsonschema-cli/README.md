@@ -298,12 +298,13 @@ schema describes. Pick `--fail-on` by which of the two your schema is for.
 
 ### Examples
 
-Making a property required rejects objects the old schema accepted. The report shows them as a
-schema:
+Making a property required rejects objects the old schema accepted. The report names the part of
+the schema responsible and shows the rejected values as a schema:
 
 ```console
 $ jsonschema-cli compare old.json new.json
 narrowed: new.json rejects values old.json accepts
+  at new.json#
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "properties": {
@@ -319,7 +320,14 @@ The same report as JSON:
 ```console
 $ jsonschema-cli compare old.json new.json --output json
 {
+  "narrowed_at": [
+    {
+      "document": "new",
+      "pointer": ""
+    }
+  ],
   "narrowing": "yes",
+  "narrowing_undecided_at": [],
   "newly_accepted": null,
   "no_longer_accepted": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -328,11 +336,26 @@ $ jsonschema-cli compare old.json new.json --output json
     },
     "type": "object"
   },
-  "widening": "no"
+  "widened_at": [],
+  "widening": "no",
+  "widening_undecided_at": []
 }
 ```
 
 `narrowing` and `widening` are `yes`, `no` or `undecided`.
+
+Each `at` line is a JSON Pointer to a part whose change alone narrows or widens the schema: the
+root's own keywords, one entry of `$defs` or `definitions`, or one alternative of an entry's `oneOf`
+or `anyOf`. A removed alternative is located in the old document:
+
+```console
+$ jsonschema-cli compare old.json new.json
+narrowed: new.json rejects values old.json accepts
+  at new.json#/$defs/Leaf
+  at old.json#/$defs/Node/oneOf/2
+```
+
+`undecided at` marks a changed part the tool could not judge alone.
 
 In GitHub Actions, compare the schema with the one on the base branch:
 
