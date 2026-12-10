@@ -1,6 +1,7 @@
 use super::{
     super::{compile_schema, expr::ErrorsBlock, CompileContext, CompiledExpr},
     pattern_properties::{key_match_expr, KeyMatch},
+    properties::match_name,
 };
 use crate::codegen::emit::ValueEmitter;
 use proc_macro2::TokenStream;
@@ -120,23 +121,24 @@ pub(crate) fn compile_errors<E: ValueEmitter>(
         quote! {}
     };
 
-    let mut match_arms: Vec<TokenStream> = Vec::new();
+    let mut match_arms: Vec<(&str, TokenStream)> = Vec::new();
     for (name_str, check) in &cluster.properties {
         match &check.errors {
             ErrorsBlock::Expr(_) => {
                 let child_errors = check.errors.as_token_stream();
-                match_arms.push(quote! {
-                    #name_str => {
-                        let instance = value;
-                        let __path = &__path.push(#name_str);
-                        #child_errors
-                        #set_covered
-                    }
-                });
+                match_arms.push((
+                    name_str,
+                    quote! {
+                        {
+                            let instance = value;
+                            let __path = &__path.push(#name_str);
+                            #child_errors
+                            #set_covered
+                        }
+                    },
+                ));
             }
-            ErrorsBlock::AlwaysValid => match_arms.push(quote! {
-                #name_str => { #set_covered }
-            }),
+            ErrorsBlock::AlwaysValid => match_arms.push((name_str, quote! { { #set_covered } })),
         }
     }
 
@@ -170,7 +172,7 @@ pub(crate) fn compile_errors<E: ValueEmitter>(
     let match_block = if match_arms.is_empty() {
         quote! {}
     } else {
-        quote! { match key_str { #(#match_arms)* _ => {} } }
+        match_name(&quote! { key_str }, match_arms, &quote! { {} })
     };
 
     let unexpected_decl = if is_false {
@@ -262,19 +264,20 @@ pub(crate) fn compile_is_valid<E: ValueEmitter>(
             .map(|(_, id)| id.clone())
     };
 
-    let mut match_arms: Vec<TokenStream> = Vec::new();
+    let mut match_arms: Vec<(&str, TokenStream)> = Vec::new();
     for (name_str, check) in &cluster.properties {
         let check = reduced_discriminator_property
             .filter(|(property_name, _)| property_name == name_str)
             .map_or(check, |(_, reduced)| reduced);
         let set_req = req_ident(name_str).map(|id| quote! { #id = true; });
         if check.is_trivially_true() {
-            match_arms.push(quote! { #name_str => { #set_req #set_covered } });
+            match_arms.push((name_str, quote! { { #set_req #set_covered } }));
         } else {
             let is_valid = check.is_valid_token_stream();
-            match_arms.push(quote! {
-                #name_str => { if !(#is_valid) { return false; } #set_req #set_covered }
-            });
+            match_arms.push((
+                name_str,
+                quote! { { if !(#is_valid) { return false; } #set_req #set_covered } },
+            ));
         }
     }
     for name in required_names {
@@ -284,7 +287,7 @@ pub(crate) fn compile_is_valid<E: ValueEmitter>(
             .any(|(prop_name, _)| prop_name == name);
         if !in_props {
             let id = req_ident(name).expect("required ident exists");
-            match_arms.push(quote! { #name => { #id = true; } });
+            match_arms.push((name, quote! { { #id = true; } }));
         }
     }
 
@@ -321,7 +324,7 @@ pub(crate) fn compile_is_valid<E: ValueEmitter>(
         quote! {}
     } else {
         let key_as_str = E::key_as_str(format_ident!("key"));
-        quote! { match #key_as_str { #(#match_arms)* _ => {} } }
+        match_name(&key_as_str, match_arms, &quote! { {} })
     };
     let req_decls = req_idents
         .iter()

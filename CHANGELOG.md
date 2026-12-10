@@ -48,6 +48,7 @@
 - `enum`, `const` and `uniqueItems` up to 19% faster for arrays and objects.
 - `validate` and `iter_errors` of `#[jsonschema::validator]` validators faster on valid instances.
 - `iter_errors` faster on valid objects of schemas with `required`.
+- `#[jsonschema::validator]` validators faster, and faster to compile, for objects with hundreds of properties whose names have the same length.
 
 ## [0.65.0] - 2026-12-07
 

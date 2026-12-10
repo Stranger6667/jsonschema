@@ -10035,3 +10035,34 @@ fn ref_to_dynamic_anchor_ignores_dynamic_scope(
     assert!(is_valid(&valid));
     assert!(!is_valid(&invalid));
 }
+
+#[jsonschema::validator(path = "tests/many_same_length_names.json")]
+struct ManySameLengthNamesValidator;
+
+#[test_case(&[] ; "every member matches its own property")]
+#[test_case(&[("name_000", serde_json::json!(1))] ; "first property rejects")]
+#[test_case(&[("name_130", serde_json::json!(131)), ("name_131", serde_json::json!(130))] ; "neighbouring properties swapped")]
+#[test_case(&[("name_259", serde_json::Value::Null), ("name_26", serde_json::json!(26))] ; "undeclared member")]
+fn many_same_length_names_match_runtime(changes: &[(&str, serde_json::Value)]) {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("many_same_length_names.json")).expect("valid JSON");
+    let mut members: serde_json::Map<String, serde_json::Value> = (0..260)
+        .map(|index| (format!("name_{index:03}"), serde_json::json!(index)))
+        .collect();
+    for (name, value) in changes {
+        members.insert((*name).to_owned(), value.clone());
+    }
+    let instance = serde_json::Value::Object(members);
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        ManySameLengthNamesValidator::is_valid(&instance),
+        ManySameLengthNamesValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        ManySameLengthNamesValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
