@@ -214,8 +214,12 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
         // One side is an `AnyOf` (matches if any branch matches). Push the intersection inside the union:
         // (A or B) and C = (A and C) or (B and C). This happens before opaque ref handling so an `AllOf`
         // never retains a distributable union that would change shape when emitted and parsed again.
-        (SchemaKind::AnyOf(branches), _) => distribute(branches, right.clone(), ctx),
-        (_, SchemaKind::AnyOf(branches)) => distribute(branches, left.clone(), ctx),
+        (SchemaKind::AnyOf(branches), _) => {
+            distribute(branches, right.clone(), UnionSide::Left, ctx)
+        }
+        (_, SchemaKind::AnyOf(branches)) => {
+            distribute(branches, left.clone(), UnionSide::Right, ctx)
+        }
         (
             SchemaKind::Not(_)
             | SchemaKind::AllOf(_)
@@ -2861,18 +2865,31 @@ fn widen_entry_covered_by_sibling(
     false
 }
 
+/// Which operand of an intersection a union was.
+#[derive(Clone, Copy)]
+enum UnionSide {
+    Left,
+    Right,
+}
+
 /// Intersect `other` with each union branch; the last branch moves `other` instead of cloning it.
+/// Each pair keeps the operand order: a containment proof reads its inner side off the right.
 fn distribute(
     branches: &AtLeastTwo<Schema>,
     other: Schema,
+    side: UnionSide,
     ctx: &CanonicalizationContext,
 ) -> Schema {
+    let pair = |branch: &Schema, other: Schema| match side {
+        UnionSide::Left => intersect(branch.clone(), other, ctx),
+        UnionSide::Right => intersect(other, branch.clone(), ctx),
+    };
     let (rest, last) = branches.split_last();
     let mut out: Vec<Schema> = rest
         .iter()
-        .map(|branch| intersect(branch.clone(), other.clone(), ctx))
+        .map(|branch| pair(branch, other.clone()))
         .collect();
-    out.push(intersect(last.clone(), other, ctx));
+    out.push(pair(last, other));
     union(out, ctx)
 }
 

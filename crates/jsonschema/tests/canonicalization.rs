@@ -3981,6 +3981,46 @@ fn covers_compares_a_required_property_added_above_a_recursive_choice(choice: &s
     assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
+fn expression_tree_with_entries(choice: &str, required: &[&str]) -> Value {
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "required": required
+            },
+            "Node": {choice: [
+                {"type": "object", "properties": {"type": {"const": "leaf"}}, "required": ["type"]},
+                {
+                    "type": "object",
+                    "properties": {
+                        "type": {"const": "list"},
+                        "entries": {"type": "array", "items": {"$ref": "#/$defs/Entry"}}
+                    },
+                    "required": ["type", "entries"]
+                }
+            ]},
+            "Entry": {
+                "type": "object",
+                "properties": {"value": {"$ref": "#/$defs/Root"}},
+                "required": ["value"]
+            }
+        }
+    })
+}
+
+#[test_case("anyOf")]
+#[test_case("oneOf")]
+fn covers_a_recursive_choice_whose_cycle_passes_another_definition(choice: &str) {
+    let wide =
+        canonicalize(&expression_tree_with_entries(choice, &["expr"])).expect("canonicalizes");
+    let narrow = canonicalize(&expression_tree_with_entries(choice, &["expr", "span"]))
+        .expect("canonicalizes");
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+}
+
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
 #[test]
 fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
