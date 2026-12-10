@@ -8,19 +8,27 @@
 
 ### Fixed
 
-- `covers` answering `Unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
-- `covers` answering `Unknown` for a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
-- `covers` answering `Unknown` for a `uri` format compared with `uri-reference`, and an `iri` format compared with `iri-reference`.
-- `covers` and `satisfiability` answering `Unknown` for objects nested more than five levels deep through required properties.
-- `covers` answering `Unknown` instead of `No` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
-- `covers` answering `Unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
-- `covers` answering `Unknown` for `oneOf` schemas whose branches are `$ref`s.
+#### `covers` answering `Unknown`
+
+- For a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
+- For a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
+- For a `uri` format compared with `uri-reference`, and an `iri` format compared with `iri-reference`.
+- For objects nested more than five levels deep through required properties, also for `satisfiability`.
+- For equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
+- For `oneOf` schemas whose branches are `$ref`s.
+- For a `$ref` under `propertyNames` compared with a copy of its target.
+- For a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
+- For schemas with a recursive `$ref`, also for `satisfiability`.
+
+#### `covers` answering `Unknown` instead of `No`
+
+- For a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
+- For a `$ref` under `propertyNames` compared with a wider copy of its target.
+- For narrowed `additionalProperties` or `patternProperties` of an object under a property.
+
+#### Canonicalization
+
 - `covers` returning an `IncompatibleOperands` error for two schemas that each use `$ref: "#"`.
-- `covers` answering `Unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
-- `covers` answering `Unknown` for a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
-- `covers` answering `Unknown` instead of `No` for a `$ref` under `propertyNames` compared with a wider copy of its target.
-- `covers` and `satisfiability` answering `Unknown` for schemas with a recursive `$ref`.
-- `covers` answering `Unknown` instead of `No` for narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.

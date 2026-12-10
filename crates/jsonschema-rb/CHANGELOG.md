@@ -4,19 +4,27 @@
 
 ### Fixed
 
-- `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
-- `CanonicalSchema#covers` answering `:unknown` for a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
-- `CanonicalSchema#covers` answering `:unknown` for a `uri` format compared with `uri-reference`, and an `iri` format compared with `iri-reference`.
-- `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for objects nested more than five levels deep through required properties.
-- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
-- `CanonicalSchema#covers` answering `:unknown` for equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
-- `CanonicalSchema#covers` answering `:unknown` for `oneOf` schemas whose branches are `$ref`s.
+#### `CanonicalSchema#covers` answering `:unknown`
+
+- For a `$ref` under `additionalProperties` or `patternProperties` compared with a copy of its target.
+- For a `$ref` compared with a copy of its target where the target accepts every value or the copy merges with another `anyOf` branch.
+- For a `uri` format compared with `uri-reference`, and an `iri` format compared with `iri-reference`.
+- For objects nested more than five levels deep through required properties, also for `CanonicalSchema#satisfiability`.
+- For equal schemas where one reaches a `$ref` target through a definition that is only a `$ref`.
+- For `oneOf` schemas whose branches are `$ref`s.
+- For a `$ref` under `propertyNames` compared with a copy of its target.
+- For a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
+- For schemas with a recursive `$ref`, also for `CanonicalSchema#satisfiability`.
+
+#### `CanonicalSchema#covers` answering `:unknown` instead of `:no`
+
+- For a `$ref` under `additionalProperties` or `patternProperties` compared with a wider copy of its target.
+- For a `$ref` under `propertyNames` compared with a wider copy of its target.
+- For narrowed `additionalProperties` or `patternProperties` of an object under a property.
+
+#### Canonicalization
+
 - `CanonicalSchema#covers` raising an error for two schemas that each use `$ref: "#"`.
-- `CanonicalSchema#covers` answering `:unknown` for a `$ref` under `propertyNames` compared with a copy of its target.
-- `CanonicalSchema#covers` answering `:unknown` for a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
-- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `$ref` under `propertyNames` compared with a wider copy of its target.
-- `CanonicalSchema#covers` and `CanonicalSchema#satisfiability` answering `:unknown` for schemas with a recursive `$ref`.
-- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for narrowed `additionalProperties` or `patternProperties` of an object under a property.
 - `CanonicalSchema#subtract` keeping a difference `CanonicalSchema#satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema#to_json_schema` for deeply nested schemas.
