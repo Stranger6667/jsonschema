@@ -3928,6 +3928,35 @@ fn satisfiability_reads_a_value_against_a_recursive_definition(schema: &Value) {
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
 
+fn expression_tree(choice: &str, required: &[&str]) -> Value {
+    json!({
+        "$ref": "#/$defs/Root",
+        "$defs": {
+            "Root": {
+                "type": "object",
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "required": required
+            },
+            "Node": {choice: [
+                {"type": "object", "properties": {"type": {"const": "leaf"}}, "required": ["type"]},
+                {
+                    "type": "object",
+                    "properties": {"type": {"const": "branch"}, "operand": {"$ref": "#/$defs/Root"}},
+                    "required": ["type", "operand"]
+                }
+            ]}
+        }
+    })
+}
+
+#[test_case("anyOf")]
+#[test_case("oneOf")]
+fn covers_refutes_a_required_property_added_above_a_recursive_choice(choice: &str) {
+    let wide = canonicalize(&expression_tree(choice, &["expr"])).expect("canonicalizes");
+    let narrow = canonicalize(&expression_tree(choice, &["expr", "span"])).expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+}
+
 // Whether `a` has a format nothing here knows is not decided, so neither is whether it can be a key.
 #[test]
 fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {

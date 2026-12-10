@@ -235,6 +235,7 @@ mod tests {
         let walk = Walk {
             target: &|uri| ctx.definition(uri),
             depth: super::super::DEPTH,
+            in_place: super::super::IN_PLACE_STEPS,
             budget: &budget,
             ctx: &ctx,
         };
