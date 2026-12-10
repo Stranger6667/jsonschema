@@ -3135,19 +3135,6 @@ fn test_self_describing_offline_refuses_remote_schema() {
     );
 }
 
-#[test]
-fn test_resource_without_separator_is_rejected() {
-    let output = cli()
-        .args(["bundle", "schema.json", "--resource", "person.json"])
-        .output()
-        .unwrap();
-    assert_eq!(output.status.code(), Some(2));
-    assert_eq!(
-        String::from_utf8(output.stderr).unwrap(),
-        "error: invalid value 'person.json' for '--resource <URI=FILE>': expected URI=FILE, got 'person.json'\n\nFor more information, try '--help'.\n"
-    );
-}
-
 // Each keyword is ignored by the draft before the one that introduced it.
 #[test_case("6", r#"{"propertyNames": {"maxLength": 1}}"#, r#"{"ab": 1}"#, false; "draft 6 enforces propertyNames")]
 #[test_case("6", r#"{"if": {"type": "integer"}, "then": {"minimum": 10}}"#, "1", true; "draft 6 ignores if")]
@@ -3396,6 +3383,67 @@ fn test_compare_resolves_a_registered_resource() {
         sanitize_output(
             String::from_utf8_lossy(&output.stdout).to_string(),
             &[&old, &new]
+        )
+    );
+}
+
+#[test]
+fn test_compare_registers_a_resource_under_its_own_id() {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
+    let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
+    let resource = create_temp_file(
+        &dir,
+        "value.json",
+        r#"{"$id": "https://example.com/value.json", "type": "string"}"#,
+    );
+
+    let output = cli()
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .arg("--offline")
+        .arg("--resource")
+        .arg(&resource)
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_snapshot!(
+        "compare_registered_resource",
+        sanitize_output(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+#[test]
+fn test_compare_refuses_a_resource_without_an_id() {
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
+    let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
+    let resource = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+
+    let output = cli()
+        .arg("compare")
+        .arg(&old)
+        .arg(&new)
+        .arg("--resource")
+        .arg(&resource)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_snapshot!(
+        "compare_resource_without_id",
+        sanitize_output(
+            String::from_utf8_lossy(&output.stderr).to_string(),
+            &[&resource]
         )
     );
 }

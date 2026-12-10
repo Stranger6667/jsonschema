@@ -10,7 +10,7 @@ Arguments:
   <SCHEMA>  Path to the root JSON Schema file to dereference
 
 Options:
-      --resource <URI=FILE>        Register an external schema resource (may be repeated)
+      --resource <[URI=]FILE>      Register an external schema resource (may be repeated)
   -o, --output <FILE>              Write dereferenced output to FILE instead of stdout
       --connect-timeout <SECONDS>  Timeout for establishing connections (in seconds)
       --timeout <SECONDS>          Total timeout for HTTP requests (in seconds)

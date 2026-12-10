@@ -1,0 +1,5 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stderr).to_string(),\n&[&resource])"
+---
+error: {FILE_1} has no `$id`; pass it as URI=FILE

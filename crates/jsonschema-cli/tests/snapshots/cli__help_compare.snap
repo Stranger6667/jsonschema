@@ -38,7 +38,7 @@ Options:
       --no-assert-format
           Turn OFF format validation
 
-      --resource <URI=FILE>
+      --resource <[URI=]FILE>
           Register an external schema resource (may be repeated)
 
       --output <OUTPUT>
