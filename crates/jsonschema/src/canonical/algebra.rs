@@ -179,6 +179,7 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
             match containment::narrower(first, second, ctx) {
                 Some(narrower) if narrower == second => right.clone(),
                 Some(_) => left.clone(),
+                None if target_shares_no_value(first, right, ctx) => Schema::falsy(),
                 None => opaque_intersection(left.clone(), right.clone(), ctx),
             }
         }
@@ -228,12 +229,22 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
             | SchemaKind::AllOf(_)
             | SchemaKind::OneOf(_)
             | SchemaKind::Reference(_),
-        ) => match without_disjoint_branches(left, right, ctx)
-            .or_else(|| without_disjoint_branches(right, left, ctx))
-        {
-            Some(narrowed) => narrowed,
-            None => opaque_intersection(left.clone(), right.clone(), ctx),
-        },
+        ) => {
+            let disjoint = match (left.kind(), right.kind()) {
+                (SchemaKind::Reference(uri), _) => target_shares_no_value(uri, right, ctx),
+                (_, SchemaKind::Reference(uri)) => target_shares_no_value(uri, left, ctx),
+                _ => false,
+            };
+            if disjoint {
+                return Schema::falsy();
+            }
+            match without_disjoint_branches(left, right, ctx)
+                .or_else(|| without_disjoint_branches(right, left, ctx))
+            {
+                Some(narrowed) => narrowed,
+                None => opaque_intersection(left.clone(), right.clone(), ctx),
+            }
+        }
         // `Const`/`Enum` is a fixed set of allowed values. Keep only those values the other side also accepts.
         (values @ (SchemaKind::Const(_) | SchemaKind::Enum(_)), _) => {
             restrict_members(members_of(values), right, ctx)
@@ -458,6 +469,22 @@ fn without_disjoint_branches(
     }
     let negation = negate::negate_in_place(&union(shared, ctx), definitions, ctx)?;
     Some(intersect(schema.clone(), negation, ctx))
+}
+
+/// Whether the body a pointer names accepts no value `other` accepts, so neither does the pointer.
+// e.g.  {"$ref": "#/$defs/leaf"} and {"$ref": "#/$defs/branch"}, whose `kind` constants differ
+//       =>  false
+fn target_shares_no_value(uri: &Arc<str>, other: &Schema, ctx: &CanonicalizationContext) -> bool {
+    // Only inside a containment proof: elsewhere an operand holds the same pair unreduced, and a
+    // reduced intersection would no longer compare as equal to it.
+    if !ctx.assumes_any() {
+        return false;
+    }
+    ctx.reading_target(uri, |body| {
+        computed_exactly(ctx, || intersect(body.clone(), other.clone(), ctx))
+            .is_some_and(|intersection| matches!(intersection.kind(), SchemaKind::False))
+    })
+    .unwrap_or(false)
 }
 
 fn opaque_intersection(left: Schema, right: Schema, ctx: &CanonicalizationContext) -> Schema {

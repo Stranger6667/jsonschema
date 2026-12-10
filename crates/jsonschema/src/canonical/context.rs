@@ -94,6 +94,8 @@ pub(crate) struct CanonicalizationContext {
     settled: RefCell<Vec<(TargetPair, bool)>>,
     /// The pairs a nested proof was started for under the assumptions now in force.
     attempted: RefCell<Vec<TargetPair>>,
+    /// The targets whose bodies are being read in place of their pointers, outermost first.
+    opened: RefCell<Vec<Arc<str>>>,
     /// Intersections this run may still take before giving up. An `allOf` over unions multiplies them.
     intersections_left: Cell<u64>,
     /// Variants the conditional splits of this run may still produce. Nesting multiplies them.
@@ -143,6 +145,7 @@ impl CanonicalizationContext {
             assumed: RefCell::new(Vec::new()),
             settled: RefCell::new(Vec::new()),
             attempted: RefCell::new(Vec::new()),
+            opened: RefCell::new(Vec::new()),
         }
     }
 
@@ -335,6 +338,23 @@ impl CanonicalizationContext {
                 .any(|(attempted_inner, attempted_outer)| {
                     attempted_inner == inner && attempted_outer == outer
                 })
+    }
+
+    /// Runs `read` on the body `uri` names, a guarded target on a cycle included. `None` where it
+    /// has no such body, or where that body is being read already: it reaches itself further down.
+    pub(crate) fn reading_target<T>(
+        &self,
+        uri: &Arc<str>,
+        read: impl FnOnce(&Schema) -> T,
+    ) -> Option<T> {
+        let body = self.definition(uri).or_else(|| self.guarded_target(uri))?;
+        if self.opened.borrow().contains(uri) {
+            return None;
+        }
+        self.opened.borrow_mut().push(Arc::clone(uri));
+        let result = read(body);
+        self.opened.borrow_mut().pop();
+        Some(result)
     }
 
     /// Whether a containment proof in progress assumes `inner` inside `outer`.

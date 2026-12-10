@@ -4024,6 +4024,34 @@ fn covers_reads_the_targets_of_a_choice_between_references(choice: &Value) {
     assert_eq!(untyped.covers(&typed).expect("compares"), Containment::Yes);
 }
 
+fn tree_of_tagged_nodes(choice: &str, branch_required: &[&str], kinds: &[&str]) -> Value {
+    let tagged = |kind: &str| json!({"type": "object", "properties": {"kind": {"const": kind}}, "required": ["kind"]});
+    let mut branch = tagged("branch");
+    branch["properties"]["children"] = json!({"type": "array", "items": {"$ref": "#/$defs/Node"}});
+    branch["required"] = json!(branch_required);
+    let mut definitions = json!({"branch": branch});
+    for kind in kinds {
+        definitions[kind] = tagged(kind);
+    }
+    let mut alternatives = vec![json!({"$ref": "#/$defs/branch"})];
+    for kind in kinds {
+        alternatives.push(json!({"$ref": format!("#/$defs/{kind}")}));
+    }
+    definitions["Node"] = json!({choice: alternatives});
+    json!({"$ref": "#/$defs/Node", "$defs": definitions})
+}
+
+#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("anyOf", &["kind", "children"], &["leaf"]); "a required property added to an anyOf alternative")]
+#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]); "an anyOf alternative removed")]
+#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("oneOf", &["kind", "children"], &["leaf"]); "a required property added to a oneOf alternative")]
+#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]); "a oneOf alternative removed")]
+fn covers_a_narrowed_recursive_choice_between_references(wide: &Value, narrow: &Value) {
+    let wide = canonicalize(wide).expect("canonicalizes");
+    let narrow = canonicalize(narrow).expect("canonicalizes");
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+}
+
 // Draft 4 cannot tell `1` from `1.0` by value equality, so an integer value set keeps a type guard
 // around it. A rename walks every body and hands the guard back as it found it: it names nothing.
 #[test]
