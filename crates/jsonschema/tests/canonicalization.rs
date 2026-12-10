@@ -3572,6 +3572,23 @@ fn a_definition_under_a_nested_id_is_private_to_its_document() {
     );
 }
 
+fn node_reading_its_own_root(restriction: &Value) -> Value {
+    let mut node = json!({"type": "object", "properties": {"child": {"$ref": "#"}}});
+    node.as_object_mut()
+        .expect("an object")
+        .extend(restriction.as_object().expect("an object").clone());
+    node
+}
+
+#[test_case(&json!({"required": ["span"]}); "a required property")]
+#[test_case(&json!({"minProperties": 1}); "a size")]
+fn covers_compares_two_documents_reading_their_own_roots(restriction: &Value) {
+    let wide = canonicalize(&node_reading_its_own_root(&json!({}))).expect("canonicalizes");
+    let narrow = canonicalize(&node_reading_its_own_root(restriction)).expect("canonicalizes");
+    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
+    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
+}
+
 // Two operands reading `#` against different documents decline with `DocumentRoots`.
 #[test]
 fn two_documents_binding_the_root_differently_decline() {
@@ -4491,12 +4508,16 @@ fn operands_naming_different_roots_do_not_cancel() {
             OperandMismatch::DocumentRoots
         ))
     ));
-    assert!(matches!(
-        nested.covers(&standalone),
-        Err(CanonicalizationError::IncompatibleOperands(
-            OperandMismatch::DocumentRoots
-        ))
-    ));
+    // The standalone node accepts `{"self": {"a": 1}}` and the nested one `{"self": {"self": 1}}`,
+    // each rejected by the other.
+    assert_ne!(
+        nested.covers(&standalone).expect("compares"),
+        Containment::Yes
+    );
+    assert_ne!(
+        standalone.covers(&nested).expect("compares"),
+        Containment::Yes
+    );
 }
 
 // The pattern engine decides what a schema accepts, so two read under different engines are two

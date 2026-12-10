@@ -127,6 +127,8 @@
 //! A result reads `#` as its operands did, so chained calls such as `a.union(&b)?.covers(&a)`
 //! work.
 //!
+//! `covers` returns no schema, so it compares two such operands all the same.
+//!
 //! # Unsupported schemas
 //!
 //! A schema the canonical form cannot model exactly still canonicalizes: the result has kind

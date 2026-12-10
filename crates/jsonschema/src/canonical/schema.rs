@@ -7,6 +7,7 @@ use std::{
     sync::Arc,
 };
 
+use ahash::AHashMap;
 use referencing::Draft;
 use serde_json::Value;
 use strum::{IntoStaticStr, VariantArray};
@@ -21,7 +22,8 @@ use crate::{
             BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
             UncheckableFacet, Verdict,
         },
-        negate, parse, rename, CanonicalizationError, ROOT_DEFINITION_KEY,
+        negate, parse, rename, CanonicalizationError, CANONICAL_REFERENCE_PREFIX,
+        ROOT_DEFINITION_KEY,
     },
     options::PatternEngineOptions,
 };
@@ -349,6 +351,39 @@ impl CanonicalSchema {
             validate_formats,
             document,
         }
+    }
+
+    /// This schema reading its document root under a definition key in place of `#`, a key neither
+    /// its own map nor `taken` holds. It accepts the same values.
+    fn with_root_under_a_key(&self, taken: &DefinitionMap) -> Self {
+        let definitions = &self.document.definitions;
+        // One more suffix than there are keys in play always leaves one free.
+        let key = (0..=taken.len() + definitions.len())
+            .map(|suffix| Arc::<str>::from(format!("{CANONICAL_REFERENCE_PREFIX}root-{suffix}")))
+            .find(|key| !taken.contains_key(key) && !definitions.contains_key(key))
+            .expect("more suffixes than keys to avoid");
+        let renames = AHashMap::from_iter([(Arc::from(ROOT_DEFINITION_KEY), Arc::clone(&key))]);
+        let root = rename::rename_references(&self.document.root, &renames);
+        let inner = if self.inner == self.document.root {
+            Schema::new(SchemaKind::Reference(Arc::clone(&key)))
+        } else {
+            rename::rename_references(&self.inner, &renames)
+        };
+        let mut definitions = rename::rename_definitions(definitions, &renames);
+        definitions.insert(Arc::clone(&key), root.clone());
+        let mut local = (*self.document.local).clone();
+        local.insert(key);
+        Self::within(
+            inner,
+            self.draft,
+            self.pattern_options,
+            self.validate_formats,
+            Document {
+                root,
+                definitions: Arc::new(definitions),
+                local: Arc::new(local),
+            },
+        )
     }
 
     /// Emit this canonical schema back to JSON Schema.
@@ -913,6 +948,16 @@ impl CanonicalSchema {
     /// [`CanonicalizationError::UnsupportedOperand`] when either side is unsupported.
     pub fn covers(&self, other: &Self) -> Result<Containment, CanonicalizationError> {
         self.check_operands(other)?;
+        // The answer names no target, so where both sides read a root of their own, each reads
+        // its root under a key instead: a containment proof assumes keys, and `#` is none.
+        if self.document.root != other.document.root
+            && reads_document_root(&self.inner, &self.document.definitions)
+            && reads_document_root(&other.inner, &other.document.definitions)
+        {
+            let receiver = self.with_root_under_a_key(&other.document.definitions);
+            let argument = other.with_root_under_a_key(&receiver.document.definitions);
+            return receiver.covers(&argument);
+        }
         // References resolve through one map, so distinct maps make the two sides incomparable for
         // the same reason they cannot be intersected.
         let merged = self.merged_definitions(other)?;
