@@ -14,6 +14,7 @@
 - For `oneOf` schemas whose branches are `$ref`s.
 - For a `$ref` under `propertyNames` compared with a copy of its target.
 - For a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
+- For a narrowed recursive `oneOf` with inline branches.
 - For schemas with a recursive `$ref`, also for `CanonicalSchema#satisfiability`.
 
 #### `CanonicalSchema#covers` answering `:unknown` instead of `:no`

@@ -230,6 +230,12 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
             | SchemaKind::OneOf(_)
             | SchemaKind::Reference(_),
         ) => {
+            if let Some(union) = disjoint_one_of(left, ctx) {
+                return intersect(union, right.clone(), ctx);
+            }
+            if let Some(union) = disjoint_one_of(right, ctx) {
+                return intersect(left.clone(), union, ctx);
+            }
             let disjoint = match (left.kind(), right.kind()) {
                 (SchemaKind::Reference(uri), _) => target_shares_no_value(uri, right, ctx),
                 (_, SchemaKind::Reference(uri)) => target_shares_no_value(uri, left, ctx),
@@ -469,6 +475,22 @@ fn without_disjoint_branches(
     }
     let negation = negate::negate_in_place(&union(shared, ctx), definitions, ctx)?;
     Some(intersect(schema.clone(), negation, ctx))
+}
+
+/// The union a `oneOf` accepts the same values as: no two of its branches share a value.
+// e.g.  oneOf [{"properties": {"kind": {"const": "a"}}, "required": ["kind"]},
+//              {"properties": {"kind": {"const": "b"}}, "required": ["kind"]}]
+//       =>  anyOf of the same two branches
+pub(crate) fn disjoint_one_of(schema: &Schema, ctx: &CanonicalizationContext) -> Option<Schema> {
+    let SchemaKind::OneOf(branches) = schema.kind() else {
+        return None;
+    };
+    // Only inside a containment proof, for the reason `target_shares_no_value` gives.
+    if !ctx.assumes_any() {
+        return None;
+    }
+    let overlaps = computed_exactly(ctx, || pairwise_overlaps(branches, ctx))?;
+    overlaps.is_empty().then(|| union(branches.clone(), ctx))
 }
 
 /// Whether the body a pointer names accepts no value `other` accepts, so neither does the pointer.
