@@ -410,6 +410,10 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
         }
         // Two object leaves: keep the objects both accept.
         (SchemaKind::Object(first), SchemaKind::Object(second)) => {
+            // Decided by one key, so the other keywords are never intersected.
+            if pinned_apart(left, right) {
+                return Schema::falsy();
+            }
             object_leaf(
                 intersect_object_leaves(first.get(), second.get(), ctx),
                 ctx,
@@ -493,8 +497,79 @@ pub(crate) fn disjoint_one_of(schema: &Schema, ctx: &CanonicalizationContext) ->
     if !ctx.assumes_any() {
         return None;
     }
-    let overlaps = computed_exactly(ctx, || pairwise_overlaps(branches, ctx))?;
-    overlaps.is_empty().then(|| union(branches.clone(), ctx))
+    ctx.one_of_union(schema, || {
+        let overlaps = computed_exactly(ctx, || pairwise_overlaps(branches, ctx))?;
+        overlaps.is_empty().then(|| union(branches.clone(), ctx))
+    })
+}
+
+/// The branches of a union, or of a `oneOf` no two branches of which share a value: it accepts
+/// what their union does.
+pub(crate) fn union_branches(
+    schema: &Schema,
+    ctx: &CanonicalizationContext,
+) -> Option<Vec<Schema>> {
+    match schema.kind() {
+        SchemaKind::AnyOf(branches) => Some(branches.as_slice().to_vec()),
+        SchemaKind::OneOf(branches) => {
+            let apart = |left: &Schema, right: &Schema| {
+                pinned_apart(left, right)
+                    || computed_exactly(ctx, || intersect(left.clone(), right.clone(), ctx))
+                        .is_some_and(|shared| matches!(shared.kind(), SchemaKind::False))
+            };
+            let disjoint = branches
+                .iter()
+                .enumerate()
+                .all(|(index, left)| branches[index + 1..].iter().all(|right| apart(left, right)));
+            disjoint.then(|| branches.clone())
+        }
+        SchemaKind::MultiType(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => None,
+    }
+}
+
+/// Whether two object schemas pin a key one of them requires to strings they do not share: no
+/// object fits both, whatever their other keywords say.
+// e.g.  {"properties": {"kind": {"const": "leaf"}}, "required": ["kind"]}
+//         and {"properties": {"kind": {"const": "branch"}}, "required": ["kind"]}
+pub(crate) fn pinned_apart(left: &Schema, right: &Schema) -> bool {
+    let (SchemaKind::Object(left), SchemaKind::Object(right)) = (left.kind(), right.kind()) else {
+        return false;
+    };
+    let (left, right) = (left.get(), right.get());
+    left.required.iter().chain(&right.required).any(|key| {
+        let (Some(first), Some(second)) = (left.properties.get(key), right.properties.get(key))
+        else {
+            return false;
+        };
+        match (listed_strings(first), listed_strings(second)) {
+            (Some(first), Some(second)) => !first.iter().any(|value| second.contains(value)),
+            _ => false,
+        }
+    })
+}
+
+/// The members of a schema listing its values, where every one is a string: a number is one value
+/// under several spellings.
+fn listed_strings(schema: &Schema) -> Option<&[CanonicalJson]> {
+    schema.kind().finite_values().filter(|values| {
+        values
+            .iter()
+            .all(|value| matches!(value.as_value(), Value::String(_)))
+    })
 }
 
 /// Whether the body a pointer names accepts no value `other` accepts, so neither does the pointer.

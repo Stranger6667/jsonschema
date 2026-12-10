@@ -71,6 +71,9 @@ pub(crate) struct CanonicalizationContext {
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
     intersections: RefCell<AHashMap<(Schema, Schema), Remembered>>,
+    /// The union each `oneOf` read so far accepts the same values as, or `None` where it has none.
+    /// Kept like `intersections`: what an assumption decided is gone with it.
+    one_of_unions: RefCell<AHashMap<Schema, Option<Schema>>>,
     /// Every containment query reads the facets of the node it asks about, and the object walks ask
     /// about the same handful of nodes once per piece they cut out.
     uncheckable_facets: RefCell<AHashMap<Schema, Arc<BTreeSet<Arc<str>>>>>,
@@ -131,6 +134,7 @@ impl CanonicalizationContext {
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
             intersections: RefCell::new(AHashMap::new()),
+            one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_facets: RefCell::new(AHashMap::new()),
             inexact_intersection: Cell::new(false),
             intersections_left: Cell::new(INTERSECTION_BUDGET),
@@ -283,6 +287,7 @@ impl CanonicalizationContext {
             ctx: self,
             depth,
             outside: self.intersections.take(),
+            outside_unions: self.one_of_unions.take(),
             attempted: self.attempted.take(),
         };
         Some(proof())
@@ -355,6 +360,22 @@ impl CanonicalizationContext {
         let result = read(body);
         self.opened.borrow_mut().pop();
         Some(result)
+    }
+
+    /// The union `one_of` accepts the same values as, computed once per assumption in force.
+    pub(crate) fn one_of_union(
+        &self,
+        one_of: &Schema,
+        compute: impl FnOnce() -> Option<Schema>,
+    ) -> Option<Schema> {
+        if let Some(known) = self.one_of_unions.borrow().get(one_of) {
+            return known.clone();
+        }
+        let union = compute();
+        self.one_of_unions
+            .borrow_mut()
+            .insert(one_of.clone(), union.clone());
+        union
     }
 
     /// Whether a containment proof in progress assumes `inner` inside `outer`.
@@ -633,6 +654,8 @@ struct Held<'a> {
     depth: usize,
     /// What the run remembered before this assumption, which holds without it.
     outside: AHashMap<(Schema, Schema), Remembered>,
+    /// The `oneOf` unions the run remembered before this assumption.
+    outside_unions: AHashMap<Schema, Option<Schema>>,
     /// The nested proofs started before this assumption.
     attempted: Vec<TargetPair>,
 }
@@ -647,6 +670,7 @@ impl Drop for Held<'_> {
         );
         assumed.truncate(self.depth);
         *self.ctx.intersections.borrow_mut() = mem::take(&mut self.outside);
+        *self.ctx.one_of_unions.borrow_mut() = mem::take(&mut self.outside_unions);
         *self.ctx.attempted.borrow_mut() = mem::take(&mut self.attempted);
     }
 }

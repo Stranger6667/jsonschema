@@ -19,6 +19,7 @@
 - For a `$ref` under `propertyNames` compared with a copy of its target.
 - For a narrowed recursive `anyOf` or `oneOf` whose branches are `$ref`s.
 - For a narrowed recursive `oneOf` with inline branches.
+- For a recursive `oneOf` with many branches.
 - For schemas with a recursive `$ref`, also for `satisfiability`.
 
 #### `covers` answering `Unknown` instead of `No`

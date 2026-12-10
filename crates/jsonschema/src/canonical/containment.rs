@@ -24,6 +24,9 @@ const PROOF_BUDGET: u64 = 500;
 /// again. Anything else is `Unknown`, since two schemas can accept the same values in different
 /// forms.
 pub(crate) fn covers(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> Verdict {
+    if ctx.assumes_any() && covers_branch_by_branch(outer, inner, ctx) {
+        return Verdict::Accepts;
+    }
     let verdict = covers_as_written(outer, inner, ctx);
     if verdict == Verdict::Accepts {
         return verdict;
@@ -44,6 +47,29 @@ pub(crate) fn covers(outer: &Schema, inner: &Schema, ctx: &CanonicalizationConte
         }
         _ => verdict,
     }
+}
+
+/// Whether every branch of the union `inner` lies inside one branch of `outer`, which proves
+/// `outer` covers it without intersecting the two unions as wholes. `false` proves nothing: a
+/// branch may still be covered by several outer branches together.
+fn covers_branch_by_branch(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> bool {
+    let inner = algebra::resolved(inner.clone(), ctx);
+    let Some(branches) = algebra::union_branches(&inner, ctx) else {
+        return false;
+    };
+    let outer = algebra::resolved(outer.clone(), ctx);
+    let candidates = algebra::union_branches(&outer, ctx).unwrap_or_else(|| vec![outer]);
+    let count = candidates.len();
+    branches.iter().enumerate().all(|(index, branch)| {
+        // Two versions of one union keep their branches in step, so the search starts beside
+        // the branch.
+        (0..count).any(|offset| {
+            let candidate = &candidates[(index + offset) % count];
+            candidate == branch
+                || (!algebra::pinned_apart(candidate, branch)
+                    && covers(candidate, branch, ctx) == Verdict::Accepts)
+        })
+    })
 }
 
 fn covers_as_written(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> Verdict {
