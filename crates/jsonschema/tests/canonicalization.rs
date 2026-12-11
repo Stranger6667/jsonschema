@@ -3631,19 +3631,27 @@ fn a_definition_under_a_nested_id_is_private_to_its_document() {
     );
 }
 
-fn node_reading_its_own_root(restriction: &Value) -> Value {
-    let mut node = json!({"type": "object", "properties": {"child": {"$ref": "#"}}});
-    node.as_object_mut()
+// `schema` with the keywords of `extra` added, replacing any it already holds.
+fn with_keywords(mut schema: Value, extra: &Value) -> Value {
+    schema
+        .as_object_mut()
         .expect("an object")
-        .extend(restriction.as_object().expect("an object").clone());
-    node
+        .extend(extra.as_object().expect("an object").clone());
+    schema
+}
+
+fn node_reading_its_own_root(restriction: &Value) -> Value {
+    with_keywords(
+        json!({"type": "object", "properties": {"child": {"$ref": "#"}}}),
+        restriction,
+    )
 }
 
 fn definition_reading_the_document_root(restriction: &Value) -> Value {
-    let mut node = json!({"type": "object", "properties": {"parent": {"$ref": "#"}}});
-    node.as_object_mut()
-        .expect("an object")
-        .extend(restriction.as_object().expect("an object").clone());
+    let node = with_keywords(
+        json!({"type": "object", "properties": {"parent": {"$ref": "#"}}}),
+        restriction,
+    );
     json!({
         "type": "object",
         "properties": {"child": {"$ref": "#/$defs/Node"}},
@@ -3943,20 +3951,18 @@ fn satisfiability_under_nested_required_properties(
 }
 
 fn recursive_node(restriction: &Value) -> Value {
-    let mut node = json!({"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}});
-    node.as_object_mut()
-        .expect("an object")
-        .extend(restriction.as_object().expect("an object").clone());
+    let node = with_keywords(
+        json!({"type": "object", "properties": {"child": {"$ref": "#/$defs/Node"}}}),
+        restriction,
+    );
     json!({"$defs": {"Node": node}, "$ref": "#/$defs/Node"})
 }
 
 #[test_case(&json!({"allOf": [{"type": "object", "properties": {"span": false}}, {"$ref": "#/$defs/Node"}]}); "beside another restriction")]
 fn satisfiability_reads_a_value_against_a_recursive_definition(schema: &Value) {
     let mut document = recursive_node(&json!({}));
-    let document_map = document.as_object_mut().expect("an object");
-    document_map.remove("$ref");
-    document_map.extend(schema.as_object().expect("an object").clone());
-    let canonical = canonicalize(&document).expect("canonicalizes");
+    document.as_object_mut().expect("an object").remove("$ref");
+    let canonical = canonicalize(&with_keywords(document, schema)).expect("canonicalizes");
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
 
@@ -4073,11 +4079,7 @@ fn choice_between_two_kinds(first_value: &Value, second_value: &Value) -> Value 
 }
 
 fn closed_recursive_tree(optional: &Value) -> Value {
-    let mut properties = json!({"expr": {"$ref": "#/$defs/Node"}});
-    properties
-        .as_object_mut()
-        .expect("an object")
-        .extend(optional.as_object().expect("an object").clone());
+    let properties = with_keywords(json!({"expr": {"$ref": "#/$defs/Node"}}), optional);
     json!({
         "$ref": "#/$defs/Root",
         "$defs": {
@@ -8442,14 +8444,14 @@ fn an_intersection_hands_a_pointer_back_from_every_exit() {
 #[test]
 fn nodes_binding_different_roots_are_told_apart() {
     let version = |extra: Value| {
-        let mut root = json!({
-            "$defs": {"e": {"$ref": "#"}},
-            "type": "object",
-            "properties": {"e": {"$ref": "#/$defs/e"}}
-        });
-        root.as_object_mut()
-            .expect("object")
-            .extend(extra.as_object().expect("object").clone());
+        let root = with_keywords(
+            json!({
+                "$defs": {"e": {"$ref": "#"}},
+                "type": "object",
+                "properties": {"e": {"$ref": "#/$defs/e"}}
+            }),
+            &extra,
+        );
         canonicalize(&root)
             .expect("canonicalizes")
             .definition("#/$defs/e")
@@ -9087,11 +9089,10 @@ fn a_rename_leaves_the_entries_it_does_not_reach_alone() {
 #[test]
 fn nodes_holding_no_reference_compare_across_documents() {
     let entry = |uri: &str, extra: Value| {
-        let mut source = json!({"$defs": {uri: {"type": "string", "minLength": 2}}});
-        source
-            .as_object_mut()
-            .expect("object")
-            .extend(extra.as_object().expect("object").clone());
+        let source = with_keywords(
+            json!({"$defs": {uri: {"type": "string", "minLength": 2}}}),
+            &extra,
+        );
         canonicalize(&source)
             .expect("canonicalizes")
             .definition(&format!("#/$defs/{uri}"))
