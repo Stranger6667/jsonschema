@@ -91,12 +91,17 @@ pub(crate) fn covers_through_pointers(
     inner: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
-    let Some((intersection, inner)) = intersected(outer, inner, ctx) else {
-        return Verdict::Unknown;
-    };
     let targets = ReadTargets {
         ctx,
         read: RefCell::new(AHashMap::new()),
+    };
+    // Two sides that read as one form accept the same values, which an intersection taken around
+    // their pointers may write differently.
+    if rename::replace_references(outer, &targets) == rename::replace_references(inner, &targets) {
+        return Verdict::Accepts;
+    }
+    let Some((intersection, inner)) = intersected(outer, inner, ctx) else {
+        return Verdict::Unknown;
     };
     if rename::replace_references(&intersection, &targets)
         == rename::replace_references(&inner, &targets)
