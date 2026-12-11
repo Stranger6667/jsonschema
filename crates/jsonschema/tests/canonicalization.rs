@@ -1636,7 +1636,7 @@ fn object_view_exposes_undeclared_value_fails_violation() {
 }
 
 // A format the canonicalizer cannot check may still be checked at validation, so a union must not
-// absorb a value into a leaf carrying one.
+// drop a value as covered by a leaf carrying one.
 #[test_case(&json!({"type": "object", "propertyNames": {"format": "only-ok"}}), &json!({"nope": 1}); "key constraint")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "string", "format": "only-ok"}}}), &json!({"a": "nope"}); "property schema")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"format": "only-ok"}}}), &json!({"a": "nope"}); "untyped property schema")]
@@ -1991,10 +1991,10 @@ fn oversized_integer_compares_by_overflow_direction(text: &str, expected: &Value
     assert_eq!(canonical.to_json_schema(), Value::Object(expected));
 }
 
-// Default build: a value past `i64` cannot lift into a window, so a covering interval absorbs it by
+// Default build: a value past `i64` cannot lift into a window, so a covering interval drops it by
 // overflow direction alone.
 #[cfg(not(feature = "arbitrary-precision"))]
-#[test_case(r#"{"anyOf":[{"type":"integer","minimum":2},{"const":1e30}]}"#, CanonicalKind::Integer; "absorbed above every maximum")]
+#[test_case(r#"{"anyOf":[{"type":"integer","minimum":2},{"const":1e30}]}"#, CanonicalKind::Integer; "covered above every maximum")]
 #[test_case(r#"{"anyOf":[{"type":"integer","maximum":5},{"const":1e30}]}"#, CanonicalKind::AnyOf; "kept beyond the maximum")]
 fn oversized_member_absorption(text: &str, kind: CanonicalKind) {
     let schema: Value = serde_json::from_str(text).expect("valid schema JSON");
@@ -4462,7 +4462,7 @@ fn latest(mut schema: Map<String, Value>) -> Value {
 
 #[test_case(&json!({"type": "string"}), &json!({"type": "integer"}), &json!({"type": ["integer", "string"]}); "disjoint types merge into one type set")]
 #[test_case(&json!({"const": "a"}), &json!({"enum": ["a", "b"]}), &json!({"enum": ["a", "b"]}); "a value the other branch already holds adds nothing")]
-#[test_case(&json!({"type": "string", "minLength": 4}), &json!({"type": "string"}), &json!({"type": "string"}); "a narrower branch is absorbed by the wider one")]
+#[test_case(&json!({"type": "string", "minLength": 4}), &json!({"type": "string"}), &json!({"type": "string"}); "a narrower branch is covered by the wider one")]
 fn union_folds(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");
@@ -8037,7 +8037,7 @@ fn an_emitted_definition_stands_on_its_own(pointer: &str) {
     validator_for(&emitted).expect("the emitted definition compiles on its own");
 }
 
-// A member the receiver leaves out of its own equality class is no refutation: under Draft 4 the
+// A member the receiver accepts as `1` but not as `1.0` is no refutation: under Draft 4 the
 // intersection pins a whole number to its integer form, which the member outlives by matching
 // the decimal one too - and the member itself is accepted all the same.
 #[test_case(&json!({"not": {"type": "integer", "minimum": -2}}), &json!({"enum": [-3]}), Containment::Yes; "a member below a negated floor")]
@@ -8857,9 +8857,9 @@ fn a_difference_carrying_a_demand_onto_a_closed_leaf_agrees_with_the_validators(
     }
 }
 
-// Under Draft 4 a member shares its equality class with a form the `integer` type turns away:
+// Under Draft 4 a member equals a value the `integer` type turns away:
 // `{"a": 1}` and `{"a": 1.0}` are one member, and a schema requiring an integer takes only the
-// first. A demand that the value fail such a schema is satisfied by half the class, so the member is
+// first. A demand that the value fail such a schema is satisfied by one of the two, so the member is
 // accepted in part - reading it as satisfied outright would hand back a difference holding a value
 // both operands accept.
 #[test]

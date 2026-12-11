@@ -2,8 +2,9 @@ use std::sync::Arc;
 
 use crate::canonical::ir::{Bounds, LengthBounds, StringFormat, StringLeaf};
 
-/// String leaves merged per pattern set and free of subsumed windows. Inserts are batched; the form
-/// is restored before any read, so the order in which leaves arrive cannot change the result.
+/// String leaves merged per pattern set and free of windows another one covers. Inserts are
+/// batched; the form is restored before any read, so the order in which leaves arrive cannot
+/// change the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct StringLeaves {
     leaves: Vec<StringLeaf>,
@@ -31,7 +32,7 @@ impl StringLeaves {
         }
         let was_empty = self.leaves.is_empty();
         self.leaves = merge(std::mem::take(&mut self.leaves));
-        drop_subsumed(&mut self.leaves);
+        drop_covered(&mut self.leaves);
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -46,7 +47,7 @@ impl StringLeaves {
         self.canonical = true;
     }
 
-    /// Dropping leaves can neither make two of the rest mergeable nor subsume one by another.
+    /// Dropping leaves can neither make two of the rest mergeable nor make one cover another.
     pub(crate) fn retain(&mut self, keep: impl FnMut(&StringLeaf) -> bool) {
         self.canonicalize();
         self.leaves.retain(keep);
@@ -205,7 +206,7 @@ fn flush_group(
 ///         {"type": "string", "minLength": 2},
 ///         {"type": "string", "minLength": 2, "pattern": "^a"}
 ///       ]  =>  {"type": "string", "minLength": 2}
-fn drop_subsumed(leaves: &mut Vec<StringLeaf>) {
+fn drop_covered(leaves: &mut Vec<StringLeaf>) {
     if leaves.len() < 2 {
         return;
     }

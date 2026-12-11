@@ -2116,7 +2116,7 @@
     }
   },
   {
-    "description": "array_normalisation_satisfiable array_contains_subsumed_by_items",
+    "description": "array_normalisation_satisfiable array_contains_covered_by_items",
     "draft": "draft7",
     "schema": {
       "type": "array",

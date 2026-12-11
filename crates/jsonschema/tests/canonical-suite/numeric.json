@@ -506,7 +506,7 @@
     ]
   },
   {
-    "description": "ir: a coarser progression absorbs a finer one over the same interval",
+    "description": "ir: a coarser progression covers a finer one over the same interval",
     "schemas": [
       {"anyOf": [{"type": "integer", "multipleOf": 2}, {"type": "integer", "multipleOf": 4}]},
       {"anyOf": [{"type": "integer", "multipleOf": 4}, {"type": "integer", "multipleOf": 2}]}
@@ -1104,7 +1104,7 @@
     ]
   },
   {
-    "description": "ir: branches sharing an end still subsume by divisor",
+    "description": "ir: branches sharing an end still cover by divisor",
     "schemas": [
       {"anyOf": [{"type": "number", "minimum": 0, "multipleOf": 0.5}, {"type": "number", "minimum": 0, "multipleOf": 1.5}]},
       {"type": "number", "minimum": 0, "multipleOf": 0.5}

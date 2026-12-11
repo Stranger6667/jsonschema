@@ -402,14 +402,17 @@ The direction to check depends on who sends the value:
 - For a request schema, check `old.subtract(new)`. It accepts the payloads existing callers send that the new schema rejects.
 - For a response schema, check `new.subtract(old)`. It accepts the values the new schema lets a server return that callers never agreed to read.
 
-`:no` on the difference proves the edit safe in that direction. Any answer other than `:yes` and `:no` is the reason the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
+Use `covers` when you only need the verdict: `new.covers(old)` is `:yes` when `new` accepts every value `old` accepts. The two versions may declare different drafts.
 
-- `satisfiability`: only `:no` proves a schema accepts nothing. An undecided answer is the reason, such as `:example_not_found`. Treat it like `:yes`.
-- `a.covers(b)`: only `:yes` proves `a` accepts every value `b` accepts. An undecided answer is the reason, such as `:counterexample_not_found`. Treat it like `:no`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's. `subtract` takes two drafts too and writes the result under the earlier one.
+Some schemas are too hard to decide. `covers` and `satisfiability` then return the reason as a symbol, such as `:counterexample_not_found` or `:example_not_found`. Neither proves anything, so treat an undecided `covers` as `:no` and an undecided `satisfiability` as `:yes`.
 
-`Containment`, `UnknownContainmentReason`, `Satisfiability`, `UnknownSatisfiabilityReason`, `Distinctness`, `Kind` and `RawReason` under `JSONSchema::Canonical` hold these symbols as constants, each with an `ALL` list.
+Set operations raise an error from `JSONSchema::Canonical` when they cannot give an exact result:
 
-`intersect` and `union` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `:raw`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three live under `JSONSchema::Canonical`.
+- `IncompatibleOperands`: the operands were canonicalized with different settings, or `intersect` or `union` got two drafts.
+- `UnsupportedOperand`: an operand is `:raw`.
+- `UnsupportedResult`: no schema expresses the result exactly.
+
+`JSONSchema::Canonical` holds every answer as a constant, such as `Containment::YES`, and each group has an `ALL` list.
 
 ### Finding the dead subschemas of a document
 
@@ -436,7 +439,7 @@ reasons.key?("/properties/name")
 # => false
 ```
 
-A reason is a `LiteralReason` (written as `false`), an `EmptyReason` (one part accepts nothing by itself) or a `ConflictReason` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable. For a document the canonical form cannot model, `find_unsatisfiable` reports nothing, the same way `satisfiability` answers `:unknown`.
+A reason is a `LiteralReason` (written as `false`), an `EmptyReason` (one part accepts nothing by itself) or a `ConflictReason` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `:raw` document reports nothing.
 
 ## Schema Bundling and Dereferencing
 

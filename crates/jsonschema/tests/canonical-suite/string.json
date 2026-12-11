@@ -390,7 +390,7 @@
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "allOf": [{"format": "date"}, {"format": "ipv4"}]}
   },
   {
-    "description": "ir: a value is not absorbed by a leaf whose format the draft cannot check",
+    "description": "ir: a value is not covered by a leaf whose format the draft cannot check",
     "schema": {"anyOf": [{"type": "string", "format": "my-fmt"}, {"const": "xyz"}]},
     "validate_formats": true,
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"format": "my-fmt", "type": "string"}, {"const": "xyz"}]},

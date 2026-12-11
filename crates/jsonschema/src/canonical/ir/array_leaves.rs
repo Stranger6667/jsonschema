@@ -2,9 +2,9 @@ use crate::canonical::ir::{
     ArrayLeaf, BoundCardinality, Bounds, ContainsFacet, Distinctness, LengthBounds, Schema,
 };
 
-/// Array leaves merged per distinctness state and item schema, free of subsumed windows. Inserts
-/// are batched; the form is restored before any read, so the order in which leaves arrive cannot
-/// change the result.
+/// Array leaves merged per distinctness state and item schema, free of windows another
+/// one covers. Inserts are batched; the form is restored before any read, so the order in which
+/// leaves arrive cannot change the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ArrayLeaves {
     leaves: Vec<ArrayLeaf>,
@@ -36,9 +36,9 @@ impl ArrayLeaves {
         hand_off_empty(&mut self.leaves);
         // Extending can overlap the windows of leaves sharing their facets; fold those again.
         self.leaves = merge(std::mem::take(&mut self.leaves));
-        absorb_trivially_distinct(&mut self.leaves);
-        absorb_trivially_conforming(&mut self.leaves);
-        drop_subsumed(&mut self.leaves);
+        merge_trivially_distinct(&mut self.leaves);
+        merge_trivially_conforming(&mut self.leaves);
+        drop_covered(&mut self.leaves);
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -53,7 +53,7 @@ impl ArrayLeaves {
         self.canonical = true;
     }
 
-    /// Dropping leaves can neither make two of the rest mergeable nor subsume one by another.
+    /// Dropping leaves can neither make two of the rest mergeable nor make one cover another.
     pub(crate) fn retain(&mut self, keep: impl FnMut(&ArrayLeaf) -> bool) {
         self.canonicalize();
         self.leaves.retain(keep);
@@ -268,7 +268,7 @@ fn hand_off_empty(leaves: &mut [ArrayLeaf]) {
 ///         {"type": "array", "maxItems": 1},
 ///         {"type": "array", "uniqueItems": true, "minItems": 4}
 ///       ]  =>  unchanged
-fn absorb_trivially_distinct(leaves: &mut Vec<ArrayLeaf>) {
+fn merge_trivially_distinct(leaves: &mut Vec<ArrayLeaf>) {
     let Some(trivial) = leaves.iter().position(|leaf| {
         constrains_only_length(leaf)
             && leaf
@@ -321,7 +321,7 @@ fn absorb_trivially_distinct(leaves: &mut Vec<ArrayLeaf>) {
 ///         {"type": "array", "items": {"type": "integer"}, "minItems": 2}
 ///       ]  =>  unchanged
 /// ```
-fn absorb_trivially_conforming(leaves: &mut Vec<ArrayLeaf>) {
+fn merge_trivially_conforming(leaves: &mut Vec<ArrayLeaf>) {
     let Some(trivial) = leaves.iter().position(|leaf| {
         constrains_only_length(leaf)
             && leaf
@@ -361,7 +361,7 @@ fn absorb_trivially_conforming(leaves: &mut Vec<ArrayLeaf>) {
 ///         {"type": "array"},
 ///         {"type": "array", "uniqueItems": true}
 ///       ]  =>  {"type": "array"}
-fn drop_subsumed(leaves: &mut Vec<ArrayLeaf>) {
+fn drop_covered(leaves: &mut Vec<ArrayLeaf>) {
     if leaves.len() < 2 {
         return;
     }

@@ -1216,7 +1216,7 @@
     ]
   },
   {
-    "description": "ir: an open sibling absorbs an additionalProperties branch",
+    "description": "ir: an open sibling covers an additionalProperties branch",
     "schema": {
       "anyOf": [
         {

@@ -233,7 +233,7 @@
     ]
   },
   {
-    "description": "ir: a required leaf absorbs a constant object it accepts",
+    "description": "ir: a required leaf covers a constant object it accepts",
     "schema": {
       "anyOf": [
         {"type": "object", "required": ["a"]},

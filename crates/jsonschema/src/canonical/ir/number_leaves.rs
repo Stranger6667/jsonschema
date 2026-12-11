@@ -1,4 +1,4 @@
-use crate::canonical::ir::{drop_subsumed, BoundNumber, Divisors, NumberLeaf, Round, Side};
+use crate::canonical::ir::{drop_covered, BoundNumber, Divisors, NumberLeaf, Round, Side};
 
 /// Number leaves kept sorted, pairwise unmergeable, and free of leaves another already accepts.
 /// Inserts are batched; the form is restored before any read, so the order in which leaves arrive
@@ -35,7 +35,7 @@ impl NumberLeaves {
         //         {"type": "number", "multipleOf": 0.5},
         //         {"type": "number", "multipleOf": 1.5}
         //       ]  =>  {"type": "number", "multipleOf": 0.5}
-        drop_subsumed(&mut self.leaves, |outer, inner| {
+        drop_covered(&mut self.leaves, |outer, inner| {
             covers(outer, inner)
                 && outer.multiple_of.divide_all(&inner.multiple_of)
                 && outer

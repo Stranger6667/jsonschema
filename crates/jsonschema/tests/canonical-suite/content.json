@@ -162,7 +162,7 @@
     ]
   },
   {
-    "description": "an unrecognized contentMediaType is not absorbed by a constant string beside it",
+    "description": "an unrecognized contentMediaType is not covered by a constant string beside it",
     "schema": {
       "anyOf": [
         { "type": "string", "contentMediaType": "application/x-unknown" },
@@ -183,7 +183,7 @@
     ]
   },
   {
-    "description": "a known content encoding absorbs a constant string it accepts",
+    "description": "a known content encoding covers a constant string it accepts",
     "schema": {
       "anyOf": [
         {
@@ -209,7 +209,7 @@
     ]
   },
   {
-    "description": "a known content media type absorbs a constant string it accepts",
+    "description": "a known content media type covers a constant string it accepts",
     "schema": {
       "anyOf": [
         {

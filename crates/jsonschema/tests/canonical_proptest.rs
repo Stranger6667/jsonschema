@@ -1211,7 +1211,7 @@ fn a_union_keeps_no_leaf_a_sibling_of_its_kind_already_holds(tc: TestCase) {
                 if divisors(branch) != divisors(sibling) {
                     continue;
                 }
-                // Minimization drops what a sibling absorbs, which is what intersecting the two
+                // Minimization drops what a sibling covers, which is what intersecting the two
                 // back into the branch says. Coverage the difference decides - the empty string
                 // failing a media type, say - is a wider question than the facets a group weighs.
                 assert!(
@@ -2346,7 +2346,7 @@ fn metaschema_harnesses() -> &'static [MetaHarness] {
 
 // A schema drawn from the metaschema is meta-valid by construction: the real metaschema must
 // agree, compiling must not panic, and where it compiles and canonicalizes, the canonical form
-// must compile under its own dialect stamp, re-canonicalize to itself, absorb itself under the
+// must compile under its own dialect stamp, re-canonicalize to itself, cover itself under the
 // algebra, and agree with the original.
 #[hegel::test(test_cases = 2_000)]
 fn metaschema_drawn_schemas_compile(tc: TestCase) {
