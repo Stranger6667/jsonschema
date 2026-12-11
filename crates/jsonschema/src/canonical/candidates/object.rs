@@ -40,7 +40,7 @@ pub(super) fn object<'a>(
         return ControlFlow::Continue(());
     };
     let ctx = walk.ctx();
-    let keys = candidate_keys(leaf, size, ctx);
+    let keys = candidate_keys(leaf, size, walk);
     // Each violating entry is a key of its own, so it counts toward `minProperties`: the violating
     // object holds fewer demanded keys, which head the same sequence.
     let head: Vec<String> = if leaf.violations.is_empty() {
@@ -168,13 +168,32 @@ fn accepts_name(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> 
 /// Keys to build a candidate object out of: the ones the leaf demands, then names its constraints
 /// accept, up to `minProperties`.
 ///
-/// `propertyNames` can turn down every name of the plain filler sequence, so each pattern seeds
-/// names of its own. A name already demanded is never offered twice.
-fn candidate_keys(leaf: &ObjectLeaf, size: usize, ctx: &CanonicalizationContext) -> Vec<String> {
+/// `propertyNames` can turn down every name of the plain filler sequence, so the names it offers
+/// come first and each pattern seeds names of its own. A name already demanded is never offered
+/// twice.
+fn candidate_keys<'a>(leaf: &'a ObjectLeaf, size: usize, walk: &Walk<'a, '_>) -> Vec<String> {
+    let ctx = walk.ctx();
     let mut keys: Vec<String> = leaf.required.iter().map(ToString::to_string).collect();
     let wanted = size.max(keys.len());
     if keys.len() >= wanted {
         return keys;
+    }
+    if let Some(names) = leaf.property_names.as_ref() {
+        let _ = walk.each(names, &mut |name| {
+            if let Value::String(name) = name {
+                if !keys.contains(&name) && accepts_name(leaf, &name, ctx) {
+                    keys.push(name);
+                }
+            }
+            if keys.len() >= wanted {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        if keys.len() >= wanted {
+            return keys;
+        }
     }
     let seeds = leaf
         .properties
