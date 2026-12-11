@@ -974,6 +974,7 @@ mod tests {
     #[test_case("a+", "a"; "plus repetition")]
     #[test_case(r"\d{3}", "000"; "counted character class")]
     #[test_case("^[a-z]+-[0-9]+$", "a-0"; "classes around a literal")]
+    #[test_case("(?-u:[a-z])x", "ax"; "class of bytes")]
     fn test_pattern_witness(pattern: &str, expected: &str) {
         let witness = pattern_witness(pattern).expect("has a witness");
         assert_eq!(witness, expected);

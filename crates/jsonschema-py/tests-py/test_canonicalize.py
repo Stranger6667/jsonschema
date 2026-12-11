@@ -1030,6 +1030,23 @@ def test_one_document_canonicalized_twice_combines():
         ({"type": "string", "pattern": "^a"}, Satisfiability.YES),
         ({"type": "string", "pattern": "a{100}"}, UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND),
         (UNSUPPORTED, UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA),
+        (
+            {
+                "$ref": "#/$defs/L0",
+                "$defs": {
+                    f"L{level}": {
+                        "type": "object",
+                        "required": ["a", "b"],
+                        "properties": {
+                            key: {"$ref": f"#/$defs/L{level + 1}"} if level < 15 else {"type": "string"}
+                            for key in ("a", "b")
+                        },
+                    }
+                    for level in range(16)
+                },
+            },
+            UnknownSatisfiabilityReason.EXAMPLE_SEARCH_TOO_LARGE,
+        ),
     ],
 )
 def test_satisfiability_answers(schema, expected):
