@@ -113,7 +113,7 @@ impl Case {
                 .satisfiability();
             let expected = self.expected(direction);
             let pending = self.pending.contains(&direction);
-            if pending && actual == Satisfiability::Unknown {
+            if pending && matches!(actual, Satisfiability::Unknown(_)) {
                 continue;
             }
             if pending && actual == expected {

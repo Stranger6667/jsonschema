@@ -2,7 +2,8 @@ use jsonschema::{
     canonical::{
         CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizationError, Cause as CoreCause,
         Containment, ContainsView as CoreContainsView, Distinctness,
-        ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability, Undecided,
+        ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability,
+        UnknownContainmentReason, UnknownSatisfiabilityReason,
         UnsatisfiableReason as CoreUnsatisfiableReason,
     },
     JsonType,
@@ -130,8 +131,12 @@ impl RbCanonicalSchema {
     }
 
     fn satisfiability(ruby: &Ruby, rb_self: &Self) -> Value {
-        ruby.sym_new(rb_self.inner.satisfiability().as_str())
-            .as_value()
+        let answer = rb_self.inner.satisfiability();
+        let label = match answer {
+            Satisfiability::Yes | Satisfiability::No => answer.as_str(),
+            Satisfiability::Unknown(reason) => reason.as_str(),
+        };
+        ruby.sym_new(label).as_value()
     }
 
     fn inspect(ruby: &Ruby, rb_self: &Self) -> String {
@@ -1657,12 +1662,23 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         "Containment",
         &[Containment::Yes.as_str(), Containment::No.as_str()],
     )?;
-    define_labels(ruby, &canonical_module, "Undecided", Undecided::VARIANTS)?;
+    define_labels(
+        ruby,
+        &canonical_module,
+        "UnknownContainmentReason",
+        UnknownContainmentReason::VARIANTS,
+    )?;
     define_labels(
         ruby,
         &canonical_module,
         "Satisfiability",
-        Satisfiability::VARIANTS,
+        &[Satisfiability::Yes.as_str(), Satisfiability::No.as_str()],
+    )?;
+    define_labels(
+        ruby,
+        &canonical_module,
+        "UnknownSatisfiabilityReason",
+        UnknownSatisfiabilityReason::VARIANTS,
     )?;
     define_labels(
         ruby,

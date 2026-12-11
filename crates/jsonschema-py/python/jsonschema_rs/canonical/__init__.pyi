@@ -16,26 +16,36 @@ class Containment:
     def __str__(self) -> str: ...
 
 @final
-class Undecided:
+class UnknownContainmentReason:
     """Why ``CanonicalSchema.covers`` could not decide."""
 
-    TOO_MANY_RECURSIVE_REFERENCES: Undecided
-    TOO_MANY_COMBINATIONS: Undecided
-    INEXACT_KEYWORD_COMBINATION: Undecided
-    DIFFERENCE_TOO_LARGE: Undecided
-    DIFFERENCE_NOT_EXPRESSIBLE: Undecided
-    COUNTEREXAMPLE_NOT_FOUND: Undecided
+    TOO_MANY_RECURSIVE_REFERENCES: UnknownContainmentReason
+    TOO_MANY_COMBINATIONS: UnknownContainmentReason
+    INEXACT_KEYWORD_COMBINATION: UnknownContainmentReason
+    DIFFERENCE_TOO_LARGE: UnknownContainmentReason
+    DIFFERENCE_NOT_EXPRESSIBLE: UnknownContainmentReason
+    COUNTEREXAMPLE_NOT_FOUND: UnknownContainmentReason
     @property
     def value(self) -> str: ...
     def __str__(self) -> str: ...
 
 @final
 class Satisfiability:
-    """Whether any value satisfies a schema."""
+    """Whether any value satisfies a schema, where that is decided."""
 
     YES: Satisfiability
     NO: Satisfiability
-    UNKNOWN: Satisfiability
+    @property
+    def value(self) -> str: ...
+    def __str__(self) -> str: ...
+
+@final
+class UnknownSatisfiabilityReason:
+    """Why ``CanonicalSchema.satisfiability`` could not decide."""
+
+    UNSUPPORTED_SCHEMA: UnknownSatisfiabilityReason
+    EXAMPLE_SEARCH_TOO_LARGE: UnknownSatisfiabilityReason
+    EXAMPLE_NOT_FOUND: UnknownSatisfiabilityReason
     @property
     def value(self) -> str: ...
     def __str__(self) -> str: ...
@@ -409,7 +419,7 @@ def find_unsatisfiable(
     """Map the JSON Pointer of each subschema that accepts no value to the reason.
 
     A pointer left out is not proven satisfiable: for a document the canonical form does not model,
-    the map is empty and ``satisfiability()`` answers ``UNKNOWN``.
+    the map is empty and ``satisfiability()`` answers ``UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA``.
 
     Raises :class:`ValidationError` when the schema fails meta-schema validation and
     :class:`CanonicalizationError` when the root is not a boolean or an object.
@@ -490,7 +500,8 @@ __all__ = [
     "TrueView",
     "TypedGroupView",
     "UndeclaredValueFailsView",
-    "Undecided",
+    "UnknownContainmentReason",
+    "UnknownSatisfiabilityReason",
     "UnsatisfiableReason",
     "UnsupportedOperand",
     "UnsupportedResult",
