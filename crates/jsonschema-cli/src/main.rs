@@ -16,7 +16,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
-    canonical::{CanonicalSchema, CanonicalView, Containment, RawReason, Undecided},
+    canonical::{CanonicalSchema, CanonicalView, Containment, RawReason, UnknownContainmentReason},
     json::{Node, SerdeJson},
     Retrieve,
 };
@@ -1550,7 +1550,7 @@ impl Compared<'_> {
 /// Why a [`Change`] is neither shown nor ruled out.
 enum Unresolved {
     /// The comparison ran and did not settle.
-    Comparison(Undecided),
+    Comparison(UnknownContainmentReason),
     /// The two versions could not be compared at all, for the reason given.
     Incomparable(String),
 }
@@ -1567,22 +1567,22 @@ impl Unresolved {
             Change::Widening => (new, old),
         };
         match reason {
-            Undecided::CounterexampleNotFound => format!(
+            UnknownContainmentReason::CounterexampleNotFound => format!(
                 "found no value {accepting} accepts and {rejecting} rejects, but could not prove there is none"
             ),
-            Undecided::DifferenceTooLarge => format!(
+            UnknownContainmentReason::DifferenceTooLarge => format!(
                 "the schemas are too large to work out which values {accepting} accepts and {rejecting} rejects"
             ),
-            Undecided::DifferenceNotExpressible => format!(
+            UnknownContainmentReason::DifferenceNotExpressible => format!(
                 "the values {accepting} accepts and {rejecting} rejects cannot be written as a JSON Schema"
             ),
-            Undecided::TooManyCombinations => {
+            UnknownContainmentReason::TooManyCombinations => {
                 "the schemas combine too many alternatives to compare".to_string()
             }
-            Undecided::TooManyRecursiveReferences => {
+            UnknownContainmentReason::TooManyRecursiveReferences => {
                 "the schemas refer to themselves in too many ways to compare".to_string()
             }
-            Undecided::InexactKeywordCombination => {
+            UnknownContainmentReason::InexactKeywordCombination => {
                 "the schemas combine keywords that cannot be compared exactly".to_string()
             }
         }

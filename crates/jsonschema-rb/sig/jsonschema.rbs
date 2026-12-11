@@ -37,13 +37,15 @@ module JSONSchema
     type containment = :yes | :no
 
     # Why `covers` could not decide.
-    type undecided = :too_many_recursive_references | :too_many_combinations
+    type unknown_containment_reason = :too_many_recursive_references | :too_many_combinations
                    | :inexact_keyword_combination | :difference_too_large
                    | :difference_not_expressible | :counterexample_not_found
 
-    # Whether any value satisfies a schema. Only `:no` proves it accepts nothing: test for `:no`,
-    # and treat `:unknown` like `:yes`.
-    type satisfiability = :yes | :no | :unknown
+    # Whether any value satisfies a schema, where that is decided.
+    type satisfiability = :yes | :no
+
+    # Why `satisfiability` could not decide.
+    type unknown_satisfiability_reason = :unsupported_schema | :example_search_too_large | :example_not_found
 
     type view = TrueView | FalseView | MultiTypeView | TypedGroupView | StringView
               | IntegerView | NumberView | ArrayView | ObjectView | NotView
@@ -56,21 +58,27 @@ module JSONSchema
       ALL: Array[containment]
     end
 
-    module Undecided
+    module UnknownContainmentReason
       TOO_MANY_RECURSIVE_REFERENCES: :too_many_recursive_references
       TOO_MANY_COMBINATIONS: :too_many_combinations
       INEXACT_KEYWORD_COMBINATION: :inexact_keyword_combination
       DIFFERENCE_TOO_LARGE: :difference_too_large
       DIFFERENCE_NOT_EXPRESSIBLE: :difference_not_expressible
       COUNTEREXAMPLE_NOT_FOUND: :counterexample_not_found
-      ALL: Array[undecided]
+      ALL: Array[unknown_containment_reason]
     end
 
     module Satisfiability
       YES: :yes
       NO: :no
-      UNKNOWN: :unknown
       ALL: Array[satisfiability]
+    end
+
+    module UnknownSatisfiabilityReason
+      UNSUPPORTED_SCHEMA: :unsupported_schema
+      EXAMPLE_SEARCH_TOO_LARGE: :example_search_too_large
+      EXAMPLE_NOT_FOUND: :example_not_found
+      ALL: Array[unknown_satisfiability_reason]
     end
 
     module Distinctness
@@ -139,11 +147,13 @@ module JSONSchema
       def subtract: (CanonicalSchema other) -> CanonicalSchema
       # `:yes` or `:no` where that is decided, and otherwise the reason it is not. Only `:yes`
       # proves containment: test for it, and treat a reason like `:no`.
-      def covers: (CanonicalSchema other) -> (containment | undecided)
+      def covers: (CanonicalSchema other) -> (containment | unknown_containment_reason)
       def negate: () -> CanonicalSchema
       def definition: (String uri) -> CanonicalSchema?
       def definitions: () -> Hash[String, CanonicalSchema]
-      def satisfiability: () -> satisfiability
+      # `:yes` or `:no` where that is decided, and otherwise the reason it is not. Only `:no`
+      # proves the schema accepts nothing: test for it, and treat a reason like `:yes`.
+      def satisfiability: () -> (satisfiability | unknown_satisfiability_reason)
       def inspect: () -> String
       def ==: (untyped other) -> bool
       def eql?: (untyped other) -> bool
@@ -365,7 +375,7 @@ module JSONSchema
     # The subschemas that accept no value, keyed by JSON Pointer, with the reason for each.
     #
     # A pointer left out is not proven satisfiable: a document the canonical form does not model
-    # reports nothing, as `satisfiability` answers `:unknown`.
+    # reports nothing, as `satisfiability` answers `:unsupported_schema`.
     def self.find_unsatisfiable: (
       untyped schema,
       ?draft: JSONSchema::draft?,

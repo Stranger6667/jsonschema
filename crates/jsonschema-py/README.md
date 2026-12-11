@@ -527,12 +527,12 @@ The direction to check depends on who sends the value:
 - For a request schema, check `old.subtract(new)`. It accepts the payloads existing callers send that the new schema rejects.
 - For a response schema, check `new.subtract(old)`. It accepts the values the new schema lets a server return that callers never agreed to read.
 
-`Satisfiability.NO` on the difference proves the edit safe in that direction. `UNKNOWN` means the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
+`Satisfiability.NO` on the difference proves the edit safe in that direction. An `UnknownContainmentReason` or `UnknownSatisfiabilityReason` answer says why the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
 
-- `satisfiability()`: only `Satisfiability.NO` proves a schema accepts nothing. Treat `UNKNOWN` like `YES`.
-- `a.covers(b)`: only `Containment.YES` proves `a` accepts every value `b` accepts. An undecided answer is an `Undecided` member that says why, such as `Undecided.COUNTEREXAMPLE_NOT_FOUND`. Treat it like `NO`.
+- `satisfiability()`: only `Satisfiability.NO` proves a schema accepts nothing. An undecided answer is an `UnknownSatisfiabilityReason` member that says why, such as `UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND`. Treat it like `YES`.
+- `a.covers(b)`: only `Containment.YES` proves `a` accepts every value `b` accepts. An undecided answer is an `UnknownContainmentReason` member that says why, such as `UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND`. Treat it like `NO`.
 
-`Containment`, `Undecided`, `Satisfiability`, `Distinctness`, `CanonicalKind`, `UnsatisfiableReason`, `Cause` and the exceptions below live in `jsonschema_rs.canonical`.
+`Containment`, `UnknownContainmentReason`, `Satisfiability`, `UnknownSatisfiabilityReason`, `Distinctness`, `CanonicalKind`, `UnsatisfiableReason`, `Cause` and the exceptions below live in `jsonschema_rs.canonical`.
 
 The set operations raise `IncompatibleOperands` when the operands differ in draft, `format` assertion or regular-expression engine, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `RAW`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three subclass `CanonicalizationError`.
 

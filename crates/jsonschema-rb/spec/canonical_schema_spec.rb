@@ -748,11 +748,13 @@ RSpec.describe "JSONSchema.canonicalize" do
 
   it "lists the members of each label" do
     expect(JSONSchema::Canonical::Containment::ALL).to eq(%i[yes no])
-    expect(JSONSchema::Canonical::Undecided::ALL).to eq(
+    expect(JSONSchema::Canonical::UnknownContainmentReason::ALL).to eq(
       %i[too_many_recursive_references too_many_combinations inexact_keyword_combination
          difference_too_large difference_not_expressible counterexample_not_found]
     )
-    expect(JSONSchema::Canonical::Satisfiability::ALL).to eq(%i[yes no unknown])
+    expect(JSONSchema::Canonical::Satisfiability::ALL).to eq(%i[yes no])
+    expect(JSONSchema::Canonical::UnknownSatisfiabilityReason::ALL)
+      .to eq(%i[unsupported_schema example_search_too_large example_not_found])
     expect(JSONSchema::Canonical::Distinctness::ALL).to eq(%i[unconstrained all_distinct some_repeated])
     expect(JSONSchema::Canonical::Kind::ALL).to eq(
       %i[multi_type typed_group string integer number array object const enum not all_of any_of one_of
@@ -776,7 +778,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     any_duration = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$" })
     seconds_or_minutes = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+)(s|m)$" })
     expect(any_duration.covers(seconds_or_minutes))
-      .to be(JSONSchema::Canonical::Undecided::COUNTEREXAMPLE_NOT_FOUND)
+      .to be(JSONSchema::Canonical::UnknownContainmentReason::COUNTEREXAMPLE_NOT_FOUND)
   end
 
   it "combines one document canonicalized twice" do
@@ -796,7 +798,8 @@ RSpec.describe "JSONSchema.canonicalize" do
     false => :no,
     { "type" => "string" } => :yes,
     { "type" => "string", "pattern" => "^a" } => :yes,
-    { "type" => "string", "pattern" => "a{100}" } => :unknown
+    { "type" => "string", "pattern" => "a{100}" } => :example_not_found,
+    UNSUPPORTED => :unsupported_schema
   }.each do |schema, expected|
     it "answers satisfiability #{expected} for #{schema.inspect}" do
       expect(JSONSchema.canonicalize(schema).satisfiability).to be(expected)

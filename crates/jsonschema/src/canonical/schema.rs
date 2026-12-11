@@ -38,7 +38,7 @@ pub enum Containment {
     /// Some value the argument accepts, the receiver rejects.
     No,
     /// Neither was established, for the reason it carries.
-    Unknown(Undecided),
+    Unknown(UnknownContainmentReason),
 }
 
 impl Containment {
@@ -59,7 +59,7 @@ impl Containment {
 /// included, rather than reaching a runtime fallback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "snake_case")]
-pub enum Undecided {
+pub enum UnknownContainmentReason {
     /// The schemas refer to themselves in more ways than a comparison follows.
     TooManyRecursiveReferences,
     /// The schemas combine more alternatives than a comparison works through.
@@ -76,7 +76,7 @@ pub enum Undecided {
     CounterexampleNotFound,
 }
 
-impl Undecided {
+impl UnknownContainmentReason {
     /// Stable `snake_case` label of this reason (e.g. `"counterexample_not_found"`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
@@ -85,19 +85,45 @@ impl Undecided {
 }
 
 /// Whether any value satisfies a schema, as [`CanonicalSchema::satisfiability`] answers it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Satisfiability {
     /// Some value satisfies the schema.
     Yes,
     /// No value does.
     No,
-    /// Neither was established.
-    Unknown,
+    /// Neither was established, for the reason it carries.
+    Unknown(UnknownSatisfiabilityReason),
 }
 
 impl Satisfiability {
-    /// Stable `snake_case` label of this answer (e.g. `"yes"`).
+    /// Stable `snake_case` label of this answer (e.g. `"yes"`); `"unknown"` whatever the reason.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Yes => "yes",
+            Self::No => "no",
+            Self::Unknown(_) => "unknown",
+        }
+    }
+}
+
+/// Why [`CanonicalSchema::satisfiability`] left a question undecided.
+///
+/// Exhaustive on purpose: a new reason must break every consumer that reads it, the bindings
+/// included, rather than reaching a runtime fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "snake_case")]
+pub enum UnknownSatisfiabilityReason {
+    /// The schema is kept as written because the canonical form cannot express it.
+    UnsupportedSchema,
+    /// The search for a value the schema accepts stopped at its size limit.
+    ExampleSearchTooLarge,
+    /// None of the values tried is one the schema accepts, and nothing proves that no value is.
+    ExampleNotFound,
+}
+
+impl UnknownSatisfiabilityReason {
+    /// Stable `snake_case` label of this reason (e.g. `"example_not_found"`).
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -204,15 +230,11 @@ fn single_restrictions(
     restrictions
 }
 
-/// `Yes` when the leaf's own size or value window is enough to pick a value out of, `Unknown` when
-/// something else narrows which values are left. `Unknown` is not `No`: such a leaf usually does
-/// hold values, but saying so needs a value nothing here found.
-fn holds_a_value(window_is_enough: bool) -> Satisfiability {
-    if window_is_enough {
-        Satisfiability::Yes
-    } else {
-        Satisfiability::Unknown
-    }
+/// `Some(true)` when the leaf's own size or value window is enough to pick a value out of, `None`
+/// when something else narrows which values are left. `None` is not "no value": such a leaf
+/// usually does hold values, but saying so needs a value nothing here found.
+fn holds_a_value(window_is_enough: bool) -> Option<bool> {
+    window_is_enough.then_some(true)
 }
 
 /// Whether `#` is reachable from `schema`, named there or in a target it reads. Such a node reads
@@ -444,11 +466,12 @@ impl CanonicalSchema {
     pub fn satisfiability(&self) -> Satisfiability {
         let mut walked = Vec::new();
         let Some(node) = self.followed(&self.inner, &mut walked) else {
-            return Satisfiability::Unknown;
+            return Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
         };
-        let answer = Self::held_outright(node);
-        if answer != Satisfiability::Unknown {
-            return answer;
+        match Self::held_outright(node) {
+            Some(true) => return Satisfiability::Yes,
+            Some(false) => return Satisfiability::No,
+            None => {}
         }
         // No value found is not the same as none existing: a required key or a divisor needs one
         // the arms above do not build. Build it and check it, on a walk that stayed exact.
@@ -457,27 +480,34 @@ impl CanonicalSchema {
             &[&self.document.root],
             &self.document.definitions,
         );
+        // Each attempt counts the nodes it visits on its own.
+        let required = Cell::new(candidates::NODES);
         if let SchemaKind::Object(leaf) = node.kind() {
-            let budget = Cell::new(candidates::NODES);
-            if self.holds_required(leaf.get(), &mut walked, REQUIRED_DEPTH, &context, &budget) {
+            if self.holds_required(leaf.get(), &mut walked, REQUIRED_DEPTH, &context, &required) {
                 return Satisfiability::Yes;
             }
         }
-        let exhibited = self.exhibited(node, &context, &Cell::new(candidates::NODES));
-        if exhibited != Satisfiability::Unknown {
-            return exhibited;
-        }
-        // A key a schema declares without demanding it is what tells two objects apart where only
-        // one of them allows it. Objects holding one are tried last, on a count of their own.
-        if self.accepts_candidate(
-            node,
-            candidates::Keys::WithOptional,
-            &context,
-            &Cell::new(candidates::NODES),
-        ) {
+        let demanded = Cell::new(candidates::NODES);
+        if self.exhibited(node, &context, &demanded) {
             return Satisfiability::Yes;
         }
-        Satisfiability::Unknown
+        // A key a schema declares without demanding it is what tells two objects apart where only
+        // one of them allows it. Objects holding one are tried last.
+        let optional = Cell::new(candidates::NODES);
+        if self.accepts_candidate(node, candidates::Keys::WithOptional, &context, &optional) {
+            return Satisfiability::Yes;
+        }
+        let stopped_early = context.outgrew_distribution()
+            || [&required, &demanded, &optional]
+                .iter()
+                .any(|left| left.get() == 0);
+        Satisfiability::Unknown(if matches!(node.kind(), SchemaKind::Raw(_)) {
+            UnknownSatisfiabilityReason::UnsupportedSchema
+        } else if stopped_early {
+            UnknownSatisfiabilityReason::ExampleSearchTooLarge
+        } else {
+            UnknownSatisfiabilityReason::ExampleNotFound
+        })
     }
 
     /// The schema `node` stands for once every pointer is followed, with the pointers followed
@@ -500,17 +530,17 @@ impl CanonicalSchema {
     }
 
     /// What the form of `node` says on its own, without building a value.
-    fn held_outright(node: &Schema) -> Satisfiability {
+    fn held_outright(node: &Schema) -> Option<bool> {
         // Canonicalization reduces what it proves empty to `False`. Every other answer here names a
         // value the schema takes: a member it lists, or the shortest value of its type.
         match node.kind() {
-            SchemaKind::False => Satisfiability::No,
+            SchemaKind::False => Some(false),
             // `Enum` carries at least two members by construction, so it names one outright, and a
             // type set constrains nothing beyond the type, which has values of its own.
             SchemaKind::True
             | SchemaKind::Const(_)
             | SchemaKind::Enum(_)
-            | SchemaKind::MultiType(_) => Satisfiability::Yes,
+            | SchemaKind::MultiType(_) => Some(true),
             // A group carries the value set its constructor packed, whose members are all of the
             // group's type; one that kept none of them folded to `false` instead.
             SchemaKind::TypedGroup { ty, body } => {
@@ -520,7 +550,7 @@ impl CanonicalSchema {
                         .is_some_and(|values| values.iter().any(|value| value.json_type() == *ty)),
                     "a typed group holds a value of its own type"
                 );
-                Satisfiability::Yes
+                Some(true)
             }
             // A leaf whose window is non-empty by construction holds a value of its own type, as
             // long as nothing beyond that window narrows which values those are.
@@ -565,7 +595,7 @@ impl CanonicalSchema {
             | SchemaKind::AnyOf(_)
             | SchemaKind::OneOf(_)
             | SchemaKind::Reference(_)
-            | SchemaKind::Raw(_) => Satisfiability::Unknown,
+            | SchemaKind::Raw(_) => None,
         }
     }
 
@@ -619,15 +649,12 @@ impl CanonicalSchema {
         let followed = walked.len();
         let held = self.followed(node, walked).is_some_and(|node| {
             match (Self::held_outright(node), node.kind()) {
-                (Satisfiability::Yes, _) => true,
-                (Satisfiability::No, _) => false,
-                (Satisfiability::Unknown, SchemaKind::Object(leaf)) => {
+                (Some(held), _) => held,
+                (None, SchemaKind::Object(leaf)) => {
                     self.holds_required(leaf.get(), walked, depth, context, budget)
-                        || self.exhibited(node, context, budget) == Satisfiability::Yes
+                        || self.exhibited(node, context, budget)
                 }
-                (Satisfiability::Unknown, _) => {
-                    self.exhibited(node, context, budget) == Satisfiability::Yes
-                }
+                (None, _) => self.exhibited(node, context, budget),
             }
         });
         // Only the pointers on the way down to this key can lead back to it.
@@ -635,15 +662,15 @@ impl CanonicalSchema {
         held
     }
 
-    /// `Yes` when a value built for `node` is one it accepts.
+    /// Whether a value built for `node` is one it accepts.
     fn exhibited(
         &self,
         node: &Schema,
         context: &CanonicalizationContext,
         budget: &Cell<u32>,
-    ) -> Satisfiability {
+    ) -> bool {
         if self.accepts_candidate(node, candidates::Keys::Demanded, context, budget) {
-            return Satisfiability::Yes;
+            return true;
         }
         // A key checked against a name schema holding a pointer decides nothing. The node with each
         // target in place of its pointer accepts the same values.
@@ -651,14 +678,12 @@ impl CanonicalSchema {
             let read = algebra::computed_exactly(context, || {
                 containment::read_through_pointers(node, context)
             });
-            if read.is_some_and(|read| {
+            return read.is_some_and(|read| {
                 read != *node
                     && self.accepts_candidate(&read, candidates::Keys::Demanded, context, budget)
-            }) {
-                return Satisfiability::Yes;
-            }
+            });
         }
-        Satisfiability::Unknown
+        false
     }
 
     /// Whether some value built for `node` is one it accepts.
@@ -1045,10 +1070,14 @@ impl CanonicalSchema {
         // reached, carries no verdict - each answer below is read only where its own walk finished.
         let decided = |verdict: Verdict, decided: Containment| {
             if context.outgrew_distribution() {
-                return Some(Containment::Unknown(Undecided::TooManyCombinations));
+                return Some(Containment::Unknown(
+                    UnknownContainmentReason::TooManyCombinations,
+                ));
             }
             if context.saw_inexact_intersection() {
-                return Some(Containment::Unknown(Undecided::InexactKeywordCombination));
+                return Some(Containment::Unknown(
+                    UnknownContainmentReason::InexactKeywordCombination,
+                ));
             }
             (verdict == Verdict::Accepts).then_some(decided)
         };
@@ -1091,7 +1120,8 @@ impl CanonicalSchema {
         // lands anyway.
         // Why the whole difference said `Unknown`: the walks over single restrictions that follow
         // it are a second attempt, and what ends them says nothing about the first.
-        let reason = Cell::new(Undecided::CounterexampleNotFound);
+        let reason = Cell::new(UnknownContainmentReason::CounterexampleNotFound);
+        // Whether a value is left over once `removed` is taken away; `None` where undecided.
         let left_over = |removed: &Schema, budget: u64| {
             let ((difference, inexact), outgrew) = context.capped(budget, || {
                 context.probe(|| {
@@ -1099,38 +1129,42 @@ impl CanonicalSchema {
                 })
             });
             if outgrew || context.outgrew_distribution() {
-                reason.set(Undecided::DifferenceTooLarge);
-                return Satisfiability::Unknown;
+                reason.set(UnknownContainmentReason::DifferenceTooLarge);
+                return None;
             }
             if inexact {
-                reason.set(Undecided::InexactKeywordCombination);
-                return Satisfiability::Unknown;
+                reason.set(UnknownContainmentReason::InexactKeywordCombination);
+                return None;
             }
             let Some(difference) = difference else {
-                reason.set(Undecided::DifferenceNotExpressible);
-                return Satisfiability::Unknown;
+                reason.set(UnknownContainmentReason::DifferenceNotExpressible);
+                return None;
             };
-            reason.set(Undecided::CounterexampleNotFound);
+            reason.set(UnknownContainmentReason::CounterexampleNotFound);
             let document = Self::combined_document(&flipped, &difference, definitions);
-            Self::within(
+            let left_over = Self::within(
                 difference,
                 self.draft,
                 self.pattern_options,
                 self.validate_formats,
                 document,
-            )
-            .satisfiability()
+            );
+            match left_over.satisfiability() {
+                Satisfiability::Yes => Some(true),
+                Satisfiability::No => Some(false),
+                Satisfiability::Unknown(_) => None,
+            }
         };
         Ok(match left_over(&merged.left, COVERS_DIFFERENCE_BUDGET) {
-            Satisfiability::Yes => Containment::No,
+            Some(true) => Containment::No,
             // Nothing left over is the coverage itself, proven the other way round.
-            Satisfiability::No => Containment::Yes,
+            Some(false) => Containment::Yes,
             // A value that breaks one restriction of this schema is a value it rejects, whatever
             // the restrictions that stayed undecided say.
-            Satisfiability::Unknown => {
+            None => {
                 // A proof that ran out may still hold, which no failed refutation tells.
                 let reason = if context.proof_outgrew() {
-                    Undecided::TooManyRecursiveReferences
+                    UnknownContainmentReason::TooManyRecursiveReferences
                 } else {
                     reason.get()
                 };
@@ -1138,7 +1172,7 @@ impl CanonicalSchema {
                     single_restrictions(&merged.left, &context, RESTRICTION_DEPTH)
                         .iter()
                         .any(|restriction| {
-                            left_over(restriction, COVERS_RESTRICTION_BUDGET) == Satisfiability::Yes
+                            left_over(restriction, COVERS_RESTRICTION_BUDGET) == Some(true)
                         })
                 });
                 if refuted {

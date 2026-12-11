@@ -8,7 +8,7 @@ use jsonschema::{
     canonical::{
         options, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions, Cause,
         Containment, Distinctness, ObjectViolationView, OperandMismatch, RawReason, Satisfiability,
-        Undecided, UnsatisfiableReason,
+        UnknownContainmentReason, UnknownSatisfiabilityReason, UnsatisfiableReason,
     },
     canonicalize, validator_for, CanonicalizationError, Draft, JsonType, PatternOptions,
     PatternSyntax, Registry, Retrieve, Uri,
@@ -3880,7 +3880,7 @@ fn a_deep_and_wide_schema_gives_up_rather_than_building_every_witness() {
         canonicalize(&schema)
             .expect("canonicalizes")
             .satisfiability(),
-        Satisfiability::Unknown
+        Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound)
     );
 }
 
@@ -3963,10 +3963,10 @@ fn between_adjacent_floats() -> Value {
 }
 
 #[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": multiple_of_three()}), Satisfiability::Yes; "a key only additionalProperties describes")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown; "a required key whose schema shows no value")]
-#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown; "a required key whose additionalProperties schema shows no value")]
-#[test_case(&json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown; "a required key a pattern describes")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown; "more keys demanded than required")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose schema shows no value")]
+#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose additionalProperties schema shows no value")]
+#[test_case(&json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key a pattern describes")]
+#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "more keys demanded than required")]
 #[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Yes; "a rule a key beyond the required ones breaks")]
 fn satisfiability_under_nested_required_properties(schema: &Value, expected: Satisfiability) {
     let nested =
@@ -4200,35 +4200,39 @@ fn covers_refutes_an_optional_property_added_to_a_closed_recursive_object() {
 #[test_case(
     &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
     &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"}),
-    Undecided::CounterexampleNotFound;
+    UnknownContainmentReason::CounterexampleNotFound;
     "two patterns"
 )]
 #[test_case(
     &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
     &json!({"type": "array"}),
-    Undecided::DifferenceNotExpressible;
+    UnknownContainmentReason::DifferenceNotExpressible;
     "a contains demand to negate"
 )]
 #[test_case(
     &expression_tree_of_many_kinds(128, &["expr"]),
     &expression_tree_of_many_kinds(128, &["expr", "span"]),
-    Undecided::TooManyRecursiveReferences;
+    UnknownContainmentReason::TooManyRecursiveReferences;
     "a recursive choice between more kinds than a proof may compare"
 )]
 #[test_case(
     &any_of_objects_requiring_one_key_each(1001, "first"),
     &any_of_objects_requiring_one_key_each(1001, "second"),
-    Undecided::TooManyCombinations;
+    UnknownContainmentReason::TooManyCombinations;
     "two choices with more pairs of alternatives than a comparison may intersect"
 )]
 // The match of the pattern against the value takes more steps than the pattern engine allows.
 #[test_case(
     &json!({"type": "string", "pattern": "^(a|aa)+\\1$"}),
     &json!({"const": format!("{}!", "a".repeat(40))}),
-    Undecided::InexactKeywordCombination;
+    UnknownContainmentReason::InexactKeywordCombination;
     "a pattern match that does not finish"
 )]
-fn covers_says_why_it_is_undecided(receiver: &Value, argument: &Value, expected: Undecided) {
+fn covers_says_why_it_is_undecided(
+    receiver: &Value,
+    argument: &Value,
+    expected: UnknownContainmentReason,
+) {
     let receiver = canonicalize(receiver).expect("canonicalizes");
     let argument = canonicalize(argument).expect("canonicalizes");
     assert_eq!(
@@ -4250,11 +4254,14 @@ fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
         .should_validate_formats(true)
         .canonicalize(&nested_under_required_properties(schema, 8))
         .expect("canonicalizes");
-    assert_eq!(nested.satisfiability(), Satisfiability::Unknown);
+    assert_eq!(
+        nested.satisfiability(),
+        Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound)
+    );
 }
 
 #[test_case(69, Satisfiability::Yes; "within the depth")]
-#[test_case(70, Satisfiability::Unknown; "past the depth")]
+#[test_case(70, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "past the depth")]
 fn satisfiability_follows_required_properties_to_a_depth(depth: usize, expected: Satisfiability) {
     let nested = canonicalize(&nested_under_required_properties(
         multiple_of_three(),
@@ -4265,7 +4272,7 @@ fn satisfiability_follows_required_properties_to_a_depth(depth: usize, expected:
 }
 
 #[test_case(10, Satisfiability::Yes; "within the allowance")]
-#[test_case(16, Satisfiability::Unknown; "past the allowance")]
+#[test_case(16, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleSearchTooLarge); "past the allowance")]
 fn satisfiability_reads_a_definition_once_per_required_key(
     levels: usize,
     expected: Satisfiability,
@@ -5216,7 +5223,7 @@ fn three_valued_answers_carry_stable_labels() {
         [
             Containment::Yes.as_str(),
             Containment::No.as_str(),
-            Containment::Unknown(Undecided::CounterexampleNotFound).as_str()
+            Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound).as_str()
         ],
         ["yes", "no", "unknown"]
     );
@@ -5224,7 +5231,7 @@ fn three_valued_answers_carry_stable_labels() {
         [
             Satisfiability::Yes.as_str(),
             Satisfiability::No.as_str(),
-            Satisfiability::Unknown.as_str()
+            Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound).as_str()
         ],
         ["yes", "no", "unknown"]
     );
@@ -5269,7 +5276,8 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
 #[test_case(&json!({"type": "object", "properties": {"a": false}}), Satisfiability::Yes; "an object window holds the empty object")]
 #[test_case(&json!({"type": "string", "pattern": "^a"}), Satisfiability::Yes; "a value is built from a pattern anchored at the start")]
 #[test_case(&json!({"type": "string", "pattern": "a.b"}), Satisfiability::Yes; "a value is built from a pattern with a wildcard")]
-#[test_case(&json!({"type": "string", "pattern": "a{100}"}), Satisfiability::Unknown; "a pattern with more repetitions than are written out is left undecided")]
+#[test_case(&json!({"type": "string", "pattern": "a{100}"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a pattern with more repetitions than are written out is left undecided")]
+#[test_case(&json!({"dependencies": {}, "unevaluatedProperties": false}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a schema kept as written is left undecided")]
 #[test_case(&json!({"type": "integer", "multipleOf": 3}), Satisfiability::Yes; "zero is a multiple of every divisor")]
 #[test_case(&json!({"type": "object", "required": ["a"]}), Satisfiability::Yes; "an object carrying the key it requires")]
 #[test_case(&json!({"type": "array", "minItems": 2, "items": {"type": "integer"}}), Satisfiability::Yes; "an array as long as it must be")]
@@ -5441,7 +5449,7 @@ fn covers_declines_what_only_an_unsupported_intersection_would_prove() {
     ));
     assert_eq!(
         wide.covers(&narrow).expect("compares"),
-        Containment::Unknown(Undecided::CounterexampleNotFound)
+        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
     );
 }
 
@@ -5752,7 +5760,7 @@ fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(
         outer.covers(&inner).expect("compares"),
-        Containment::Unknown(Undecided::DifferenceTooLarge)
+        Containment::Unknown(UnknownContainmentReason::DifferenceTooLarge)
     );
 }
 
@@ -5770,8 +5778,8 @@ fn covers_stays_unknown_across_an_in_place_cycle() {
             narrow.covers(&wide).expect("compares")
         ),
         (
-            Containment::Unknown(Undecided::CounterexampleNotFound),
-            Containment::Unknown(Undecided::CounterexampleNotFound)
+            Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound),
+            Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
         )
     );
 }
@@ -6293,7 +6301,7 @@ fn covers_tells_apart_recursive_targets_that_differ_below(narrow_uri: &str, wide
     let (narrow, wide) = (canonical(narrow_uri), canonical(wide_uri));
     assert_eq!(
         narrow.covers(&wide).expect("compares"),
-        Containment::Unknown(Undecided::CounterexampleNotFound)
+        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
     );
 }
 
@@ -6780,7 +6788,7 @@ fn covers_declines_over_an_unread_pointer() {
     let value = canonicalize(&json!({"const": {"next": {}}})).expect("canonicalizes");
     assert_eq!(
         recursive.covers(&value).expect("compares"),
-        Containment::Unknown(Undecided::CounterexampleNotFound)
+        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
     );
 }
 
@@ -8613,7 +8621,7 @@ fn a_bound_a_difference_computed_decides_nothing() {
         canonicalize(&json!({"type": "string", "pattern": "^a"})).expect("canonicalizes");
     assert_eq!(
         wide.covers(&patterned).expect("covers"),
-        Containment::Unknown(Undecided::CounterexampleNotFound)
+        Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound)
     );
 }
 
@@ -9252,7 +9260,7 @@ fn pattern_syntax(schema: &Value, syntax: PatternSyntax, expected: &Value) {
 )]
 #[test_case(
     options().with_pattern_options(PatternOptions::fancy_regex().syntax(PatternSyntax::Engine)),
-    Satisfiability::Unknown;
+    Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
     "fancy-regex engine syntax"
 )]
 fn pattern_longer_than_max_length(options: CanonicalizeOptions<'static>, expected: Satisfiability) {

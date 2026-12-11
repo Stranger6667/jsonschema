@@ -9,7 +9,8 @@ from jsonschema_rs.canonical import (
     Containment,
     Distinctness,
     Satisfiability,
-    Undecided,
+    UnknownContainmentReason,
+    UnknownSatisfiabilityReason,
     UnsatisfiableReason,
     find_unsatisfiable,
 )
@@ -859,7 +860,7 @@ def test_covers_rejects_draft_mismatch():
         (
             {"type": "string", "pattern": r"^(\d+(?:\.\d+)?)(ms|s|m)?$"},
             {"type": "string", "pattern": r"^(\d+)(s|m)$"},
-            Undecided.COUNTEREXAMPLE_NOT_FOUND,
+            UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND,
         ),
         (
             {
@@ -870,7 +871,7 @@ def test_covers_rejects_draft_mismatch():
                 "items": {"enum": [1, 2, "a"]},
             },
             {"type": "array"},
-            Undecided.DIFFERENCE_NOT_EXPRESSIBLE,
+            UnknownContainmentReason.DIFFERENCE_NOT_EXPRESSIBLE,
         ),
     ],
 )
@@ -881,15 +882,17 @@ def test_covers_answers_with_the_reason_where_it_is_undecided(receiver, argument
 LABEL_MEMBERS = [
     (Containment.YES, "yes"),
     (Containment.NO, "no"),
-    (Undecided.TOO_MANY_RECURSIVE_REFERENCES, "too_many_recursive_references"),
-    (Undecided.TOO_MANY_COMBINATIONS, "too_many_combinations"),
-    (Undecided.INEXACT_KEYWORD_COMBINATION, "inexact_keyword_combination"),
-    (Undecided.DIFFERENCE_TOO_LARGE, "difference_too_large"),
-    (Undecided.DIFFERENCE_NOT_EXPRESSIBLE, "difference_not_expressible"),
-    (Undecided.COUNTEREXAMPLE_NOT_FOUND, "counterexample_not_found"),
+    (UnknownContainmentReason.TOO_MANY_RECURSIVE_REFERENCES, "too_many_recursive_references"),
+    (UnknownContainmentReason.TOO_MANY_COMBINATIONS, "too_many_combinations"),
+    (UnknownContainmentReason.INEXACT_KEYWORD_COMBINATION, "inexact_keyword_combination"),
+    (UnknownContainmentReason.DIFFERENCE_TOO_LARGE, "difference_too_large"),
+    (UnknownContainmentReason.DIFFERENCE_NOT_EXPRESSIBLE, "difference_not_expressible"),
+    (UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND, "counterexample_not_found"),
     (Satisfiability.YES, "yes"),
     (Satisfiability.NO, "no"),
-    (Satisfiability.UNKNOWN, "unknown"),
+    (UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA, "unsupported_schema"),
+    (UnknownSatisfiabilityReason.EXAMPLE_SEARCH_TOO_LARGE, "example_search_too_large"),
+    (UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND, "example_not_found"),
     (Distinctness.UNCONSTRAINED, "unconstrained"),
     (Distinctness.ALL_DISTINCT, "all_distinct"),
     (Distinctness.SOME_REPEATED, "some_repeated"),
@@ -935,7 +938,7 @@ def test_label_members_are_hashable(member, label):
 
 
 def test_label_members_hash_apart():
-    assert len({Containment.YES, Containment.NO, Undecided.COUNTEREXAMPLE_NOT_FOUND}) == 3
+    assert len({Containment.YES, Containment.NO, UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND}) == 3
     assert len({CanonicalKind.RAW, CanonicalKind.OBJECT}) == 2
 
 
@@ -1025,11 +1028,12 @@ def test_one_document_canonicalized_twice_combines():
         ({"type": "string"}, Satisfiability.YES),
         ({"type": "string", "minLength": 2}, Satisfiability.YES),
         ({"type": "string", "pattern": "^a"}, Satisfiability.YES),
-        ({"type": "string", "pattern": "a{100}"}, Satisfiability.UNKNOWN),
+        ({"type": "string", "pattern": "a{100}"}, UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND),
+        (UNSUPPORTED, UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA),
     ],
 )
 def test_satisfiability_answers(schema, expected):
-    assert canonicalize(schema).satisfiability() == expected
+    assert canonicalize(schema).satisfiability() is expected
 
 
 def test_negate_draft4_integer_type():

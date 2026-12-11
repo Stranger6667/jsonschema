@@ -5,7 +5,8 @@
 ### Changed
 
 - Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
-- **BREAKING**: `CanonicalSchema.covers()` to answer with an `Undecided` member, the reason it could not decide, in place of `Containment.UNKNOWN`.
+- **BREAKING**: `CanonicalSchema.covers()` to answer with an `UnknownContainmentReason` member, the reason it could not decide, in place of `Containment.UNKNOWN`.
+- **BREAKING**: `CanonicalSchema.satisfiability()` to answer with an `UnknownSatisfiabilityReason` member, the reason it could not decide, in place of `Satisfiability.UNKNOWN`.
 
 ### Fixed
 
