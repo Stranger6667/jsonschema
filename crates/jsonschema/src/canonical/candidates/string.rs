@@ -5,7 +5,8 @@ use super::{demanded_length, CANDIDATE_LENGTH};
 use crate::canonical::ir::{BoundCardinality, LengthBounds, StringFormat, StringLeaf};
 
 /// Strings to try against a string leaf: the per-pattern strings joined, which alone can match a
-/// start-anchored and an end-anchored pattern, then one per pattern and one per format.
+/// start-anchored and an end-anchored pattern, then one per pattern and one per format. A leaf
+/// barring patterns also gets strings a barred pattern tends to reject.
 pub(super) fn string(leaf: &StringLeaf) -> Vec<Value> {
     let mut proposals: Vec<String> = Vec::new();
     let per_pattern: Vec<String> = leaf
@@ -25,6 +26,14 @@ pub(super) fn string(leaf: &StringLeaf) -> Vec<Value> {
             .filter_map(StringFormat::example)
             .map(ToOwned::to_owned),
     );
+    if !leaf.excluded_patterns.is_empty() {
+        proposals.extend(leaf.patterns.iter().filter_map(|pattern| {
+            jsonschema_regex::pattern_witness_through_optional_parts(pattern)
+        }));
+        if leaf.patterns.is_empty() {
+            proposals.extend(["a".to_owned(), " ".to_owned()]);
+        }
+    }
     // The shortest string the window allows, for a leaf constrained only by length.
     if let Some(length) = demanded_length(leaf.lengths.minimum.as_ref()) {
         proposals.push("a".repeat(length));
