@@ -24,6 +24,7 @@
 - For a recursive `oneOf` with many branches.
 - For schemas with a recursive `$ref`, also for `CanonicalSchema.satisfiability()`.
 - For `patternProperties` with a pattern that matches every key, such as `.*`, compared with `additionalProperties`.
+- For a `oneOf` with more than 16 alternatives that do not set `type`.
 
 #### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
 
