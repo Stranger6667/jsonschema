@@ -484,10 +484,8 @@
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
-      "patternProperties": {
-        "": {
-          "type": "string"
-        }
+      "additionalProperties": {
+        "type": "string"
       }
     },
     "tests": [
@@ -998,7 +996,7 @@
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
-      "patternProperties": {"": {"type": "integer"}}
+      "additionalProperties": {"type": "integer"}
     },
     "tests": [
       {"data": {}, "valid": true},
@@ -1019,7 +1017,7 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {"a": false},
-      "patternProperties": {"": {"type": "integer"}}
+      "additionalProperties": {"type": "integer"}
     },
     "tests": [
       {"data": {}, "valid": true},
