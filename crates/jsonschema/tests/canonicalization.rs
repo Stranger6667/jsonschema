@@ -6833,16 +6833,75 @@ fn subtract_writes_a_difference_with_draft_4_under_draft_4() {
 }
 
 // Draft 4 has no keyword for a length every key must keep, and Draft 7 none for how many elements
-// may match `contains`.
+// may match `contains`, wherever the difference holds it.
 #[test_case(
     Draft::Draft7, &json!({"type": "object", "propertyNames": {"maxLength": 3}}),
     Draft::Draft4, &json!({"type": "object", "required": ["a"]});
     "a limit on key length against draft 4"
 )]
 #[test_case(
-    Draft::Draft7, &json!({"type": "array", "maxItems": 5}),
-    Draft::Draft202012, &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2});
+    Draft::Draft202012, &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2}),
+    Draft::Draft7, &json!({"type": "null"});
     "a count of matching elements against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "array", "items": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under items against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "array", "prefixItems": [{"type": "array", "contains": {"type": "string"}, "minContains": 2}]}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under prefixItems against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "array", "contains": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under contains against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "object", "properties": {"a": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under a property against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "object", "patternProperties": {"^x": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under patternProperties against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"type": "object", "additionalProperties": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under additionalProperties against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"not": {"type": "object", "additionalProperties": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under a negated object against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"anyOf": [{"type": "array", "contains": {"type": "string"}, "minContains": 2}, {"type": "array", "maxItems": 1}]}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count in an anyOf branch against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012,
+    &json!({
+        "type": "array",
+        "items": {"not": {"allOf": [{"$ref": "#/$defs/nested"}, {"type": "array", "contains": {"type": "string"}, "minContains": 2}]}},
+        "$defs": {"nested": {"type": "array", "items": {"$ref": "#/$defs/nested"}}}
+    }),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under a negated allOf against draft 7"
+)]
+#[test_case(
+    Draft::Draft202012,
+    &json!({
+        "oneOf": [{"$ref": "#/$defs/short"}, {"type": "array", "contains": {"type": "string"}, "minContains": 2}],
+        "$defs": {"short": {"type": "array", "maxItems": 3}}
+    }),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count in a oneOf branch against draft 7"
 )]
 fn subtract_declines_a_difference_the_earlier_draft_cannot_write(
     left_draft: Draft,
@@ -6854,6 +6913,33 @@ fn subtract_declines_a_difference_the_earlier_draft_cannot_write(
         under(left_draft, left).subtract(&under(right_draft, right)),
         Err(CanonicalizationError::UnsupportedResult)
     ));
+}
+
+// What the earlier draft has keywords for is written under it, at any depth.
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"enum": ["a", "b"]}}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "properties": {"a": {}, "b": {}},
+        "additionalProperties": false
+    });
+    "a set of key names"
+)]
+#[test_case(
+    &json!({"type": "array", "items": {"type": "integer"}}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "array",
+        "items": {"type": "number", "multipleOf": 1}
+    });
+    "whole numbers under items"
+)]
+fn subtract_writes_a_nested_difference_under_draft_4(left: &Value, expected: &Value) {
+    let difference = under(Draft::Draft7, left)
+        .subtract(&under(Draft::Draft4, &json!({"type": "null"})))
+        .expect("subtracts");
+    assert_eq!(&difference.to_json_schema(), expected);
 }
 
 #[test]

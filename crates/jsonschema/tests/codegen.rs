@@ -10066,3 +10066,34 @@ fn many_same_length_names_match_runtime(changes: &[(&str, serde_json::Value)]) {
         &instance,
     );
 }
+
+// Property schemas that accept anything leave `additionalProperties: false` the only check.
+#[jsonschema::validator(path = "tests/many_same_length_known_names.json")]
+struct ManySameLengthKnownNamesValidator;
+
+#[test_case(None ; "every member declared")]
+#[test_case(Some("name_26") ; "undeclared member")]
+fn many_same_length_known_names_match_runtime(extra: Option<&str>) {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("many_same_length_known_names.json"))
+            .expect("valid JSON");
+    let mut members: serde_json::Map<String, serde_json::Value> = (0..260)
+        .map(|index| (format!("name_{index:03}"), serde_json::json!(index)))
+        .collect();
+    if let Some(name) = extra {
+        members.insert(name.to_owned(), serde_json::Value::Null);
+    }
+    let instance = serde_json::Value::Object(members);
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        ManySameLengthKnownNamesValidator::is_valid(&instance),
+        ManySameLengthKnownNamesValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        ManySameLengthKnownNamesValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
