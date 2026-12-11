@@ -10,9 +10,14 @@ Arguments:
   <SCHEMA>  Path to the JSON Schema file to canonicalize
 
 Options:
-      --at <POINTER>      Canonicalize only the subschema at this JSON Pointer, e.g. `/$defs/Pet`. A leading `#` is accepted, so a `$ref` can be pasted as-is
-  -d, --draft <DRAFT>     Which JSON Schema draft to enforce (else auto-detected from $schema) [possible values: 4, 6, 7, 2019, 2020]
-      --assert-format     Turn ON format validation
-      --no-assert-format  Turn OFF format validation
-  -o, --output <FILE>     Write canonical output to FILE instead of stdout
-  -h, --help              Print help
+      --at <POINTER>               Canonicalize only the subschema at this JSON Pointer, e.g. `/$defs/Pet`. A leading `#` is accepted, so a `$ref` can be pasted as-is
+  -d, --draft <DRAFT>              Which JSON Schema draft to enforce (else auto-detected from $schema) [possible values: 4, 6, 7, 2019, 2020]
+      --assert-format              Turn ON format validation
+      --no-assert-format           Turn OFF format validation
+  -o, --output <FILE>              Write canonical output to FILE instead of stdout
+      --connect-timeout <SECONDS>  Timeout for establishing connections (in seconds)
+      --timeout <SECONDS>          Total timeout for HTTP requests (in seconds)
+  -k, --insecure                   Skip TLS certificate verification (dangerous!)
+      --cacert <FILE>              Path to a custom CA certificate file (PEM format)
+      --offline                    Refuse to fetch remote references
+  -h, --help                       Print help

@@ -1805,6 +1805,44 @@ fn test_canonicalize_basic() {
 }
 
 #[test]
+fn test_canonicalize_fetches_a_reference() {
+    let dir = tempdir().unwrap();
+    let value = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+    let schema = create_temp_file(
+        &dir,
+        "schema.json",
+        &format!(r#"{{"minLength": 3, "$ref": "{}"}}"#, file_uri(&value)),
+    );
+
+    let output = cli().arg("canonicalize").arg(&schema).output().unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn test_canonicalize_offline_refuses_a_reference() {
+    let dir = tempdir().unwrap();
+    let value = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+    let schema = create_temp_file(
+        &dir,
+        "schema.json",
+        &format!(r#"{{"$ref": "{}"}}"#, file_uri(&value)),
+    );
+
+    let output = cli()
+        .arg("canonicalize")
+        .arg(&schema)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+}
+
+#[test]
 fn test_canonicalize_output_to_file() {
     let dir = tempdir().unwrap();
     let schema = create_temp_file(&dir, "schema.json", r#"{"type":"integer"}"#);

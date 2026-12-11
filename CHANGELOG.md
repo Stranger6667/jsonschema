@@ -6,6 +6,7 @@
 
 - **CLI**: `jsonschema-cli compare` for detecting breaking changes between two versions of a schema.
 - **CLI**: `--resource FILE` to register a schema under its own `$id`.
+- **CLI**: `--offline`, `--connect-timeout`, `--timeout`, `-k` and `--cacert` for `jsonschema-cli canonicalize`.
 
 ### Changed
 
@@ -53,6 +54,7 @@
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.
+- **CLI**: `jsonschema-cli canonicalize` failing on a remote `$ref` instead of fetching it.
 
 ### Performance
 

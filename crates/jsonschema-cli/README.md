@@ -196,6 +196,8 @@ jsonschema-cli canonicalize [OPTIONS] <SCHEMA>
 | `-d, --draft <DRAFT>` | Enforce a specific draft (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
 | `-o, --output <FILE>` | Write result to file instead of stdout |
+| `--offline` | Refuse to fetch remote `$ref` targets |
+| `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
 
 ### Examples
 
