@@ -400,12 +400,14 @@ mod tests {
             ..ObjectLeaf::default()
         };
         let budget = Cell::new(super::super::NODES);
+        let first = super::super::FirstInstances::default();
         let walk = Walk {
             target: &|_| None,
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
             keys: super::super::Keys::Demanded,
             budget: &budget,
+            first: &first,
             ctx: &ctx,
         };
         let mut found = Vec::new();
