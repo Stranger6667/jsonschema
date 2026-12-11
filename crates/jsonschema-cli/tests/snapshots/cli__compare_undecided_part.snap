@@ -1,0 +1,113 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+narrowed: {FILE_2} rejects values {FILE_1} accepts
+  at {FILE_2}#/$defs/Count
+  undecided at {FILE_2}#/$defs/Duration
+    reason: found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none
+{
+  "$defs": {
+    "Count": {
+      "type": "integer"
+    },
+    "Duration-2": {
+      "pattern": "^(\\d+)(s|m)$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "properties": {
+        "retries": {
+          "maximum": -1,
+          "type": "integer"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "allOf": [
+                {
+                  "not": {
+                    "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+                  }
+                }
+              ],
+              "pattern": "^(\\d+)(s|m)$",
+              "type": "string"
+            },
+            {
+              "$ref": "#/$defs/Duration-2"
+            }
+          ]
+        }
+      },
+      "required": [
+        "retries"
+      ],
+      "type": "object"
+    },
+    {
+      "properties": {
+        "retries": {
+          "anyOf": [
+            {
+              "maximum": -1,
+              "type": "integer"
+            },
+            {
+              "$ref": "#/$defs/Count"
+            }
+          ]
+        },
+        "timeout": {
+          "allOf": [
+            {
+              "not": {
+                "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+              }
+            }
+          ],
+          "pattern": "^(\\d+)(s|m)$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "timeout"
+      ],
+      "type": "object"
+    }
+  ]
+}
+widened: {FILE_2} accepts values {FILE_1} rejects
+  at {FILE_2}#/$defs/Duration
+{
+  "$defs": {
+    "Count-2": {
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "properties": {
+    "retries": {
+      "$ref": "#/$defs/Count-2"
+    },
+    "timeout": {
+      "allOf": [
+        {
+          "not": {
+            "pattern": "^(\\d+)(s|m)$"
+          }
+        }
+      ],
+      "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+      "type": "string"
+    }
+  },
+  "required": [
+    "timeout"
+  ],
+  "type": "object"
+}
