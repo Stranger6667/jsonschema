@@ -367,7 +367,7 @@
     ]
   },
   {
-    "description": "ir: a bare array branch absorbs a contains branch",
+    "description": "ir: a bare array branch covers a contains branch",
     "schema": {
       "anyOf": [
         {"type": "array"},

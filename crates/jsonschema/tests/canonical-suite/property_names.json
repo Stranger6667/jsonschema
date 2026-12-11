@@ -466,7 +466,7 @@
     ]
   },
   {
-    "description": "ir: a finite key set is subsumed by a window at its key count",
+    "description": "ir: a finite key set is covered by a window at its key count",
     "schemas": [
       {"anyOf": [{"type": "object", "propertyNames": {"enum": ["a", "b"]}}, {"type": "object", "maxProperties": 2}]},
       {"type": "object", "maxProperties": 2}

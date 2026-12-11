@@ -118,7 +118,7 @@
     ]
   },
   {
-    "description": "ir: an object window subsumed by a wider one drops",
+    "description": "ir: an object window covered by a wider one drops",
     "schema": {
       "anyOf": [
         {"type": "object", "minProperties": 2, "maxProperties": 4},
@@ -165,7 +165,7 @@
     ]
   },
   {
-    "description": "ir: an object window absorbs a constant object it accepts",
+    "description": "ir: an object window covers a constant object it accepts",
     "schema": {
       "anyOf": [
         {"type": "object", "minProperties": 1},
@@ -830,7 +830,7 @@
     ]
   },
   {
-    "description": "an optional property branch absorbs the same required property branch",
+    "description": "an optional property branch covers the same required property branch",
     "schema": {
       "anyOf": [
         {
@@ -915,7 +915,7 @@
     ]
   },
   {
-    "description": "a nonmatching pattern lets an object leaf absorb a finite member",
+    "description": "a nonmatching pattern lets an object leaf cover a finite member",
     "schema": {
       "anyOf": [
         {"const": {"other": 1}},

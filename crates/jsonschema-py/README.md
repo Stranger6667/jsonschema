@@ -500,8 +500,8 @@ positive.negate().to_json_schema()
 #            {"type": "integer", "maximum": -1},
 #            {"type": "number", "not": {"multipleOf": 1}}]}
 
-# Containment.NO: `bounded` accepts negative integers, `positive` rejects them
-positive.covers(bounded)
+# `bounded` accepts negative integers, `positive` rejects them
+positive.covers(bounded)  # Containment.NO
 positive.satisfiability()  # Satisfiability.YES
 ```
 
@@ -527,14 +527,17 @@ The direction to check depends on who sends the value:
 - For a request schema, check `old.subtract(new)`. It accepts the payloads existing callers send that the new schema rejects.
 - For a response schema, check `new.subtract(old)`. It accepts the values the new schema lets a server return that callers never agreed to read.
 
-`Satisfiability.NO` on the difference proves the edit safe in that direction. An `UnknownContainmentReason` or `UnknownSatisfiabilityReason` answer says why the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
+Use `covers` when you only need the verdict: `new.covers(old)` is `Containment.YES` when `new` accepts every value `old` accepts. The two versions may declare different drafts.
 
-- `satisfiability()`: only `Satisfiability.NO` proves a schema accepts nothing. An undecided answer is an `UnknownSatisfiabilityReason` member that says why, such as `UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND`. Treat it like `YES`.
-- `a.covers(b)`: only `Containment.YES` proves `a` accepts every value `b` accepts. An undecided answer is an `UnknownContainmentReason` member that says why, such as `UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND`. Treat it like `NO`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's. `subtract` takes two drafts too and writes the result under the earlier one.
+Some schemas are too hard to decide. `covers` then returns an `UnknownContainmentReason` member and `satisfiability()` an `UnknownSatisfiabilityReason` member, each naming why. Neither proves anything, so treat an undecided `covers` as `NO` and an undecided `satisfiability()` as `YES`.
 
-`Containment`, `UnknownContainmentReason`, `Satisfiability`, `UnknownSatisfiabilityReason`, `Distinctness`, `CanonicalKind`, `UnsatisfiableReason`, `Cause` and the exceptions below live in `jsonschema_rs.canonical`.
+Set operations raise a `CanonicalizationError` subclass when they cannot give an exact result:
 
-`intersect` and `union` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `RAW`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three subclass `CanonicalizationError`.
+- `IncompatibleOperands`: the operands were canonicalized with different settings, or `intersect` or `union` got two drafts.
+- `UnsupportedOperand`: an operand is `RAW`.
+- `UnsupportedResult`: no schema expresses the result exactly.
+
+The enums and exceptions live in `jsonschema_rs.canonical`.
 
 ### Finding the dead subschemas of a document
 
@@ -561,7 +564,7 @@ match reasons["/properties/tag"]:
 assert "/properties/name" not in reasons
 ```
 
-A reason is `Literal` (written as `false`), `Empty` (one part accepts nothing by itself) or `Conflict` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable. For a document the canonical form cannot model, `find_unsatisfiable` reports nothing, the same way `satisfiability()` answers `UNKNOWN`.
+A reason is `Literal` (written as `false`), `Empty` (one part accepts nothing by itself) or `Conflict` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `RAW` document reports nothing.
 
 ## Meta-Schema Validation
 

@@ -435,8 +435,8 @@ pub(crate) struct Assumptions {
 
 /// [`parse`] under `assumptions`.
 ///
-/// One parse applies a whole fixpoint round's `assumptions`, so every body comes back canonicalized
-/// under them.
+/// One parse applies the `assumptions` of a whole round of settling definitions, so every body
+/// comes back canonicalized under them.
 pub(crate) fn parse_with<'a>(
     value: &'a Value,
     ctx: &CanonicalizationContext,
@@ -456,8 +456,9 @@ pub(crate) fn parse_with<'a>(
 
 /// [`parse_with`] keeping every body, including those the `assumptions` made unreachable.
 ///
-/// Folding every reference to a key is what makes it unreachable, and the fixpoint reads that body
-/// to decide whether the assumption held - so pruning here would delete the evidence.
+/// Folding every reference to a key is what makes it unreachable, and settling the definitions
+/// reads that body to decide whether the assumption held - so pruning here would delete the
+/// evidence.
 pub(crate) fn parse_hypothesis<'a>(
     value: &'a Value,
     ctx: &CanonicalizationContext,
@@ -654,7 +655,7 @@ struct ParseState<'a, 'b> {
     in_progress: AHashSet<Arc<str>>,
     /// The target each definition key was generated for, so a key cannot be reused for another one.
     sources: AHashMap<Arc<str>, usize>,
-    /// Empty on every parse outside the definition fixpoint.
+    /// Empty on every parse outside the rounds that settle definitions.
     assumptions: &'b Assumptions,
     dynamic_scope: DynamicScope,
     /// Entries for [`ParseOutput::parsed_nodes`].
@@ -3777,7 +3778,7 @@ fn split_conditionals(
         }
         let mut reading = ReferenceWalk::hoisted();
         if let Some(cover) = sibling_item_cover(map, ctx.draft(), ctx, resolver, &mut reading)? {
-            base.item.absorb(&cover);
+            base.item.merge(&cover);
         }
     }
     // Without its `unevaluated*` a side has nothing left over, so no case changes it.
@@ -3888,7 +3889,7 @@ impl PropertyCover {
         }
     }
 
-    fn absorb(&mut self, other: Self) {
+    fn merge(&mut self, other: Self) {
         self.everything |= other.everything;
         self.keys.extend(other.keys);
         self.patterns.extend(other.patterns);
@@ -4096,7 +4097,7 @@ fn alternative_property_cover(
             continue;
         };
         match agreed_property_cover(branches, ctx, resolver, walk)? {
-            Some(agreed) => cover.absorb(agreed),
+            Some(agreed) => cover.merge(agreed),
             None if walk.hoisted => {}
             None => return Ok(None),
         }
@@ -4129,7 +4130,7 @@ struct ItemCover {
 }
 
 impl ItemCover {
-    fn absorb(&mut self, other: &Self) {
+    fn merge(&mut self, other: &Self) {
         self.everything |= other.everything;
         self.prefix = self.prefix.max(other.prefix);
     }
@@ -4275,7 +4276,7 @@ fn alternative_item_cover(
             continue;
         };
         match agreed_item_cover(branches, draft, ctx, resolver, walk)? {
-            Some(agreed) => cover.absorb(&agreed),
+            Some(agreed) => cover.merge(&agreed),
             None if walk.hoisted => {}
             None => return Ok(None),
         }
@@ -4619,7 +4620,7 @@ fn reference_to_definition<'a>(
             .iter()
             .all(|(_, resource)| *resource == state.root_base_uri)
     {
-        // The root is never keyed, so the fixpoint names it by the key emitted here.
+        // The root is never keyed, so settling the definitions names it by the key emitted here.
         let schema = if state.assumes_empty(ROOT_DEFINITION_KEY) {
             Schema::falsy()
         } else if state.assumes_accepts_all(ROOT_DEFINITION_KEY) {

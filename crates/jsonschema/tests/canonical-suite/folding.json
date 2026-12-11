@@ -133,7 +133,7 @@
     }
   },
   {
-    "description": "to_expected_any_of_integer_number_subsumes",
+    "description": "to_expected_any_of_integer_number_covers",
     "draft": "draft7",
     "schemas": [
       {
@@ -476,7 +476,7 @@
     ]
   },
   {
-    "description": "ir: an integer interval absorbs a value it already accepts",
+    "description": "ir: an integer interval covers a value it already accepts",
     "schema": {"anyOf": [{"type": "integer", "minimum": 2}, {"const": 7}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 2},
     "tests": [
@@ -530,7 +530,7 @@
     }
   },
   {
-    "description": "ir: a string window absorbs a value it already accepts",
+    "description": "ir: a string window covers a value it already accepts",
     "schema": {"anyOf": [{"type": "string", "minLength": 2}, {"const": "abc"}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 2},
     "tests": [

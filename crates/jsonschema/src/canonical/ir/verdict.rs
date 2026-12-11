@@ -11,19 +11,20 @@ pub(crate) enum Verdict {
 /// How to read a facet no checker covers. A validator without a checker skips the keyword, so a
 /// demanded facet passes the value and a barred one rejects it; a value set carries no facet of its
 /// own, so intersection can express only that reading. Union keeps such a facet undecided instead,
-/// because absorbing a branch on a guess drops values a checker would have kept.
+/// because dropping a branch as covered on a guess loses values a checker would have kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UncheckableFacet {
     Skipped,
     Undecided,
 }
 
-/// Which spellings of a value a verdict speaks for. Draft 4 types `1` as an integer and `1.0` as a
-/// number though the two are equal, so a schema can accept one spelling and reject the other.
+/// Whether a verdict speaks for a number both with and without a fraction, or only as it is
+/// written. Draft 4 types `1` as an integer and `1.0` as a number though the two are equal, so a
+/// schema can accept one and reject the other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Spelling {
-    Every,
-    Written,
+pub(crate) enum NumberForm {
+    Both,
+    AsWritten,
 }
 
 impl Verdict {

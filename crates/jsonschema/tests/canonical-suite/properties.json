@@ -480,7 +480,7 @@
     ]
   },
   {
-    "description": "ir: a property map extending another with equal shared keys is subsumed",
+    "description": "ir: a property map extending another with equal shared keys is covered",
     "schema": {
       "anyOf": [
         {"type": "object", "properties": {"a": {"type": "integer"}}},

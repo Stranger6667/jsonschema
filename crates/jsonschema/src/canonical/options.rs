@@ -870,7 +870,7 @@ mod tests {
                 },
                 "properties": {"a": {"$ref": "#/$defs/Outer"}}
             }),
-            // A cycle, which the definition fixpoint has to settle.
+            // A cycle, which takes rounds over the definitions to settle.
             json!({
                 "$defs": {"Node": {
                     "type": "object",

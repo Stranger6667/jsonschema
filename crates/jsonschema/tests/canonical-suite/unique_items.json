@@ -358,7 +358,7 @@
     ]
   },
   {
-    "description": "ir: a unique leaf absorbs a constant array it accepts",
+    "description": "ir: a unique leaf covers a constant array it accepts",
     "schema": {
       "anyOf": [
         {"type": "array", "uniqueItems": true},

@@ -1,6 +1,6 @@
 [
   {
-    "description": "an allOf of references absorbs the stricter allOf built from it",
+    "description": "an allOf of references covers the stricter allOf built from it",
     "schemas": [
       {
         "anyOf": [
@@ -720,7 +720,7 @@
     ]
   },
   {
-    "description": "a direct reference absorbs allOf branches introduced by double negation",
+    "description": "a direct reference covers allOf branches introduced by double negation",
     "draft": "draft4",
     "schema": {
       "not": {
@@ -1496,7 +1496,7 @@
     ]
   },
   {
-    "description": "a reference under additionalProperties leaves a finite object member unabsorbed",
+    "description": "a reference under additionalProperties leaves a finite object member in place",
     "schema": {
       "anyOf": [
         {"const": {"a": [1]}},

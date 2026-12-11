@@ -276,7 +276,7 @@
     }
   },
   {
-    "description": "intersect_false_left_absorbs",
+    "description": "intersect_false_left_wins",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "not": {}
@@ -291,7 +291,7 @@
     }
   },
   {
-    "description": "intersect_false_right_absorbs",
+    "description": "intersect_false_right_wins",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "not": {}
@@ -1416,7 +1416,7 @@
     ]
   },
   {
-    "description": "union_draft4_value_set_absorbs_integer_group",
+    "description": "union_draft4_value_set_covers_integer_group",
     "draft": "draft4",
     "schema": {
       "anyOf": [
@@ -1551,7 +1551,7 @@
     ]
   },
   {
-    "description": "a length bound that rejects a constant cannot absorb it, so both branches stay",
+    "description": "a length bound that rejects a constant cannot cover it, so both branches stay",
     "schema": {
       "anyOf": [
         {

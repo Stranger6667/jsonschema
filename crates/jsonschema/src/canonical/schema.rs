@@ -1110,8 +1110,8 @@ impl CanonicalSchema {
         // listing its members hands them over; every other one leaves the difference to say whether
         // any value is left over at all.
         if let Some(values) = merged.right.kind().finite_values() {
-            // A member counts against coverage only when this schema accepts nothing of its
-            // equality class (`1` and `1.0`): under Draft 4 the intersection narrows `1` to the
+            // A member counts against coverage only when this schema accepts no value equal to
+            // it (neither `1` nor `1.0`): under Draft 4 the intersection narrows `1` to the
             // integer type, which still accepts `1`.
             // Probed, so what the scan approximated does not decide the answers after it.
             let (refuted, inexact) =

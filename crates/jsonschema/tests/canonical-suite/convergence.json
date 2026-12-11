@@ -95,7 +95,7 @@
     }
   },
   {
-    "description": "union_to_expected true_absorbs",
+    "description": "union_to_expected true_wins",
     "draft": "draft7",
     "schemas": [
       {
@@ -234,7 +234,7 @@
     ]
   },
   {
-    "description": "union_min draft 4 absorbs a guarded value set into a covering interval",
+    "description": "union_min draft 4 folds a guarded value set into a covering interval",
     "expected": {
       "$schema": "http://json-schema.org/draft-04/schema#",
       "type": "integer",
@@ -263,7 +263,7 @@
     ]
   },
   {
-    "description": "union_min a string leaf absorbs a strictly narrower one",
+    "description": "union_min a string leaf covers a strictly narrower one",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string",

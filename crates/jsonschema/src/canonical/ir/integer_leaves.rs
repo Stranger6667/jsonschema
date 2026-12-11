@@ -1,10 +1,11 @@
 use crate::canonical::ir::{
-    drop_subsumed, BoundInteger, BoundRational, Bounds, Discrete, Divisors, ExcludedDivisors,
+    drop_covered, BoundInteger, BoundRational, Bounds, Discrete, Divisors, ExcludedDivisors,
     IntegerBounds, IntegerLeaf, Round,
 };
 
-/// Integer leaves merged per divisor and free of subsumed intervals. Inserts are batched; the form
-/// is restored before any read, so the order in which leaves arrive cannot change the result.
+/// Integer leaves merged per divisor and free of intervals another one covers. Inserts are
+/// batched; the form is restored before any read, so the order in which leaves arrive cannot
+/// change the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IntegerLeaves {
     leaves: Vec<IntegerLeaf>,
@@ -37,7 +38,7 @@ impl IntegerLeaves {
         //         {"type": "integer", "multipleOf": 2},
         //         {"type": "integer", "multipleOf": 4}
         //       ]  =>  {"type": "integer", "multipleOf": 2}
-        drop_subsumed(&mut self.leaves, |outer, inner| {
+        drop_covered(&mut self.leaves, |outer, inner| {
             outer.bounds.covers(&inner.bounds)
                 && outer.multiple_of.divide_all(&inner.multiple_of)
                 && outer
@@ -58,7 +59,7 @@ impl IntegerLeaves {
         self.canonical = true;
     }
 
-    /// Dropping leaves can neither make two of the rest mergeable nor subsume one by another.
+    /// Dropping leaves can neither make two of the rest mergeable nor make one cover another.
     pub(crate) fn retain(&mut self, keep: impl FnMut(&IntegerLeaf) -> bool) {
         self.canonicalize();
         self.leaves.retain(keep);

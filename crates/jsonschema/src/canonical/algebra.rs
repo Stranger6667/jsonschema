@@ -14,9 +14,9 @@ use crate::{
             AscendingMembership, AtLeastTwo, BoundCardinality, BoundInteger, BoundNumber,
             BoundRational, CanonicalJson, ContainsFacet, Discrete, Distinctness, Divisors,
             ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves, LengthBounds, NonEmpty,
-            NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves, ObjectViolation, PropertyMap,
-            Round, Schema, SchemaKind, Side, Spelling, StringLeaf, StringLeaves, UncheckableFacet,
-            Verdict,
+            NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves, ObjectViolation,
+            PropertyMap, Round, Schema, SchemaKind, Side, StringLeaf, StringLeaves,
+            UncheckableFacet, Verdict,
         },
         negate, parse, DefinitionMap,
     },
@@ -564,7 +564,7 @@ pub(crate) fn pinned_apart(left: &Schema, right: &Schema) -> bool {
 }
 
 /// The members of a schema listing its values, where every one is a string: a number is one value
-/// under several spellings.
+/// written in several ways.
 fn listed_strings(schema: &Schema) -> Option<&[CanonicalJson]> {
     schema.kind().finite_values().filter(|values| {
         values
@@ -1323,7 +1323,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     //       ]  =>  {"type": "string"}
     // Draft 4 keeps such a value beside its type, since `1` also matches `1.0` (which `integer` rejects), so
     // anyOf [{"type": "integer"}, {"enum": [1]}] stays whole.
-    members.retain(|member| !type_set_absorbs_member(cover, member, ctx.draft()));
+    members.retain(|member| !type_set_covers_member(cover, member, ctx.draft()));
     groups.retain(|(ty, _)| !cover.contains(*ty));
     // A leaf is redundant once the type set covers its type.
     if cover.contains(JsonType::String) {
@@ -1389,7 +1389,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
 
     // A window left unbounded on both sides - and, for a string, carrying no pattern - accepts every
     // value of its type, so it *is* that type. Fold it into the type set and re-run, which lets the
-    // wider set absorb further branches.
+    // wider set cover further branches.
     // e.g.  anyOf [
     //         {"type": "integer", "maximum": 0},
     //         {"type": "integer", "minimum": 1}
@@ -1596,7 +1596,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         let array_leaves = arrays.as_slice();
         let object_leaves = objects.as_slice();
         members.retain(|member| {
-            !leaf_absorbs_member(
+            !leaf_covers_member(
                 &compiled,
                 windows,
                 intervals,
@@ -1610,7 +1610,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
 
     let value_set = canonicalize_value_set(members);
     // Packing the loose values may fill a whole type's domain (all of `null`/`boolean`), turning them into a
-    // type. As a type it can now absorb more values/groups, so fold it back in and re-run the whole pass.
+    // type. As a type it can now cover more values/groups, so fold it back in and re-run the whole pass.
     // e.g.  anyOf [
     //         {"const": null},
     //         {"const": false},
@@ -1786,7 +1786,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     ) {
         return Schema::truthy();
     }
-    // A direct branch absorbs every stricter `allOf` containing it: `A or (A and B) = A`.
+    // A direct branch covers every stricter `allOf` containing it: `A or (A and B) = A`.
     out.retain(|branch| {
         let SchemaKind::AllOf(inner) = branch.kind() else {
             return true;
@@ -2196,10 +2196,11 @@ fn holds_a_value_the_siblings_miss(
             let Value::Object(map) = candidate else {
                 return ControlFlow::Continue(());
             };
-            if object_leaf_accepts(&leaves[index], &map, Spelling::Every, ctx) == Verdict::Accepts
+            if object_leaf_accepts(&leaves[index], &map, NumberForm::Both, ctx) == Verdict::Accepts
                 && leaves.iter().enumerate().all(|(sibling, leaf)| {
                     sibling == index
-                        || object_leaf_accepts(leaf, &map, Spelling::Every, ctx) == Verdict::Rejects
+                        || object_leaf_accepts(leaf, &map, NumberForm::Both, ctx)
+                            == Verdict::Rejects
                 })
             {
                 return ControlFlow::Break(());
@@ -3074,7 +3075,8 @@ fn restrict_members(
             union(branches, ctx)
         }
         // `other` is an array leaf: keep the array members it fully accepts, and pin a member an
-        // element schema only partially accepts to the accepted part of its equality class.
+        // element schema accepts as `1` but not as `1.0` to the way of writing it that is
+        // accepted.
         SchemaKind::Array(leaf) => {
             let mut kept = Vec::new();
             let mut partial = Vec::new();
@@ -3090,7 +3092,8 @@ fn restrict_members(
             union(branches, ctx)
         }
         // `other` is an object leaf: keep the object members it fully accepts, and pin a member a
-        // property schema only partially accepts to the accepted part of its equality class.
+        // property schema accepts as `1` but not as `1.0` to the way of writing it that is
+        // accepted.
         SchemaKind::Object(leaf) => {
             let mut kept = Vec::new();
             let mut partial = Vec::new();
@@ -3122,7 +3125,7 @@ fn restrict_members(
 /// `number`: a value is matched by equality, so it also accepts its float form `1.0`, which the
 /// Draft 4 `integer` type rejects. The type set then does not fully cover the value, so `member` is
 /// kept.
-fn type_set_absorbs_member(cover: JsonTypeSet, member: &CanonicalJson, draft: Draft) -> bool {
+fn type_set_covers_member(cover: JsonTypeSet, member: &CanonicalJson, draft: Draft) -> bool {
     let ty = member.json_type();
     if !cover.contains(ty) {
         return false;
@@ -3153,7 +3156,7 @@ fn value_set_accepts_group(value_set: &Schema, body: &Schema) -> bool {
 /// Whether a surviving window already accepts `member`; only a window of its own JSON type can.
 // The arms are guarded on the draft, so they cannot be enumerated.
 #[allow(clippy::wildcard_enum_match_arm)]
-fn leaf_absorbs_member(
+fn leaf_covers_member(
     strings: &[(&StringLeaf, StringMatchers)],
     integers: &[IntegerLeaf],
     numbers: &[NumberLeaf],
@@ -3163,16 +3166,16 @@ fn leaf_absorbs_member(
     ctx: &CanonicalizationContext,
 ) -> bool {
     match member.as_value() {
-        // Absorbing a member narrows the schema, so only a definite admission absorbs one.
+        // Dropping a member narrows the schema, so only a definite admission drops one.
         Value::Array(items) => arrays.iter().any(|leaf| {
             matches!(
-                array_leaf_accepts(leaf, items, Spelling::Every, ctx),
+                array_leaf_accepts(leaf, items, NumberForm::Both, ctx),
                 Verdict::Accepts
             )
         }),
         Value::Object(map) => objects.iter().any(|leaf| {
             matches!(
-                object_leaf_accepts(leaf, map, Spelling::Every, ctx),
+                object_leaf_accepts(leaf, map, NumberForm::Both, ctx),
                 Verdict::Accepts
             )
         }),
@@ -3206,7 +3209,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
     if formats_conflict(&leaf) || patterns_conflict(&leaf) || lengths_conflict(&leaf, ctx) {
         return Schema::falsy();
     }
-    absorb_empty_exclusion(&mut leaf);
+    empty_exclusion_as_minimum_length(&mut leaf);
     prune_implied_formats(&mut leaf);
     // No barred-pattern counterpart: nothing prunes a barred pattern that cannot bite.
     prune_excluded_formats(&mut leaf);
@@ -3469,7 +3472,7 @@ fn all_of_is_covered(branches: &[Schema], index: usize, ctx: &CanonicalizationCo
 /// e.g.  {"type": "string", "not": {"enum": [""]}}  =>  {"type": "string", "minLength": 1}
 /// e.g.  {"type": "string", "not": {"enum": ["a"]}}  =>  unchanged: other lengths hold more strings
 /// ```
-fn absorb_empty_exclusion(leaf: &mut StringLeaf) {
+fn empty_exclusion_as_minimum_length(leaf: &mut StringLeaf) {
     if leaf.lengths.minimum.is_some() {
         return;
     }
@@ -4115,7 +4118,7 @@ fn satisfies_distinctness(leaf: &ArrayLeaf, elements: &[Value]) -> bool {
 fn array_leaf_accepts(
     leaf: &ArrayLeaf,
     items: &[Value],
-    spelling: Spelling,
+    form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     if !leaf
@@ -4131,13 +4134,13 @@ fn array_leaf_accepts(
         &leaf.contains,
         items,
         UncheckableFacet::Undecided,
-        spelling,
+        form,
         ctx,
     )
     .and(Verdict::all(items.iter().enumerate().map(
         |(index, element)| match element_schema(leaf, index) {
             Some(schema) => {
-                accepts_spelling(schema, element, UncheckableFacet::Undecided, spelling, ctx)
+                accepts_in_form(schema, element, UncheckableFacet::Undecided, form, ctx)
             }
             None => Verdict::Accepts,
         },
@@ -4151,7 +4154,7 @@ fn contains_verdict(
     facets: &[ContainsFacet],
     elements: &[Value],
     uncheckable: UncheckableFacet,
-    spelling: Spelling,
+    form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     let mut verdict = Verdict::Accepts;
@@ -4159,7 +4162,7 @@ fn contains_verdict(
         let mut definite: u64 = 0;
         let mut possible: u64 = 0;
         for element in elements {
-            match accepts_spelling(&facet.schema, element, uncheckable, spelling, ctx) {
+            match accepts_in_form(&facet.schema, element, uncheckable, form, ctx) {
                 Verdict::Accepts => {
                     definite += 1;
                     possible += 1;
@@ -4194,8 +4197,8 @@ fn contains_verdict(
     verdict
 }
 
-/// How a leaf restricts a candidate member: kept whole, emptied, or pinned to the part of its
-/// equality class the nested schemas accept.
+/// How a leaf restricts a candidate member: kept whole, emptied, or pinned to the ways of writing
+/// it (`1` or `1.0`) the nested schemas accept.
 enum MemberRestriction {
     Full,
     Empty,
@@ -4203,7 +4206,7 @@ enum MemberRestriction {
 }
 
 /// Restrict `member` to the arrays the leaf accepts. `Partial` arises when a nested constraint
-/// accepts only part of the member's equality class or when a symbolic `contains` demand is
+/// accepts the member as `1` but not as `1.0`, or when a symbolic `contains` demand is
 /// undecidable.
 // e.g.  Draft 4, allOf [
 //         {"enum": [[1]]},
@@ -4234,7 +4237,7 @@ fn restrict_array_member(
         &leaf.contains,
         elements,
         UncheckableFacet::Skipped,
-        Spelling::Every,
+        NumberForm::Both,
         ctx,
     ) {
         Verdict::Rejects => return MemberRestriction::Empty,
@@ -4894,9 +4897,9 @@ fn accepts_key(names: &Schema, key: &str, ctx: &CanonicalizationContext) -> Verd
     }
 }
 
-/// Whether `schema` accepts no value of `value`'s equality class, which refutes `value` itself. The
-/// only question a refutation may rest on: [`accepts_value`] says `Rejects` for a schema taking `1`
-/// but not `1.0`, where `1` is accepted all the same.
+/// Whether `schema` accepts no value equal to `value` (neither `1` nor `1.0`), which refutes
+/// `value` itself. The only question a refutation may rest on: [`accepts_value`] says `Rejects`
+/// for a schema taking `1` but not `1.0`, where `1` is accepted all the same.
 pub(crate) fn rejects_value(schema: &Schema, value: &Value, ctx: &CanonicalizationContext) -> bool {
     // An unresolvable pointer says nothing about the value; a resolvable one is handled by the
     // intersection below like any other node.
@@ -4910,14 +4913,14 @@ pub(crate) fn rejects_value(schema: &Schema, value: &Value, ctx: &Canonicalizati
     )
 }
 
-/// Whether `schema` accepts every value in `value`'s equality class.
+/// Whether `schema` accepts every value equal to `value` (both `1` and `1.0`).
 pub(crate) fn accepts_value(
     schema: &Schema,
     value: &Value,
     uncheckable: UncheckableFacet,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
-    accepts_spelling(schema, value, uncheckable, Spelling::Every, ctx)
+    accepts_in_form(schema, value, uncheckable, NumberForm::Both, ctx)
 }
 
 /// Whether `schema` accepts `value` the way it is written, which is what exhibiting an instance
@@ -4929,24 +4932,24 @@ pub(crate) fn accepts_written_value(
     uncheckable: UncheckableFacet,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
-    accepts_spelling(schema, value, uncheckable, Spelling::Written, ctx)
+    accepts_in_form(schema, value, uncheckable, NumberForm::AsWritten, ctx)
 }
 
-fn accepts_spelling(
+fn accepts_in_form(
     schema: &Schema,
     value: &Value,
     uncheckable: UncheckableFacet,
-    spelling: Spelling,
+    form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     // The intersection below reads no target on a cycle, so a schema naming one is read against
     // the value keyword by keyword.
     if holds_unreadable_reference(schema, ctx) {
-        return accepts_through_cycles(schema, value, uncheckable, spelling, ctx);
+        return accepts_through_cycles(schema, value, uncheckable, form, ctx);
     }
     let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
     // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
-    // its integer form (a typed group), a strict subset of the member's equality class - the
+    // its integer form (a typed group), which is less than the member accepts - the
     // member `1` also matches `1.0`, which an integer-typed property schema rejects.
     // Both sides are compared through what their pointers name, or a pointer handed back in place
     // of the schema it references would read as a strictly narrower set than the member.
@@ -4959,7 +4962,7 @@ fn accepts_spelling(
     }
     let accepted = resolved(intersection, ctx);
     if accepted != member {
-        if matches!(spelling, Spelling::Every) || !matches!(ctx.draft(), Draft::Draft4) {
+        if matches!(form, NumberForm::Both) || !matches!(ctx.draft(), Draft::Draft4) {
             return Verdict::Rejects;
         }
         let written = accepts_as_written(&accepted, value, ctx);
@@ -4984,16 +4987,16 @@ fn accepts_through_cycles(
     schema: &Schema,
     value: &Value,
     uncheckable: UncheckableFacet,
-    spelling: Spelling,
+    form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
-    let accepts = |schema: &Schema| accepts_spelling(schema, value, uncheckable, spelling, ctx);
+    let accepts = |schema: &Schema| accepts_in_form(schema, value, uncheckable, form, ctx);
     match schema.kind() {
         SchemaKind::Reference(uri) => ctx
             .definition(uri)
             .or_else(|| ctx.guarded_target(uri))
             .map_or(Verdict::Unknown, accepts),
-        // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one spelling is not an
+        // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one is not an
         // acceptance of the other under `not`.
         SchemaKind::Not(inner) if !matches!(ctx.draft(), Draft::Draft4) => match accepts(inner) {
             Verdict::Accepts => Verdict::Rejects,
@@ -5019,7 +5022,7 @@ fn accepts_through_cycles(
             }
         }
         SchemaKind::Object(leaf) => match value {
-            Value::Object(map) => object_leaf_accepts(leaf.get(), map, spelling, ctx),
+            Value::Object(map) => object_leaf_accepts(leaf.get(), map, form, ctx),
             Value::Null
             | Value::Bool(_)
             | Value::Number(_)
@@ -5027,7 +5030,7 @@ fn accepts_through_cycles(
             | Value::Array(_) => Verdict::Rejects,
         },
         SchemaKind::Array(leaf) => match value {
-            Value::Array(items) => array_leaf_accepts(leaf.get(), items, spelling, ctx),
+            Value::Array(items) => array_leaf_accepts(leaf.get(), items, form, ctx),
             Value::Null
             | Value::Bool(_)
             | Value::Number(_)
@@ -5048,7 +5051,7 @@ fn accepts_through_cycles(
     }
 }
 
-/// Whether `value` as written is among `accepted`, the part of its equality class a Draft 4 schema
+/// Whether `value` as written is among `accepted`, the values equal to it that a Draft 4 schema
 /// accepts.
 fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationContext) -> Verdict {
     // The arms are guarded on the value, so they cannot be enumerated.
@@ -5072,10 +5075,10 @@ fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationCo
         }
         // What an element or a property value is pinned to is read off the leaf.
         (SchemaKind::Array(leaf), Value::Array(items)) => {
-            array_leaf_accepts(leaf.get(), items, Spelling::Written, ctx)
+            array_leaf_accepts(leaf.get(), items, NumberForm::AsWritten, ctx)
         }
         (SchemaKind::Object(leaf), Value::Object(map)) => {
-            object_leaf_accepts(leaf.get(), map, Spelling::Written, ctx)
+            object_leaf_accepts(leaf.get(), map, NumberForm::AsWritten, ctx)
         }
         _ => Verdict::Unknown,
     }
@@ -5582,8 +5585,8 @@ fn additional_leaves_named_entries_alone(
 }
 
 /// Restrict `member` to the objects the leaf accepts. `Partial` arises only under Draft 4, where a
-/// property schema pins a nested whole number to its integer form - a strict subset of the
-/// member's equality class that only an object leaf demanding exactly the member's keys can express.
+/// property schema pins a nested whole number to its integer form - less than the member
+/// accepts, and something only an object leaf demanding exactly the member's keys can express.
 // e.g.  Draft 4, allOf [
 //         {"enum": [{"a": 1}]},
 //         {"type": "object", "properties": {"a": {"type": "integer"}}}
@@ -5652,9 +5655,9 @@ fn restrict_object_member(
                         continue;
                     }
                     // The demand needs this value to fail `additional`, but `accepts_value` asks
-                    // about its whole equality class: under Draft 4 `1` shares one with `1.0`,
-                    // which an integer schema turns away while `1` passes. Only a schema sharing
-                    // nothing with the class fails the value; less than that leaves it undecided.
+                    // about every value equal to it: under Draft 4 `1` equals `1.0`, which an
+                    // integer schema turns away while `1` passes. Only a schema accepting neither
+                    // fails the value; less than that leaves it undecided.
                     if rejects_value(additional, value, ctx) {
                         satisfied = Verdict::Accepts;
                         break;
@@ -5752,7 +5755,7 @@ fn restrict_object_member(
 fn object_leaf_accepts(
     leaf: &ObjectLeaf,
     map: &serde_json::Map<String, Value>,
-    spelling: Spelling,
+    form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     if !leaf
@@ -5795,13 +5798,7 @@ fn object_leaf_accepts(
                 {
                     continue;
                 }
-                match accepts_spelling(
-                    additional,
-                    value,
-                    UncheckableFacet::Undecided,
-                    spelling,
-                    ctx,
-                ) {
+                match accepts_in_form(additional, value, UncheckableFacet::Undecided, form, ctx) {
                     Verdict::Rejects => return Verdict::Accepts,
                     Verdict::Unknown => satisfied = Verdict::Unknown,
                     Verdict::Accepts => {}
@@ -5815,7 +5812,7 @@ fn object_leaf_accepts(
                 if !matches_key(pattern, key, ctx) {
                     continue;
                 }
-                match accepts_spelling(schema, value, UncheckableFacet::Undecided, spelling, ctx) {
+                match accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx) {
                     Verdict::Rejects => return Verdict::Accepts,
                     Verdict::Unknown => satisfied = Verdict::Unknown,
                     Verdict::Accepts => {}
@@ -5833,15 +5830,11 @@ fn object_leaf_accepts(
             additional_for_key(leaf, key, ctx),
         ) {
             (Some(schema), _) => {
-                accepts_spelling(schema, value, UncheckableFacet::Undecided, spelling, ctx)
+                accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx)
             }
-            (None, Some(additional)) => accepts_spelling(
-                additional,
-                value,
-                UncheckableFacet::Undecided,
-                spelling,
-                ctx,
-            ),
+            (None, Some(additional)) => {
+                accepts_in_form(additional, value, UncheckableFacet::Undecided, form, ctx)
+            }
             (None, None) => Verdict::Accepts,
         };
         if named == Verdict::Rejects {
@@ -5850,7 +5843,7 @@ fn object_leaf_accepts(
         named.and(Verdict::all(leaf.pattern_properties.iter().map(
             |(pattern, schema)| {
                 if matches_key(pattern, key, ctx) {
-                    accepts_spelling(schema, value, UncheckableFacet::Undecided, spelling, ctx)
+                    accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx)
                 } else {
                     Verdict::Accepts
                 }
