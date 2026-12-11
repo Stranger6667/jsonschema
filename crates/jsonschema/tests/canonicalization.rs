@@ -68,6 +68,12 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
     "an unmodeled branch names the branch"
 )]
 #[test_case(
+    &json!({"properties": {"a": {"oneOf": [{"const": [1]}, {"type": "array"}]}}}),
+    RawReason::Unmodeled,
+    Some("/properties/a");
+    "a oneOf whose shared values cannot be excluded names its node"
+)]
+#[test_case(
     &json!({"allOf": [
         {"additionalProperties": {"type": "string"}, "patternProperties": {"^a": {"minLength": 2}}},
         {"additionalProperties": {"type": "string"}, "patternProperties": {"^b": {"maxLength": 5}}}
@@ -4128,6 +4134,23 @@ fn closed_recursive_tree(optional: &Value) -> Value {
     UnknownContainmentReason::InexactKeywordCombination;
     "a pattern match that does not finish"
 )]
+// The key matches the pattern's second alternative, and trying the first takes more steps than the
+// pattern engine allows.
+#[test_case(
+    &json!({"type": "array", "maxItems": 0}),
+    &json!({
+        "type": "array",
+        "items": {"const": {format!("{}!c", "a".repeat(40)): 1}},
+        "contains": {"$ref": "#/$defs/counted"},
+        "$defs": {"counted": {
+            "type": "object",
+            "patternProperties": {"^(?:(a|aa)+\\1!b|a)": {"type": "integer"}},
+            "additionalProperties": {"type": "string"}
+        }}
+    }),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pointer under contains read against the items through a pattern match that does not finish"
+)]
 fn covers_says_why_it_is_undecided(
     receiver: &Value,
     argument: &Value,
@@ -6729,6 +6752,7 @@ fn under(draft: Draft, schema: &Value) -> CanonicalSchema {
 #[test_case(Draft::Draft6, Draft::Draft202012, &json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "contains": {"const": 1}}); "draft 6 and draft 2020-12")]
 #[test_case(Draft::Draft7, Draft::Draft201909, &json!({"$ref": "#/definitions/node", "definitions": {"node": {"type": "object", "properties": {"next": {"$ref": "#/definitions/node"}}}}}); "draft 7 and draft 2019-09 over a recursive definition")]
 #[test_case(Draft::Draft4, Draft::Draft202012, &json!({"type": "number", "multipleOf": 0.5, "maximum": 10}); "draft 4 and draft 2020-12 over numbers")]
+#[test_case(Draft::Draft4, Draft::Draft7, &json!({"type": ["string", "null"]}); "draft 4 and draft 7 over a type list without integer")]
 fn covers_compares_one_schema_under_two_drafts_as_equal(
     first: Draft,
     second: Draft,
@@ -9433,14 +9457,25 @@ enum Nesting {
     Items,
     Not,
     AnyOf,
+    // Around a `oneOf` and a `not` that keep their references, and a Draft 4 integer `enum`.
+    PropertiesAroundReferences,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 fn nested_schema(nesting: Nesting) -> Value {
-    let mut schema = json!({"type": "string"});
+    let mut schema = match nesting {
+        Nesting::PropertiesAroundReferences => json!({"type": "object", "properties": {
+            "choice": {"oneOf": [{"$ref": "#/definitions/text"}, {"$ref": "#/definitions/word"}]},
+            "negated": {"not": {"$ref": "#/definitions/tree"}},
+            "count": {"type": "integer", "enum": [1, 2]}
+        }}),
+        Nesting::Properties | Nesting::Items | Nesting::Not | Nesting::AnyOf => {
+            json!({"type": "string"})
+        }
+    };
     for _ in 0..NESTING_DEPTH {
         schema = match nesting {
-            Nesting::Properties => {
+            Nesting::Properties | Nesting::PropertiesAroundReferences => {
                 json!({"type": "object", "properties": {"child": schema}, "required": ["child"]})
             }
             Nesting::Items => json!({"type": "array", "items": schema, "minItems": 1}),
@@ -9453,22 +9488,30 @@ fn nested_schema(nesting: Nesting) -> Value {
             ]}),
         };
     }
+    if let Nesting::PropertiesAroundReferences = nesting {
+        schema["definitions"] = json!({
+            "text": {"type": "string"},
+            "word": {"type": "string", "minLength": 1},
+            "tree": {"type": "object", "properties": {"child": {"$ref": "#/definitions/tree"}}}
+        });
+    }
     schema
 }
 
 // The whole test runs on a large stack, so only the emit under test is held to the small one.
 #[cfg(not(target_arch = "wasm32"))]
-#[test_case(Nesting::Properties; "properties")]
-#[test_case(Nesting::Items; "items")]
-#[test_case(Nesting::Not; "not")]
-#[test_case(Nesting::AnyOf; "any of")]
-fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting) {
+#[test_case(Nesting::Properties, Draft::Draft202012; "properties")]
+#[test_case(Nesting::Items, Draft::Draft202012; "items")]
+#[test_case(Nesting::Not, Draft::Draft202012; "not")]
+#[test_case(Nesting::AnyOf, Draft::Draft202012; "any of")]
+#[test_case(Nesting::PropertiesAroundReferences, Draft::Draft4; "properties around references")]
+fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting, draft: Draft) {
     std::thread::Builder::new()
         .stack_size(LARGE_STACK_SIZE)
         .spawn(move || {
             let schema = nested_schema(nesting);
             let canonical = options()
-                .with_draft(Draft::Draft202012)
+                .with_draft(draft)
                 .canonicalize(&schema)
                 .expect("canonicalizes");
             let reparsed = std::thread::scope(|scope| {
@@ -9480,7 +9523,7 @@ fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting) {
                     .expect("the thread finishes")
             });
             let again = options()
-                .with_draft(Draft::Draft202012)
+                .with_draft(draft)
                 .canonicalize(&reparsed)
                 .expect("canonicalizes");
             assert_eq!(again, canonical);
