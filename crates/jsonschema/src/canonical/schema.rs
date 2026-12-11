@@ -554,6 +554,11 @@ impl CanonicalSchema {
                 return Satisfiability::Yes;
             }
         }
+        if let SchemaKind::Array(leaf) = node.kind() {
+            if self.holds_elements(leaf.get(), &mut walked, REQUIRED_DEPTH, &context, &required) {
+                return Satisfiability::Yes;
+            }
+        }
         let demanded = Cell::new(candidates::NODES);
         if self.exhibited(node, &context, &demanded) {
             return Satisfiability::Yes;
@@ -644,10 +649,14 @@ impl CanonicalSchema {
                         && leaf.distinctness != Distinctness::SomeRepeated,
                 )
             }
+            // An object nothing but its size constrains takes as many keys as the size asks for.
             SchemaKind::Object(leaf) => {
                 let leaf = leaf.get();
+                let any_key = leaf.property_names.is_none()
+                    && leaf.additional.is_none()
+                    && leaf.pattern_properties.is_empty();
                 holds_a_value(
-                    leaf.sizes.contains(&BoundCardinality::from(0))
+                    (any_key || leaf.sizes.contains(&BoundCardinality::from(0)))
                         && leaf.required.is_empty()
                         && leaf.violations.is_empty(),
                 )
@@ -699,6 +708,29 @@ impl CanonicalSchema {
         })
     }
 
+    /// Whether an array of any length in the window of `leaf` is accepted: each index needs a
+    /// value of its own schema, repeated past the prefix, and nothing else may constrain which
+    /// elements an array carries.
+    fn holds_elements<'a>(
+        &'a self,
+        leaf: &'a ArrayLeaf,
+        walked: &mut Vec<&'a Arc<str>>,
+        depth: usize,
+        context: &CanonicalizationContext,
+        budget: &Cell<u32>,
+    ) -> bool {
+        if depth == 0
+            || !leaf.contains.is_empty()
+            || leaf.distinctness != Distinctness::Unconstrained
+        {
+            return false;
+        }
+        leaf.prefix
+            .iter()
+            .chain(&leaf.items)
+            .all(|child| self.holds_value(child, walked, depth - 1, context, budget))
+    }
+
     /// Whether `node` accepts some value, decided one object level at a time.
     fn holds_value<'a>(
         &'a self,
@@ -719,6 +751,10 @@ impl CanonicalSchema {
                 (Some(held), _) => held,
                 (None, SchemaKind::Object(leaf)) => {
                     self.holds_required(leaf.get(), walked, depth, context, budget)
+                        || self.exhibited(node, context, budget)
+                }
+                (None, SchemaKind::Array(leaf)) => {
+                    self.holds_elements(leaf.get(), walked, depth, context, budget)
                         || self.exhibited(node, context, budget)
                 }
                 (None, _) => self.exhibited(node, context, budget),
