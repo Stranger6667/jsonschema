@@ -1103,7 +1103,13 @@ pub(crate) fn concrete_one_of(
     // later node approximate. Out of allowance the `oneOf` keeps the form it was written in, which
     // accepts the same values, and what the expansion approximated on the way decides nothing.
     let ((expanded, inexact), outgrew) = ctx.capped(EXCLUSIVITY_BUDGET, || {
-        ctx.probe(|| expand_exclusivity(branches, definitions, ctx))
+        ctx.probe(|| {
+            let expanded = expand_exclusivity(branches, definitions, ctx)?;
+            if matches!(expanded.kind(), SchemaKind::OneOf(_)) {
+                return expand_exclusivity_by_type(&as_one_of, definitions, ctx);
+            }
+            Some(expanded)
+        })
     });
     if outgrew {
         return Some(Schema::new(SchemaKind::OneOf(as_one_of)));
@@ -1123,12 +1129,33 @@ fn expand_exclusivity(
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
-    let mut removals = pairwise_overlaps(&branches, ctx)
+    let as_one_of = branches.clone();
+    let mut result = union(branches, ctx);
+    // No shared region can be removed from a union this wide, so one pair sharing a value settles
+    // it before the rest are intersected.
+    if negate::union_width(&result) > negate::UNION_WIDTH_BUDGET {
+        let overlapping = as_one_of.iter().enumerate().any(|(index, left)| {
+            as_one_of[index + 1..].iter().any(|right| {
+                !matches!(
+                    intersect(left.clone(), right.clone(), ctx).kind(),
+                    SchemaKind::False
+                )
+            })
+        });
+        return Some(if overlapping {
+            Schema::new(SchemaKind::OneOf(as_one_of))
+        } else {
+            result
+        });
+    }
+    // Branches sharing one region share it pair by pair, and removing it once is enough.
+    let mut overlaps = pairwise_overlaps(&as_one_of, ctx);
+    overlaps.sort();
+    overlaps.dedup();
+    let mut removals = overlaps
         .iter()
         .map(|overlap| negate::negate_in_place(overlap, definitions, ctx))
         .collect::<Option<Vec<_>>>()?;
-    let as_one_of = branches.clone();
-    let mut result = union(branches, ctx);
     // Each round removes the shared region leaving the narrowest union, so how far the expansion
     // gets before the budget does not depend on the order the branches were written in.
     while !removals.is_empty() {
@@ -1159,6 +1186,62 @@ fn expand_exclusivity(
         result = narrowed;
     }
     Some(result)
+}
+
+/// The JSON types no two of which share a value.
+const DISJOINT_TYPES: [JsonType; 6] = [
+    JsonType::Null,
+    JsonType::Boolean,
+    JsonType::Number,
+    JsonType::String,
+    JsonType::Array,
+    JsonType::Object,
+];
+
+/// The exclusivity written out one JSON type at a time: a value has one type, so the branches
+/// matching it are those whose part of that type does. Branches that all take every value of some
+/// type then cancel there instead of widening the union of what tells them apart.
+/// ```text
+/// e.g.  oneOf [{"required": ["a"]}, {"required": ["b"]}]
+///       =>  the objects holding exactly one of `a` and `b`; a value of another type matches both
+/// ```
+fn expand_exclusivity_by_type(
+    branches: &[Schema],
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) -> Option<Schema> {
+    let as_written = || Some(Schema::new(SchemaKind::OneOf(branches.to_vec())));
+    // Branches of one type are the same branches after the split.
+    let types = branches.iter().fold(JsonTypeSet::empty(), |types, branch| {
+        types.union(accepted_types(branch))
+    });
+    if DISJOINT_TYPES
+        .iter()
+        .filter(|ty| types.contains(**ty))
+        .count()
+        < 2
+    {
+        return as_written();
+    }
+    let mut parts = Vec::new();
+    for ty in DISJOINT_TYPES {
+        let of_type = type_set_schema(JsonTypeSet::from(ty));
+        let mut narrowed: Vec<Schema> = branches
+            .iter()
+            .map(|branch| intersect(branch.clone(), of_type.clone(), ctx))
+            .filter(|branch| !matches!(branch.kind(), SchemaKind::False))
+            .collect();
+        if narrowed.len() < 2 {
+            parts.extend(narrowed.pop());
+            continue;
+        }
+        let expanded = expand_exclusivity(narrowed, definitions, ctx)?;
+        if matches!(expanded.kind(), SchemaKind::OneOf(_)) {
+            return as_written();
+        }
+        parts.push(expanded);
+    }
+    Some(union(parts, ctx))
 }
 
 /// Every region two branches share: the values repeating across finite-value branches packed as

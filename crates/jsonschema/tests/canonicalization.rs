@@ -4275,6 +4275,37 @@ fn choice_between_tagged_objects(choice: &Value, typed: bool) -> Value {
     document
 }
 
+// A `oneOf` over objects told apart by a `kind` tag. Without `type` every alternative also takes
+// every value that is not an object.
+fn one_of_tagged_objects(count: usize, typed: bool, by_reference: bool) -> Value {
+    let alternatives: Vec<Value> = (0..count)
+        .map(|index| {
+            let mut alternative = json!({
+                "properties": {"kind": {"const": format!("kind-{index}")}, "name": {"type": "string"}},
+                "required": ["kind", "name"],
+                "additionalProperties": false
+            });
+            if typed {
+                alternative["type"] = json!("object");
+            }
+            alternative
+        })
+        .collect();
+    if by_reference {
+        let references: Vec<Value> = (0..count)
+            .map(|index| json!({"$ref": format!("#/$defs/alternative-{index}")}))
+            .collect();
+        let definitions: Map<String, Value> = alternatives
+            .into_iter()
+            .enumerate()
+            .map(|(index, alternative)| (format!("alternative-{index}"), alternative))
+            .collect();
+        json!({"$defs": definitions, "oneOf": references})
+    } else {
+        json!({"oneOf": alternatives})
+    }
+}
+
 fn tree_of_tagged_nodes(choice: &str, branch_required: &[&str], kinds: &[&str]) -> Value {
     let tagged = |kind: &str| json!({"type": "object", "properties": {"kind": {"const": kind}}, "required": ["kind"]});
     let mut branch = tagged("branch");
@@ -6729,6 +6760,9 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]), Containment::Yes, Containment::No; "an anyOf alternative removed")]
 #[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("oneOf", &["kind", "children"], &["leaf"]), Containment::Yes, Containment::No; "a required property added to a oneOf alternative")]
 #[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), Containment::Yes, Containment::No; "a oneOf alternative removed")]
+#[test_case(&one_of_tagged_objects(18, false, false), &one_of_tagged_objects(18, true, false), Containment::Yes, Containment::Yes; "type added to every alternative of a wide oneOf")]
+#[test_case(&one_of_tagged_objects(18, false, true), &one_of_tagged_objects(18, true, true), Containment::Yes, Containment::Yes; "type added to every referenced alternative of a wide oneOf")]
+#[test_case(&one_of_tagged_objects(19, false, false), &one_of_tagged_objects(18, false, false), Containment::Yes, Containment::No; "an alternative removed from a wide oneOf without type")]
 fn covers_answers_in_both_directions(
     first: &Value,
     second: &Value,
