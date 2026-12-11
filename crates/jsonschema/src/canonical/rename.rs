@@ -49,6 +49,11 @@ pub(crate) trait Replacement {
     /// The schema taking the place of the reference to `uri`, or `None` where it stays.
     fn reference(&self, uri: &Arc<str>) -> Option<Schema>;
 
+    /// The node for the negation of a body some replacement changed.
+    fn not(&self, body: Schema) -> Schema {
+        Schema::new(SchemaKind::Not(body))
+    }
+
     /// The node for the branches of an `allOf` some replacement changed.
     fn all_of(&self, branches: Vec<Schema>) -> Schema {
         branches_under(branches, SchemaKind::AllOf)
@@ -89,7 +94,7 @@ impl Replacement for Renamed<'_> {
 pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement) -> Schema {
     match schema.kind() {
         SchemaKind::Reference(uri) => replacement.reference(uri).unwrap_or_else(|| schema.clone()),
-        SchemaKind::Not(inner) => rebuilt(schema, inner, replacement, SchemaKind::Not),
+        SchemaKind::Not(inner) => rebuilt(schema, inner, replacement, |body| replacement.not(body)),
         SchemaKind::AllOf(branches) => {
             rebuilt_branches(schema, branches.as_slice(), replacement, |branches| {
                 replacement.all_of(branches)
@@ -140,13 +145,13 @@ fn rebuilt(
     schema: &Schema,
     child: &Schema,
     replacement: &dyn Replacement,
-    wrap: impl FnOnce(Schema) -> SchemaKind,
+    wrap: impl FnOnce(Schema) -> Schema,
 ) -> Schema {
     let replaced = replace_references(child, replacement);
     if replaced == *child {
         return schema.clone();
     }
-    Schema::new(wrap(replaced))
+    wrap(replaced)
 }
 
 /// Rebuild an `allOf` or an `anyOf`: replacing reorders the branches, which are held sorted.
