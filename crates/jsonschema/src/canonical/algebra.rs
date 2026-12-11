@@ -1104,11 +1104,11 @@ pub(crate) fn concrete_one_of(
     // accepts the same values, and what the expansion approximated on the way decides nothing.
     let ((expanded, inexact), outgrew) = ctx.capped(EXCLUSIVITY_BUDGET, || {
         ctx.probe(|| {
-            let expanded = expand_exclusivity(branches, definitions, ctx)?;
-            if matches!(expanded.kind(), SchemaKind::OneOf(_)) {
-                return expand_exclusivity_by_type(&as_one_of, definitions, ctx);
+            if share_a_whole_type(&branches) {
+                expand_exclusivity_by_type(&branches, definitions, ctx)
+            } else {
+                expand_exclusivity(branches, definitions, ctx)
             }
-            Some(expanded)
         })
     });
     if outgrew {
@@ -1131,23 +1131,6 @@ fn expand_exclusivity(
 ) -> Option<Schema> {
     let as_one_of = branches.clone();
     let mut result = union(branches, ctx);
-    // No shared region can be removed from a union this wide, so one pair sharing a value settles
-    // it before the rest are intersected.
-    if negate::union_width(&result) > negate::UNION_WIDTH_BUDGET {
-        let overlapping = as_one_of.iter().enumerate().any(|(index, left)| {
-            as_one_of[index + 1..].iter().any(|right| {
-                !matches!(
-                    intersect(left.clone(), right.clone(), ctx).kind(),
-                    SchemaKind::False
-                )
-            })
-        });
-        return Some(if overlapping {
-            Schema::new(SchemaKind::OneOf(as_one_of))
-        } else {
-            result
-        });
-    }
     // Branches sharing one region share it pair by pair, and removing it once is enough.
     let mut overlaps = pairwise_overlaps(&as_one_of, ctx);
     overlaps.sort();
@@ -1198,6 +1181,46 @@ const DISJOINT_TYPES: [JsonType; 6] = [
     JsonType::Object,
 ];
 
+/// Whether two of the branches take every value of one JSON type, as far as their forms say. Each
+/// such branch widens the union of the others by that type, though no value of it is left.
+fn share_a_whole_type(branches: &[Schema]) -> bool {
+    let mut taken = JsonTypeSet::empty();
+    branches.iter().any(|branch| {
+        let whole = types_taken_whole(branch);
+        let shared = !taken.intersect(whole).is_empty();
+        taken = taken.union(whole);
+        shared
+    })
+}
+
+/// The types a node accepts every value of, as far as its own form says.
+fn types_taken_whole(schema: &Schema) -> JsonTypeSet {
+    match schema.kind() {
+        SchemaKind::True => JsonTypeSet::all(),
+        SchemaKind::MultiType(set) => SchemaKind::semantic_cover(*set),
+        SchemaKind::AnyOf(branches) => branches
+            .as_slice()
+            .iter()
+            .fold(JsonTypeSet::empty(), |types, branch| {
+                types.union(types_taken_whole(branch))
+            }),
+        SchemaKind::False
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::Raw(_) => JsonTypeSet::empty(),
+    }
+}
+
 /// The exclusivity written out one JSON type at a time: a value has one type, so the branches
 /// matching it are those whose part of that type does. Branches that all take every value of some
 /// type then cancel there instead of widening the union of what tells them apart.
@@ -1211,18 +1234,6 @@ fn expand_exclusivity_by_type(
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
     let as_written = || Some(Schema::new(SchemaKind::OneOf(branches.to_vec())));
-    // Branches of one type are the same branches after the split.
-    let types = branches.iter().fold(JsonTypeSet::empty(), |types, branch| {
-        types.union(accepted_types(branch))
-    });
-    if DISJOINT_TYPES
-        .iter()
-        .filter(|ty| types.contains(**ty))
-        .count()
-        < 2
-    {
-        return as_written();
-    }
     let mut parts = Vec::new();
     for ty in DISJOINT_TYPES {
         let of_type = type_set_schema(JsonTypeSet::from(ty));
