@@ -2061,9 +2061,10 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         let mut options = jsonschema::canonical::options().with_registry(&registry);
         if offline {
             options = options.offline();
-        } else if let Some(http_options) = &http_options {
+        } else {
             let retriever =
-                jsonschema::HttpRetriever::new(http_options).map_err(|error| error.to_string())?;
+                jsonschema::HttpRetriever::new(&http_options.clone().unwrap_or_default())
+                    .map_err(|error| error.to_string())?;
             options = options.with_retriever(retriever);
         }
         if let Some(draft) = draft {

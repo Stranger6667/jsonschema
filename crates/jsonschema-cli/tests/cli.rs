@@ -3653,6 +3653,33 @@ fn test_compare_refuses_a_resource_without_an_id() {
 }
 
 #[test]
+fn test_compare_fetches_a_reference() {
+    let dir = tempdir().unwrap();
+    let value = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+    let reference = file_uri(&value);
+    let old = create_temp_file(
+        &dir,
+        "old.json",
+        &format!(r#"{{"type": "object", "properties": {{"value": {{"$ref": "{reference}"}}}}}}"#),
+    );
+    let new = create_temp_file(
+        &dir,
+        "new.json",
+        &format!(
+            r#"{{"type": "object", "required": ["value"], "properties": {{"value": {{"$ref": "{reference}"}}}}}}"#
+        ),
+    );
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn test_compare_offline_refuses_remote_reference() {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
