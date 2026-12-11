@@ -4127,17 +4127,21 @@ fn array_leaf_accepts(
     if !satisfies_distinctness(leaf, items) {
         return Verdict::Rejects;
     }
-    contains_verdict(&leaf.contains, items, UncheckableFacet::Undecided, ctx).and(Verdict::all(
-        items
-            .iter()
-            .enumerate()
-            .map(|(index, element)| match element_schema(leaf, index) {
-                Some(schema) => {
-                    accepts_spelling(schema, element, UncheckableFacet::Undecided, spelling, ctx)
-                }
-                None => Verdict::Accepts,
-            }),
-    ))
+    contains_verdict(
+        &leaf.contains,
+        items,
+        UncheckableFacet::Undecided,
+        spelling,
+        ctx,
+    )
+    .and(Verdict::all(items.iter().enumerate().map(
+        |(index, element)| match element_schema(leaf, index) {
+            Some(schema) => {
+                accepts_spelling(schema, element, UncheckableFacet::Undecided, spelling, ctx)
+            }
+            None => Verdict::Accepts,
+        },
+    )))
 }
 
 /// How the `contains` demands read `elements`. An undecided element leaves the matching count an
@@ -4147,6 +4151,7 @@ fn contains_verdict(
     facets: &[ContainsFacet],
     elements: &[Value],
     uncheckable: UncheckableFacet,
+    spelling: Spelling,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     let mut verdict = Verdict::Accepts;
@@ -4154,7 +4159,7 @@ fn contains_verdict(
         let mut definite: u64 = 0;
         let mut possible: u64 = 0;
         for element in elements {
-            match accepts_value(&facet.schema, element, uncheckable, ctx) {
+            match accepts_spelling(&facet.schema, element, uncheckable, spelling, ctx) {
                 Verdict::Accepts => {
                     definite += 1;
                     possible += 1;
@@ -4225,12 +4230,17 @@ fn restrict_array_member(
     // Counting the elements of a finite member leaves the demand undecided across a symbolic
     // reference or a Draft 4 integer type, and that demand must survive on the member. A facet no
     // checker covers already counted, toward both `minContains` and `maxContains`.
-    let (mut full, contains) =
-        match contains_verdict(&leaf.contains, elements, UncheckableFacet::Skipped, ctx) {
-            Verdict::Rejects => return MemberRestriction::Empty,
-            Verdict::Unknown => (false, leaf.contains.clone()),
-            Verdict::Accepts => (true, Vec::new()),
-        };
+    let (mut full, contains) = match contains_verdict(
+        &leaf.contains,
+        elements,
+        UncheckableFacet::Skipped,
+        Spelling::Every,
+        ctx,
+    ) {
+        Verdict::Rejects => return MemberRestriction::Empty,
+        Verdict::Unknown => (false, leaf.contains.clone()),
+        Verdict::Accepts => (true, Vec::new()),
+    };
     debug_assert!(
         contains.is_empty()
             || matches!(ctx.draft(), Draft::Draft4)
@@ -5053,6 +5063,13 @@ fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationCo
             },
             Value::Number(number),
         ) if number.is_i64() || number.is_u64() => Verdict::Accepts,
+        // What is left of a whole number once its integer form is barred: the value itself when
+        // written with a fraction.
+        (SchemaKind::Number(leaf), Value::Number(number))
+            if leaf.get().excludes_integers && !(number.is_i64() || number.is_u64()) =>
+        {
+            Verdict::Accepts
+        }
         // What an element or a property value is pinned to is read off the leaf.
         (SchemaKind::Array(leaf), Value::Array(items)) => {
             array_leaf_accepts(leaf.get(), items, Spelling::Written, ctx)

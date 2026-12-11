@@ -16,7 +16,7 @@ use crate::{
     canonical::{
         algebra, candidates, containment,
         context::CanonicalizationContext,
-        emit, emptiness,
+        draft4, emit, emptiness,
         error::OperandMismatch,
         ir::{
             BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
@@ -1018,11 +1018,23 @@ impl CanonicalSchema {
     /// Only `Yes` proves containment; `Unknown` means undecided, not disproved, and carries why.
     /// Test for `Yes`, and treat `Unknown` like `No`.
     ///
+    /// Schemas of different drafts are compared by the values each accepts under its own draft, so
+    /// a Draft 4 `integer`, which rejects `1.0`, does not cover a later draft's.
+    ///
     /// # Errors
     ///
-    /// [`CanonicalizationError::IncompatibleOperands`] when the operands cannot be combined, and
+    /// [`CanonicalizationError::IncompatibleOperands`] when two schemas of one draft disagree on
+    /// asserting `format`, or any two on the pattern engine, and
     /// [`CanonicalizationError::UnsupportedOperand`] when either side is unsupported.
     pub fn covers(&self, other: &Self) -> Result<Containment, CanonicalizationError> {
+        if let Some(shared) = self.draft_shared_with(other) {
+            // A draft that leaves `format` unasserted wrote no format into its schema, so
+            // asserting them reads both sides as written.
+            let validate_formats = self.validate_formats || other.validate_formats;
+            return self
+                .read_under(shared, validate_formats)
+                .covers(&other.read_under(shared, validate_formats));
+        }
         self.check_operands(other)?;
         // The answer names no target, so where both sides read a root of their own, each reads
         // its root under a key instead: a containment proof assumes keys, and `#` is none.
@@ -1304,6 +1316,44 @@ impl CanonicalSchema {
     ) -> CanonicalizationContext {
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .resolving(Arc::clone(definitions), cyclic)
+    }
+
+    /// The draft two modeled schemas of different drafts are compared under. Draft 4 tells `1` from
+    /// `1.0` where no later draft does, so it is the one able to say what both accept.
+    fn draft_shared_with(&self, other: &Self) -> Option<Draft> {
+        let modeled = |schema: &Self| !matches!(schema.schema_kind(), SchemaKind::Raw(_));
+        (self.draft != other.draft && modeled(self) && modeled(other))
+            .then(|| self.draft.min(other.draft))
+    }
+
+    /// This schema accepting the same values under `draft`, which is its own or an earlier one.
+    fn read_under(&self, draft: Draft, validate_formats: bool) -> Self {
+        if self.draft == draft || draft != Draft::Draft4 {
+            return Self {
+                draft,
+                validate_formats,
+                ..self.clone()
+            };
+        }
+        let context = CanonicalizationContext::new(draft, self.pattern_options, validate_formats);
+        let read = |schema: &Schema| draft4::under_draft4(schema, &context);
+        Self {
+            inner: read(&self.inner),
+            draft,
+            pattern_options: self.pattern_options,
+            validate_formats,
+            document: Document {
+                root: read(&self.document.root),
+                definitions: Arc::new(
+                    self.document
+                        .definitions
+                        .iter()
+                        .map(|(key, body)| (Arc::clone(key), read(body)))
+                        .collect(),
+                ),
+                local: Arc::clone(&self.document.local),
+            },
+        }
     }
 
     fn check_operands(&self, other: &Self) -> Result<(), CanonicalizationError> {

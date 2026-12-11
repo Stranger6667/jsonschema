@@ -276,7 +276,9 @@ Compares two versions of a schema by the values they accept and reports two kind
 jsonschema-cli compare [OPTIONS] <OLD> <NEW>
 ```
 
-`OLD` and `NEW` may be JSON or YAML (`.yaml`/`.yml`).
+`OLD` and `NEW` may be JSON or YAML (`.yaml`/`.yml`), and may use different drafts: each is read
+under its own. Draft 4 rejects `1.0` as an `integer` and later drafts accept it, so moving such a
+schema to a later draft is reported as a widening.
 
 > ⚠️ **Experimental:** the comparison is experimental and its report may change in minor releases.
 

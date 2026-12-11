@@ -849,9 +849,18 @@ def test_covers_rejects_unsupported_operand(swap):
         left.covers(right)
 
 
-def test_covers_rejects_draft_mismatch():
-    with pytest.raises(canonical.IncompatibleOperands):
-        canonicalize({"type": "string"}, draft=7).covers(canonicalize({"type": "string"}, draft=20))
+def test_covers_compares_schemas_of_different_drafts():
+    draft7 = canonicalize({"type": "string"}, draft=7)
+    latest = canonicalize({"type": "string"}, draft=20)
+    assert draft7.covers(latest) is Containment.YES
+    assert latest.covers(draft7) is Containment.YES
+
+
+def test_covers_tells_a_draft_4_integer_from_a_later_one():
+    draft4 = canonicalize({"type": "integer"}, draft=4)
+    draft7 = canonicalize({"type": "integer"}, draft=7)
+    assert draft7.covers(draft4) is Containment.YES
+    assert draft4.covers(draft7) is Containment.NO
 
 
 @pytest.mark.parametrize(

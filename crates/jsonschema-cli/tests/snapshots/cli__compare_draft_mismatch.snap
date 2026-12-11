@@ -1,5 +1,0 @@
----
-source: crates/jsonschema-cli/tests/cli.rs
-expression: "sanitize_output(String::from_utf8_lossy(&output.stderr).to_string(),\n&[&old, &new])"
----
-error: {FILE_1} uses draft 4 and {FILE_2} uses draft 7; pass `--draft` to compare them under one

@@ -3258,6 +3258,11 @@ const DRAFT6_STRING: &str =
 const DRAFT201909_STRING: &str =
     r#"{"$schema": "https://json-schema.org/draft/2019-09/schema", "type": "string"}"#;
 
+const DRAFT7_INTEGER: &str =
+    r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer"}"#;
+const DRAFT4_INTEGER: &str =
+    r#"{"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}"#;
+
 const TREE: &str = r##"{
     "$ref": "#/$defs/Node",
     "$defs": {
@@ -3351,6 +3356,10 @@ const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs"
 #[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
 #[test_case(ANY_STRING, EMAIL, &[], 0, "compare_equal"; "format as an annotation")]
 #[test_case(ANY_STRING, EMAIL, &["--assert-format"], 1, "compare_format_asserted"; "format as an assertion")]
+#[test_case(DRAFT4_STRING, DRAFT7_STRING, &[], 0, "compare_equal"; "one schema under two drafts")]
+#[test_case(DRAFT4_INTEGER, DRAFT7_INTEGER, &[], 0, "compare_draft_4_integer_widened"; "an integer moved to a draft that accepts 1.0")]
+#[test_case(DRAFT7_INTEGER, DRAFT4_INTEGER, &[], 1, "compare_draft_4_integer_narrowed"; "an integer moved to draft 4")]
+#[test_case(DRAFT6_STRING, DRAFT201909_STRING, &[], 0, "compare_equal"; "draft 6 and draft 2019-09")]
 fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &str) {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", old);
@@ -3488,8 +3497,6 @@ fn test_compare_reports_why_a_change_is_undecided(old: &Value, new: &Value, snap
     );
 }
 
-#[test_case(DRAFT4_STRING, DRAFT7_STRING, "compare_draft_mismatch"; "schemas of different drafts")]
-#[test_case(DRAFT6_STRING, DRAFT201909_STRING, "compare_draft_mismatch_6_2019"; "draft 6 and draft 2019-09")]
 #[test_case(ANY_STRING, r#"{"type": 123}"#, "compare_invalid_schema"; "invalid new schema")]
 fn test_compare_errors(old: &str, new: &str, snapshot: &str) {
     let dir = tempdir().unwrap();

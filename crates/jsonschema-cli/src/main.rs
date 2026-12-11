@@ -2033,18 +2033,6 @@ impl Located {
     }
 }
 
-/// The value `--draft` takes for `draft`.
-fn draft_flag(draft: jsonschema::Draft) -> String {
-    match draft {
-        jsonschema::Draft::Draft4 => "4".to_string(),
-        jsonschema::Draft::Draft6 => "6".to_string(),
-        jsonschema::Draft::Draft7 => "7".to_string(),
-        jsonschema::Draft::Draft201909 => "2019".to_string(),
-        jsonschema::Draft::Draft202012 => "2020".to_string(),
-        other => format!("{other:?}"),
-    }
-}
-
 fn run_compare(args: CompareArgs) -> ExitCode {
     let CompareArgs {
         old,
@@ -2099,14 +2087,6 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         (Err(error), _) | (_, Err(error)) => return fail_with_error(error),
     };
     let (old, new) = (display_path(&old), display_path(&new));
-    if old_schema.draft() != new_schema.draft() {
-        return fail_with_error(format!(
-            "{old} uses draft {} and {new} uses draft {}; pass `--draft` to compare them under one",
-            draft_flag(old_schema.draft()),
-            draft_flag(new_schema.draft())
-        ));
-    }
-
     let (old_version, new_version) = (
         Compared {
             name: &old,

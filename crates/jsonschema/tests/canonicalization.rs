@@ -6883,22 +6883,92 @@ fn covers_rejects_a_raw_operand(swap: bool) {
     ));
 }
 
+fn under(draft: Draft, schema: &Value) -> CanonicalSchema {
+    options()
+        .with_draft(draft)
+        .canonicalize(schema)
+        .expect("canonicalizes")
+}
+
+#[test_case(Draft::Draft4, Draft::Draft7, &json!({"type": "object", "properties": {"name": {"type": "string", "minLength": 1}}, "required": ["name"]}); "draft 4 and draft 7")]
+#[test_case(Draft::Draft6, Draft::Draft202012, &json!({"type": "array", "items": {"type": "integer", "minimum": 0}, "contains": {"const": 1}}); "draft 6 and draft 2020-12")]
+#[test_case(Draft::Draft7, Draft::Draft201909, &json!({"$ref": "#/definitions/node", "definitions": {"node": {"type": "object", "properties": {"next": {"$ref": "#/definitions/node"}}}}}); "draft 7 and draft 2019-09 over a recursive definition")]
+#[test_case(Draft::Draft4, Draft::Draft202012, &json!({"type": "number", "multipleOf": 0.5, "maximum": 10}); "draft 4 and draft 2020-12 over numbers")]
+fn covers_compares_one_schema_under_two_drafts_as_equal(
+    first: Draft,
+    second: Draft,
+    schema: &Value,
+) {
+    let (first, second) = (under(first, schema), under(second, schema));
+    assert_eq!(first.covers(&second).expect("comparable"), Containment::Yes);
+    assert_eq!(second.covers(&first).expect("comparable"), Containment::Yes);
+}
+
 #[test]
-fn covers_rejects_operands_from_different_drafts() {
-    let draft7 = options()
-        .with_draft(Draft::Draft7)
-        .canonicalize(&json!({"type": "string"}))
-        .expect("canonicalizes");
-    let latest = canonicalize(&json!({"type": "string"})).expect("canonicalizes");
-    assert!(matches!(
-        draft7.covers(&latest),
-        Err(CanonicalizationError::IncompatibleOperands(
-            OperandMismatch::Drafts {
-                left: Draft::Draft7,
-                right: Draft::Draft202012
-            }
-        ))
-    ));
+fn covers_reads_exclusive_bounds_as_each_draft_writes_them() {
+    let draft4 = under(
+        Draft::Draft4,
+        &json!({"type": "number", "minimum": 5, "exclusiveMinimum": true}),
+    );
+    let draft7 = under(
+        Draft::Draft7,
+        &json!({"type": "number", "exclusiveMinimum": 5}),
+    );
+    assert_eq!(
+        draft4.covers(&draft7).expect("comparable"),
+        Containment::Yes
+    );
+    assert_eq!(
+        draft7.covers(&draft4).expect("comparable"),
+        Containment::Yes
+    );
+}
+
+#[test_case(&json!({"type": "number", "multipleOf": 1, "not": {"type": "integer"}}); "a whole number")]
+#[test_case(&json!({"type": "number", "multipleOf": 5, "minimum": 3, "not": {"type": "integer"}}); "a multiple above a minimum")]
+#[test_case(&json!({"type": "object", "required": ["count"], "properties": {"count": {"type": "number", "multipleOf": 1, "not": {"type": "integer"}}}}); "a whole number under a required key")]
+fn draft_4_holds_a_whole_number_that_is_no_integer(schema: &Value) {
+    assert_eq!(
+        under(Draft::Draft4, schema).satisfiability(),
+        Satisfiability::Yes
+    );
+}
+
+// Draft 4 rejects `1.0` as an integer and every later draft accepts it.
+#[test_case(&json!({"type": "integer"}); "an integer")]
+#[test_case(&json!({"type": ["integer", "string"]}); "an integer in a type list")]
+#[test_case(&json!({"type": "integer", "minimum": 0, "multipleOf": 5}); "a restricted integer")]
+#[test_case(&json!({"type": "object", "properties": {"count": {"$ref": "#/definitions/count"}}, "required": ["count"], "definitions": {"count": {"type": "integer"}}}); "an integer behind a reference")]
+#[test_case(&json!({"type": "array", "items": {"type": "integer"}, "minItems": 1}); "an integer inside an array")]
+fn covers_tells_a_draft_4_integer_from_a_later_one(schema: &Value) {
+    let draft4 = under(Draft::Draft4, schema);
+    let draft7 = under(Draft::Draft7, schema);
+    assert_eq!(
+        draft7.covers(&draft4).expect("comparable"),
+        Containment::Yes
+    );
+    assert_eq!(draft4.covers(&draft7).expect("comparable"), Containment::No);
+}
+
+// Draft 7 asserts `format` and Draft 2020-12 only annotates with it.
+#[test]
+fn covers_reads_format_as_each_draft_asserts_it() {
+    let schema = json!({"type": "string", "format": "ipv4"});
+    let draft7 = under(Draft::Draft7, &schema);
+    let latest = under(Draft::Draft202012, &schema);
+    assert_eq!(
+        latest.covers(&draft7).expect("comparable"),
+        Containment::Yes
+    );
+    assert_eq!(draft7.covers(&latest).expect("comparable"), Containment::No);
+}
+
+#[test]
+fn covers_finds_a_change_made_together_with_a_draft_change() {
+    let old = under(Draft::Draft4, &json!({"type": "string"}));
+    let new = under(Draft::Draft7, &json!({"type": "string", "maxLength": 10}));
+    assert_eq!(old.covers(&new).expect("comparable"), Containment::Yes);
+    assert_eq!(new.covers(&old).expect("comparable"), Containment::No);
 }
 
 // Two documents binding one `$defs` key differently are compared all the same: `A` on the right is
