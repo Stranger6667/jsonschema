@@ -1,0 +1,12 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+narrowed: {FILE_2} rejects values {FILE_1} accepts
+  at {FILE_2}#/$defs/Value
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "maximum": -1,
+  "type": "integer"
+}
+not widened: {FILE_2} accepts no value {FILE_1} rejects

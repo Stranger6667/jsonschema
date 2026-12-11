@@ -2148,33 +2148,42 @@ mod tests {
         );
     }
 
-    #[test]
-    fn ref_with_required_multiple_missing_clones_deferred_eval_path() {
-        // Tests the Deferred branch of LazyEvaluationPath::clone()
-        // When $ref is involved and multiple required properties are missing,
-        // the eval_path is cloned for each error
+    // Every missing name reports the evaluation path through `$ref`
+    #[test_case(&["name", "age"]; "two names")]
+    #[test_case(&["name", "age", "email"]; "three names")]
+    #[test_case(&["n00", "n01", "n02", "n03", "n04", "n05", "n06", "n07", "n08", "n09", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18", "n19"]; "many names")]
+    fn required_errors_under_ref_carry_its_evaluation_path(names: &[&str]) {
         let schema = json!({
             "$defs": {
                 "Person": {
                     "type": "object",
-                    "required": ["name", "age", "email"]
+                    "required": names
                 }
             },
             "$ref": "#/$defs/Person"
         });
         let validator = crate::validator_for(&schema).expect("Valid schema");
-        let instance = json!({});
 
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
+        let paths: Vec<_> = validator
+            .iter_errors(&json!({}))
+            .map(|error| {
+                (
+                    error.schema_path().to_string(),
+                    error.evaluation_path().to_string(),
+                )
+            })
+            .collect();
 
-        // Should have 3 errors for the 3 missing required properties
-        assert_eq!(errors.len(), 3);
-
-        // All errors should have evaluation paths that include the $ref traversal
-        for error in &errors {
-            assert_eq!(error.schema_path().as_str(), "/$defs/Person/required");
-            assert_eq!(error.evaluation_path().as_str(), "/$ref/required");
-        }
+        assert_eq!(
+            paths,
+            vec![
+                (
+                    "/$defs/Person/required".to_owned(),
+                    "/$ref/required".to_owned()
+                );
+                names.len()
+            ]
+        );
     }
 
     #[test]
