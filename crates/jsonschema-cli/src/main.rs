@@ -380,6 +380,9 @@ struct CanonicalizeArgs {
     /// Write canonical output to FILE instead of stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     output: Option<PathBuf>,
+
+    #[command(flatten)]
+    http: HttpArgs,
 }
 
 #[derive(Args)]
@@ -1445,6 +1448,7 @@ fn run_canonicalize(args: CanonicalizeArgs) -> ExitCode {
         draft,
         format,
         output,
+        http,
     } = args;
 
     let schema_json = match read_json_or_yaml(&schema) {
@@ -1464,6 +1468,15 @@ fn run_canonicalize(args: CanonicalizeArgs) -> ExitCode {
     }
 
     let mut options = jsonschema::canonical::options();
+    if http.offline {
+        options = options.offline();
+    } else {
+        let http_options = http.into_http_options().unwrap_or_default();
+        options = match jsonschema::HttpRetriever::new(&http_options) {
+            Ok(retriever) => options.with_retriever(retriever),
+            Err(error) => return fail_with_error(error),
+        };
+    }
     if let Some(draft) = draft {
         options = options.with_draft(draft.into());
     }
