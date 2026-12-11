@@ -12,6 +12,7 @@ mod tests {
     #[cfg(feature = "jsonb")]
     use jsonschema_value::jsonb::encode::encode;
     use referencing::pointer;
+    use serde_json::{json, Value};
     #[cfg(not(target_arch = "wasm32"))]
     use std::env;
     #[cfg(not(target_arch = "wasm32"))]
@@ -45,6 +46,7 @@ mod tests {
         if should_skip_draft(test.draft) {
             return;
         }
+        check_meta_schema_verdicts(draft, test);
         // Literals past `f64` precision survive only with `arbitrary-precision`.
         #[cfg(not(feature = "arbitrary-precision"))]
         if test.file == "optional/bignum.json" {
@@ -600,6 +602,69 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    // Copies of `value` where one value at any depth is replaced by another JSON type, so every
+    // keyword the suite uses also appears with a value its meta-schema rejects.
+    fn with_one_value_replaced(value: &Value) -> Vec<Value> {
+        let mut variants = vec![
+            json!(-1),
+            json!(1.5),
+            json!("x"),
+            json!([]),
+            json!({}),
+            json!(true),
+        ];
+        match value {
+            Value::Object(object) => {
+                for (key, member) in object {
+                    for replacement in with_one_value_replaced(member) {
+                        let mut copy = object.clone();
+                        copy.insert(key.clone(), replacement);
+                        variants.push(Value::Object(copy));
+                    }
+                }
+            }
+            Value::Array(items) => {
+                for (index, item) in items.iter().enumerate() {
+                    for replacement in with_one_value_replaced(item) {
+                        let mut copy = items.clone();
+                        copy[index] = replacement;
+                        variants.push(Value::Array(copy));
+                    }
+                }
+            }
+            _ => {}
+        }
+        variants
+    }
+
+    // `is_valid` and `validate` check a schema against differently built meta-schemas, so both
+    // must agree on every schema and instance of the suite, and on schemas one value away.
+    fn check_meta_schema_verdicts(draft: Draft, test: &Test) {
+        if !matches!(draft, Draft::Draft201909 | Draft::Draft202012) {
+            return;
+        }
+        for candidate in with_one_value_replaced(&test.schema)
+            .iter()
+            .chain([&test.schema, &test.data])
+        {
+            let (is_valid, validates) = if draft == Draft::Draft201909 {
+                (
+                    jsonschema::draft201909::meta::is_valid(candidate),
+                    jsonschema::draft201909::meta::validate(candidate).is_ok(),
+                )
+            } else {
+                (
+                    jsonschema::draft202012::meta::is_valid(candidate),
+                    jsonschema::draft202012::meta::validate(candidate).is_ok(),
+                )
+            };
+            assert_eq!(
+                is_valid, validates,
+                "Meta-schema verdicts differ for {candidate}"
+            );
         }
     }
 

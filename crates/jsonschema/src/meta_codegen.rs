@@ -48,14 +48,22 @@ struct MetaDraft201909;
 )]
 struct MetaDraft202012;
 
+// The bundled meta-schemas with their vocabularies merged into one object: they accept the same
+// schemas and check them faster, so they answer `is_valid` while errors point into the official ones.
+#[jsonschema_macros::validator(path = "metaschemas/draft2019-09/merged.json", draft = Draft201909, methods = { validate = false, iter_errors = false, evaluate = false })]
+struct MergedMetaDraft201909;
+
+#[jsonschema_macros::validator(path = "metaschemas/draft2020-12/merged.json", draft = Draft202012, methods = { validate = false, iter_errors = false, evaluate = false })]
+struct MergedMetaDraft202012;
+
 // `Draft::Unknown` and future drafts fall through to Draft 2020-12, matching `validator_for_draft`.
 pub(crate) fn is_valid_fn(draft: Draft) -> fn(&Value) -> bool {
     match draft {
         Draft::Draft4 => MetaDraft4::is_valid,
         Draft::Draft6 => MetaDraft6::is_valid,
         Draft::Draft7 => MetaDraft7::is_valid,
-        Draft::Draft201909 => MetaDraft201909::is_valid,
-        _ => MetaDraft202012::is_valid,
+        Draft::Draft201909 => MergedMetaDraft201909::is_valid,
+        _ => MergedMetaDraft202012::is_valid,
     }
 }
 
@@ -130,6 +138,14 @@ pub(crate) mod pyo3 {
     )]
     struct MetaDraft202012;
 
+    // The bundled meta-schemas with their vocabularies merged into one object: they accept the same
+    // schemas and check them faster, so they answer `is_valid` while errors point into the official ones.
+    #[jsonschema_macros::validator(path = "metaschemas/draft2019-09/merged.json", draft = Draft201909, backend = Pyo3, methods = { validate = false, iter_errors = false, evaluate = false })]
+    struct MergedMetaDraft201909;
+
+    #[jsonschema_macros::validator(path = "metaschemas/draft2020-12/merged.json", draft = Draft202012, backend = Pyo3, methods = { validate = false, iter_errors = false, evaluate = false })]
+    struct MergedMetaDraft202012;
+
     /// An `is_valid` check against the meta-schema of `draft`, reading the schema as a Python
     /// object.
     ///
@@ -141,8 +157,8 @@ pub(crate) mod pyo3 {
             Draft::Draft4 => MetaDraft4::is_valid,
             Draft::Draft6 => MetaDraft6::is_valid,
             Draft::Draft7 => MetaDraft7::is_valid,
-            Draft::Draft201909 => MetaDraft201909::is_valid,
-            _ => MetaDraft202012::is_valid,
+            Draft::Draft201909 => MergedMetaDraft201909::is_valid,
+            _ => MergedMetaDraft202012::is_valid,
         }
     }
 
@@ -209,6 +225,14 @@ pub(crate) mod magnus {
     )]
     struct MetaDraft202012;
 
+    // The bundled meta-schemas with their vocabularies merged into one object: they accept the same
+    // schemas and check them faster, so they answer `is_valid` while errors point into the official ones.
+    #[jsonschema_macros::validator(path = "metaschemas/draft2019-09/merged.json", draft = Draft201909, backend = Magnus, methods = { validate = false, iter_errors = false, evaluate = false })]
+    struct MergedMetaDraft201909;
+
+    #[jsonschema_macros::validator(path = "metaschemas/draft2020-12/merged.json", draft = Draft202012, backend = Magnus, methods = { validate = false, iter_errors = false, evaluate = false })]
+    struct MergedMetaDraft202012;
+
     /// An `is_valid` check against the meta-schema of `draft`, reading the schema as a Ruby object.
     ///
     /// `Draft::Unknown` and future drafts fall through to Draft 2020-12, matching the
@@ -219,8 +243,8 @@ pub(crate) mod magnus {
             Draft::Draft4 => MetaDraft4::is_valid,
             Draft::Draft6 => MetaDraft6::is_valid,
             Draft::Draft7 => MetaDraft7::is_valid,
-            Draft::Draft201909 => MetaDraft201909::is_valid,
-            _ => MetaDraft202012::is_valid,
+            Draft::Draft201909 => MergedMetaDraft201909::is_valid,
+            _ => MergedMetaDraft202012::is_valid,
         }
     }
 
