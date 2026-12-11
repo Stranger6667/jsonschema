@@ -2866,6 +2866,17 @@ fn widen_entry_covered_by_sibling(
                 if sibling_entry == Some(entry) {
                     continue;
                 }
+                // An entry accepting every value the sibling's does gains nothing from the union,
+                // though a pointer beside a copy of part of its target writes the union as a wider
+                // `anyOf` that each later pass would weigh again.
+                let entry_covers_sibling = sibling_entry.is_some_and(|other| {
+                    holds_exactly(ctx, || {
+                        containment::covers(entry, other, ctx) == Verdict::Accepts
+                    })
+                });
+                if entry_covers_sibling {
+                    continue;
+                }
                 let mut widened = leaves[index].clone();
                 match sibling_entry {
                     Some(other) => {

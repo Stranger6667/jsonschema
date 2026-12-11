@@ -66,22 +66,7 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
             "type": "integer"
           },
           "timeout": {
-            "anyOf": [
-              {
-                "allOf": [
-                  {
-                    "not": {
-                      "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
-                    }
-                  }
-                ],
-                "pattern": "^(\\d+)(s|m)$",
-                "type": "string"
-              },
-              {
-                "$ref": "#/$defs/Duration-2"
-              }
-            ]
+            "$ref": "#/$defs/Duration-2"
           }
         },
         "required": [
@@ -92,15 +77,7 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
       {
         "properties": {
           "retries": {
-            "anyOf": [
-              {
-                "maximum": -1,
-                "type": "integer"
-              },
-              {
-                "$ref": "#/$defs/Count"
-              }
-            ]
+            "$ref": "#/$defs/Count"
           },
           "timeout": {
             "allOf": [
