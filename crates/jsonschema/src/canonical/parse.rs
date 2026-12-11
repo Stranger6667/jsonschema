@@ -2335,14 +2335,17 @@ fn boolean_schema(accepts: bool, state: &mut ParseState<'_, '_>) -> Schema {
     Schema::falsy()
 }
 
-/// Whether reading the schema object `map` starts with its keywords: it carries no reference and
-/// no `unevaluated*` keyword.
+/// Whether reading the schema object `map` starts with its keywords: it carries no reference, no
+/// `unevaluated*` keyword and no `allOf` of conditionals pinning a key, which is rewritten first.
 fn starts_with_keywords(map: &Map<String, Value>) -> bool {
-    map.keys().all(|key| {
-        !matches!(
-            key.as_str(),
-            "$ref" | "$dynamicRef" | "$recursiveRef" | "unevaluatedProperties" | "unevaluatedItems"
-        )
+    map.iter().all(|(key, value)| match key.as_str() {
+        "$ref" | "$dynamicRef" | "$recursiveRef" | "unevaluatedProperties" | "unevaluatedItems" => {
+            false
+        }
+        "allOf" => !value
+            .as_array()
+            .is_some_and(|branches| branches.iter().any(|branch| pinned_case(branch).is_some())),
+        _ => true,
     })
 }
 
@@ -3117,37 +3120,61 @@ enum Conditional {
     },
 }
 
-/// The key and constant an `if` of the shape `{"properties": {K: {"const": c}}, "required": [K]}`
-/// pins; such conditions on one key exclude each other on objects. Numbers alias (`1`, `1.0`).
-fn discriminator(condition: &Value) -> Option<(&str, &Value)> {
+/// An `if` pinning one key to a constant. Such conditions on one key exclude each other on the
+/// objects holding the key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Discriminator<'a> {
+    key: &'a str,
+    constant: &'a Value,
+    /// Whether the condition also requires the key; one that does not holds for objects without it.
+    requires_key: bool,
+}
+
+/// The key and constant an `if` of the shape `{"properties": {K: {"const": c}}}` pins, with or
+/// without `"required": [K]`. Numbers alias (`1`, `1.0`).
+fn discriminator(condition: &Value) -> Option<Discriminator<'_>> {
     let map = condition.as_object()?;
-    if map.len() != 2 {
-        return None;
-    }
     let properties = map.get("properties")?.as_object()?;
-    let required = map.get("required")?.as_array()?;
-    if properties.len() != 1 || required.len() != 1 {
+    if properties.len() != 1 {
         return None;
     }
     let (key, schema) = properties.iter().next()?;
-    if required[0].as_str() != Some(key) {
-        return None;
-    }
+    let requires_key = match (map.len(), map.get("required")) {
+        (1, None) => false,
+        (2, Some(Value::Array(required))) => {
+            if required.len() != 1 || required[0].as_str() != Some(key) {
+                return None;
+            }
+            true
+        }
+        _ => return None,
+    };
     let schema = schema.as_object()?;
     if schema.len() != 1 {
         return None;
     }
     let constant = schema.get("const")?;
     match constant {
-        Value::Null | Value::Bool(_) | Value::String(_) => Some((key.as_str(), constant)),
+        Value::Null | Value::Bool(_) | Value::String(_) => Some(Discriminator {
+            key,
+            constant,
+            requires_key,
+        }),
         Value::Number(_) | Value::Array(_) | Value::Object(_) => None,
     }
 }
 
-/// An object schema whose `allOf` holds several `if`/`then` pairs pinning one key to distinct
-/// constants, rewritten as one alternative per constant and one for the objects pinning none.
-/// Intersected as written, every pair doubles the branches; the conditions exclude each other, so
-/// the alternatives are all there is.
+/// The key and constant of an `if` that pins a key it also requires.
+fn required_discriminator(condition: &Value) -> Option<(&str, &Value)> {
+    discriminator(condition)
+        .filter(|pinned| pinned.requires_key)
+        .map(|pinned| (pinned.key, pinned.constant))
+}
+
+/// A schema whose `allOf` holds several `if`/`then` pairs pinning one key to distinct constants,
+/// rewritten as one alternative per constant and one for the values pinning none. Intersected as
+/// written, every pair doubles the branches; the conditions exclude each other, so the alternatives
+/// are all there is.
 /// ```text
 /// e.g.  {"type": "object", "allOf": [
 ///         {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": A},
@@ -3156,38 +3183,53 @@ fn discriminator(condition: &Value) -> Option<(&str, &Value)> {
 ///                   {"type": "object", "allOf": [<t is "b">, B]},
 ///                   {"type": "object", "allOf": [{"not": <t is "a" or "b">}]}]
 /// ```
+/// Conditions without `required` hold together for every value that is no object with the key:
+/// ```text
+/// e.g.  {"allOf": [
+///         {"if": {"properties": {"t": {"const": "a"}}}, "then": A},
+///         {"if": {"properties": {"t": {"const": "b"}}}, "then": B}]}
+///       =>  anyOf: [{"allOf": [<object whose t is "a">, A]},
+///                   {"allOf": [<object whose t is "b">, B]},
+///                   {"allOf": [<object whose t is neither>]},
+///                   {"allOf": [{"not": <object with t>}, A, B]}]
+/// ```
 fn split_on_discriminating_key(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
 ) -> Option<Value> {
     let draft = ctx.draft();
-    // A value that is no object meets every condition, which the alternatives do not model. A
-    // `$ref` beside other keywords overrides them before 2019-09.
+    // A `$ref` beside other keywords overrides them before 2019-09.
     if !draft.is_known_keyword("if")
-        || map.get("type").and_then(Value::as_str) != Some("object")
         || ["$ref", "$dynamicRef", "$recursiveRef"]
             .iter()
             .any(|keyword| map.contains_key(*keyword))
     {
         return None;
     }
-    let mut key = None;
+    let mut shared: Option<Discriminator<'_>> = None;
     let mut cases: Vec<(&Value, &Value)> = Vec::new();
     let mut others = Vec::new();
     for branch in map.get("allOf")?.as_array()? {
         match pinned_case(branch) {
-            Some((pinned, constant, then))
-                if key.is_none_or(|key| key == pinned)
-                    && cases.iter().all(|(seen, _)| *seen != constant) =>
+            Some((pinned, then))
+                if shared.is_none_or(|shared| {
+                    shared.key == pinned.key && shared.requires_key == pinned.requires_key
+                }) && cases.iter().all(|(seen, _)| *seen != pinned.constant) =>
             {
-                key = Some(pinned);
-                cases.push((constant, then));
+                shared = Some(pinned);
+                cases.push((pinned.constant, then));
             }
             _ => others.push(branch.clone()),
         }
     }
-    let key = key?;
-    if cases.len() < 2 {
+    let Discriminator {
+        key, requires_key, ..
+    } = shared?;
+    // A value that is no object meets every condition requiring the key, which their alternatives
+    // do not model.
+    if cases.len() < 2
+        || (requires_key && map.get("type").and_then(Value::as_str) != Some("object"))
+    {
         return None;
     }
     let mut wrapper = Map::new();
@@ -3208,11 +3250,17 @@ fn split_on_discriminating_key(
     base.insert("allOf".to_string(), Value::Array(others));
     let base = Value::Object(base);
     if !hoistable(&base, false, draft)
-        || !ctx.take_variants(u64::try_from(cases.len() + 1).unwrap_or(u64::MAX))
+        || !ctx.take_variants(u64::try_from(cases.len() + 2).unwrap_or(u64::MAX))
     {
         return None;
     }
-    let pinned_to = |accepted: Value| json!({"required": [key], "properties": {key: accepted}});
+    let pinned_to = |accepted: Value| {
+        if requires_key {
+            json!({"required": [key], "properties": {key: accepted}})
+        } else {
+            json!({"type": "object", "required": [key], "properties": {key: accepted}})
+        }
+    };
     let alternative = |extra: Vec<Value>| {
         let mut alternative = base.clone();
         alternative["allOf"]
@@ -3231,21 +3279,29 @@ fn split_on_discriminating_key(
             alternative(vec![pinned_to(json!({"const": constant})), (*then).clone()])
         })
         .collect();
-    alternatives.push(alternative(vec![
-        json!({"not": pinned_to(json!({"enum": constants}))}),
-    ]));
+    if requires_key {
+        alternatives.push(alternative(vec![
+            json!({"not": pinned_to(json!({"enum": constants}))}),
+        ]));
+    } else {
+        alternatives.push(alternative(vec![pinned_to(
+            json!({"not": {"enum": constants}}),
+        )]));
+        let mut every_consequent = vec![json!({"not": {"type": "object", "required": [key]}})];
+        every_consequent.extend(cases.iter().map(|(_, then)| (*then).clone()));
+        alternatives.push(alternative(every_consequent));
+    }
     wrapper.insert("anyOf".to_string(), Value::Array(alternatives));
     Some(Value::Object(wrapper))
 }
 
-/// The key, constant and consequent of an `allOf` branch that is one `if`/`then` pinning a key.
-fn pinned_case(branch: &Value) -> Option<(&str, &Value, &Value)> {
+/// The condition and consequent of an `allOf` branch that is one `if`/`then` pinning a key.
+fn pinned_case(branch: &Value) -> Option<(Discriminator<'_>, &Value)> {
     let map = branch.as_object()?;
     if map.len() != 2 {
         return None;
     }
-    let (key, constant) = discriminator(map.get("if")?)?;
-    Some((key, constant, map.get("then")?))
+    Some((discriminator(map.get("if")?)?, map.get("then")?))
 }
 
 /// Whether a subschema can be copied onto the node being split: an identity keyword would register
@@ -3596,7 +3652,7 @@ fn expand_cases(
             expand_cases(held, nested, ctx, resolver, walk, base, skipped, out)
         }
         Conditional::Condition(first) => {
-            let Some((key, _)) = discriminator(&first.condition) else {
+            let Some((key, _)) = required_discriminator(&first.condition) else {
                 let Some(then) = run_once(first.then.as_ref(), ctx, resolver, walk, base, skipped)?
                 else {
                     return Ok(None);
@@ -3629,7 +3685,8 @@ fn expand_cases(
             for entry in pending {
                 match entry {
                     Conditional::Condition(other)
-                        if discriminator(&other.condition).is_some_and(|(k, _)| k == key) =>
+                        if required_discriminator(&other.condition)
+                            .is_some_and(|(k, _)| k == key) =>
                     {
                         members.push(other);
                     }
@@ -3644,7 +3701,8 @@ fn expand_cases(
             debug_assert!(
                 members
                     .iter()
-                    .all(|member| discriminator(&member.condition).is_some_and(|(k, _)| k == key)),
+                    .all(|member| required_discriminator(&member.condition)
+                        .is_some_and(|(k, _)| k == key)),
                 "every group member pins the group's key"
             );
             let mut ran = Vec::with_capacity(members.len());
@@ -3672,7 +3730,7 @@ fn expand_cases(
             let mut constants: Vec<&Value> = Vec::new();
             for constant in members
                 .iter()
-                .filter_map(|member| discriminator(&member.condition).map(|(_, c)| c))
+                .filter_map(|member| required_discriminator(&member.condition).map(|(_, c)| c))
             {
                 if !constants.contains(&constant) {
                     constants.push(constant);
@@ -3683,7 +3741,8 @@ fn expand_cases(
                 passed.push(object.clone());
                 let mut nested = Vec::new();
                 for (member, (then, otherwise)) in members.iter().zip(&ran) {
-                    let pins = discriminator(&member.condition).is_some_and(|(_, c)| c == constant);
+                    let pins = required_discriminator(&member.condition)
+                        .is_some_and(|(_, c)| c == constant);
                     let body = if pins {
                         passed.push(member.condition.clone());
                         then
