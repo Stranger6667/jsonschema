@@ -2430,13 +2430,17 @@
                 {
                   "not": {
                     "enum": [
-                      "apiKey"
+                      "apiKey",
+                      "http"
                     ]
                   },
                   "type": "string"
                 },
                 {
-                  "const": "apiKey"
+                  "enum": [
+                    "apiKey",
+                    "http"
+                  ]
                 }
               ]
             }

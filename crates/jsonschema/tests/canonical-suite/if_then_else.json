@@ -335,5 +335,23 @@
       {"data": {"kind": "k0", "f0": "x"}, "valid": true},
       {"data": {"kind": "k0", "f0": 1}, "valid": false}
     ]
+  },
+  {
+    "description": "ir: conditions on one key that do not require it all hold for a value without the key",
+    "schema": {"allOf": [{"if": {"properties": {"t": {"const": "a"}}}, "then": {"required": ["x"]}}, {"if": {"properties": {"t": {"const": "b"}}}, "then": {"required": ["y"]}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}]}}, "required": ["t"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"const": "a"}]}}, "required": ["t", "x"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"const": "b"}]}}, "required": ["t", "y"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"enum": ["a", "b"]}]}}, "required": ["x", "y"], "type": "object"}]},
+    "tests": [
+      {"data": {"t": "a", "x": 1}, "valid": true},
+      {"data": {"t": "a", "y": 1}, "valid": false},
+      {"data": {"t": "b", "y": 1}, "valid": true},
+      {"data": {"t": "b", "x": 1}, "valid": false},
+      {"data": {"t": "c"}, "valid": true},
+      {"data": {"t": 1}, "valid": true},
+      {"data": {}, "valid": false},
+      {"data": {"x": 1}, "valid": false},
+      {"data": {"x": 1, "y": 1}, "valid": true},
+      {"data": 5, "valid": true},
+      {"data": "a", "valid": true}
+    ]
   }
 ]

@@ -3002,14 +3002,14 @@ fn payload_definitions() -> Value {
     definitions
 }
 
-fn tagged_envelope_with_conditionals() -> Value {
+fn tagged_envelope_with_conditionals(condition: fn(&str) -> Value) -> Value {
     let tags: Vec<String> = (0..PAYLOAD_TAGS).map(|tag| format!("tag{tag}")).collect();
     let conditionals: Vec<Value> = tags
         .iter()
         .enumerate()
         .map(|(index, tag)| {
             json!({
-                "if": {"required": ["t"], "properties": {"t": {"const": tag}}},
+                "if": condition(tag),
                 "then": {"properties": {"v": {"$ref": format!("#/$defs/Payload{index}")}}}
             })
         })
@@ -3041,11 +3041,28 @@ fn tagged_envelope_with_alternatives() -> Value {
     json!({"anyOf": alternatives, "$defs": payload_definitions()})
 }
 
+fn under_a_property(mut envelope: Value) -> Value {
+    let definitions = envelope
+        .as_object_mut()
+        .expect("object")
+        .remove("$defs")
+        .expect("definitions");
+    json!({"type": "object", "properties": {"envelope": envelope}, "$defs": definitions})
+}
+
 // One `if`/`then` per tag is one alternative per tag: both spellings reduce to one form.
-#[test]
-fn conditionals_on_one_tag_reduce_to_one_alternative_per_tag() {
-    let conditionals = canonicalize(&tagged_envelope_with_conditionals()).expect("canonicalizes");
-    let alternatives = canonicalize(&tagged_envelope_with_alternatives()).expect("canonicalizes");
+#[test_case(|tag| json!({"required": ["t"], "properties": {"t": {"const": tag}}}), |envelope| envelope; "conditions requiring the tag")]
+#[test_case(|tag| json!({"properties": {"t": {"const": tag}}}), |envelope| envelope; "conditions on the tag alone")]
+#[test_case(|tag| json!({"required": ["t"], "properties": {"t": {"const": tag}}}), under_a_property; "conditions requiring the tag under a property")]
+#[test_case(|tag| json!({"properties": {"t": {"const": tag}}}), under_a_property; "conditions on the tag alone under a property")]
+fn conditionals_on_one_tag_reduce_to_one_alternative_per_tag(
+    condition: fn(&str) -> Value,
+    placed: fn(Value) -> Value,
+) {
+    let conditionals =
+        canonicalize(&placed(tagged_envelope_with_conditionals(condition))).expect("canonicalizes");
+    let alternatives =
+        canonicalize(&placed(tagged_envelope_with_alternatives())).expect("canonicalizes");
     assert_ne!(conditionals.kind(), CanonicalKind::Raw);
     assert_eq!(conditionals.to_json_schema(), alternatives.to_json_schema());
 }
