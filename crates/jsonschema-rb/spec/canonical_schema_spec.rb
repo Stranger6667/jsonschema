@@ -662,10 +662,18 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
-  it "covers rejects a draft mismatch" do
-    left = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft7)
-    right = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft202012)
-    expect { left.covers(right) }.to raise_error(JSONSchema::Canonical::IncompatibleOperands)
+  it "covers compares schemas of different drafts" do
+    draft7 = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft7)
+    latest = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft202012)
+    expect(draft7.covers(latest)).to eq(:yes)
+    expect(latest.covers(draft7)).to eq(:yes)
+  end
+
+  it "covers tells a Draft 4 integer from a later one" do
+    draft4 = JSONSchema.canonicalize({ "type" => "integer" }, draft: :draft4)
+    draft7 = JSONSchema.canonicalize({ "type" => "integer" }, draft: :draft7)
+    expect(draft7.covers(draft4)).to eq(:yes)
+    expect(draft4.covers(draft7)).to eq(:no)
   end
 
   it "definition looks up one reference target" do

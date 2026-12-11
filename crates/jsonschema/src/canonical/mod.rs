@@ -178,6 +178,7 @@ pub(crate) mod algebra;
 mod candidates;
 pub(crate) mod containment;
 pub(crate) mod context;
+mod draft4;
 pub(crate) mod emit;
 pub(crate) mod emptiness;
 pub(crate) mod error;

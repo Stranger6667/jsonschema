@@ -49,6 +49,12 @@ pub(crate) trait Replacement {
     /// The schema taking the place of the reference to `uri`, or `None` where it stays.
     fn reference(&self, uri: &Arc<str>) -> Option<Schema>;
 
+    /// The node taking the place of an `integer` type, alone or in a type list, or `None` where it
+    /// stays.
+    fn integer_type(&self, _schema: &Schema) -> Option<Schema> {
+        None
+    }
+
     /// The node for the negation of a body some replacement changed.
     fn not(&self, body: Schema) -> Schema {
         Schema::new(SchemaKind::Not(body))
@@ -128,9 +134,10 @@ pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement)
             );
             schema.clone()
         }
-        SchemaKind::MultiType(_)
-        | SchemaKind::String(_)
-        | SchemaKind::Integer(_)
+        SchemaKind::MultiType(_) | SchemaKind::Integer(_) => replacement
+            .integer_type(schema)
+            .unwrap_or_else(|| schema.clone()),
+        SchemaKind::String(_)
         | SchemaKind::Number(_)
         | SchemaKind::Const(_)
         | SchemaKind::Enum(_)

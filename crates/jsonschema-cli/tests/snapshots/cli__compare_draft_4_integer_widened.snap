@@ -1,0 +1,7 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+not narrowed: {FILE_2} accepts every value {FILE_1} accepts
+widened: {FILE_2} accepts values {FILE_1} rejects
+  at {FILE_2}#

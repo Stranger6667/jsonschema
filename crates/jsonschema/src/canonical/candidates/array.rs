@@ -73,7 +73,7 @@ fn demanded_element<'a>(
     let ctx = walk.ctx();
     let accepted = |schema: &Schema, value: &Value| {
         holds(ctx, || {
-            algebra::accepts_value(schema, value, UncheckableFacet::Undecided, ctx)
+            algebra::accepts_written_value(schema, value, UncheckableFacet::Undecided, ctx)
                 == Verdict::Accepts
         })
     };

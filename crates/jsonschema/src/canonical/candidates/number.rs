@@ -113,6 +113,21 @@ fn off_number_grid(leaf: &NumberLeaf) -> Vec<Number> {
     for step in leaf.multiple_of.as_slice() {
         found.extend(multiples(step, leaf.minimum.clone()));
     }
+    // `1.0`, a whole number written with a fraction, is no Draft 4 integer.
+    if leaf.excludes_integers {
+        let whole = [0.0, 1.0]
+            .into_iter()
+            .chain(
+                leaf.minimum
+                    .as_ref()
+                    .and_then(|bound| bound.to_number().as_f64()),
+            )
+            .chain(found.iter().filter_map(Number::as_f64))
+            .filter(|value| value.fract() == 0.0)
+            .filter_map(Number::from_f64)
+            .collect::<Vec<_>>();
+        found.extend(whole);
+    }
     found
 }
 
