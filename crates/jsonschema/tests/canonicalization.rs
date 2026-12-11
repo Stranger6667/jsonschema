@@ -3868,7 +3868,7 @@ fn a_member_accepted_through_a_pointer_survives_the_intersection() {
 fn a_deep_and_wide_schema_gives_up_rather_than_building_every_witness() {
     let mut schema = json!({"type": "string"});
     for _ in 0..6 {
-        schema = json!({"type": "array", "minItems": 64, "items": schema});
+        schema = json!({"type": "array", "minItems": 64, "uniqueItems": true, "items": schema});
     }
     assert_eq!(
         canonicalize(&schema)
@@ -5202,6 +5202,10 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
 #[test_case(&json!({"type": "integer", "multipleOf": 3}), Satisfiability::Yes; "zero is a multiple of every divisor")]
 #[test_case(&json!({"type": "object", "required": ["a"]}), Satisfiability::Yes; "an object carrying the key it requires")]
 #[test_case(&json!({"type": "array", "minItems": 2, "items": {"type": "integer"}}), Satisfiability::Yes; "an array as long as it must be")]
+#[test_case(&json!({"type": "array", "minItems": 65}), Satisfiability::Yes; "a long array of any elements")]
+#[test_case(&json!({"type": "array", "minItems": 101, "items": {"type": "string", "pattern": "^a"}}), Satisfiability::Yes; "a long array of one repeated element")]
+#[test_case(&json!({"type": "array", "minItems": 101, "prefixItems": [{"type": "integer"}], "items": {"type": "string"}}), Satisfiability::Yes; "a long array past its prefix")]
+#[test_case(&json!({"type": "object", "minProperties": 65}), Satisfiability::Yes; "an object of many keys nothing names")]
 #[test_case(&json!({"type": "object", "minProperties": 1, "propertyNames": {"const": "text"}}), Satisfiability::Yes; "an object whose key is the one name allowed")]
 #[test_case(&json!({"type": "object", "minProperties": 2, "propertyNames": {"enum": ["a", "b"]}}), Satisfiability::Yes; "an object whose keys are the names listed")]
 #[test_case(&json!({"type": "object", "minProperties": 1, "propertyNames": {"pattern": "^x"}}), Satisfiability::Yes; "an object whose key matches the pattern for names")]
@@ -6709,6 +6713,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({}), &json!({"type": "string"})), Containment::Yes, Containment::No; "a value narrowed in the second kind of a required choice")]
 #[test_case(&closed_recursive_tree(&json!({"comment": {"type": "string"}})), &closed_recursive_tree(&json!({})), Containment::Yes, Containment::No; "an optional property added to a closed recursive object")]
 #[test_case(&json!({"additionalProperties": false, "properties": {"text": {}}}), &json!({"additionalProperties": false}), Containment::Yes, Containment::No; "an optional property of any value added to a closed object")]
+#[test_case(&json!({"properties": {"include": {"type": "array", "items": {"type": "string"}, "maxItems": 150}}}), &json!({"properties": {"include": {"type": "array", "items": {"type": "string"}, "maxItems": 100}}}), Containment::Yes, Containment::No; "a raised limit on a long array")]
 #[test_case(&report_beside_a_wide_definition(&json!({"text": {}})), &report_beside_a_wide_definition(&json!({})), Containment::Yes, Containment::No; "a property added to a closed object beside a wide definition")]
 #[test_case(&json!({"additionalProperties": false, "properties": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {}, "h": {}, "i": {}}}), &json!({"additionalProperties": false, "properties": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {}, "h": {}}}), Containment::Yes, Containment::No; "a property added after eight others to a closed object")]
 // A value that is no object matches every untyped branch, so the choice turns it away as the typed

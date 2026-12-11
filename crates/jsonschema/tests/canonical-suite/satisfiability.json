@@ -2934,25 +2934,34 @@
     "description": "a count bound past what a candidate costs is left undecided - array",
     "schema": {
       "type": "array",
-      "minItems": 1000000000000
+      "minItems": 1000000000000,
+      "uniqueItems": true
     },
     "satisfiability": "unknown",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "minItems": 1000000000000,
-      "type": "array"
+      "type": "array",
+      "uniqueItems": true
     }
   },
   {
     "description": "a count bound past what a candidate costs is left undecided - object",
     "schema": {
       "type": "object",
-      "minProperties": 18446744073709551615
+      "minProperties": 18446744073709551615,
+      "propertyNames": {
+        "pattern": "^a"
+      }
     },
     "satisfiability": "unknown",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "minProperties": 18446744073709551615,
+      "propertyNames": {
+        "pattern": "^a",
+        "type": "string"
+      },
       "type": "object"
     }
   },
@@ -3114,7 +3123,7 @@
     }
   },
   {
-    "description": "a candidate is not walked for past the depth it costs",
+    "description": "the elements of an array are decided however deep the arrays nest",
     "schema": {
       "type": "array",
       "minItems": 1,
@@ -3155,7 +3164,7 @@
         }
       }
     },
-    "satisfiability": "unknown",
+    "satisfiability": "yes",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "array",
