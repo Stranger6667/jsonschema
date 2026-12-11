@@ -4103,6 +4103,41 @@ fn closed_recursive_tree(optional: &Value) -> Value {
     })
 }
 
+// A closed `message` object reached through two arrays, beside a definition with many typed
+// properties that no edit touches.
+fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
+    let kinds = [
+        json!({"type": "string"}),
+        json!({"type": "object"}),
+        json!({"type": "array", "uniqueItems": true}),
+        json!({"type": "boolean"}),
+        json!({"uniqueItems": true}),
+    ];
+    let wide: Map<String, Value> = (0..48)
+        .map(|index| (format!("p{index}"), kinds[index % kinds.len()].clone()))
+        .collect();
+    json!({
+        "type": "object",
+        "properties": {"runs": {"type": "array", "items": {"$ref": "#/$defs/run"}}},
+        "$defs": {
+            "run": {
+                "type": "object",
+                "properties": {
+                    "results": {"type": "array", "items": {"$ref": "#/$defs/result"}},
+                    "translations": {"type": "array", "items": {"$ref": "#/$defs/tool"}}
+                }
+            },
+            "result": {"type": "object", "properties": {"message": {"$ref": "#/$defs/message"}}},
+            "message": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": message_properties
+            },
+            "tool": {"type": "object", "properties": wide, "required": ["name"]}
+        }
+    })
+}
+
 #[test_case(
     &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
     &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"}),
@@ -6674,6 +6709,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({}), &json!({"type": "string"})), Containment::Yes, Containment::No; "a value narrowed in the second kind of a required choice")]
 #[test_case(&closed_recursive_tree(&json!({"comment": {"type": "string"}})), &closed_recursive_tree(&json!({})), Containment::Yes, Containment::No; "an optional property added to a closed recursive object")]
 #[test_case(&json!({"additionalProperties": false, "properties": {"text": {}}}), &json!({"additionalProperties": false}), Containment::Yes, Containment::No; "an optional property of any value added to a closed object")]
+#[test_case(&report_beside_a_wide_definition(&json!({"text": {}})), &report_beside_a_wide_definition(&json!({})), Containment::Yes, Containment::No; "a property added to a closed object beside a wide definition")]
 // A value that is no object matches every untyped branch, so the choice turns it away as the typed
 // branches do.
 #[test_case(&choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), true), &choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), false), Containment::Yes, Containment::Yes; "typed and untyped targets of a choice between references at the root")]

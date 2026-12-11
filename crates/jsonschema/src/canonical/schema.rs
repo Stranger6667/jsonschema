@@ -20,7 +20,7 @@ use crate::{
         draft4, emit, emptiness,
         error::OperandMismatch,
         ir::{
-            BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
+            ArrayLeaf, BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
             UncheckableFacet, Verdict,
         },
         negate, parse, rename, CanonicalizationError, CANONICAL_REFERENCE_PREFIX,
@@ -227,6 +227,72 @@ fn single_restrictions(
                 restrictions.push(holding(key, nested));
             }
         }
+    }
+    restrictions
+}
+
+/// Schemas that each keep one restriction of `covering`, taken where `covered` differs from it: a
+/// property or the array elements both describe differently, down to the innermost such place.
+/// Each accepts every value `covering` accepts. Empty where the two are equal.
+// e.g.  covering {"properties": {"a": {"properties": {"b": {"type": "string"}}}, "c": {"type": "null"}}}
+//       covered  {"properties": {"a": {"properties": {"b": {}}}, "c": {"type": "null"}}}
+//       =>  [{"properties": {"a": {"properties": {"b": {"type": "string"}}}}}]
+fn restrictions_where_differing(
+    covering: &Schema,
+    covered: &Schema,
+    ctx: &CanonicalizationContext,
+    depth: usize,
+) -> Vec<Schema> {
+    if covering == covered {
+        return Vec::new();
+    }
+    let this = algebra::resolved(covering.clone(), ctx);
+    let other = algebra::resolved(covered.clone(), ctx);
+    if this == other {
+        return Vec::new();
+    }
+    let mut restrictions = Vec::new();
+    // The arms are guarded on the depth, so they cannot be enumerated.
+    #[allow(clippy::wildcard_enum_match_arm)]
+    match (this.kind(), other.kind()) {
+        (SchemaKind::Object(this), SchemaKind::Object(other)) if depth > 0 => {
+            for (key, child) in this.get().properties.as_slice() {
+                let nested = match other.get().properties.get(key) {
+                    Some(counterpart) => {
+                        restrictions_where_differing(child, counterpart, ctx, depth - 1)
+                    }
+                    None => vec![child.clone()],
+                };
+                restrictions.extend(nested.into_iter().map(|nested| {
+                    algebra::object_leaf(
+                        ObjectLeaf {
+                            properties: PropertyMap::from_sorted(vec![(Arc::clone(key), nested)]),
+                            ..ObjectLeaf::default()
+                        },
+                        ctx,
+                    )
+                }));
+            }
+        }
+        (SchemaKind::Array(this), SchemaKind::Array(other)) => {
+            if let (Some(items), Some(counterpart)) = (&this.get().items, &other.get().items) {
+                let nested = restrictions_where_differing(items, counterpart, ctx, depth);
+                restrictions.extend(nested.into_iter().map(|nested| {
+                    algebra::array_leaf(
+                        ArrayLeaf {
+                            items: Some(nested),
+                            ..ArrayLeaf::default()
+                        },
+                        ctx,
+                    )
+                }));
+            }
+        }
+        _ => {}
+    }
+    if restrictions.is_empty() {
+        // The two differ in something other than a shared property or the elements.
+        restrictions.push(covering.clone());
     }
     restrictions
 }
@@ -1190,11 +1256,24 @@ impl CanonicalSchema {
                     reason.get()
                 };
                 let (refuted, _) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
-                    single_restrictions(&merged.left, &context, RESTRICTION_DEPTH)
-                        .iter()
-                        .any(|restriction| {
-                            left_over(restriction, COVERS_RESTRICTION_BUDGET) == Some(true)
-                        })
+                    // The restrictions `other` does not share come first: in two versions of one
+                    // document they are few, and the rest cannot tell the versions apart.
+                    restrictions_where_differing(
+                        &merged.left,
+                        &merged.right,
+                        &context,
+                        RESTRICTION_DEPTH,
+                    )
+                    .iter()
+                    .filter(|restriction| **restriction != merged.left)
+                    .chain(&single_restrictions(
+                        &merged.left,
+                        &context,
+                        RESTRICTION_DEPTH,
+                    ))
+                    .any(|restriction| {
+                        left_over(restriction, COVERS_RESTRICTION_BUDGET) == Some(true)
+                    })
                 });
                 if refuted {
                     Containment::No
