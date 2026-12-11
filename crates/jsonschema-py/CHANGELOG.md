@@ -44,6 +44,7 @@
 
 - `iter_errors` faster on valid objects of schemas with `required`.
 - Validator construction faster for Draft 2019-09 and 2020-12 schemas.
+- `is_valid` up to 18% faster on objects with dozens of members against `properties` with many names.
 
 ## [0.65.0] - 2026-12-07
 

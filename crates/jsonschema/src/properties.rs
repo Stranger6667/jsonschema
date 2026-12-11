@@ -317,6 +317,16 @@ impl<T> NameBuckets<T> {
             .find(|(name, _)| name.matches(head, key))
     }
 
+    /// Starts loading the bucket of `key`, so a later `find_index` finds it in cache.
+    #[inline]
+    pub(crate) fn prefetch(&self, key: &str) {
+        let head = KeyHead::of(key);
+        let slot = slot(head.fold(), self.seed, self.shift);
+        if let Some((name, _)) = self.entries.get(self.starts[slot] as usize) {
+            std::hint::black_box(name.head.len);
+        }
+    }
+
     #[inline]
     pub(crate) fn find_index(&self, key: &str) -> Option<usize> {
         let head = KeyHead::of(key);

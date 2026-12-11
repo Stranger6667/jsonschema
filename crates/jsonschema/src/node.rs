@@ -1201,6 +1201,12 @@ fn stamp_absolute_location<'a>(
 }
 
 impl<F: Json> SchemaNode<F> {
+    /// Starts loading the node's validators into cache, for loops that run many nodes.
+    #[inline]
+    pub(crate) fn prefetch(&self) {
+        std::hint::black_box(self.inner.accepted_types);
+    }
+
     /// The types this node accepts when it checks nothing but `type`, for loops that decide many
     /// values by type alone.
     #[inline]

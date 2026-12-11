@@ -16,7 +16,7 @@ use crate::{
         compile_big_map, scan_members, BigValidatorsMap, KeyHead, NameLengths,
         PropertiesValidatorsMap as _, PropertyName, HASHMAP_THRESHOLD,
     },
-    types::JsonType,
+    types::{JsonType, JsonTypeSet},
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
@@ -30,8 +30,14 @@ pub(crate) struct SmallPropertiesValidator<F: Json = SerdeJson> {
     lengths: NameLengths,
 }
 
+/// Objects with at least this many members are checked with the next lookups started early.
+const PIPELINED_MEMBERS: usize = 32;
+
 pub(crate) struct BigPropertiesValidator<F: Json = SerdeJson> {
     pub(crate) properties: BigValidatorsMap<F>,
+    /// Per entry of `properties`, the types its subschema accepts when it checks nothing but
+    /// `type`: a compact copy that decides those values without reading the subschema itself.
+    shortcut_types: Box<[Option<JsonTypeSet>]>,
 }
 
 /// `properties` fused with a two-name `required`, checked in one pass over the object.
@@ -126,8 +132,15 @@ impl BigPropertiesValidator {
         ctx: &compiler::Context<F>,
         map: &'a Map<String, Value>,
     ) -> CompilationResult<'a, F> {
+        let properties = compile_big_map(ctx, map)?;
+        let shortcut_types = properties
+            .entries
+            .iter()
+            .map(|(_, node)| node.shortcut_types())
+            .collect();
         Ok(Box::new(BigPropertiesValidator {
-            properties: compile_big_map(ctx, map)?,
+            properties,
+            shortcut_types,
         }))
     }
 }
@@ -601,6 +614,30 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
     }
 }
 
+impl<F: Json> BigPropertiesValidator<F> {
+    #[inline]
+    fn find_and_prefetch(&self, name: &str) -> Option<usize> {
+        let index = self.properties.find_index(name)?;
+        if self.shortcut_types[index].is_none() {
+            self.properties.entries[index].1.prefetch();
+        }
+        Some(index)
+    }
+
+    #[inline]
+    fn is_valid_member(
+        &self,
+        index: usize,
+        value: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> bool {
+        match self.shortcut_types[index] {
+            Some(types) => types.contains(value.json_type()),
+            None => self.properties.entries[index].1.is_valid(value, ctx),
+        }
+    }
+}
+
 impl<F: Json> Validate<F> for BigPropertiesValidator<F> {
     fn collect_object_part<'a>(&'a self, part: &mut ObjectPart<'a, F>) -> bool {
         part.properties.extend(
@@ -613,17 +650,40 @@ impl<F: Json> Validate<F> for BigPropertiesValidator<F> {
     }
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        if let Some(object) = instance.as_object() {
-            for (name, prop) in object.members() {
-                if let Some(node) = self.properties.get_validator(name.as_ref()) {
-                    if !node.is_valid_child(&prop, ctx) {
-                        return false;
-                    }
-                }
+        let Some(object) = instance.as_object() else {
+            return true;
+        };
+        if object.len() < PIPELINED_MEMBERS {
+            return object.members().all(|(name, value)| {
+                self.properties
+                    .get_validator(name.as_ref())
+                    .is_none_or(|node| node.is_valid_child(&value, ctx))
+            });
+        }
+        // While one member is checked, the bucket of the member two ahead and the subschema of the
+        // next one are already loading.
+        let mut members = object.members();
+        let mut ahead = members.next();
+        if let Some((name, _)) = &ahead {
+            self.properties.prefetch(name.as_ref());
+        }
+        let mut next = None;
+        loop {
+            let current = next.take();
+            next = ahead
+                .take()
+                .map(|(name, value)| (self.find_and_prefetch(name.as_ref()), value));
+            ahead = members.next();
+            if let Some((name, _)) = &ahead {
+                self.properties.prefetch(name.as_ref());
             }
-            true
-        } else {
-            true
+            match current {
+                Some((Some(index), value)) if !self.is_valid_member(index, &value, ctx) => {
+                    return false;
+                }
+                None if next.is_none() => return true,
+                _ => {}
+            }
         }
     }
 
@@ -1026,6 +1086,39 @@ mod tests {
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
         assert_eq!(validator.iter_errors(instance).next().is_none(), expected);
+    }
+
+    // Even names check only `type`, odd names check `const`; every name has an undeclared neighbour.
+    #[test_case(None, true; "every value right")]
+    #[test_case(Some(0), false; "p0 checks type")]
+    #[test_case(Some(1), false; "p1 checks const")]
+    #[test_case(Some(20), false; "p20 checks type")]
+    #[test_case(Some(38), false; "p38 checks type")]
+    #[test_case(Some(39), false; "p39 checks const")]
+    fn many_members_with_a_wrong_value(wrong: Option<usize>, expected: bool) {
+        let mut properties = Map::new();
+        let mut instance = Map::new();
+        for index in 0..40 {
+            let name = format!("p{index}");
+            let (schema, right, wrong_value) = if index % 2 == 0 {
+                (json!({"type": "string"}), json!("x"), json!(index))
+            } else {
+                (json!({"const": index}), json!(index), json!("x"))
+            };
+            properties.insert(name.clone(), schema);
+            let value = if wrong == Some(index) {
+                wrong_value
+            } else {
+                right
+            };
+            instance.insert(name, value);
+            instance.insert(format!("undeclared{index}"), json!("x"));
+        }
+        let validator = crate::validator_for(&json!({ "properties": properties })).unwrap();
+        let instance = Value::Object(instance);
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
     }
 
     // 70 bytes, and 6 bytes: lengths 64 apart share a bit in the length filter.
