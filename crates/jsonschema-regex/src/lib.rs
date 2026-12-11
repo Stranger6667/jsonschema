@@ -963,36 +963,26 @@ mod tests {
         assert_eq!(analyze_pattern(pattern), None);
     }
 
-    #[test_case("=", "="; "bare literal")]
-    #[test_case("b$", "b"; "tail anchored literal")]
-    #[test_case("^abc", "abc"; "prefix")]
-    #[test_case("^abc$", "abc"; "exact")]
-    #[test_case("^(red|green)$", "red"; "alternation")]
-    #[test_case(r"^\S*$", ""; "star repetition")]
-    #[test_case("", ""; "empty pattern")]
-    #[test_case("a.b", "aab"; "wildcard")]
-    #[test_case("a+", "a"; "plus repetition")]
-    #[test_case(r"\d{3}", "000"; "counted character class")]
-    #[test_case("^[a-z]+-[0-9]+$", "a-0"; "classes around a literal")]
-    #[test_case("(?-u:[a-z])x", "ax"; "class of bytes")]
-    fn test_pattern_witness(pattern: &str, expected: &str) {
-        let witness = pattern_witness(pattern).expect("has a witness");
-        assert_eq!(witness, expected);
-        let regex = regex::Regex::new(&to_rust_regex(pattern).expect("translates")).expect("valid");
-        assert!(
-            regex.is_match(&witness),
-            "`{witness}` does not match `{pattern}`"
-        );
-    }
-
-    #[test_case("^a?b$", "ab"; "optional literal")]
-    #[test_case("^(-[0-9]+)*$", "-0"; "optional group")]
-    #[test_case("^[a-z ]+$", " "; "class with a space")]
-    #[test_case("^[a-z]+$", "a"; "class without a space")]
-    #[test_case("^a{0}b$", "b"; "part repeated zero times")]
-    #[test_case("^a{2,}$", "aa"; "required repetitions")]
-    fn test_pattern_witness_through_optional_parts(pattern: &str, expected: &str) {
-        let witness = pattern_witness_through_optional_parts(pattern).expect("has a witness");
+    #[test_case(pattern_witness, "=", "="; "bare literal")]
+    #[test_case(pattern_witness, "b$", "b"; "tail anchored literal")]
+    #[test_case(pattern_witness, "^abc", "abc"; "prefix")]
+    #[test_case(pattern_witness, "^abc$", "abc"; "exact")]
+    #[test_case(pattern_witness, "^(red|green)$", "red"; "alternation")]
+    #[test_case(pattern_witness, r"^\S*$", ""; "star repetition")]
+    #[test_case(pattern_witness, "", ""; "empty pattern")]
+    #[test_case(pattern_witness, "a.b", "aab"; "wildcard")]
+    #[test_case(pattern_witness, "a+", "a"; "plus repetition")]
+    #[test_case(pattern_witness, r"\d{3}", "000"; "counted character class")]
+    #[test_case(pattern_witness, "^[a-z]+-[0-9]+$", "a-0"; "classes around a literal")]
+    #[test_case(pattern_witness, "(?-u:[a-z])x", "ax"; "class of bytes")]
+    #[test_case(pattern_witness_through_optional_parts, "^a?b$", "ab"; "optional literal")]
+    #[test_case(pattern_witness_through_optional_parts, "^(-[0-9]+)*$", "-0"; "optional group")]
+    #[test_case(pattern_witness_through_optional_parts, "^[a-z ]+$", " "; "class with a space")]
+    #[test_case(pattern_witness_through_optional_parts, "^[a-z]+$", "a"; "class without a space")]
+    #[test_case(pattern_witness_through_optional_parts, "^a{0}b$", "b"; "part repeated zero times")]
+    #[test_case(pattern_witness_through_optional_parts, "^a{2,}$", "aa"; "required repetitions")]
+    fn test_pattern_witness(witness: fn(&str) -> Option<String>, pattern: &str, expected: &str) {
+        let witness = witness(pattern).expect("has a witness");
         assert_eq!(witness, expected);
         let regex = regex::Regex::new(&to_rust_regex(pattern).expect("translates")).expect("valid");
         assert!(
