@@ -4595,16 +4595,9 @@ fn normalize_additional(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
             )))
         });
         let matched = leaf.pattern_properties.keys().map(|pattern| {
-            // Parse drops an empty pattern rather than write it out, so one kept here would not
-            // read back.
-            let patterns = if pattern.is_empty() {
-                Vec::new()
-            } else {
-                vec![Arc::clone(pattern)]
-            };
             string_leaf(
                 StringLeaf {
-                    patterns,
+                    patterns: vec![Arc::clone(pattern)],
                     ..StringLeaf::default()
                 },
                 ctx,
@@ -4627,16 +4620,6 @@ fn normalize_additional(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
 ///       =>  the same leaf without `additionalProperties`
 fn drop_additional_no_key_reaches(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     if leaf.additional.is_none() || leaf.pattern_properties.is_empty() {
-        return;
-    }
-    // An empty pattern matches every key, so none answers to `additionalProperties`. Patterns matching everything
-    // the long way round (`^`, `.*`) are left alone for the reason the arm below gives.
-    if leaf
-        .pattern_properties
-        .keys()
-        .any(|pattern| pattern.is_empty())
-    {
-        leaf.additional = None;
         return;
     }
     let Some(names) = leaf.property_names.as_ref() else {

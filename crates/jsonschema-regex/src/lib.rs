@@ -13,7 +13,7 @@ use regex_syntax::{
     hir::{Class, Hir, HirKind},
 };
 
-pub use lengths::SearchLengths;
+pub use lengths::{matches_every_string, SearchLengths};
 pub use repetition::{search_form, RepeatedClass, Search};
 pub use sequence::Sequence;
 pub use syntax::is_valid_ecma_regex;

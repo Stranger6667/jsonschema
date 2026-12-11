@@ -2054,7 +2054,7 @@ impl<'v> Keywords<'v> {
             mut required,
             mut properties,
             forbid_unmatched_keys,
-            additional_schema,
+            mut additional_schema,
             patterns: _,
             formats: _,
             content_media_types: _,
@@ -2170,6 +2170,14 @@ impl<'v> Keywords<'v> {
         // the pattern goes. Only the patterns left pair with `additionalProperties`, which already
         // skips a named key.
         fold_finite_key_patterns(&mut pattern_properties, &mut properties, ctx);
+        // A pattern matching every key leaves none for `additionalProperties` to apply to or
+        // forbid.
+        let forbid_unmatched_keys = !fold_patterns_matching_every_key(
+            &mut pattern_properties,
+            &mut properties,
+            &mut additional_schema,
+            ctx,
+        ) && forbid_unmatched_keys;
         // `additionalProperties: false` forbids every key the property map does not name and no
         // pattern matches, which a key constraint states: the named keys and the patterns' keys,
         // intersected into any stored constraint.
@@ -2184,16 +2192,10 @@ impl<'v> Keywords<'v> {
                 ))));
             }
             for pattern in pattern_properties.keys() {
-                // An empty pattern matches every key, so it names them all rather than a subset.
-                let patterns = if pattern.is_empty() {
-                    Vec::new()
-                } else {
-                    vec![Arc::clone(pattern)]
-                };
                 allowed.push(algebra::string_leaf(
                     StringLeaf {
                         lengths: LengthBounds::default(),
-                        patterns,
+                        patterns: vec![Arc::clone(pattern)],
                         excluded_patterns: Vec::new(),
                         formats: Vec::new(),
                         excluded_formats: Vec::new(),
@@ -3002,6 +3004,44 @@ fn fold_finite_key_patterns(
         }
         false
     });
+}
+
+/// Move the schema of every pattern matching every key onto each other entry and into
+/// `additionalProperties`, which it replaces, and drop the pattern. Whether one was found.
+/// e.g.  {"type": "object", "properties": {"a": {"minLength": 1}},
+///        "patternProperties": {".*": {"type": "string"}}}
+///       =>  {"type": "object", "properties": {"a": {"type": "string", "minLength": 1}},
+///            "additionalProperties": {"type": "string"}}
+fn fold_patterns_matching_every_key(
+    pattern_properties: &mut PropertyMap,
+    properties: &mut PropertyMap,
+    additional: &mut Option<Schema>,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    let mut every_key: Option<Schema> = None;
+    pattern_properties.retain(|pattern, schema| {
+        if !ctx.pattern_matches_every_string(pattern) {
+            return true;
+        }
+        every_key = Some(match every_key.take() {
+            Some(existing) => algebra::intersect(existing, schema.clone(), ctx),
+            None => schema.clone(),
+        });
+        false
+    });
+    let Some(every_key) = every_key else {
+        return false;
+    };
+    for entries in [properties, pattern_properties] {
+        let keys: Vec<Arc<str>> = entries.keys().cloned().collect();
+        for key in keys {
+            if let Some(existing) = entries.remove(&key) {
+                entries.insert(key, algebra::intersect(existing, every_key.clone(), ctx));
+            }
+        }
+    }
+    *additional = (!matches!(every_key.kind(), SchemaKind::True)).then_some(every_key);
+    true
 }
 
 /// The keys a pattern matches when it matches finitely many; `^` and `$` anchor the whole string,

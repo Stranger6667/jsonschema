@@ -589,6 +589,13 @@ impl CanonicalizationContext {
 
     /// How long a string matching `pattern` is, or `None` where no lengths are derived. Derived
     /// once per run and cached.
+    /// Whether every string holds a match of `pattern`.
+    pub(crate) fn pattern_matches_every_string(&self, pattern: &str) -> bool {
+        pattern.is_empty()
+            || in_regex_syntax(self.pattern_options, pattern)
+                .is_some_and(|translated| jsonschema_regex::matches_every_string(&translated))
+    }
+
     pub(crate) fn pattern_lengths(&self, pattern: &Arc<str>) -> Option<SearchLengths> {
         if let Some(cached) = self.pattern_lengths.borrow().get(pattern) {
             return *cached;
@@ -751,14 +758,18 @@ fn compile(options: PatternEngineOptions, pattern: &str) -> Option<CompiledMatch
     }
 }
 
+/// The pattern in the `regex` syntax, or `None` where it has no such form.
+fn in_regex_syntax(options: PatternEngineOptions, pattern: &str) -> Option<Cow<'_, str>> {
+    match (options.syntax(), options) {
+        (PatternSyntax::Ecma262, _) => jsonschema_regex::to_rust_regex(pattern).ok(),
+        (PatternSyntax::Engine, PatternEngineOptions::Regex { .. }) => Some(Cow::Borrowed(pattern)),
+        // fancy-regex parses a syntax of its own.
+        (PatternSyntax::Engine, PatternEngineOptions::FancyRegex { .. }) => None,
+    }
+}
+
 fn search_lengths(options: PatternEngineOptions, pattern: &str) -> Option<SearchLengths> {
-    let translated = match (options.syntax(), options) {
-        (PatternSyntax::Ecma262, _) => jsonschema_regex::to_rust_regex(pattern).ok()?,
-        (PatternSyntax::Engine, PatternEngineOptions::Regex { .. }) => Cow::Borrowed(pattern),
-        // The lengths are read off the `regex` syntax, and fancy-regex parses its own.
-        (PatternSyntax::Engine, PatternEngineOptions::FancyRegex { .. }) => return None,
-    };
-    SearchLengths::from_translated(&translated)
+    SearchLengths::from_translated(&in_regex_syntax(options, pattern)?)
 }
 
 #[cfg(test)]

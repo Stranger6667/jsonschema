@@ -28,6 +28,7 @@
 - For a narrowed recursive `oneOf` with inline branches.
 - For a recursive `oneOf` with many branches.
 - For schemas with a recursive `$ref`, also for `satisfiability`.
+- For `patternProperties` with a pattern that matches every key, such as `.*`, compared with `additionalProperties`.
 
 #### `covers` answering `Unknown` instead of `No`
 

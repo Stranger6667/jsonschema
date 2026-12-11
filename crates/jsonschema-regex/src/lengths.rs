@@ -31,6 +31,16 @@ impl SearchLengths {
     }
 }
 
+/// Whether a search for a pattern already translated by [`crate::to_rust_regex`] finds a match in
+/// every string: the pattern matches the empty text and asserts nothing about what surrounds it.
+#[must_use]
+pub fn matches_every_string(translated: &str) -> bool {
+    regex_syntax::parse(translated).is_ok_and(|hir| {
+        let properties = hir.properties();
+        properties.minimum_len() == Some(0) && properties.look_set().is_empty()
+    })
+}
+
 /// The lengths of the text one part of a pattern matches.
 #[derive(Debug, Clone, Copy)]
 struct Matched {
@@ -140,7 +150,7 @@ impl Visitor for MatchLengths {
 
 #[cfg(test)]
 mod tests {
-    use super::SearchLengths;
+    use super::{matches_every_string, SearchLengths};
     use crate::to_rust_regex;
     use test_case::test_case;
 
@@ -166,6 +176,19 @@ mod tests {
     #[test_case("^(?i)stra\u{df}e$", 6, Some(6) ; "case-insensitive literal")]
     fn whole_string(pattern: &str, minimum: u64, maximum: Option<u64>) {
         assert_eq!(lengths(pattern), Some(SearchLengths { minimum, maximum }));
+    }
+
+    #[test_case("", true ; "empty")]
+    #[test_case(".*", true ; "any characters")]
+    #[test_case("a*", true ; "optional repetition")]
+    #[test_case("(a|)", true ; "empty alternative")]
+    #[test_case(".+", false ; "one character at least")]
+    #[test_case("^.*$", false ; "one line")]
+    #[test_case("^", false ; "anchor")]
+    #[test_case(r"\b", false ; "word boundary")]
+    fn every_string(pattern: &str, expected: bool) {
+        let translated = to_rust_regex(pattern).expect("translates");
+        assert_eq!(matches_every_string(&translated), expected);
     }
 
     #[test_case("abc", 3 ; "unanchored")]
