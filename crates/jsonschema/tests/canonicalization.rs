@@ -5237,6 +5237,38 @@ fn three_valued_answers_carry_stable_labels() {
     );
 }
 
+#[test_case(
+    UnknownContainmentReason::TooManyRecursiveReferences,
+    "too_many_recursive_references"
+)]
+#[test_case(UnknownContainmentReason::TooManyCombinations, "too_many_combinations")]
+#[test_case(
+    UnknownContainmentReason::InexactKeywordCombination,
+    "inexact_keyword_combination"
+)]
+#[test_case(UnknownContainmentReason::DifferenceTooLarge, "difference_too_large")]
+#[test_case(
+    UnknownContainmentReason::DifferenceNotExpressible,
+    "difference_not_expressible"
+)]
+#[test_case(
+    UnknownContainmentReason::CounterexampleNotFound,
+    "counterexample_not_found"
+)]
+fn containment_reasons_carry_stable_labels(reason: UnknownContainmentReason, label: &str) {
+    assert_eq!(reason.as_str(), label);
+}
+
+#[test_case(UnknownSatisfiabilityReason::UnsupportedSchema, "unsupported_schema")]
+#[test_case(
+    UnknownSatisfiabilityReason::ExampleSearchTooLarge,
+    "example_search_too_large"
+)]
+#[test_case(UnknownSatisfiabilityReason::ExampleNotFound, "example_not_found")]
+fn satisfiability_reasons_carry_stable_labels(reason: UnknownSatisfiabilityReason, label: &str) {
+    assert_eq!(reason.as_str(), label);
+}
+
 // Every mismatch says which part of a schema's identity the operands disagreed on.
 #[test_case(
     OperandMismatch::FormatAssertions,
