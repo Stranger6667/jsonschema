@@ -61,6 +61,10 @@ jobs:
       - name: Expose Gemfile.lock for rb-sys-dock version detection
         run: cp crates/jsonschema-rb/Gemfile.lock Gemfile.lock
 
+      # socket2 0.6.6 does not compile for `x86_64-pc-windows-gnu`
+      - name: Pin socket2
+        run: cargo update -p socket2 --precise 0.6.5
+
       - uses: oxidize-rb/actions/cross-gem@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
         id: cross-gem
         with:

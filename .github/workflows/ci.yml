@@ -796,6 +796,10 @@ jobs:
       - name: Expose Gemfile.lock for rb-sys-dock version detection
         run: cp crates/jsonschema-rb/Gemfile.lock Gemfile.lock
 
+      # socket2 0.6.6 does not compile for `x86_64-pc-windows-gnu`
+      - name: Pin socket2
+        run: cargo update -p socket2 --precise 0.6.5
+
       # A single version stages the extension at `lib/jsonschema/jsonschema_rb.so`, which the gem
       # task then satisfies with a host build against the cross target. Two or more versions stage
       # under per-ABI directories instead, so nothing pulls the host Ruby in.
