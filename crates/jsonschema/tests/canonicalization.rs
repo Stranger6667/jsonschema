@@ -4275,6 +4275,50 @@ fn choice_between_tagged_objects(choice: &Value, typed: bool) -> Value {
     document
 }
 
+// A `oneOf` of pointers to form inputs told apart by a `kind` tag, two of them holding lists of
+// differently described options. Without `type` every target also takes every value that is not
+// an object.
+fn one_of_references_to_form_inputs(typed: &[&str]) -> Value {
+    let input = |kind: &str, option: Option<Value>| {
+        let mut target = json!({
+            "properties": {
+                "kind": {"const": kind},
+                "name": {"type": "string"},
+                "label": {"$ref": "#/$defs/text"},
+                "help": {"$ref": "#/$defs/text"},
+                "default": {"type": "string"}
+            },
+            "required": ["kind", "name", "label"],
+            "additionalProperties": false
+        });
+        if let Some(option) = option {
+            target["properties"]["options"] = json!({"type": "array", "items": option});
+        }
+        if typed.contains(&kind) {
+            target["type"] = json!("object");
+        }
+        target
+    };
+    let option = json!({
+        "type": "object",
+        "properties": {"value": {"type": "string"}, "label": {"$ref": "#/$defs/text"}}
+    });
+    let mut closed_option = option.clone();
+    closed_option["additionalProperties"] = json!(false);
+    json!({
+        "$defs": {
+            "text": {"oneOf": [
+                {"type": "string"},
+                {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": false}
+            ]},
+            "time": input("time", None),
+            "radio": input("radio", Some(option)),
+            "combo": input("combo", Some(closed_option))
+        },
+        "oneOf": [{"$ref": "#/$defs/time"}, {"$ref": "#/$defs/radio"}, {"$ref": "#/$defs/combo"}]
+    })
+}
+
 // A `oneOf` over objects told apart by a `kind` tag. Without `type` every alternative also takes
 // every value that is not an object.
 fn one_of_tagged_objects(count: usize, typed: bool, by_reference: bool) -> Value {
@@ -6763,6 +6807,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&one_of_tagged_objects(18, false, false), &one_of_tagged_objects(18, true, false), Containment::Yes, Containment::Yes; "type added to every alternative of a wide oneOf")]
 #[test_case(&one_of_tagged_objects(18, false, true), &one_of_tagged_objects(18, true, true), Containment::Yes, Containment::Yes; "type added to every referenced alternative of a wide oneOf")]
 #[test_case(&one_of_tagged_objects(19, false, false), &one_of_tagged_objects(18, false, false), Containment::Yes, Containment::No; "an alternative removed from a wide oneOf without type")]
+#[test_case(&one_of_references_to_form_inputs(&[]), &one_of_references_to_form_inputs(&["time"]), Containment::Yes, Containment::Yes; "type added to one referenced alternative of a oneOf")]
 fn covers_answers_in_both_directions(
     first: &Value,
     second: &Value,
