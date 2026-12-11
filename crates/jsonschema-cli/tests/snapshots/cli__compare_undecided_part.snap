@@ -25,22 +25,7 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
           "type": "integer"
         },
         "timeout": {
-          "anyOf": [
-            {
-              "allOf": [
-                {
-                  "not": {
-                    "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
-                  }
-                }
-              ],
-              "pattern": "^(\\d+)(s|m)$",
-              "type": "string"
-            },
-            {
-              "$ref": "#/$defs/Duration-2"
-            }
-          ]
+          "$ref": "#/$defs/Duration-2"
         }
       },
       "required": [
@@ -51,15 +36,7 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
     {
       "properties": {
         "retries": {
-          "anyOf": [
-            {
-              "maximum": -1,
-              "type": "integer"
-            },
-            {
-              "$ref": "#/$defs/Count"
-            }
-          ]
+          "$ref": "#/$defs/Count"
         },
         "timeout": {
           "allOf": [
