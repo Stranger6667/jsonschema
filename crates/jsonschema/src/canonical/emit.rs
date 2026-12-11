@@ -54,6 +54,61 @@ pub(crate) fn reachable_definitions<'a>(
     )
 }
 
+/// Whether `draft` has a keyword for everything `schema` holds. Written out all the same, what it
+/// lacks would be a keyword the draft ignores.
+// e.g.  Draft 7 has no `minContains`, and Draft 4 no way to say "every key is at most 3 long"
+pub(crate) fn has_keywords_for(schema: &Schema, draft: Draft) -> bool {
+    let holds = |schema: &Schema| has_keywords_for(schema, draft);
+    let names_keys =
+        |names: &Schema| !matches!(draft, Draft::Draft4) || draft4_key_clauses(names).is_some();
+    match schema.kind() {
+        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => holds(inner),
+        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
+            branches.as_slice().iter().all(holds)
+        }
+        SchemaKind::OneOf(branches) => branches.iter().all(holds),
+        SchemaKind::Array(leaf) => {
+            let leaf = leaf.get();
+            let counts_matches = !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
+            leaf.contains
+                .iter()
+                .all(|facet| counts_matches || (facet.minimum.is_none() && facet.maximum.is_none()))
+                && leaf
+                    .prefix
+                    .iter()
+                    .chain(&leaf.items)
+                    .chain(leaf.contains.iter().map(|facet| &facet.schema))
+                    .all(holds)
+        }
+        SchemaKind::Object(leaf) => {
+            let leaf = leaf.get();
+            leaf.property_names.iter().all(names_keys)
+                && leaf.violations.iter().all(|violation| match violation {
+                    ObjectViolation::NameFails(names) => names_keys(names) && holds(names),
+                    ObjectViolation::PatternValueFails { schema, .. } => holds(schema),
+                    ObjectViolation::UndeclaredValueFails { additional, .. } => holds(additional),
+                })
+                && leaf
+                    .property_names
+                    .iter()
+                    .chain(leaf.properties.values())
+                    .chain(leaf.pattern_properties.values())
+                    .chain(&leaf.additional)
+                    .all(holds)
+        }
+        SchemaKind::MultiType(_)
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => true,
+    }
+}
+
 pub(crate) fn to_json_schema(root: &Schema, draft: Draft, definitions: &DefinitionMap) -> Value {
     let value = emit(root.kind(), draft);
     if matches!(root.kind(), SchemaKind::Raw(_)) {
@@ -1006,18 +1061,15 @@ fn draft4_key_clauses(names: &Schema) -> Option<Vec<KeyClause>> {
         // A key matches every pattern the leaf carries, so each pattern closes the map on its own.
         SchemaKind::String(leaf) => {
             let leaf = leaf.get();
-            debug_assert!(
-                *leaf
-                    == StringLeaf {
-                        patterns: leaf.patterns.clone(),
-                        ..StringLeaf::default()
-                    },
-                "a Draft 4 key constraint's string leaf carries only patterns"
-            );
-            debug_assert!(
-                !leaf.patterns.is_empty(),
-                "a string leaf carrying no other facet carries a pattern"
-            );
+            let only_patterns = StringLeaf {
+                patterns: leaf.patterns.clone(),
+                ..StringLeaf::default()
+            };
+            // Draft 4 can list the keys an object may hold by name or by pattern, not by length or
+            // format.
+            if *leaf != only_patterns || leaf.patterns.is_empty() {
+                return None;
+            }
             Some(
                 leaf.patterns
                     .iter()

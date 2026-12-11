@@ -3,6 +3,7 @@ use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
     hash::{Hash, Hasher},
+    iter,
     ops::ControlFlow,
     sync::Arc,
 };
@@ -850,13 +851,26 @@ impl CanonicalSchema {
     /// `old.subtract(&new)` accepts the values `old` accepts and `new` rejects, so it accepts
     /// nothing iff `new` accepts everything `old` does.
     ///
+    /// Schemas of different drafts are read each under its own, and the result is written under the
+    /// earlier of the two.
+    ///
     /// # Errors
     ///
-    /// [`CanonicalizationError::IncompatibleOperands`] when the operands cannot be combined,
+    /// [`CanonicalizationError::IncompatibleOperands`] when two schemas of one draft disagree on
+    /// asserting `format`, or any two on the pattern engine,
     /// [`CanonicalizationError::UnsupportedOperand`] when either side is unsupported, and
     /// [`CanonicalizationError::UnsupportedResult`] when the canonical form cannot express `other`'s
-    /// negation, or the intersection with it, exactly.
+    /// negation, or the intersection with it, exactly, or the earlier draft has no keyword for it.
     pub fn subtract(&self, other: &Self) -> Result<Self, CanonicalizationError> {
+        if let Some((this, other)) = self.under_shared_draft(other) {
+            let difference = this.subtract(&other)?;
+            // The earlier draft may lack a keyword for what the later operand holds.
+            return if difference.has_keywords_for_its_draft() {
+                Ok(difference)
+            } else {
+                Err(CanonicalizationError::UnsupportedResult)
+            };
+        }
         self.check_operands(other)?;
         let merged = self.merged_definitions(other)?;
         let reachable = merged.reachable();
@@ -1027,13 +1041,8 @@ impl CanonicalSchema {
     /// asserting `format`, or any two on the pattern engine, and
     /// [`CanonicalizationError::UnsupportedOperand`] when either side is unsupported.
     pub fn covers(&self, other: &Self) -> Result<Containment, CanonicalizationError> {
-        if let Some(shared) = self.draft_shared_with(other) {
-            // A draft that leaves `format` unasserted wrote no format into its schema, so
-            // asserting them reads both sides as written.
-            let validate_formats = self.validate_formats || other.validate_formats;
-            return self
-                .read_under(shared, validate_formats)
-                .covers(&other.read_under(shared, validate_formats));
+        if let Some((this, other)) = self.under_shared_draft(other) {
+            return this.covers(&other);
         }
         self.check_operands(other)?;
         // The answer names no target, so where both sides read a root of their own, each reads
@@ -1318,12 +1327,35 @@ impl CanonicalSchema {
             .resolving(Arc::clone(definitions), cyclic)
     }
 
-    /// The draft two modeled schemas of different drafts are compared under. Draft 4 tells `1` from
-    /// `1.0` where no later draft does, so it is the one able to say what both accept.
-    fn draft_shared_with(&self, other: &Self) -> Option<Draft> {
+    /// Whether this schema's draft has a keyword for everything the schema and the definitions it
+    /// reaches hold.
+    fn has_keywords_for_its_draft(&self) -> bool {
+        let definitions = emit::reachable_definitions(
+            &self.inner,
+            &self.document.root,
+            &self.document.definitions,
+        );
+        iter::once(&self.inner)
+            .chain(definitions.values())
+            .all(|schema| emit::has_keywords_for(schema, self.draft))
+    }
+
+    /// Two modeled schemas of different drafts, each accepting the same values under the earlier
+    /// of the two. Draft 4 tells `1` from `1.0` where no later draft does, so it is the one able to
+    /// say what both accept.
+    fn under_shared_draft(&self, other: &Self) -> Option<(Self, Self)> {
         let modeled = |schema: &Self| !matches!(schema.schema_kind(), SchemaKind::Raw(_));
-        (self.draft != other.draft && modeled(self) && modeled(other))
-            .then(|| self.draft.min(other.draft))
+        if self.draft == other.draft || !modeled(self) || !modeled(other) {
+            return None;
+        }
+        let shared = self.draft.min(other.draft);
+        // A draft that leaves `format` unasserted wrote no format into its schema, so asserting
+        // them reads both sides as written.
+        let validate_formats = self.validate_formats || other.validate_formats;
+        Some((
+            self.read_under(shared, validate_formats),
+            other.read_under(shared, validate_formats),
+        ))
     }
 
     /// This schema accepting the same values under `draft`, which is its own or an earlier one.

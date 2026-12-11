@@ -765,8 +765,11 @@ def test_set_operations_reject_uncombinable_operands(operation):
     modeled = canonicalize({"type": "string"})
     with pytest.raises(canonical.UnsupportedOperand):
         getattr(modeled, operation)(canonicalize(UNSUPPORTED))
+
+
+def test_union_rejects_draft_mismatch():
     with pytest.raises(canonical.IncompatibleOperands):
-        getattr(canonicalize({"type": "string"}, draft=7), operation)(canonicalize({"type": "string"}, draft=20))
+        canonicalize({"type": "string"}, draft=7).union(canonicalize({"type": "string"}, draft=20))
 
 
 def test_result_carries_exactly_the_targets_it_still_names():
@@ -854,6 +857,17 @@ def test_covers_compares_schemas_of_different_drafts():
     latest = canonicalize({"type": "string"}, draft=20)
     assert draft7.covers(latest) is Containment.YES
     assert latest.covers(draft7) is Containment.YES
+
+
+def test_subtract_writes_a_difference_with_draft_4_under_draft_4():
+    draft4 = canonicalize({"type": "integer"}, draft=4)
+    draft7 = canonicalize({"type": "integer"}, draft=7)
+    assert draft7.subtract(draft4).to_json_schema() == {
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "number",
+        "multipleOf": 1,
+        "not": {"type": "integer"},
+    }
 
 
 def test_covers_tells_a_draft_4_integer_from_a_later_one():

@@ -4576,7 +4576,7 @@ fn subtract_is_empty_against_itself(schema: &Value) {
     assert_eq!(canonical.subtract(&empty).expect("subtracts"), canonical);
 }
 
-// Both operations run the same operand frame as `intersect`, and reject what it rejects.
+// Both operations check their operands the way `intersect` does; a union rejects what it rejects.
 #[test]
 fn union_and_difference_reject_uncombinable_operands() {
     let raw = canonicalize(&unsupported()).expect("canonicalizes");
@@ -4596,12 +4596,6 @@ fn union_and_difference_reject_uncombinable_operands() {
         .expect("canonicalizes");
     assert!(matches!(
         modeled.union(&draft7),
-        Err(CanonicalizationError::IncompatibleOperands(
-            OperandMismatch::Drafts { .. }
-        ))
-    ));
-    assert!(matches!(
-        modeled.subtract(&draft7),
         Err(CanonicalizationError::IncompatibleOperands(
             OperandMismatch::Drafts { .. }
         ))
@@ -6810,6 +6804,77 @@ fn covers_finds_a_change_made_together_with_a_draft_change() {
     let new = under(Draft::Draft7, &json!({"type": "string", "maxLength": 10}));
     assert_eq!(old.covers(&new).expect("comparable"), Containment::Yes);
     assert_eq!(new.covers(&old).expect("comparable"), Containment::No);
+}
+
+// Only Draft 4 can say "a whole number that is no integer", so the difference is written under it.
+#[test]
+fn subtract_writes_a_difference_with_draft_4_under_draft_4() {
+    let draft4 = under(Draft::Draft4, &json!({"type": "integer"}));
+    let draft7 = under(Draft::Draft7, &json!({"type": "integer"}));
+    assert_eq!(
+        draft7
+            .subtract(&draft4)
+            .expect("subtracts")
+            .to_json_schema(),
+        json!({
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "type": "number",
+            "multipleOf": 1,
+            "not": {"type": "integer"}
+        })
+    );
+    assert_eq!(
+        draft4
+            .subtract(&draft7)
+            .expect("subtracts")
+            .satisfiability(),
+        Satisfiability::No
+    );
+}
+
+// Draft 4 has no keyword for a length every key must keep, and Draft 7 none for how many elements
+// may match `contains`.
+#[test_case(
+    Draft::Draft7, &json!({"type": "object", "propertyNames": {"maxLength": 3}}),
+    Draft::Draft4, &json!({"type": "object", "required": ["a"]});
+    "a limit on key length against draft 4"
+)]
+#[test_case(
+    Draft::Draft7, &json!({"type": "array", "maxItems": 5}),
+    Draft::Draft202012, &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2});
+    "a count of matching elements against draft 7"
+)]
+fn subtract_declines_a_difference_the_earlier_draft_cannot_write(
+    left_draft: Draft,
+    left: &Value,
+    right_draft: Draft,
+    right: &Value,
+) {
+    assert!(matches!(
+        under(left_draft, left).subtract(&under(right_draft, right)),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
+}
+
+#[test]
+fn subtract_finds_a_change_made_together_with_a_draft_change() {
+    let old = under(Draft::Draft7, &json!({"type": "string"}));
+    let new = under(
+        Draft::Draft202012,
+        &json!({"type": "string", "maxLength": 10}),
+    );
+    assert_eq!(
+        old.subtract(&new).expect("subtracts").to_json_schema(),
+        json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "string",
+            "minLength": 11
+        })
+    );
+    assert_eq!(
+        new.subtract(&old).expect("subtracts").satisfiability(),
+        Satisfiability::No
+    );
 }
 
 // Two documents binding one `$defs` key differently are compared all the same: `A` on the right is
