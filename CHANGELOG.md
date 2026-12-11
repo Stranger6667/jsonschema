@@ -45,6 +45,7 @@
 - For a property added to an object with `additionalProperties: false` and eight or more other properties.
 - For a raised `maxItems` or `maxProperties` of 64 or more, also for `satisfiability` of arrays and objects that long.
 - For a property added to an object with `additionalProperties: false` that sits under `additionalProperties` or `patternProperties`.
+- For a required property added to one of many `oneOf` alternatives that hold a recursive `$ref` under required properties.
 
 #### Canonicalization
 

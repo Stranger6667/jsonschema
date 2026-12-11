@@ -4350,6 +4350,69 @@ fn one_of_tagged_objects(count: usize, typed: bool, by_reference: bool) -> Value
     }
 }
 
+// A document of tagged nodes: a leaf, four holding a tagged literal, `nested` holding whole
+// documents again under three required properties, and last `access`, holding one.
+fn document_of_nested_documents(nested: usize, access_required: &[&str]) -> Value {
+    let node = |kind: &str, properties: Value, required: &[&str]| {
+        let mut node = json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": properties,
+            "required": required
+        });
+        node["properties"]["kind"] = json!({"const": kind});
+        node
+    };
+    let mut alternatives = vec![node(
+        "leaf",
+        json!({"raw": {"type": "string"}}),
+        &["kind", "raw"],
+    )];
+    for tag in ["null", "bool", "integer", "text"] {
+        alternatives.push(node(
+            &format!("literal-{tag}"),
+            json!({"value": {"allOf": [{"$ref": "#/$defs/Literal"}, {"properties": {"tag": {"enum": [tag]}}}]}}),
+            &["kind", "value"],
+        ));
+    }
+    for index in 0..nested {
+        alternatives.push(node(
+            &format!("branch-{index}"),
+            json!({
+                "condition": {"$ref": "#"},
+                "then": {"$ref": "#"},
+                "else": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}
+            }),
+            &["kind", "condition", "then", "else"],
+        ));
+    }
+    alternatives.push(node(
+        "access",
+        json!({"object": {"$ref": "#"}, "field": {"type": "string"}, "span": {"type": "integer"}}),
+        access_required,
+    ));
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {"expression": {"$ref": "#/$defs/Node"}},
+        "required": ["expression"],
+        "$defs": {
+            "Node": {"oneOf": alternatives},
+            "Literal": {
+                "type": "object",
+                "properties": {"tag": {"enum": ["null", "bool", "integer", "text"]}, "payload": true},
+                "required": ["tag", "payload"],
+                "allOf": [
+                    {"if": {"properties": {"tag": {"const": "null"}}}, "then": {"properties": {"payload": {"type": "null"}}}},
+                    {"if": {"properties": {"tag": {"const": "bool"}}}, "then": {"properties": {"payload": {"type": "boolean"}}}},
+                    {"if": {"properties": {"tag": {"const": "integer"}}}, "then": {"properties": {"payload": {"type": "string", "pattern": "^-?[0-9]+$"}}}},
+                    {"if": {"properties": {"tag": {"const": "text"}}}, "then": {"properties": {"payload": {"type": "string"}}}}
+                ]
+            }
+        }
+    })
+}
+
 fn tree_of_tagged_nodes(choice: &str, branch_required: &[&str], kinds: &[&str]) -> Value {
     let tagged = |kind: &str| json!({"type": "object", "properties": {"kind": {"const": kind}}, "required": ["kind"]});
     let mut branch = tagged("branch");
@@ -6808,6 +6871,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&one_of_tagged_objects(18, false, true), &one_of_tagged_objects(18, true, true), Containment::Yes, Containment::Yes; "type added to every referenced alternative of a wide oneOf")]
 #[test_case(&one_of_tagged_objects(19, false, false), &one_of_tagged_objects(18, false, false), Containment::Yes, Containment::No; "an alternative removed from a wide oneOf without type")]
 #[test_case(&one_of_references_to_form_inputs(&[]), &one_of_references_to_form_inputs(&["time"]), Containment::Yes, Containment::Yes; "type added to one referenced alternative of a oneOf")]
+#[test_case(&document_of_nested_documents(20, &["kind", "object", "field"]), &document_of_nested_documents(20, &["kind", "object", "field", "span"]), Containment::Yes, Containment::No; "a required property added to a node of a document that many nodes hold again")]
 fn covers_answers_in_both_directions(
     first: &Value,
     second: &Value,

@@ -1,6 +1,11 @@
 //! Instances worth trying against a node, for the questions a form alone cannot answer.
-use std::{cell::Cell, ops::ControlFlow};
+use std::{
+    cell::{Cell, RefCell},
+    ops::ControlFlow,
+    ptr,
+};
 
+use ahash::AHashMap;
 use serde_json::Value;
 
 use crate::{
@@ -64,10 +69,15 @@ pub(crate) fn search<'a>(
         IN_PLACE_STEPS,
         keys,
         budget,
+        &FirstInstances::default(),
         ctx,
         visit,
     )
 }
+
+/// The first instance built for a schema at a depth, by the address of the schema: a schema that
+/// holds itself under several keys is asked for one at every key of every level.
+type FirstInstances = RefCell<AHashMap<(*const Schema, u32), Option<Value>>>;
 
 /// Which keys a candidate object holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,6 +96,7 @@ fn search_on_one_value<'a>(
     in_place: u32,
     keys: Keys,
     budget: &Cell<u32>,
+    first: &FirstInstances,
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
@@ -99,6 +110,7 @@ fn search_on_one_value<'a>(
         in_place,
         keys,
         budget,
+        first,
         ctx,
     };
     match node.kind() {
@@ -121,13 +133,12 @@ fn search_on_one_value<'a>(
         SchemaKind::Array(leaf) => array::array(leaf.get(), &walk, visit),
         SchemaKind::Object(leaf) => object::object(leaf.get(), &walk, visit),
         // A branch's values are worth trying against the whole: `accepts_value` decides.
-        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
+        SchemaKind::AllOf(branches) => branches
             .as_slice()
             .iter()
             .try_for_each(|branch| walk.same_value(branch, visit)),
-        SchemaKind::OneOf(branches) => branches
-            .iter()
-            .try_for_each(|branch| walk.same_value(branch, visit)),
+        SchemaKind::AnyOf(branches) => walk.each_alternative(branches.as_slice(), visit),
+        SchemaKind::OneOf(branches) => walk.each_alternative(branches, visit),
         SchemaKind::False | SchemaKind::Not(_) | SchemaKind::Raw(_) => ControlFlow::Continue(()),
     }
 }
@@ -139,6 +150,7 @@ pub(super) struct Walk<'a, 'c> {
     in_place: u32,
     keys: Keys,
     budget: &'c Cell<u32>,
+    first: &'c FirstInstances,
     ctx: &'c CanonicalizationContext,
 }
 
@@ -156,9 +168,40 @@ impl<'a> Walk<'a, '_> {
             in_place,
             self.keys,
             self.budget,
+            self.first,
             self.ctx,
             visit,
         )
+    }
+
+    /// Offer the instances worth trying against each of `alternatives`, which the value this walk
+    /// is at answers to as a whole: the first one of every alternative, then the rest of each. An
+    /// alternative with many instances would otherwise spend the walk before a later one is read.
+    fn each_alternative(
+        &self,
+        alternatives: &'a [Schema],
+        visit: &mut Visit<'_>,
+    ) -> ControlFlow<()> {
+        let mut firsts = Vec::with_capacity(alternatives.len());
+        for alternative in alternatives {
+            let mut found = None;
+            let _ = self.same_value(alternative, &mut keep_first(&mut found));
+            if let Some(first) = &found {
+                visit(first.clone())?;
+            }
+            firsts.push(found);
+        }
+        for (alternative, first) in alternatives.iter().zip(firsts) {
+            let mut skipped = false;
+            self.same_value(alternative, &mut |value| {
+                if !skipped && first.as_ref() == Some(&value) {
+                    skipped = true;
+                    return ControlFlow::Continue(());
+                }
+                visit(value)
+            })?;
+        }
+        ControlFlow::Continue(())
     }
 
     /// Offer the instances worth trying against `schema`, one level down, to `visit`.
@@ -170,6 +213,7 @@ impl<'a> Walk<'a, '_> {
             IN_PLACE_STEPS,
             self.keys,
             self.budget,
+            self.first,
             self.ctx,
             visit,
         )
@@ -186,6 +230,9 @@ impl<'a> Walk<'a, '_> {
             IN_PLACE_STEPS,
             self.keys,
             self.budget,
+            // The schema lives no longer than this call, and neither may what is remembered by its
+            // address.
+            &FirstInstances::default(),
             self.ctx,
             visit,
         )
@@ -194,8 +241,16 @@ impl<'a> Walk<'a, '_> {
     /// The first instance worth trying against `schema`, one level down. Only that one is built, so
     /// a wide schema leaves the walk's node count to the schemas after it.
     pub(super) fn first(&self, schema: &'a Schema) -> Option<Value> {
+        let asked = (ptr::from_ref(schema), self.depth);
+        if let Some(found) = self.first.borrow().get(&asked) {
+            return found.clone();
+        }
         let mut found = None;
         let _ = self.each(schema, &mut keep_first(&mut found));
+        // A walk out of nodes built nothing it would have built with more of them.
+        if found.is_some() || self.budget.get() > 0 {
+            self.first.borrow_mut().insert(asked, found.clone());
+        }
         found
     }
 
