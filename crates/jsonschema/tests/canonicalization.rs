@@ -3639,15 +3639,6 @@ fn node_reading_its_own_root(restriction: &Value) -> Value {
     node
 }
 
-#[test_case(&json!({"required": ["span"]}); "a required property")]
-#[test_case(&json!({"minProperties": 1}); "a size")]
-fn covers_compares_two_documents_reading_their_own_roots(restriction: &Value) {
-    let wide = canonicalize(&node_reading_its_own_root(&json!({}))).expect("canonicalizes");
-    let narrow = canonicalize(&node_reading_its_own_root(restriction)).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-}
-
 fn definition_reading_the_document_root(restriction: &Value) -> Value {
     let mut node = json!({"type": "object", "properties": {"parent": {"$ref": "#"}}});
     node.as_object_mut()
@@ -3658,17 +3649,6 @@ fn definition_reading_the_document_root(restriction: &Value) -> Value {
         "properties": {"child": {"$ref": "#/$defs/Node"}},
         "$defs": {"Node": node}
     })
-}
-
-#[test_case(&json!({"required": ["span"]}); "a required property")]
-#[test_case(&json!({"minProperties": 1}); "a size")]
-fn covers_compares_two_documents_whose_definitions_read_their_roots(restriction: &Value) {
-    let wide =
-        canonicalize(&definition_reading_the_document_root(&json!({}))).expect("canonicalizes");
-    let narrow =
-        canonicalize(&definition_reading_the_document_root(restriction)).expect("canonicalizes");
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-    assert_ne!(narrow.covers(&wide).expect("compares"), Containment::Yes);
 }
 
 // Two operands reading `#` against different documents decline with `DocumentRoots`.
@@ -3935,24 +3915,6 @@ fn nested_under_required_properties(leaf: Value, depth: usize) -> Value {
     )
 }
 
-#[test_case(5; "five objects deep")]
-#[test_case(6; "six objects deep")]
-#[test_case(12; "twelve objects deep")]
-fn covers_refutes_a_narrowed_leaf_under_nested_objects(depth: usize) {
-    let wide = canonicalize(&nested_under_required_properties(
-        json!({"type": "string"}),
-        depth,
-    ))
-    .expect("canonicalizes");
-    let narrow = canonicalize(&nested_under_required_properties(
-        json!({"type": "string", "maxLength": 5}),
-        depth,
-    ))
-    .expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-}
-
 fn multiple_of_three() -> Value {
     json!({"type": "integer", "multipleOf": 3})
 }
@@ -3962,25 +3924,22 @@ fn between_adjacent_floats() -> Value {
     json!({"type": "number", "exclusiveMinimum": 1, "exclusiveMaximum": 1.000_000_000_000_000_2})
 }
 
-#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": multiple_of_three()}), Satisfiability::Yes; "a key only additionalProperties describes")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose schema shows no value")]
-#[test_case(&json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose additionalProperties schema shows no value")]
-#[test_case(&json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key a pattern describes")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "more keys demanded than required")]
-#[test_case(&json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Yes; "a rule a key beyond the required ones breaks")]
-fn satisfiability_under_nested_required_properties(schema: &Value, expected: Satisfiability) {
-    let nested =
-        canonicalize(&nested_under_required_properties(schema.clone(), 8)).expect("canonicalizes");
+#[test_case(8, &json!({"type": "object", "required": ["a"], "additionalProperties": multiple_of_three()}), Satisfiability::Yes; "a key only additionalProperties describes")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose schema shows no value")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose additionalProperties schema shows no value")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key a pattern describes")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "more keys demanded than required")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Yes; "a rule a key beyond the required ones breaks")]
+#[test_case(69, &multiple_of_three(), Satisfiability::Yes; "a leaf within the depth")]
+#[test_case(70, &multiple_of_three(), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a leaf past the depth")]
+fn satisfiability_under_nested_required_properties(
+    depth: usize,
+    schema: &Value,
+    expected: Satisfiability,
+) {
+    let nested = canonicalize(&nested_under_required_properties(schema.clone(), depth))
+        .expect("canonicalizes");
     assert_eq!(nested.satisfiability(), expected);
-}
-
-#[test_case(&json!({"additionalProperties": {"type": "string"}}); "values additionalProperties describes")]
-#[test_case(&json!({"patternProperties": {"^a": {"type": "string"}}}); "values patternProperties describes")]
-fn covers_refutes_narrowed_values_of_an_object_under_a_property(narrowed: &Value) {
-    let wide = canonicalize(&json!({"properties": {"a": {}}})).expect("canonicalizes");
-    let narrow = canonicalize(&json!({"properties": {"a": narrowed}})).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
 fn recursive_node(restriction: &Value) -> Value {
@@ -3989,15 +3948,6 @@ fn recursive_node(restriction: &Value) -> Value {
         .expect("an object")
         .extend(restriction.as_object().expect("an object").clone());
     json!({"$defs": {"Node": node}, "$ref": "#/$defs/Node"})
-}
-
-#[test_case(&json!({"required": ["span"]}); "a required property")]
-#[test_case(&json!({"minProperties": 1}); "a size")]
-fn covers_refutes_a_restriction_added_to_a_recursive_definition(restriction: &Value) {
-    let wide = canonicalize(&recursive_node(&json!({}))).expect("canonicalizes");
-    let narrow = canonicalize(&recursive_node(restriction)).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
 }
 
 #[test_case(&json!({"allOf": [{"type": "object", "properties": {"span": false}}, {"$ref": "#/$defs/Node"}]}); "beside another restriction")]
@@ -4031,15 +3981,6 @@ fn expression_tree(choice: &str, required: &[&str]) -> Value {
     })
 }
 
-#[test_case("anyOf")]
-#[test_case("oneOf")]
-fn covers_compares_a_required_property_added_above_a_recursive_choice(choice: &str) {
-    let wide = canonicalize(&expression_tree(choice, &["expr"])).expect("canonicalizes");
-    let narrow = canonicalize(&expression_tree(choice, &["expr", "span"])).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-}
-
 fn expression_tree_with_entries(choice: &str, required: &[&str]) -> Value {
     json!({
         "$ref": "#/$defs/Root",
@@ -4067,17 +4008,6 @@ fn expression_tree_with_entries(choice: &str, required: &[&str]) -> Value {
             }
         }
     })
-}
-
-#[test_case("anyOf")]
-#[test_case("oneOf")]
-fn covers_a_recursive_choice_whose_cycle_passes_another_definition(choice: &str) {
-    let wide =
-        canonicalize(&expression_tree_with_entries(choice, &["expr"])).expect("canonicalizes");
-    let narrow = canonicalize(&expression_tree_with_entries(choice, &["expr", "span"]))
-        .expect("canonicalizes");
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
 fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> Value {
@@ -4117,17 +4047,6 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
     })
 }
 
-#[test]
-fn covers_a_recursive_choice_between_many_kinds() {
-    let kinds = 32;
-    let wide =
-        canonicalize(&expression_tree_of_many_kinds(kinds, &["expr"])).expect("canonicalizes");
-    let narrow = canonicalize(&expression_tree_of_many_kinds(kinds, &["expr", "span"]))
-        .expect("canonicalizes");
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-}
-
 fn choice_between_two_kinds(first_value: &Value, second_value: &Value) -> Value {
     let kind = |name: &str, value: &Value| {
         json!({
@@ -4153,16 +4072,6 @@ fn choice_between_two_kinds(first_value: &Value, second_value: &Value) -> Value 
     })
 }
 
-#[test_case(&choice_between_two_kinds(&json!({"type": "string"}), &json!({})); "the first kind")]
-#[test_case(&choice_between_two_kinds(&json!({}), &json!({"type": "string"})); "the second kind")]
-fn covers_refutes_a_value_narrowed_in_one_kind_of_a_required_choice(narrow: &Value) {
-    let wide =
-        canonicalize(&choice_between_two_kinds(&json!({}), &json!({}))).expect("canonicalizes");
-    let narrow = canonicalize(narrow).expect("canonicalizes");
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-}
-
 fn closed_recursive_tree(optional: &Value) -> Value {
     let mut properties = json!({"expr": {"$ref": "#/$defs/Node"}});
     properties
@@ -4184,17 +4093,6 @@ fn closed_recursive_tree(optional: &Value) -> Value {
             }
         }
     })
-}
-
-#[test]
-fn covers_refutes_an_optional_property_added_to_a_closed_recursive_object() {
-    let closed = canonicalize(&closed_recursive_tree(&json!({}))).expect("canonicalizes");
-    let wider = canonicalize(&closed_recursive_tree(
-        &json!({"comment": {"type": "string"}}),
-    ))
-    .expect("canonicalizes");
-    assert_eq!(closed.covers(&wider).expect("compares"), Containment::No);
-    assert_eq!(wider.covers(&closed).expect("compares"), Containment::Yes);
 }
 
 #[test_case(
@@ -4260,17 +4158,6 @@ fn satisfiability_leaves_required_keys_to_key_names_it_cannot_check() {
     );
 }
 
-#[test_case(69, Satisfiability::Yes; "within the depth")]
-#[test_case(70, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "past the depth")]
-fn satisfiability_follows_required_properties_to_a_depth(depth: usize, expected: Satisfiability) {
-    let nested = canonicalize(&nested_under_required_properties(
-        multiple_of_three(),
-        depth,
-    ))
-    .expect("canonicalizes");
-    assert_eq!(nested.satisfiability(), expected);
-}
-
 #[test_case(10, Satisfiability::Yes; "within the allowance")]
 #[test_case(16, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleSearchTooLarge); "past the allowance")]
 fn satisfiability_reads_a_definition_once_per_required_key(
@@ -4328,18 +4215,6 @@ fn choice_between_tagged_objects(choice: &Value, typed: bool) -> Value {
     document
 }
 
-// A value that is no object matches every untyped branch, so the choice turns it away as the typed
-// branches do.
-#[test_case(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}); "at the root")]
-#[test_case(&json!({"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}}); "under items")]
-fn covers_reads_the_targets_of_a_choice_between_references(choice: &Value) {
-    let untyped =
-        canonicalize(&choice_between_tagged_objects(choice, false)).expect("canonicalizes");
-    let typed = canonicalize(&choice_between_tagged_objects(choice, true)).expect("canonicalizes");
-    assert_eq!(typed.covers(&untyped).expect("compares"), Containment::Yes);
-    assert_eq!(untyped.covers(&typed).expect("compares"), Containment::Yes);
-}
-
 fn tree_of_tagged_nodes(choice: &str, branch_required: &[&str], kinds: &[&str]) -> Value {
     let tagged = |kind: &str| json!({"type": "object", "properties": {"kind": {"const": kind}}, "required": ["kind"]});
     let mut branch = tagged("branch");
@@ -4355,17 +4230,6 @@ fn tree_of_tagged_nodes(choice: &str, branch_required: &[&str], kinds: &[&str]) 
     }
     definitions["Node"] = json!({choice: alternatives});
     json!({"$ref": "#/$defs/Node", "$defs": definitions})
-}
-
-#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("anyOf", &["kind", "children"], &["leaf"]); "a required property added to an anyOf alternative")]
-#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]); "an anyOf alternative removed")]
-#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("oneOf", &["kind", "children"], &["leaf"]); "a required property added to a oneOf alternative")]
-#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]); "a oneOf alternative removed")]
-fn covers_a_narrowed_recursive_choice_between_references(wide: &Value, narrow: &Value) {
-    let wide = canonicalize(wide).expect("canonicalizes");
-    let narrow = canonicalize(narrow).expect("canonicalizes");
-    assert_eq!(wide.covers(&narrow).expect("compares"), Containment::Yes);
-    assert_eq!(narrow.covers(&wide).expect("compares"), Containment::No);
 }
 
 // Draft 4 cannot tell `1` from `1.0` by value equality, so an integer value set keeps a type guard
@@ -5217,56 +5081,23 @@ fn a_union_survives_an_unsupported_intersection() {
 }
 
 // The bindings expose these labels verbatim.
-#[test]
-fn three_valued_answers_carry_stable_labels() {
-    assert_eq!(
-        [
-            Containment::Yes.as_str(),
-            Containment::No.as_str(),
-            Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound).as_str()
-        ],
-        ["yes", "no", "unknown"]
-    );
-    assert_eq!(
-        [
-            Satisfiability::Yes.as_str(),
-            Satisfiability::No.as_str(),
-            Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound).as_str()
-        ],
-        ["yes", "no", "unknown"]
-    );
-}
-
-#[test_case(
-    UnknownContainmentReason::TooManyRecursiveReferences,
-    "too_many_recursive_references"
-)]
-#[test_case(UnknownContainmentReason::TooManyCombinations, "too_many_combinations")]
-#[test_case(
-    UnknownContainmentReason::InexactKeywordCombination,
-    "inexact_keyword_combination"
-)]
-#[test_case(UnknownContainmentReason::DifferenceTooLarge, "difference_too_large")]
-#[test_case(
-    UnknownContainmentReason::DifferenceNotExpressible,
-    "difference_not_expressible"
-)]
-#[test_case(
-    UnknownContainmentReason::CounterexampleNotFound,
-    "counterexample_not_found"
-)]
-fn containment_reasons_carry_stable_labels(reason: UnknownContainmentReason, label: &str) {
-    assert_eq!(reason.as_str(), label);
-}
-
-#[test_case(UnknownSatisfiabilityReason::UnsupportedSchema, "unsupported_schema")]
-#[test_case(
-    UnknownSatisfiabilityReason::ExampleSearchTooLarge,
-    "example_search_too_large"
-)]
-#[test_case(UnknownSatisfiabilityReason::ExampleNotFound, "example_not_found")]
-fn satisfiability_reasons_carry_stable_labels(reason: UnknownSatisfiabilityReason, label: &str) {
-    assert_eq!(reason.as_str(), label);
+#[test_case(Containment::Yes.as_str(), "yes")]
+#[test_case(Containment::No.as_str(), "no")]
+#[test_case(Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound).as_str(), "unknown"; "unknown containment")]
+#[test_case(Satisfiability::Yes.as_str(), "yes"; "satisfiable")]
+#[test_case(Satisfiability::No.as_str(), "no"; "unsatisfiable")]
+#[test_case(Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound).as_str(), "unknown"; "unknown satisfiability")]
+#[test_case(UnknownContainmentReason::TooManyRecursiveReferences.as_str(), "too_many_recursive_references")]
+#[test_case(UnknownContainmentReason::TooManyCombinations.as_str(), "too_many_combinations")]
+#[test_case(UnknownContainmentReason::InexactKeywordCombination.as_str(), "inexact_keyword_combination")]
+#[test_case(UnknownContainmentReason::DifferenceTooLarge.as_str(), "difference_too_large")]
+#[test_case(UnknownContainmentReason::DifferenceNotExpressible.as_str(), "difference_not_expressible")]
+#[test_case(UnknownContainmentReason::CounterexampleNotFound.as_str(), "counterexample_not_found")]
+#[test_case(UnknownSatisfiabilityReason::UnsupportedSchema.as_str(), "unsupported_schema")]
+#[test_case(UnknownSatisfiabilityReason::ExampleSearchTooLarge.as_str(), "example_search_too_large")]
+#[test_case(UnknownSatisfiabilityReason::ExampleNotFound.as_str(), "example_not_found")]
+fn answers_and_reasons_carry_stable_labels(label: &str, expected: &str) {
+    assert_eq!(label, expected);
 }
 
 // Every mismatch says which part of a schema's identity the operands disagreed on.
@@ -6397,7 +6228,8 @@ fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
     assert_eq!(both.covers(&one).expect("compares"), Containment::Yes);
 }
 
-// A pointer and a copy of the schema it names accept the same values.
+// A pointer and a copy of the schema it names accept the same values: each covers the other, and
+// nothing is left once either is taken away from the other.
 #[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties")]
 #[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties of any type")]
 #[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({"type": "string"}); "pattern properties")]
@@ -6422,7 +6254,7 @@ fn covers_reads_a_union_of_two_names_for_one_target_as_that_target() {
 #[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "contains": {"$ref": "#/$defs/D"}}}), &json!({}); "contains below an object by a target accepting everything")]
 #[test_case(&json!({"type": "object", "additionalProperties": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}), &json!({}); "additional properties below an object by a target accepting everything")]
 #[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "integer"}]}}), &json!({}); "in a union by a target accepting everything")]
-fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
+fn covers_and_subtract_read_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
     let mut with_target = referenced.clone();
     with_target["$defs"] = json!({"D": target});
     let written = serde_json::to_string(referenced).expect("serializes");
@@ -6439,26 +6271,6 @@ fn covers_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Va
         inline.covers(&referenced).expect("compares"),
         Containment::Yes
     );
-}
-
-// Nothing is left of a pointer once a copy of the schema it names is taken away, nor of the copy.
-#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties")]
-#[test_case(&json!({"additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "string"}); "additional properties of any type")]
-#[test_case(&json!({"type": "object", "patternProperties": {"^a": {"$ref": "#/$defs/D"}}}), &json!({"type": "string"}); "pattern properties")]
-#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"type": "object", "required": ["a"]}); "object target")]
-#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"enum": ["a", "b"]}); "enum target")]
-#[test_case(&json!({"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}), &json!({"not": {}}); "target accepting nothing")]
-#[test_case(&json!({"type": "object", "additionalProperties": {"type": "array", "items": {"type": "object", "additionalProperties": {"$ref": "#/$defs/D"}}}}), &json!({"type": "string"}); "below an array")]
-#[test_case(&json!({"type": "object", "additionalProperties": {"anyOf": [{"$ref": "#/$defs/D"}, {"type": "null"}]}}), &json!({"type": "object", "required": ["a"]}); "in a union")]
-fn subtract_reads_a_pointer_as_the_schema_it_names(referenced: &Value, target: &Value) {
-    let mut with_target = referenced.clone();
-    with_target["$defs"] = json!({"D": target});
-    let written = serde_json::to_string(referenced).expect("serializes");
-    let inline: Value =
-        serde_json::from_str(&written.replace(r##"{"$ref":"#/$defs/D"}"##, &target.to_string()))
-            .expect("parses");
-    let referenced = canonicalize(&with_target).expect("canonicalizes");
-    let inline = canonicalize(&inline).expect("canonicalizes");
     assert_eq!(
         referenced
             .subtract(&inline)
@@ -6806,7 +6618,34 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
     Containment::No;
     "required key breaking a property names pointer no name satisfies"
 )]
-fn covers_compares_property_schemas_through_pointers(
+#[test_case(&node_reading_its_own_root(&json!({})), &node_reading_its_own_root(&json!({"required": ["span"]})), Containment::Yes, Containment::No; "a required property on a document reading its own root")]
+#[test_case(&node_reading_its_own_root(&json!({})), &node_reading_its_own_root(&json!({"minProperties": 1})), Containment::Yes, Containment::No; "a size on a document reading its own root")]
+#[test_case(&definition_reading_the_document_root(&json!({})), &definition_reading_the_document_root(&json!({"required": ["span"]})), Containment::Yes, Containment::No; "a required property on a definition reading the document root")]
+#[test_case(&definition_reading_the_document_root(&json!({})), &definition_reading_the_document_root(&json!({"minProperties": 1})), Containment::Yes, Containment::No; "a size on a definition reading the document root")]
+#[test_case(&nested_under_required_properties(json!({"type": "string"}), 5), &nested_under_required_properties(json!({"type": "string", "maxLength": 5}), 5), Containment::Yes, Containment::No; "a leaf narrowed five objects deep")]
+#[test_case(&nested_under_required_properties(json!({"type": "string"}), 6), &nested_under_required_properties(json!({"type": "string", "maxLength": 5}), 6), Containment::Yes, Containment::No; "a leaf narrowed six objects deep")]
+#[test_case(&nested_under_required_properties(json!({"type": "string"}), 12), &nested_under_required_properties(json!({"type": "string", "maxLength": 5}), 12), Containment::Yes, Containment::No; "a leaf narrowed twelve objects deep")]
+#[test_case(&json!({"properties": {"a": {}}}), &json!({"properties": {"a": {"additionalProperties": {"type": "string"}}}}), Containment::Yes, Containment::No; "values additionalProperties describes under a property")]
+#[test_case(&json!({"properties": {"a": {}}}), &json!({"properties": {"a": {"patternProperties": {"^a": {"type": "string"}}}}}), Containment::Yes, Containment::No; "values patternProperties describes under a property")]
+#[test_case(&recursive_node(&json!({})), &recursive_node(&json!({"required": ["span"]})), Containment::Yes, Containment::No; "a required property on a recursive definition")]
+#[test_case(&recursive_node(&json!({})), &recursive_node(&json!({"minProperties": 1})), Containment::Yes, Containment::No; "a size on a recursive definition")]
+#[test_case(&expression_tree("anyOf", &["expr"]), &expression_tree("anyOf", &["expr", "span"]), Containment::Yes, Containment::No; "a required property above a recursive anyOf")]
+#[test_case(&expression_tree("oneOf", &["expr"]), &expression_tree("oneOf", &["expr", "span"]), Containment::Yes, Containment::No; "a required property above a recursive oneOf")]
+#[test_case(&expression_tree_with_entries("anyOf", &["expr"]), &expression_tree_with_entries("anyOf", &["expr", "span"]), Containment::Yes, Containment::No; "a recursive anyOf whose cycle passes another definition")]
+#[test_case(&expression_tree_with_entries("oneOf", &["expr"]), &expression_tree_with_entries("oneOf", &["expr", "span"]), Containment::Yes, Containment::No; "a recursive oneOf whose cycle passes another definition")]
+#[test_case(&expression_tree_of_many_kinds(32, &["expr"]), &expression_tree_of_many_kinds(32, &["expr", "span"]), Containment::Yes, Containment::No; "a recursive oneOf between many kinds")]
+#[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({"type": "string"}), &json!({})), Containment::Yes, Containment::No; "a value narrowed in the first kind of a required choice")]
+#[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({}), &json!({"type": "string"})), Containment::Yes, Containment::No; "a value narrowed in the second kind of a required choice")]
+#[test_case(&closed_recursive_tree(&json!({"comment": {"type": "string"}})), &closed_recursive_tree(&json!({})), Containment::Yes, Containment::No; "an optional property added to a closed recursive object")]
+// A value that is no object matches every untyped branch, so the choice turns it away as the typed
+// branches do.
+#[test_case(&choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), true), &choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), false), Containment::Yes, Containment::Yes; "typed and untyped targets of a choice between references at the root")]
+#[test_case(&choice_between_tagged_objects(&json!({"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}}), true), &choice_between_tagged_objects(&json!({"type": "array", "items": {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}}), false), Containment::Yes, Containment::Yes; "typed and untyped targets of a choice between references under items")]
+#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("anyOf", &["kind", "children"], &["leaf"]), Containment::Yes, Containment::No; "a required property added to an anyOf alternative")]
+#[test_case(&tree_of_tagged_nodes("anyOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("anyOf", &["kind"], &["leaf"]), Containment::Yes, Containment::No; "an anyOf alternative removed")]
+#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), &tree_of_tagged_nodes("oneOf", &["kind", "children"], &["leaf"]), Containment::Yes, Containment::No; "a required property added to a oneOf alternative")]
+#[test_case(&tree_of_tagged_nodes("oneOf", &["kind"], &["leaf", "note"]), &tree_of_tagged_nodes("oneOf", &["kind"], &["leaf"]), Containment::Yes, Containment::No; "a oneOf alternative removed")]
+fn covers_answers_in_both_directions(
     first: &Value,
     second: &Value,
     first_covers_second: Containment,
