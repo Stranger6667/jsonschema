@@ -405,11 +405,11 @@ The direction to check depends on who sends the value:
 `:no` on the difference proves the edit safe in that direction. Any answer other than `:yes` and `:no` is the reason the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
 
 - `satisfiability`: only `:no` proves a schema accepts nothing. An undecided answer is the reason, such as `:example_not_found`. Treat it like `:yes`.
-- `a.covers(b)`: only `:yes` proves `a` accepts every value `b` accepts. An undecided answer is the reason, such as `:counterexample_not_found`. Treat it like `:no`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's.
+- `a.covers(b)`: only `:yes` proves `a` accepts every value `b` accepts. An undecided answer is the reason, such as `:counterexample_not_found`. Treat it like `:no`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's. `subtract` takes two drafts too and writes the result under the earlier one.
 
 `Containment`, `UnknownContainmentReason`, `Satisfiability`, `UnknownSatisfiabilityReason`, `Distinctness`, `Kind` and `RawReason` under `JSONSchema::Canonical` hold these symbols as constants, each with an `ALL` list.
 
-`intersect`, `union` and `subtract` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `:raw`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three live under `JSONSchema::Canonical`.
+`intersect` and `union` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `:raw`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three live under `JSONSchema::Canonical`.
 
 ### Finding the dead subschemas of a document
 

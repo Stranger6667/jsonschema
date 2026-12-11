@@ -583,13 +583,23 @@ RSpec.describe "JSONSchema.canonicalize" do
       expect { modeled.public_send(operation, JSONSchema.canonicalize(UNSUPPORTED)) }
         .to raise_error(JSONSchema::Canonical::UnsupportedOperand)
     end
+  end
 
-    it "#{operation} rejects a draft mismatch" do
-      left = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft7)
-      right = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft202012)
-      expect { left.public_send(operation, right) }
-        .to raise_error(JSONSchema::Canonical::IncompatibleOperands)
-    end
+  it "union rejects a draft mismatch" do
+    left = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft7)
+    right = JSONSchema.canonicalize({ "type" => "string" }, draft: :draft202012)
+    expect { left.union(right) }.to raise_error(JSONSchema::Canonical::IncompatibleOperands)
+  end
+
+  it "subtract writes a difference with Draft 4 under Draft 4" do
+    draft4 = JSONSchema.canonicalize({ "type" => "integer" }, draft: :draft4)
+    draft7 = JSONSchema.canonicalize({ "type" => "integer" }, draft: :draft7)
+    expect(draft7.subtract(draft4).to_json_schema).to eq(
+      "$schema" => "http://json-schema.org/draft-04/schema#",
+      "type" => "number",
+      "multipleOf" => 1,
+      "not" => { "type" => "integer" }
+    )
   end
 
   it "carries exactly the targets the result still names" do

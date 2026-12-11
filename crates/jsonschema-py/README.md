@@ -530,11 +530,11 @@ The direction to check depends on who sends the value:
 `Satisfiability.NO` on the difference proves the edit safe in that direction. An `UnknownContainmentReason` or `UnknownSatisfiabilityReason` answer says why the canonicalizer could not decide, and proves nothing either way. Read it as the answer that keeps you safe:
 
 - `satisfiability()`: only `Satisfiability.NO` proves a schema accepts nothing. An undecided answer is an `UnknownSatisfiabilityReason` member that says why, such as `UnknownSatisfiabilityReason.EXAMPLE_NOT_FOUND`. Treat it like `YES`.
-- `a.covers(b)`: only `Containment.YES` proves `a` accepts every value `b` accepts. An undecided answer is an `UnknownContainmentReason` member that says why, such as `UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND`. Treat it like `NO`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's.
+- `a.covers(b)`: only `Containment.YES` proves `a` accepts every value `b` accepts. An undecided answer is an `UnknownContainmentReason` member that says why, such as `UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND`. Treat it like `NO`. The two schemas may use different drafts: a Draft 4 `integer` rejects `1.0`, so it does not cover a later draft's. `subtract` takes two drafts too and writes the result under the earlier one.
 
 `Containment`, `UnknownContainmentReason`, `Satisfiability`, `UnknownSatisfiabilityReason`, `Distinctness`, `CanonicalKind`, `UnsatisfiableReason`, `Cause` and the exceptions below live in `jsonschema_rs.canonical`.
 
-`intersect`, `union` and `subtract` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `RAW`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three subclass `CanonicalizationError`.
+`intersect` and `union` raise `IncompatibleOperands` when the operands differ in draft, and every set operation does when they differ in regular-expression engine or, within one draft, in `format` assertion, or resolve `#` or one external resource to different schemas. They raise `UnsupportedOperand` when an operand is `RAW`, and `UnsupportedResult` when the canonical form cannot express the result exactly. All three subclass `CanonicalizationError`.
 
 ### Finding the dead subschemas of a document
 
