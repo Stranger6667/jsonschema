@@ -21,7 +21,7 @@ const FILLER_KEY: &str = "a";
 /// left undecided.
 const CANDIDATE_KEYS_PER_SEED: usize = 8;
 
-/// Names tried per source for the entry a violation asks for. A leaf wanting more is left
+/// Names built per source for the entry a violation asks for. A leaf wanting more is left
 /// undecided.
 const VIOLATION_KEYS: usize = 8;
 
@@ -266,14 +266,17 @@ fn violating_entry<'a>(
     });
     let fillers =
         (1..=if builds_names { VIOLATION_KEYS } else { 0 }).map(|length| FILLER_KEY.repeat(length));
-    let named = leaf.property_names.iter().flat_map(|names| {
-        let mut found = Vec::new();
+    let usable =
+        |key: &String| !taken.contains_key(key) && reaches(key) && accepts_name(leaf, key, ctx);
+    // Every name `propertyNames` offers is looked at: the one the rule reaches may be the last.
+    let named = leaf.property_names.iter().filter_map(|names| {
+        let mut found = None;
         let _ = walk.each(names, &mut |name| {
             if let Value::String(name) = name {
-                found.push(name);
-            }
-            if found.len() == VIOLATION_KEYS {
-                return ControlFlow::Break(());
+                if usable(&name) {
+                    found = Some(name);
+                    return ControlFlow::Break(());
+                }
             }
             ControlFlow::Continue(())
         });
@@ -283,8 +286,8 @@ fn violating_entry<'a>(
         .into_iter()
         .chain(seeded)
         .chain(fillers)
-        .chain(named)
-        .find(|key| !taken.contains_key(key) && reaches(key) && accepts_name(leaf, key, ctx))?;
+        .find(usable)
+        .or_else(|| named.into_iter().next())?;
     let governing = governing(leaf, &key, ctx);
     let value = match violation {
         // The name breaks the rule, so the value only has to be one the leaf takes.

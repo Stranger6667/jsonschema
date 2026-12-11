@@ -6710,6 +6710,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&closed_recursive_tree(&json!({"comment": {"type": "string"}})), &closed_recursive_tree(&json!({})), Containment::Yes, Containment::No; "an optional property added to a closed recursive object")]
 #[test_case(&json!({"additionalProperties": false, "properties": {"text": {}}}), &json!({"additionalProperties": false}), Containment::Yes, Containment::No; "an optional property of any value added to a closed object")]
 #[test_case(&report_beside_a_wide_definition(&json!({"text": {}})), &report_beside_a_wide_definition(&json!({})), Containment::Yes, Containment::No; "a property added to a closed object beside a wide definition")]
+#[test_case(&json!({"additionalProperties": false, "properties": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {}, "h": {}, "i": {}}}), &json!({"additionalProperties": false, "properties": {"a": {}, "b": {}, "c": {}, "d": {}, "e": {}, "f": {}, "g": {}, "h": {}}}), Containment::Yes, Containment::No; "a property added after eight others to a closed object")]
 // A value that is no object matches every untyped branch, so the choice turns it away as the typed
 // branches do.
 #[test_case(&choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), true), &choice_between_tagged_objects(&json!({"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}), false), Containment::Yes, Containment::Yes; "typed and untyped targets of a choice between references at the root")]
