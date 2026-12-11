@@ -1104,7 +1104,8 @@ pub(crate) fn concrete_one_of(
     // accepts the same values, and what the expansion approximated on the way decides nothing.
     let ((expanded, inexact), outgrew) = ctx.capped(EXCLUSIVITY_BUDGET, || {
         ctx.probe(|| {
-            if share_a_whole_type(&branches) {
+            // Fewer branches fit the plain expansion, which takes no intersection per type.
+            if branches.len() > negate::UNION_WIDTH_BUDGET && share_a_whole_type(&branches) {
                 expand_exclusivity_by_type(&branches, definitions, ctx)
             } else {
                 expand_exclusivity(branches, definitions, ctx)
