@@ -199,13 +199,6 @@ impl<'a> Walk<'a, '_> {
         found
     }
 
-    /// The first instance worth trying against `schema`, a schema built during the walk.
-    pub(super) fn first_owned(&self, schema: &Schema) -> Option<Value> {
-        let mut found = None;
-        let _ = self.each_owned(schema, &mut keep_first(&mut found));
-        found
-    }
-
     pub(super) fn ctx(&self) -> &CanonicalizationContext {
         self.ctx
     }

@@ -345,7 +345,14 @@ fn failing_value<'a>(
     if inexact {
         return None;
     }
-    walk.first_owned(&difference?)
+    // The first candidate of the difference may be one the rule takes: an object is offered
+    // without the entry that breaks a rule before it is offered with it.
+    let mut found = None;
+    let _ = walk.each_owned(
+        &difference?,
+        &mut keep_accepted(&mut found, FAILING_VALUE_ATTEMPTS, fails),
+    );
+    found
 }
 
 /// The literal head of a key pattern, which every key an anchored one matches carries. Empty where

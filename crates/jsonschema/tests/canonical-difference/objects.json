@@ -137,8 +137,7 @@
         }
       }
     },
-    "relation": "narrow",
-    "pending": ["old-new"]
+    "relation": "narrow"
   },
   {
     "description": "patternProperties narrowed",
