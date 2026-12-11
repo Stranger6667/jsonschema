@@ -39,6 +39,7 @@
 - For an optional property added to an object with `additionalProperties: false`.
 - For an object that must hold a property only `propertyNames` or `additionalProperties: false` names, also for `satisfiability`.
 - For a change nested under properties or array items of a document with large unchanged definitions.
+- For a property added to an object with `additionalProperties: false` and eight or more other properties.
 
 #### Canonicalization
 
