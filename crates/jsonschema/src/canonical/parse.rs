@@ -3219,7 +3219,7 @@ fn split_on_discriminating_key(
                 shared = Some(pinned);
                 cases.push((pinned.constant, then));
             }
-            _ => others.push(branch.clone()),
+            _ => others.push(branch),
         }
     }
     let Discriminator {
@@ -3247,7 +3247,10 @@ fn split_on_discriminating_key(
         }
     }
     // Every alternative carries a copy of the node's other keywords and `allOf` branches.
-    base.insert("allOf".to_string(), Value::Array(others));
+    base.insert(
+        "allOf".to_string(),
+        Value::Array(others.into_iter().cloned().collect()),
+    );
     let base = Value::Object(base);
     if !hoistable(&base, false, draft)
         || !ctx.take_variants(u64::try_from(cases.len() + 2).unwrap_or(u64::MAX))
