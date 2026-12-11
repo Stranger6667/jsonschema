@@ -5332,6 +5332,45 @@ fn satisfiability_answers(schema: &Value, expected: Satisfiability) {
     );
 }
 
+fn with_recursive_nodes(schema: &Value) -> Value {
+    let mut schema = schema.clone();
+    schema["$defs"] = json!({
+        "node": {
+            "type": "object",
+            "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/node"}}}
+        },
+        "named": {
+            "type": "object",
+            "required": ["name"],
+            "properties": {"children": {"type": "array", "items": {"$ref": "#/$defs/named"}}}
+        },
+        "named_list": {"type": "array", "items": {"$ref": "#/$defs/named"}}
+    });
+    schema
+}
+
+#[test]
+fn a_value_is_found_outside_a_referenced_array_of_recursive_items() {
+    let nodes = json!({"type": "array", "items": {"$ref": "#/$defs/node"}});
+    let mut outside_named_list = nodes.clone();
+    outside_named_list["not"] = json!({"$ref": "#/$defs/named_list"});
+    assert_eq!(
+        canonicalize(&with_recursive_nodes(&outside_named_list))
+            .expect("canonicalizes")
+            .satisfiability(),
+        Satisfiability::Yes
+    );
+    let named_list = canonicalize(&with_recursive_nodes(
+        &json!({"$ref": "#/$defs/named_list"}),
+    ))
+    .expect("canonicalizes");
+    let nodes = canonicalize(&with_recursive_nodes(&nodes)).expect("canonicalizes");
+    assert_eq!(
+        named_list.covers(&nodes).expect("comparable"),
+        Containment::No
+    );
+}
+
 // `additionalProperties` applies to every key the other side's patterns match, so the intersection has to reach into those
 // pattern entries; left alone, the result accepts values the `allOf` rejects.
 #[test_case(

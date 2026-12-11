@@ -10,8 +10,13 @@ use crate::canonical::{
         ArrayLeaf, BoundCardinality, LengthBounds, ObjectLeaf, ObjectViolation, Schema, SchemaKind,
         Verdict,
     },
+    negate,
     rename::{self, Replacement},
 };
+
+/// Intersections negating the copy of one target may spend. A negation that needs more is rarely
+/// one a value search can use, so the pointer stays under `not`.
+const NEGATED_TARGET_BUDGET: u64 = 512;
 
 /// Intersections one proof under assumption may spend, nested proofs included. A nested result
 /// holds only under its assumption and is recomputed in every scope; past this the proof gives up.
@@ -161,6 +166,19 @@ impl Replacement for ReadTargets<'_> {
             .borrow_mut()
             .insert(Arc::clone(uri), target.clone());
         Some(target)
+    }
+
+    // A negated pointer reads as the negation of the copy of its target does, where that negation
+    // fits its allowance.
+    fn not(&self, body: Schema) -> Schema {
+        let negation = self.ctx.definitions().and_then(|definitions| {
+            let ((negation, inexact), outgrew) = self.ctx.capped(NEGATED_TARGET_BUDGET, || {
+                self.ctx
+                    .probe(|| negate::negate_in_place(&body, definitions, self.ctx))
+            });
+            negation.filter(|_| !inexact && !outgrew)
+        });
+        negation.unwrap_or_else(|| Schema::new(SchemaKind::Not(body)))
     }
 
     // A branch that was a pointer combines with its neighbours as the copy of its target does.
