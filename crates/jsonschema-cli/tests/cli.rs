@@ -1,6 +1,6 @@
 use assert_cmd::{cargo::cargo_bin_cmd, Command};
 use insta::assert_snapshot;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::{collections::HashMap, fs};
@@ -3253,6 +3253,10 @@ const DRAFT7_STRING: &str =
     r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"}"#;
 const DRAFT4_STRING: &str =
     r#"{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}"#;
+const DRAFT6_STRING: &str =
+    r#"{"$schema": "http://json-schema.org/draft-06/schema#", "type": "string"}"#;
+const DRAFT201909_STRING: &str =
+    r#"{"$schema": "https://json-schema.org/draft/2019-09/schema", "type": "string"}"#;
 
 const TREE: &str = r##"{
     "$ref": "#/$defs/Node",
@@ -3299,6 +3303,20 @@ const SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
 
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
+const EMAIL: &str = r#"{"type": "string", "format": "email"}"#;
+
+const STRING_ONE_OF_SHORT: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"oneOf": [{"type": "string"}, {"maxLength": 3}]}}}"##;
+const STRING_ANY_OF_SHORT: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "string"}, {"maxLength": 3}]}}}"##;
+const INTEGER_OR_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}}"##;
+const NON_NEGATIVE_INTEGER_OR_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string"}], "minimum": 0}}}"##;
+const INTEGER_OR_SHORT_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string", "maxLength": 3}]}}}"##;
+
+const INLINE_PROPERTY: &str = r#"{"type": "object", "properties": {"a": {"type": "string"}}}"#;
+const PROPERTY_FROM_NEW_DEFINITION: &str = r##"{"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"type": "string", "maxLength": 3}}}"##;
+
+// The root points into an alternative that the new version removes.
+const ROOT_AT_SECOND_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/1", "$defs": {"A": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}}"##;
+const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs": {"A": {"anyOf": [{"type": "string", "maxLength": 3}]}}}"##;
 
 #[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
 #[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
@@ -3324,6 +3342,15 @@ const ANY_OBJECT: &str = r#"{"type": "object"}"#;
 #[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--output", "json"], 1, "compare_json_narrowed"; "json report for a narrowed schema")]
 #[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--output", "json", "--allow-undecided"], 0, "compare_json_undecided_narrowing"; "json report with an undecided narrowing")]
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, &["--draft", "7"], 0, "compare_equal"; "one draft forced on both schemas")]
+#[test_case(TREE_WITH_NOTES, TREE, &["--output", "json"], 1, "compare_json_alternative_removed"; "json report locating a removed alternative")]
+#[test_case("true", ANY_STRING, &[], 1, "compare_boolean_narrowed"; "boolean schema narrowed")]
+#[test_case(STRING_ONE_OF_SHORT, STRING_ANY_OF_SHORT, &["--fail-on", "any"], 1, "compare_choice_keyword_changed"; "widening located in a definition whose oneOf became anyOf")]
+#[test_case(INTEGER_OR_STRING, NON_NEGATIVE_INTEGER_OR_STRING, &[], 1, "compare_keyword_beside_alternatives"; "narrowing located in a keyword beside unchanged alternatives")]
+#[test_case(INTEGER_OR_STRING, INTEGER_OR_SHORT_STRING, &[], 1, "compare_alternative_changed"; "narrowing located in an alternative changed in place")]
+#[test_case(INLINE_PROPERTY, PROPERTY_FROM_NEW_DEFINITION, &[], 1, "compare_root_with_new_definition"; "narrowing located at a root referring to a new definition")]
+#[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
+#[test_case(ANY_STRING, EMAIL, &[], 0, "compare_equal"; "format as an annotation")]
+#[test_case(ANY_STRING, EMAIL, &["--assert-format"], 1, "compare_format_asserted"; "format as an assertion")]
 fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &str) {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", old);
@@ -3462,6 +3489,7 @@ fn test_compare_reports_why_a_change_is_undecided(old: &Value, new: &Value, snap
 }
 
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, "compare_draft_mismatch"; "schemas of different drafts")]
+#[test_case(DRAFT6_STRING, DRAFT201909_STRING, "compare_draft_mismatch_6_2019"; "draft 6 and draft 2019-09")]
 #[test_case(ANY_STRING, r#"{"type": 123}"#, "compare_invalid_schema"; "invalid new schema")]
 fn test_compare_errors(old: &str, new: &str, snapshot: &str) {
     let dir = tempdir().unwrap();
@@ -3477,6 +3505,47 @@ fn test_compare_errors(old: &str, new: &str, snapshot: &str) {
             String::from_utf8_lossy(&output.stderr).to_string(),
             &[&old, &new]
         )
+    );
+}
+
+// Every definition narrows; past the cap the narrowing is reported without locating it.
+#[test_case(64, 64; "every changed definition located")]
+#[test_case(65, 0; "too many changed definitions to locate")]
+fn test_compare_locates_changed_definitions_up_to_a_cap(definitions: usize, located: usize) {
+    let schema = |definition: &Value| {
+        json!({
+            "type": "object",
+            "properties": (0..definitions)
+                .map(|index| (format!("p{index}"), json!({"$ref": format!("#/$defs/D{index}")})))
+                .collect::<Map<String, Value>>(),
+            "$defs": (0..definitions)
+                .map(|index| (format!("D{index}"), definition.clone()))
+                .collect::<Map<String, Value>>()
+        })
+    };
+    let dir = tempdir().unwrap();
+    let old = create_temp_file(
+        &dir,
+        "old.json",
+        &schema(&json!({"type": "string"})).to_string(),
+    );
+    let new = create_temp_file(
+        &dir,
+        "new.json",
+        &schema(&json!({"type": "string", "maxLength": 3})).to_string(),
+    );
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+
+    assert_eq!(output.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.starts_with("narrowed: "));
+    assert_eq!(
+        stdout
+            .lines()
+            .filter(|line| line.starts_with("  at "))
+            .count(),
+        located
     );
 }
 

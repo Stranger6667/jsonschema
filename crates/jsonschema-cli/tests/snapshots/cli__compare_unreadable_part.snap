@@ -1,0 +1,14 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+narrowed: {FILE_2} rejects values {FILE_1} accepts
+  at {FILE_2}#
+  undecided at {FILE_1}#/$defs/A/anyOf/1
+    reason: this part alone cannot be read: Pointer '/$defs/A/anyOf/1' does not exist
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "minLength": 4,
+  "type": "string"
+}
+not widened: {FILE_2} accepts no value {FILE_1} rejects

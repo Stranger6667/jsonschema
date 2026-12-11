@@ -985,6 +985,22 @@ mod tests {
         );
     }
 
+    #[test_case("^a?b$", "ab"; "optional literal")]
+    #[test_case("^(-[0-9]+)*$", "-0"; "optional group")]
+    #[test_case("^[a-z ]+$", " "; "class with a space")]
+    #[test_case("^[a-z]+$", "a"; "class without a space")]
+    #[test_case("^a{0}b$", "b"; "part repeated zero times")]
+    #[test_case("^a{2,}$", "aa"; "required repetitions")]
+    fn test_pattern_witness_through_optional_parts(pattern: &str, expected: &str) {
+        let witness = pattern_witness_through_optional_parts(pattern).expect("has a witness");
+        assert_eq!(witness, expected);
+        let regex = regex::Regex::new(&to_rust_regex(pattern).expect("translates")).expect("valid");
+        assert!(
+            regex.is_match(&witness),
+            "`{witness}` does not match `{pattern}`"
+        );
+    }
+
     #[test_case(r"(?=a)b"; "look ahead the translation rejects")]
     #[test_case("a{100}"; "more repetitions than are written out")]
     #[test_case("((a{64}){64}){64}"; "nested repetitions multiplying past the length cap")]
