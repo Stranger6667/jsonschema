@@ -1,0 +1,133 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string(),\n&[&old, &new])"
+---
+{
+  "narrowed_at": [
+    {
+      "document": "new",
+      "pointer": "/$defs/Count"
+    }
+  ],
+  "narrowing": "yes",
+  "narrowing_reason": null,
+  "narrowing_undecided_at": [
+    {
+      "document": "new",
+      "pointer": "/$defs/Duration",
+      "reason": "found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none"
+    }
+  ],
+  "newly_accepted": {
+    "$defs": {
+      "Count-2": {
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+      "retries": {
+        "$ref": "#/$defs/Count-2"
+      },
+      "timeout": {
+        "allOf": [
+          {
+            "not": {
+              "pattern": "^(\\d+)(s|m)$"
+            }
+          }
+        ],
+        "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+        "type": "string"
+      }
+    },
+    "required": [
+      "timeout"
+    ],
+    "type": "object"
+  },
+  "no_longer_accepted": {
+    "$defs": {
+      "Count": {
+        "type": "integer"
+      },
+      "Duration-2": {
+        "pattern": "^(\\d+)(s|m)$",
+        "type": "string"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "anyOf": [
+      {
+        "properties": {
+          "retries": {
+            "maximum": -1,
+            "type": "integer"
+          },
+          "timeout": {
+            "anyOf": [
+              {
+                "allOf": [
+                  {
+                    "not": {
+                      "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+                    }
+                  }
+                ],
+                "pattern": "^(\\d+)(s|m)$",
+                "type": "string"
+              },
+              {
+                "$ref": "#/$defs/Duration-2"
+              }
+            ]
+          }
+        },
+        "required": [
+          "retries"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "retries": {
+            "anyOf": [
+              {
+                "maximum": -1,
+                "type": "integer"
+              },
+              {
+                "$ref": "#/$defs/Count"
+              }
+            ]
+          },
+          "timeout": {
+            "allOf": [
+              {
+                "not": {
+                  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+                }
+              }
+            ],
+            "pattern": "^(\\d+)(s|m)$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "timeout"
+        ],
+        "type": "object"
+      }
+    ]
+  },
+  "widened_at": [
+    {
+      "document": "new",
+      "pointer": "/$defs/Duration"
+    }
+  ],
+  "widening": "yes",
+  "widening_reason": null,
+  "widening_undecided_at": []
+}

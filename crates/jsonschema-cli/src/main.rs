@@ -1555,6 +1555,40 @@ enum Unresolved {
     Incomparable(String),
 }
 
+impl Unresolved {
+    fn describe(&self, change: Change, old: &str, new: &str) -> String {
+        let reason = match self {
+            Self::Incomparable(reason) => return reason.clone(),
+            Self::Comparison(reason) => *reason,
+        };
+        // The values the change is about: the ones one version accepts and the other rejects.
+        let (accepting, rejecting) = match change {
+            Change::Narrowing => (old, new),
+            Change::Widening => (new, old),
+        };
+        match reason {
+            Undecided::CounterexampleNotFound => format!(
+                "found no value {accepting} accepts and {rejecting} rejects, but could not prove there is none"
+            ),
+            Undecided::DifferenceTooLarge => format!(
+                "the schemas are too large to work out which values {accepting} accepts and {rejecting} rejects"
+            ),
+            Undecided::DifferenceNotExpressible => format!(
+                "the values {accepting} accepts and {rejecting} rejects cannot be written as a JSON Schema"
+            ),
+            Undecided::TooManyCombinations => {
+                "the schemas combine too many alternatives to compare".to_string()
+            }
+            Undecided::TooManyRecursiveReferences => {
+                "the schemas refer to themselves in too many ways to compare".to_string()
+            }
+            Undecided::InexactKeywordCombination => {
+                "the schemas combine keywords that cannot be compared exactly".to_string()
+            }
+        }
+    }
+}
+
 /// Whether a [`Change`] happened.
 enum Outcome {
     /// It happened; the values it concerns, where they can be written as a schema.
@@ -1610,36 +1644,10 @@ impl ChangeCheck {
 
     /// Why the change is undecided.
     fn reason(&self, old: &str, new: &str) -> Option<String> {
-        let reason = match &self.outcome {
-            Outcome::Undecided(Unresolved::Incomparable(reason)) => return Some(reason.clone()),
-            Outcome::Undecided(Unresolved::Comparison(reason)) => *reason,
-            Outcome::Happened { .. } | Outcome::Absent => return None,
-        };
-        // The values the change is about: the ones one version accepts and the other rejects.
-        let (accepting, rejecting) = match self.change {
-            Change::Narrowing => (old, new),
-            Change::Widening => (new, old),
-        };
-        Some(match reason {
-            Undecided::CounterexampleNotFound => format!(
-                "found no value {accepting} accepts and {rejecting} rejects, but could not prove there is none"
-            ),
-            Undecided::DifferenceTooLarge => format!(
-                "the schemas are too large to work out which values {accepting} accepts and {rejecting} rejects"
-            ),
-            Undecided::DifferenceNotExpressible => format!(
-                "the values {accepting} accepts and {rejecting} rejects cannot be written as a JSON Schema"
-            ),
-            Undecided::TooManyCombinations => {
-                "the schemas combine too many alternatives to compare".to_string()
-            }
-            Undecided::TooManyRecursiveReferences => {
-                "the schemas refer to themselves in too many ways to compare".to_string()
-            }
-            Undecided::InexactKeywordCombination => {
-                "the schemas combine keywords that cannot be compared exactly".to_string()
-            }
-        })
+        match &self.outcome {
+            Outcome::Undecided(unresolved) => Some(unresolved.describe(self.change, old, new)),
+            Outcome::Happened { .. } | Outcome::Absent => None,
+        }
     }
 
     fn summary(&self, old: &str, new: &str) -> String {
@@ -1931,13 +1939,19 @@ fn with_edit(old: &Value, new: &Value, edit: &Edit) -> Value {
     }
 }
 
+/// A part whose change alone could not be judged.
+struct UndecidedPart {
+    location: Location,
+    unresolved: Unresolved,
+}
+
 /// The parts of the schema whose change alone narrows or widens it, and those left undecided.
 #[derive(Default)]
 struct Located {
     narrowed: Vec<Location>,
-    narrowing_undecided: Vec<Location>,
+    narrowing_undecided: Vec<UndecidedPart>,
     widened: Vec<Location>,
-    widening_undecided: Vec<Location>,
+    widening_undecided: Vec<UndecidedPart>,
 }
 
 impl Located {
@@ -1955,34 +1969,63 @@ impl Located {
             return located;
         }
         for edit in &edits {
-            // `None` where the edited document cannot be read or compared.
-            let (keeps_old, adds_nothing) = match canonicalize(&with_edit(old, new, edit)) {
-                Ok(edited) => (
-                    edited.covers(old_schema).ok(),
-                    old_schema.covers(&edited).ok(),
-                ),
-                Err(_) => (None, None),
+            let edited = match canonicalize(&with_edit(old, new, edit)) {
+                Ok(edited) => edited,
+                Err(error) => {
+                    for undecided in [
+                        &mut located.narrowing_undecided,
+                        &mut located.widening_undecided,
+                    ] {
+                        undecided.push(UndecidedPart {
+                            location: edit.location(),
+                            unresolved: Unresolved::Incomparable(format!(
+                                "this part alone cannot be read: {error}"
+                            )),
+                        });
+                    }
+                    continue;
+                }
             };
-            match keeps_old {
-                Some(Containment::No) => located.narrowed.push(edit.location()),
-                Some(Containment::Unknown(_)) | None => {
-                    located.narrowing_undecided.push(edit.location());
-                }
-                Some(Containment::Yes) => {}
-            }
-            match adds_nothing {
-                Some(Containment::No) => located.widened.push(edit.location()),
-                Some(Containment::Unknown(_)) | None => {
-                    located.widening_undecided.push(edit.location());
-                }
-                Some(Containment::Yes) => {}
+            let part = Compared {
+                name: "this part alone",
+                schema: &edited,
+            };
+            for (covering, other, responsible, undecided) in [
+                (
+                    &edited,
+                    old_schema,
+                    &mut located.narrowed,
+                    &mut located.narrowing_undecided,
+                ),
+                (
+                    old_schema,
+                    &edited,
+                    &mut located.widened,
+                    &mut located.widening_undecided,
+                ),
+            ] {
+                let unresolved = match covering.covers(other) {
+                    Ok(Containment::Yes) => continue,
+                    Ok(Containment::No) => {
+                        responsible.push(edit.location());
+                        continue;
+                    }
+                    Ok(Containment::Unknown(reason)) => Unresolved::Comparison(reason),
+                    Err(error) => Unresolved::Incomparable(
+                        part.unsupported().unwrap_or_else(|| error.to_string()),
+                    ),
+                };
+                undecided.push(UndecidedPart {
+                    location: edit.location(),
+                    unresolved,
+                });
             }
         }
         located
     }
 
     /// The parts responsible for `change`, then those left undecided.
-    fn of(&self, change: Change) -> (&[Location], &[Location]) {
+    fn of(&self, change: Change) -> (&[Location], &[UndecidedPart]) {
         match change {
             Change::Narrowing => (&self.narrowed, &self.narrowing_undecided),
             Change::Widening => (&self.widened, &self.widening_undecided),
@@ -2095,8 +2138,12 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                     for location in responsible {
                         out!("  at {}", location.display(&old, &new));
                     }
-                    for location in undecided {
-                        out!("  undecided at {}", location.display(&old, &new));
+                    for part in undecided {
+                        out!("  undecided at {}", part.location.display(&old, &new));
+                        out!(
+                            "    reason: {}",
+                            part.unresolved.describe(check.change, &old, &new)
+                        );
                     }
                 }
                 if let Some(difference) = check.difference() {
@@ -2105,17 +2152,22 @@ fn run_compare(args: CompareArgs) -> ExitCode {
             }
         }
         CompareOutput::Json => {
-            let locations = |change: Change, responsible: bool| -> Value {
-                let check = match change {
-                    Change::Narrowing => &narrowing,
-                    Change::Widening => &widening,
-                };
+            let locations = |check: &ChangeCheck, responsible: bool| -> Value {
                 if !check.happened() {
                     return json!([]);
                 }
-                let (decided, undecided) = located.of(change);
-                let listed = if responsible { decided } else { undecided };
-                listed.iter().map(Location::as_json).collect()
+                let (decided, undecided) = located.of(check.change);
+                if responsible {
+                    return decided.iter().map(Location::as_json).collect();
+                }
+                undecided
+                    .iter()
+                    .map(|part| {
+                        let mut entry = part.location.as_json();
+                        entry["reason"] = json!(part.unresolved.describe(check.change, &old, &new));
+                        entry
+                    })
+                    .collect()
             };
             let report = json!({
                 "narrowing": narrowing.label(),
@@ -2124,10 +2176,10 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                 "newly_accepted": widening.difference(),
                 "narrowing_reason": narrowing.reason(&old, &new),
                 "widening_reason": widening.reason(&old, &new),
-                "narrowed_at": locations(Change::Narrowing, true),
-                "widened_at": locations(Change::Widening, true),
-                "narrowing_undecided_at": locations(Change::Narrowing, false),
-                "widening_undecided_at": locations(Change::Widening, false),
+                "narrowed_at": locations(&narrowing, true),
+                "widened_at": locations(&widening, true),
+                "narrowing_undecided_at": locations(&narrowing, false),
+                "widening_undecided_at": locations(&widening, false),
             });
             out!("{report:#}");
         }

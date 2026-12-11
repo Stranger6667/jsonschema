@@ -3280,6 +3280,23 @@ const TREE_WITH_NOTES: &str = r##"{
     }
 }"##;
 
+const SETTINGS: &str = r##"{
+    "type": "object",
+    "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
+    "$defs": {
+        "Duration": {"type": "string", "pattern": "^(\\d+)(s|m)$"},
+        "Count": {"type": "integer"}
+    }
+}"##;
+const SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
+    "type": "object",
+    "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
+    "$defs": {
+        "Duration": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
+        "Count": {"type": "integer", "minimum": 0}
+    }
+}"##;
+
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
 
@@ -3290,6 +3307,8 @@ const ANY_OBJECT: &str = r#"{"type": "object"}"#;
 #[test_case(TREE, TREE_WITH_NOTES, &["--fail-on", "widening"], 1, "compare_alternative_added"; "widening located in an added alternative")]
 #[test_case(TREE_WITH_NOTES, TREE, &[], 1, "compare_alternative_removed"; "narrowing located in a removed alternative")]
 #[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &["--output", "json"], 1, "compare_json_definition_narrowed"; "json report locating a narrowing")]
+#[test_case(SETTINGS, SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &[], 1, "compare_undecided_part"; "a changed part undecided on its own")]
+#[test_case(SETTINGS, SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &["--output", "json"], 1, "compare_json_undecided_part"; "json report with a part undecided on its own")]
 #[test_case(SHORT_STRING, ANY_STRING, &[], 0, "compare_widened"; "widening passes by default")]
 #[test_case(OPTIONAL_NAME, REQUIRED_NAME, &[], 1, "compare_narrowed"; "narrowing fails by default")]
 #[test_case(ANY_STRING, ANY_STRING, &[], 0, "compare_equal"; "equal schemas")]

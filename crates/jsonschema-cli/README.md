@@ -357,7 +357,9 @@ narrowed: new.json rejects values old.json accepts
   at old.json#/$defs/Node/oneOf/2
 ```
 
-`undecided at` marks a changed part the tool could not judge alone.
+`undecided at` marks a changed part the tool could not judge alone, with the reason on the next
+line. In the JSON report each entry of `narrowing_undecided_at` and `widening_undecided_at` carries
+it as `reason`.
 
 In GitHub Actions, compare the schema with the one on the base branch:
 
