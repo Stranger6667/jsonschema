@@ -66,6 +66,9 @@ jobs:
         with:
           target: ${{ matrix.target }}
         if: startsWith(matrix.os, 'ubuntu')
+      # socket2 0.6.6 does not compile for `x86_64-pc-windows-gnu`
+      - name: Pin socket2
+        run: cargo update -p socket2 --precise 0.6.5
       - uses: taiki-e/upload-rust-binary-action@f0d45ae91ee7b8ee928de7a9d04d893a08bcbec6 # v1.30.2
         with:
           token: ${{ secrets.GITHUB_TOKEN }}
