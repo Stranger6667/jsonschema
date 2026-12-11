@@ -623,10 +623,8 @@ fn opaque_intersection(left: Schema, right: Schema, ctx: &CanonicalizationContex
             }
         }
     }
-    debug_assert!(
-        !symbolic.is_empty(),
-        "opaque intersection retains at least one symbolic branch"
-    );
+    // `symbolic` may be empty: a containment proof reading pointers through their targets keeps
+    // an `allOf` of plain branches it could not combine exactly, and those fold into `structural`.
     // A `oneOf` whose every branch shares no value with the structural side accepts nothing beside
     // it.
     // e.g.  allOf [{"type": "string"}, {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}]

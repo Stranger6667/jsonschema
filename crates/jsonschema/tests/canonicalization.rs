@@ -5594,6 +5594,19 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(&json!({"type": "integer", "minimum": 0}), &json!({"type": "integer", "maximum": 100}), Containment::No; "the values outside the window refute it")]
 // A string the pattern rejects is a value the argument accepts and the receiver rejects.
 #[test_case(&json!({"type": "string", "pattern": "^a"}), &json!({"type": "string"}), Containment::No; "a pattern the argument does not carry refutes")]
+// `{"z": true}`: the argument's target leaves `z` to `additionalProperties`, the receiver's requires an integer.
+#[test_case(
+    &json!({
+        "allOf": [{"$ref": "#/$defs/target"}, {"additionalProperties": {"type": "boolean"}, "properties": {"a": {"type": "null"}}}],
+        "$defs": {"target": {"properties": {"z": {"type": "integer"}}}}
+    }),
+    &json!({
+        "allOf": [{"$ref": "#/$defs/target"}, {"additionalProperties": {"type": "boolean"}, "properties": {"a": {"type": "null"}}}],
+        "$defs": {"target": {"patternProperties": {"^a": {"type": "null"}}}}
+    }),
+    Containment::No;
+    "a target whose pattern overlaps a property beside additionalProperties"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
