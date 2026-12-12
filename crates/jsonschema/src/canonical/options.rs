@@ -2,6 +2,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    iter,
     sync::{Arc, Mutex},
 };
 
@@ -11,8 +12,8 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
-        context::{CanonicalizationContext, SharedRegexes},
-        emptiness,
+        context::{CanonicalizationContext, IntegerRule, SharedRegexes},
+        draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{self, Seed},
         refold,
@@ -251,11 +252,23 @@ impl PreparedDocument<'_> {
             return Ok(BTreeMap::new());
         };
         let resolver = registry.resolver(base_uri.clone());
-        let context = self.context();
+        let mut context = self.context();
         let Some(mut parsed) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
         else {
             return Ok(BTreeMap::new());
         };
+        // A Draft 4 resource may accept `1.0` alone, which the document's own rule reads as
+        // nothing.
+        if parsed.reads_draft4_under_a_later_draft {
+            context = self
+                .context()
+                .reading_integers(IntegerRule::WrittenWithoutFraction);
+            let Some(reread) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
+            else {
+                return Ok(BTreeMap::new());
+            };
+            parsed = reread;
+        }
         // A node holding a reference may still fold to nothing once every body is known, as
         // `canonicalize` folds it; it is settled and named the same way here.
         let mut settled_reasons = AHashMap::default();
@@ -339,6 +352,7 @@ impl PreparedDocument<'_> {
                     pointer,
                 ))),
                 self.draft,
+                IntegerRule::of(self.draft),
                 self.pattern_options,
                 self.validate_formats,
                 Arc::new(DefinitionMap::new()),
@@ -349,6 +363,21 @@ impl PreparedDocument<'_> {
             return Ok(opaque(target, RawReason::UnknownDialect, None));
         };
         let resolver = registry.resolver(base_uri.clone());
+        let unmodeled = |context: &CanonicalizationContext| {
+            let reason = raw_reason(context);
+            // Only an unmodeled construct sits at one node; a run out of allowance gave up on the
+            // document as a whole.
+            let pointer = (reason == RawReason::Unmodeled)
+                .then(|| context.declined_at())
+                .flatten()
+                .and_then(|address| pointer_to(target, &mut String::new(), address));
+            opaque(target, reason, pointer)
+        };
+        let folded = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
+            let parsed = emptiness::fold_definitions(parsed, target, context, &resolver)?;
+            // Folded now every body is known, so this entry point and the set operations agree.
+            Ok::<_, CanonicalizationError>(refold::through_targets(parsed, context))
+        };
         let context = self.context();
         let seed = self.seed();
         let (parsed, grown) = parse::parse(target, &context, &resolver, seed.as_deref())?;
@@ -356,18 +385,33 @@ impl PreparedDocument<'_> {
             self.grow_seed(grown);
         }
         let Some(parsed) = parsed else {
-            let reason = raw_reason(&context);
-            // Only an unmodeled construct sits at one node; a run out of allowance gave up on the
-            // document as a whole.
-            let pointer = (reason == RawReason::Unmodeled)
-                .then(|| context.declined_at())
-                .flatten()
-                .and_then(|address| pointer_to(target, &mut String::new(), address));
-            return Ok(opaque(target, reason, pointer));
+            return Ok(unmodeled(&context));
         };
-        let parsed = emptiness::fold_definitions(parsed, target, &context, &resolver)?;
-        // Folded now every body is known, so this entry point and the set operations agree.
-        let parsed = refold::through_targets(parsed, &context);
+        let mut integers = IntegerRule::of(self.draft);
+        let parsed = if parsed.reads_draft4_under_a_later_draft {
+            // The run read `integer` in the Draft 4 resource as the document's draft does. Read
+            // as Draft 4 does, the document either tells `1` from `1.0` somewhere and holds that
+            // rule, or accepts both alike, which is what the first run made of it.
+            let as_draft4 = self
+                .context()
+                .reading_integers(IntegerRule::WrittenWithoutFraction);
+            let (reread, _) = parse::parse(target, &as_draft4, &resolver, None)?;
+            let Some(reread) = reread else {
+                return Ok(unmodeled(&as_draft4));
+            };
+            let reread = folded(reread, &as_draft4)?;
+            if iter::once(&reread.root)
+                .chain(reread.definitions.values())
+                .any(draft4::tells_integers_apart_anywhere)
+            {
+                integers = IntegerRule::WrittenWithoutFraction;
+                reread
+            } else {
+                folded(parsed, &context)?
+            }
+        } else {
+            folded(parsed, &context)?
+        };
         let (inner, definitions, local) = (
             parsed.root,
             Arc::new(parsed.definitions),
@@ -376,6 +420,7 @@ impl PreparedDocument<'_> {
         Ok(CanonicalSchema::new(
             inner,
             self.draft,
+            integers,
             self.pattern_options,
             self.validate_formats,
             definitions,

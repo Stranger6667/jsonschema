@@ -126,6 +126,10 @@ impl RbCanonicalSchema {
         ruby.sym_new(name).as_value()
     }
 
+    fn excludes_integer_valued_floats(&self) -> bool {
+        self.inner.excludes_integer_valued_floats()
+    }
+
     fn kind(ruby: &Ruby, rb_self: &Self) -> Value {
         ruby.sym_new(rb_self.inner.kind().as_str()).as_value()
     }
@@ -1695,6 +1699,10 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         method!(RbCanonicalSchema::to_json_schema, 0),
     )?;
     canonical_schema.define_method("draft", method!(RbCanonicalSchema::draft, 0))?;
+    canonical_schema.define_method(
+        "excludes_integer_valued_floats?",
+        method!(RbCanonicalSchema::excludes_integer_valued_floats, 0),
+    )?;
     canonical_schema.define_method("kind", method!(RbCanonicalSchema::kind, 0))?;
     canonical_schema.define_method("inspect", method!(RbCanonicalSchema::inspect, 0))?;
     canonical_schema.define_method("==", method!(RbCanonicalSchema::eq, 1))?;

@@ -140,6 +140,7 @@ module JSONSchema
     class CanonicalSchema
       def to_json_schema: () -> untyped
       def draft: () -> JSONSchema::draft
+      def excludes_integer_valued_floats?: () -> bool
       def kind: () -> kind
       def view: () -> view
       def intersect: (CanonicalSchema other) -> CanonicalSchema

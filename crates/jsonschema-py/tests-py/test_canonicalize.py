@@ -342,6 +342,24 @@ def test_canonical_schema_draft(draft, expected):
     assert canonicalize({"type": "string"}, draft=draft).draft == expected
 
 
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        ({"type": "integer"}, False),
+        ({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}, True),
+        (
+            {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "allOf": [{"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}],
+            },
+            True,
+        ),
+    ],
+)
+def test_canonical_schema_excludes_integer_valued_floats(schema, expected):
+    assert canonicalize(schema).excludes_integer_valued_floats is expected
+
+
 def test_canonical_schema_hashes_by_value():
     string = canonicalize({"type": "string"})
     assert {string, canonicalize({"type": "string"}), canonicalize({"type": "integer"})} == {

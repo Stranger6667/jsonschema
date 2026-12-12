@@ -211,6 +211,14 @@ impl PyCanonicalSchema {
         }
     }
 
+    /// Whether an `integer` of this schema rejects a whole number written with a fraction, like
+    /// `1.0`. Draft 4 says so, and a schema of a later draft that reads a Draft 4 resource keeps
+    /// it.
+    #[getter]
+    fn excludes_integer_valued_floats(&self) -> bool {
+        self.inner.excludes_integer_valued_floats()
+    }
+
     /// Structural kind of this node.
     #[getter]
     fn kind(&self) -> PyCanonicalKind {

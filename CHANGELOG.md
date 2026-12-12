@@ -7,11 +7,12 @@
 - **CLI**: `jsonschema-cli compare` for detecting breaking changes between two versions of a schema.
 - **CLI**: `--resource FILE` to register a schema under its own `$id`.
 - **CLI**: `--offline`, `--connect-timeout`, `--timeout`, `-k` and `--cacert` for `jsonschema-cli canonicalize`.
+- `CanonicalSchema::excludes_integer_valued_floats` for whether `integer` rejects a whole number written with a fraction, like `1.0`.
 
 ### Changed
 
 - Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
-- Canonicalization of schemas that reference or embed a resource written in another draft, among Drafts 6 to 2020-12, which kept the document `Raw`.
+- Canonicalization of schemas that reference or embed a resource written in another draft, which kept the document `Raw`.
 - **BREAKING**: `Containment::Unknown` to carry the reason `covers` could not decide, as an `UnknownContainmentReason` value.
 - **BREAKING**: `Satisfiability::Unknown` to carry the reason `satisfiability` could not decide, as an `UnknownSatisfiabilityReason` value.
 

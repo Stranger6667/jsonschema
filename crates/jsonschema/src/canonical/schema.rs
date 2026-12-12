@@ -16,7 +16,7 @@ use strum::{IntoStaticStr, VariantArray};
 use crate::{
     canonical::{
         algebra, candidates, containment,
-        context::CanonicalizationContext,
+        context::{CanonicalizationContext, IntegerRule},
         draft4, emit, emptiness,
         error::OperandMismatch,
         ir::{
@@ -379,6 +379,9 @@ impl PartialOrd for Document {
 pub struct CanonicalSchema {
     inner: Schema,
     draft: Draft,
+    /// Which numbers an `integer` of this schema accepts. A document of a later draft reading a
+    /// Draft 4 resource keeps what Draft 4 says.
+    integers: IntegerRule,
     pattern_options: PatternEngineOptions,
     validate_formats: bool,
     /// Shared with every child handle.
@@ -390,6 +393,7 @@ pub struct CanonicalSchema {
 impl PartialEq for CanonicalSchema {
     fn eq(&self, other: &Self) -> bool {
         self.draft == other.draft
+            && self.integers == other.integers
             && self.validate_formats == other.validate_formats
             && self.pattern_options == other.pattern_options
             && self.inner == other.inner
@@ -410,6 +414,7 @@ impl Ord for CanonicalSchema {
         self.inner
             .cmp(&other.inner)
             .then_with(|| self.draft.cmp(&other.draft))
+            .then_with(|| self.integers.cmp(&other.integers))
             .then_with(|| self.validate_formats.cmp(&other.validate_formats))
             .then_with(|| self.pattern_options.cmp(&other.pattern_options))
             // A node is told apart by the part of its document it can read, so two written the same
@@ -430,6 +435,7 @@ impl Hash for CanonicalSchema {
     fn hash<H: Hasher>(&self, state: &mut H) {
         self.inner.hash(state);
         self.draft.hash(state);
+        self.integers.hash(state);
         self.validate_formats.hash(state);
         self.pattern_options.hash(state);
     }
@@ -440,6 +446,7 @@ impl CanonicalSchema {
     pub(crate) fn new(
         inner: Schema,
         draft: Draft,
+        integers: IntegerRule,
         pattern_options: PatternEngineOptions,
         validate_formats: bool,
         definitions: Arc<DefinitionMap>,
@@ -453,6 +460,7 @@ impl CanonicalSchema {
         Self {
             inner,
             draft,
+            integers,
             pattern_options,
             validate_formats,
             document,
@@ -463,6 +471,7 @@ impl CanonicalSchema {
     fn within(
         inner: Schema,
         draft: Draft,
+        integers: IntegerRule,
         pattern_options: PatternEngineOptions,
         validate_formats: bool,
         document: Document,
@@ -470,6 +479,7 @@ impl CanonicalSchema {
         Self {
             inner,
             draft,
+            integers,
             pattern_options,
             validate_formats,
             document,
@@ -499,6 +509,7 @@ impl CanonicalSchema {
         Self::within(
             inner,
             self.draft,
+            self.integers,
             self.pattern_options,
             self.validate_formats,
             Document {
@@ -512,14 +523,14 @@ impl CanonicalSchema {
     /// Emit this canonical schema back to JSON Schema.
     #[must_use]
     pub fn to_json_schema(&self) -> Value {
-        let formats = emit::Formats::new(self.validate_formats);
+        let resources = emit::OtherDrafts::new(self.validate_formats, self.integers);
         if self.inner == self.document.root {
             // Parsing already drops what the document never names, so the whole map belongs here.
             return emit::to_json_schema(
                 &self.inner,
                 self.draft,
                 &self.document.definitions,
-                &formats,
+                &resources,
             );
         }
         let definitions = emit::reachable_definitions(
@@ -527,8 +538,8 @@ impl CanonicalSchema {
             &self.document.root,
             &self.document.definitions,
         );
-        let value = emit::to_json_schema(&self.inner, self.draft, &definitions, &formats);
-        emit::rebind_document_root(value, &self.document.root, self.draft, &formats)
+        let value = emit::to_json_schema(&self.inner, self.draft, &definitions, &resources);
+        emit::rebind_document_root(value, &self.document.root, self.draft, &resources)
     }
 
     /// Whether any instance satisfies this schema.
@@ -876,11 +887,20 @@ impl CanonicalSchema {
         self.draft
     }
 
+    /// Whether an `integer` of this schema rejects a whole number written with a fraction, like
+    /// `1.0`. Draft 4 says so, and a schema of a later draft that reads a Draft 4 resource keeps
+    /// it.
+    #[must_use]
+    pub fn excludes_integer_valued_floats(&self) -> bool {
+        self.integers == IntegerRule::WrittenWithoutFraction
+    }
+
     /// Wrap a child IR node in a handle sharing this schema's draft, options, and document.
     pub(crate) fn wrap_child(&self, child: &Schema) -> Self {
         Self::within(
             child.clone(),
             self.draft,
+            self.integers,
             self.pattern_options,
             self.validate_formats,
             self.document.clone(),
@@ -1088,6 +1108,16 @@ impl CanonicalSchema {
         other: &Self,
         op: impl FnOnce(&Schema, &Schema, &CanonicalizationContext, &DefinitionMap) -> Option<Schema>,
     ) -> Result<Self, CanonicalizationError> {
+        // One draft, two integer rules: the rule that tells `1` from `1.0` says what both accept.
+        if self.draft == other.draft && self.integers != other.integers {
+            let integers = self.integers.max(other.integers);
+            return self
+                .read_under(self.draft, integers, self.validate_formats)
+                .combine(
+                    &other.read_under(other.draft, integers, other.validate_formats),
+                    op,
+                );
+        }
         self.check_operands(other)?;
         let merged = self.merged_definitions(other)?;
         let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &merged.reachable());
@@ -1113,6 +1143,15 @@ impl CanonicalSchema {
             return Err(CanonicalizationError::UnsupportedResult);
         }
         let document = Self::combined_document(merged, &inner, definitions);
+        // Formats two resources read under different drafts may have met on one string, which
+        // no single draft asserting them reads as the string holds them.
+        if !self.validate_formats
+            && !iter::once(&inner)
+                .chain(document.definitions.values())
+                .all(emit::formats_have_an_asserting_draft)
+        {
+            return Err(CanonicalizationError::UnsupportedResult);
+        }
         let inner = if merged.root_as_pointer && is_root_pointer(&inner) {
             // A root read as `#` that comes back alone is that root again.
             document.root.clone()
@@ -1129,6 +1168,7 @@ impl CanonicalSchema {
         Ok(Self::within(
             inner,
             self.draft,
+            self.integers,
             self.pattern_options,
             self.validate_formats,
             document,
@@ -1274,6 +1314,7 @@ impl CanonicalSchema {
             let left_over = Self::within(
                 difference,
                 self.draft,
+                self.integers,
                 self.pattern_options,
                 self.validate_formats,
                 document,
@@ -1363,6 +1404,7 @@ impl CanonicalSchema {
         Ok(Self::new(
             inner,
             self.draft,
+            self.integers,
             self.pattern_options,
             self.validate_formats,
             Arc::new(definitions),
@@ -1445,6 +1487,7 @@ impl CanonicalSchema {
         cyclic: BTreeSet<Arc<str>>,
     ) -> CanonicalizationContext {
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
+            .reading_integers(self.integers)
             .resolving(Arc::clone(definitions), cyclic)
     }
 
@@ -1461,38 +1504,45 @@ impl CanonicalSchema {
             .all(|schema| emit::has_keywords_for(schema, self.draft))
     }
 
-    /// Two modeled schemas of different drafts, each accepting the same values under the earlier
-    /// of the two. Draft 4 tells `1` from `1.0` where no later draft does, so it is the one able to
-    /// say what both accept.
+    /// Two modeled schemas of different drafts or integer rules, each accepting the same values
+    /// under the earlier draft of the two. Where either tells `1` from `1.0`, both do: no other
+    /// rule says what both accept.
     fn under_shared_draft(&self, other: &Self) -> Option<(Self, Self)> {
         let modeled = |schema: &Self| !matches!(schema.schema_kind(), SchemaKind::Raw(_));
-        if self.draft == other.draft || !modeled(self) || !modeled(other) {
+        if (self.draft == other.draft && self.integers == other.integers)
+            || !modeled(self)
+            || !modeled(other)
+        {
             return None;
         }
         let shared = self.draft.min(other.draft);
+        let integers = self.integers.max(other.integers);
         // A draft that leaves `format` unasserted wrote no format into its schema, so asserting
         // them reads both sides as written.
         let validate_formats = self.validate_formats || other.validate_formats;
         Some((
-            self.read_under(shared, validate_formats),
-            other.read_under(shared, validate_formats),
+            self.read_under(shared, integers, validate_formats),
+            other.read_under(shared, integers, validate_formats),
         ))
     }
 
-    /// This schema accepting the same values under `draft`, which is its own or an earlier one.
-    fn read_under(&self, draft: Draft, validate_formats: bool) -> Self {
-        if self.draft == draft || draft != Draft::Draft4 {
+    /// This schema accepting the same values under `draft`, which is its own or an earlier one,
+    /// with `integers` saying which numbers are integers.
+    fn read_under(&self, draft: Draft, integers: IntegerRule, validate_formats: bool) -> Self {
+        if self.integers == integers {
             return Self {
                 draft,
                 validate_formats,
                 ..self.clone()
             };
         }
-        let context = CanonicalizationContext::new(draft, self.pattern_options, validate_formats);
+        let context = CanonicalizationContext::new(draft, self.pattern_options, validate_formats)
+            .reading_integers(integers);
         let read = |schema: &Schema| draft4::under_draft4(schema, &context);
         Self {
             inner: read(&self.inner),
             draft,
+            integers,
             pattern_options: self.pattern_options,
             validate_formats,
             document: Document {

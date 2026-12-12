@@ -236,14 +236,14 @@
     "description": "raw: an unmodeled subschema under `if` keeps the document raw",
     "schema": {
       "if": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     },
     "draft": "draft2020-12",
     "kind": "raw",
     "expected": {
       "if": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     }
   },
@@ -252,7 +252,7 @@
     "schema": {
       "if": true,
       "then": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     },
     "draft": "draft2020-12",
@@ -260,7 +260,7 @@
     "expected": {
       "if": true,
       "then": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     }
   },
@@ -269,7 +269,7 @@
     "schema": {
       "if": true,
       "else": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     },
     "draft": "draft2020-12",
@@ -277,7 +277,7 @@
     "expected": {
       "if": true,
       "else": {
-        "$schema": "http://json-schema.org/draft-04/schema#"
+        "$schema": "https://example.com/unknown-dialect"
       }
     }
   },
