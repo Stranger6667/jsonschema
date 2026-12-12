@@ -2648,6 +2648,38 @@ fn unvalidated_registry_target_keeps_the_document_raw(target: &Value) {
     &[json!({"a": 1})];
     "a 2019-09 keyword draft 7 writes another way"
 )]
+#[test_case(
+    Draft::Draft4,
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "integer",
+        "minimum": 0
+    }),
+    &[json!(0), json!(1), json!(1.0)],
+    &[json!(1.5), json!(-1), json!(-1.0), json!("a")];
+    "a later integer under draft 4"
+)]
+#[test_case(
+    Draft::Draft4,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": ["integer", "string"]
+    }),
+    &[json!(2), json!(2.0), json!("a")],
+    &[json!(2.5), json!(null)];
+    "a later integer beside another type under draft 4"
+)]
+#[test_case(
+    Draft::Draft4,
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "integer",
+        "enum": [1, 2.5, "a"]
+    }),
+    &[json!(1), json!(1.0)],
+    &[json!(2.5), json!("a"), json!(2)];
+    "listed values of a later integer under draft 4"
+)]
 fn a_referenced_resource_is_read_under_its_own_draft(
     draft: Draft,
     target: &Value,
@@ -2708,12 +2740,6 @@ fn a_referenced_resource_is_read_under_its_own_draft(
     "https://example.com/target",
     &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"});
     "a draft 4 resource under a later draft"
-)]
-#[test_case(
-    Draft::Draft4,
-    "https://example.com/target",
-    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer"});
-    "a later resource under draft 4"
 )]
 #[test_case(
     Draft::Draft202012,
