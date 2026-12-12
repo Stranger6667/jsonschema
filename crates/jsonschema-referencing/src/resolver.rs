@@ -323,6 +323,11 @@ impl<'r> Resolver<'r> {
             });
         adds
     }
+    /// Visit the name of every `$dynamicAnchor` a `$dynamicRef` finds in the resource at `uri`.
+    #[doc(hidden)]
+    pub fn for_each_dynamic_anchor(&self, uri: &Uri<String>, visit: impl FnMut(&'r str)) {
+        self.registry.for_each_dynamic_anchor(uri, visit);
+    }
     #[must_use]
     #[inline]
     pub fn dynamic_scope(&self) -> List<Uri<String>> {
