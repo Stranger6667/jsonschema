@@ -64,11 +64,7 @@ impl Settled {
         // `algebra::resolved` walk without a visited set. The order puts each body after the
         // bodies it references, so one pass suffices instead of one round per level of the chain.
         let order = emptiness::settling_order(&parsed.definitions)?;
-        let plain = CanonicalizationContext::new(
-            ctx.draft(),
-            ctx.pattern_options(),
-            ctx.validate_formats(),
-        );
+        let plain = ctx.fresh();
         let mut resolving = reading(&parsed.definitions, ctx);
         for uri in order {
             let body = resolving
@@ -142,7 +138,7 @@ fn approximated(ctx: &CanonicalizationContext) -> bool {
 
 /// A context that resolves references through `definitions`, which hold no cycle.
 fn reading(definitions: &DefinitionMap, ctx: &CanonicalizationContext) -> CanonicalizationContext {
-    CanonicalizationContext::new(ctx.draft(), ctx.pattern_options(), ctx.validate_formats())
+    ctx.fresh()
         .within(FOLD_BUDGET)
         .resolving(Arc::new(definitions.clone()), BTreeSet::new())
 }
