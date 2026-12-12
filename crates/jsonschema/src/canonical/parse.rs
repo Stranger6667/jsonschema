@@ -635,23 +635,20 @@ fn parse_once<'a>(
         });
     };
     // What a resource of another draft says may have no keyword in the draft the form is written
-    // in, and a dynamic scope crossing drafts holds anchors of two kinds, which one digest does not
-    // tell apart.
+    // in.
     if state.facts.reads_another_draft
-        && (state.dynamic_scope.tracked()
-            || state.dynamic_scope.needs_tracking()
-            || !std::iter::once(&root)
-                .chain(state.definitions.values())
-                .all(|schema| {
-                    emit::has_keywords_for(schema, scope.document.draft)
-                        && (scope.document.asserts_formats
-                            || emit::formats_have_an_asserting_draft(schema))
-                }))
+        && !std::iter::once(&root)
+            .chain(state.definitions.values())
+            .all(|schema| {
+                emit::has_keywords_for(schema, scope.document.draft)
+                    && (scope.document.asserts_formats
+                        || emit::formats_have_an_asserting_draft(schema))
+            })
     {
         ctx.note_declined(std::ptr::from_ref(value) as usize);
         return Ok(DocumentParse {
             output: None,
-            needs_dynamic_scope: false,
+            needs_dynamic_scope: state.dynamic_scope.needs_tracking(),
             sources: state.sources,
         });
     }
@@ -944,9 +941,10 @@ pub(crate) struct Kept<'k> {
 }
 
 /// The dynamic-scope facts a target's parse can observe, derived from its resolver: for each
-/// dynamic-anchor name, the outermost scope resource overriding its lexical resolution, and under
-/// 2019-09 the outermost scope resource with `$recursiveAnchor: true`. Equal digests resolve
-/// every dynamic reference in the target identically, so the digest disambiguates definition keys.
+/// dynamic-anchor name, the outermost scope resource overriding its lexical resolution, and the
+/// outermost scope resource with `$recursiveAnchor: true`. The target may reach resources of any
+/// draft, so both kinds count whatever draft refers to it. Equal digests resolve every dynamic
+/// reference in the target identically, so the digest disambiguates definition keys.
 /// Sorted by name; the value set per name is finite, so recursion revisits a key and
 /// [`ParseState::in_progress`] closes the cycle.
 type DynamicEnv = Arc<[(Arc<str>, Arc<str>)]>;
@@ -959,31 +957,24 @@ fn empty_environment() -> DynamicEnv {
     Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
 }
 
-fn dynamic_scope_digest(
-    resolver: &Resolver<'_>,
-    draft: Draft,
-) -> Result<DynamicEnv, CanonicalizationError> {
-    if matches!(draft, Draft::Draft201909) {
-        return recursive_anchor_digest(resolver);
-    }
-    dynamic_anchor_digest(resolver)
-}
-
-/// For each dynamic-anchor name, the outermost scope resource declaring it - the resource the
-/// resolver's overwrite walk would land on when overriding a lexical resolution.
-fn dynamic_anchor_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, CanonicalizationError> {
+fn dynamic_scope_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, CanonicalizationError> {
     let mut bindings: Vec<(Arc<str>, Arc<str>)> = Vec::new();
-    // Innermost to outermost, overwriting on every match, exactly like the resolver's walk.
+    let mut bind = |name: &str, resource: &Arc<str>| match bindings
+        .iter_mut()
+        .find(|(bound, _)| &**bound == name)
+    {
+        Some(binding) => binding.1 = Arc::clone(resource),
+        None => bindings.push((Arc::from(name), Arc::clone(resource))),
+    };
+    // Innermost to outermost, overwriting on every match, exactly like the resolver's walks:
+    // a dynamic anchor counts where the registry holds one, a recursive anchor wherever the
+    // root of a scope resource says `true`.
     for uri in &resolver.dynamic_scope() {
-        let (contents, _, resource_draft) = resolver.lookup(uri.as_str())?.into_inner();
-        let mut names = Vec::new();
-        resource_dynamic_anchor_names(contents, resource_draft, &mut names);
-        for name in names {
-            let resource: Arc<str> = Arc::from(uri.as_str());
-            match bindings.iter_mut().find(|(bound, _)| *bound == name) {
-                Some(binding) => binding.1 = resource,
-                None => bindings.push((name, resource)),
-            }
+        let resource: Arc<str> = Arc::from(uri.as_str());
+        resolver.for_each_dynamic_anchor(uri, |name| bind(name, &resource));
+        let (contents, _, _) = resolver.lookup(uri.as_str())?.into_inner();
+        if resource_root_has_recursive_anchor(contents) {
+            bind(RECURSIVE_ANCHOR_NAME, &resource);
         }
     }
     if bindings.is_empty() {
@@ -991,42 +982,6 @@ fn dynamic_anchor_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, Canonica
     }
     bindings.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(Arc::from(bindings))
-}
-
-/// Every `$dynamicAnchor` name the registry attributes to this resource: its own and those of
-/// subresources, stopping where an identifier starts an embedded resource of its own.
-fn resource_dynamic_anchor_names(contents: &Value, draft: Draft, names: &mut Vec<Arc<str>>) {
-    if let Some(name) = contents
-        .as_object()
-        .and_then(|map| map.get("$dynamicAnchor"))
-        .and_then(Value::as_str)
-    {
-        names.push(Arc::from(name));
-    }
-    for subresource in draft.subresources_of(contents) {
-        if draft.create_resource_ref(subresource).id().is_none() {
-            resource_dynamic_anchor_names(subresource, draft, names);
-        }
-    }
-}
-
-/// The resource a `$recursiveRef` walk lands on: the outermost scope resource with
-/// `$recursiveAnchor: true`, mirroring [`Resolver::lookup_recursive_ref`].
-fn recursive_anchor_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, CanonicalizationError> {
-    let mut landing: Option<Arc<str>> = None;
-    for uri in &resolver.dynamic_scope() {
-        let (contents, _, _) = resolver.lookup(uri.as_str())?.into_inner();
-        if resource_root_has_recursive_anchor(contents) {
-            landing = Some(Arc::from(uri.as_str()));
-        }
-    }
-    match landing {
-        Some(resource) => Ok(Arc::from(vec![(
-            Arc::from(RECURSIVE_ANCHOR_NAME),
-            resource,
-        )])),
-        None => Ok(empty_environment()),
-    }
 }
 
 fn resource_root_has_recursive_anchor(contents: &Value) -> bool {
@@ -4903,7 +4858,7 @@ fn reference_to_definition<'a>(
     }
     let target_resolver = &target_scope.resolver;
     let env = if state.dynamic_scope.tracked() {
-        dynamic_scope_digest(target_resolver, scope.draft())?
+        dynamic_scope_digest(target_resolver)?
     } else {
         empty_environment()
     };

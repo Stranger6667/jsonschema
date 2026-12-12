@@ -2817,24 +2817,188 @@ fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(document: 
     assert!(!written.is_valid(&json!({"a": 1})));
 }
 
-#[test]
-fn a_dynamic_reference_beside_a_resource_of_another_draft_keeps_the_document_raw() {
-    let document = json!({
+#[test_case(
+    &json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "$id": "https://example.com/root",
         "$dynamicAnchor": "node",
+        "type": "object",
         "properties": {
             "old": {
-                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$schema": "http://json-schema.org/draft-07/schema#",
                 "$id": "https://example.com/old",
                 "type": "string"
             },
             "next": {"$dynamicRef": "#node"}
         }
-    });
-    let canonical = canonicalize(&document).expect("canonicalizes");
+    }),
+    &[json!({"old": "a", "next": {"next": {"old": "b"}}})],
+    &[json!({"next": {"old": 1}}), json!({"next": 1})];
+    "beside a resource of a draft without dynamic references"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root",
+        "properties": {
+            "text": {"$ref": "https://example.com/text"},
+            "whole": {"$ref": "https://example.com/whole"}
+        },
+        "$defs": {
+            "text": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/text",
+                "$recursiveAnchor": true,
+                "anyOf": [{"type": "string"}, {"$ref": "https://example.com/between"}]
+            },
+            "whole": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/whole",
+                "$recursiveAnchor": true,
+                "anyOf": [{"type": "integer"}, {"$ref": "https://example.com/between"}]
+            },
+            "between": {
+                "$id": "https://example.com/between",
+                "$ref": "https://example.com/tree"
+            },
+            "tree": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/tree",
+                "$recursiveAnchor": true,
+                "type": "object",
+                "properties": {"child": {"$recursiveRef": "#"}}
+            }
+        }
+    }),
+    &[json!({"text": {"child": "a"}}), json!({"whole": {"child": {"child": 1}}})],
+    &[json!({"text": {"child": 1}}), json!({"whole": {"child": "a"}})];
+    "a recursive reference reached through a resource of a later draft along two paths"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root",
+        "properties": {
+            "text": {"$ref": "https://example.com/text"},
+            "whole": {"$ref": "https://example.com/whole"}
+        },
+        "$defs": {
+            "text": {
+                "$id": "https://example.com/text",
+                "$dynamicAnchor": "node",
+                "anyOf": [{"type": "string"}, {"$ref": "https://example.com/between"}]
+            },
+            "whole": {
+                "$id": "https://example.com/whole",
+                "$dynamicAnchor": "node",
+                "anyOf": [{"type": "integer"}, {"$ref": "https://example.com/between"}]
+            },
+            "between": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/between",
+                "$ref": "https://example.com/tree"
+            },
+            "tree": {
+                "$id": "https://example.com/tree",
+                "$dynamicAnchor": "node",
+                "type": "object",
+                "properties": {"child": {"$dynamicRef": "#node"}}
+            }
+        }
+    }),
+    &[json!({"text": {"child": "a"}}), json!({"whole": {"child": {"child": 1}}})],
+    &[json!({"text": {"child": 1}}), json!({"whole": {"child": "a"}})];
+    "a dynamic reference reached through a resource of an earlier draft along two paths"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root",
+        "$ref": "https://example.com/outer",
+        "$defs": {
+            "outer": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/outer",
+                "$dynamicAnchor": "node",
+                "properties": {
+                    "text": {"$ref": "https://example.com/text"},
+                    "whole": {"$ref": "https://example.com/whole"}
+                }
+            },
+            "text": {
+                "$id": "https://example.com/text",
+                "$dynamicAnchor": "node",
+                "anyOf": [{"type": "string"}, {"$ref": "https://example.com/tree"}]
+            },
+            "whole": {
+                "$id": "https://example.com/whole",
+                "$dynamicAnchor": "node",
+                "anyOf": [{"type": "integer"}, {"$ref": "https://example.com/tree"}]
+            },
+            "tree": {
+                "$id": "https://example.com/tree",
+                "$dynamicAnchor": "node",
+                "type": "object",
+                "properties": {"child": {"$dynamicRef": "#node"}}
+            }
+        }
+    }),
+    &[json!({"text": {"child": "a"}}), json!({"whole": {"child": {"child": 1}}})],
+    &[json!({"text": {"child": 1}}), json!({"whole": {"child": "a"}})];
+    "a dynamic anchor written in a resource of a draft that does not read it"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$id": "https://example.com/root",
+        "properties": {
+            "outer": {"$ref": "https://example.com/outer"},
+            "tree": {"$ref": "https://example.com/tree"}
+        },
+        "$defs": {
+            "outer": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$id": "https://example.com/outer",
+                "$recursiveAnchor": true,
+                "anyOf": [{"type": "string"}, {"$ref": "https://example.com/tree"}]
+            },
+            "tree": {
+                "$id": "https://example.com/tree",
+                "$recursiveAnchor": true,
+                "type": "object",
+                "properties": {"child": {"$recursiveRef": "#"}}
+            }
+        }
+    }),
+    &[json!({"outer": {"child": "a"}}), json!({"tree": {"child": {"child": {}}}})],
+    &[json!({"outer": {"child": 1}}), json!({"tree": {"child": "a"}})];
+    "a recursive anchor written in a resource of a draft that does not read it"
+)]
+fn a_dynamic_scope_crossing_drafts_resolves_as_the_validator_does(
+    document: &Value,
+    accepted: &[Value],
+    rejected: &[Value],
+) {
+    let original = jsonschema::validator_for(document).expect("the document builds");
+    let canonical = canonicalize(document).expect("canonicalizes");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let form = canonical.to_json_schema();
+    let reduced = jsonschema::validator_for(&form).expect("the canonical form builds");
 
-    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+    for instance in accepted {
+        assert!(
+            original.is_valid(instance),
+            "the document rejects {instance}"
+        );
+        assert!(reduced.is_valid(instance), "{instance} against {form}");
+    }
+    for instance in rejected {
+        assert!(
+            !original.is_valid(instance),
+            "the document accepts {instance}"
+        );
+        assert!(!reduced.is_valid(instance), "{instance} against {form}");
+    }
 }
 
 #[test_case(
