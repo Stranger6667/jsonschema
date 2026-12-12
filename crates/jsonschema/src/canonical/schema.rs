@@ -1271,7 +1271,7 @@ impl CanonicalSchema {
         let merged = self.merged_definitions(other)?;
         let same_document = self.document.definitions.as_ref() == merged.definitions.as_ref();
         let reachable = merged.reachable();
-        let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &reachable);
+        let mut cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &reachable);
         Self::check_document_roots(&merged, &merged.definitions)?;
         let mut context = self.context_over(&merged.definitions, cyclic.clone());
         let mut contained = containment::covers(&merged.left, &merged.right, &context);
@@ -1287,8 +1287,9 @@ impl CanonicalSchema {
             merged.sharing_names(&reachable, &cyclic)
         };
         let merged = match shared {
-            Some((shared, cyclic)) => {
-                context = self.context_over(&shared.definitions, cyclic);
+            Some((shared, shared_cyclic)) => {
+                cyclic = shared_cyclic;
+                context = self.context_over(&shared.definitions, cyclic.clone());
                 contained = containment::covers(&shared.left, &shared.right, &context);
                 shared
             }
@@ -1354,10 +1355,10 @@ impl CanonicalSchema {
         // it are a second attempt, and what ends them says nothing about the first.
         let reason = Cell::new(UnknownContainmentReason::CounterexampleNotFound);
         // Whether a value is left over once `removed` is taken away; `None` where undecided.
-        let left_over = |removed: &Schema, budget: u64| {
+        let left_over = |context: &CanonicalizationContext, removed: &Schema, budget: u64| {
             let ((difference, inexact), outgrew) = context.capped(budget, || {
                 context.probe(|| {
-                    Self::difference(&merged.right, removed, &context, definitions, same_document)
+                    Self::difference(&merged.right, removed, context, definitions, same_document)
                 })
             });
             if outgrew || context.outgrew_distribution() {
@@ -1388,46 +1389,65 @@ impl CanonicalSchema {
                 Satisfiability::Unknown(_) => None,
             }
         };
-        Ok(match left_over(&merged.left, COVERS_DIFFERENCE_BUDGET) {
-            Some(true) => Containment::No,
-            // Nothing left over is the coverage itself, proven the other way round.
-            Some(false) => Containment::Yes,
-            // A value that breaks one restriction of this schema is a value it rejects, whatever
-            // the restrictions that stayed undecided say.
-            None => {
-                // A proof that ran out may still hold, which no failed refutation tells.
-                let reason = if context.proof_outgrew() {
-                    UnknownContainmentReason::TooManyRecursiveReferences
-                } else {
-                    reason.get()
-                };
-                let (refuted, _) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
-                    // The restrictions `other` does not share come first: in two versions of one
-                    // document they are few, and the rest cannot tell the versions apart.
-                    restrictions_where_differing(
-                        &merged.left,
-                        &merged.right,
-                        &context,
-                        RESTRICTION_DEPTH,
-                    )
-                    .iter()
-                    .filter(|restriction| **restriction != merged.left)
-                    .chain(&single_restrictions(
-                        &merged.left,
-                        &context,
-                        RESTRICTION_DEPTH,
-                    ))
-                    .any(|restriction| {
-                        left_over(restriction, COVERS_RESTRICTION_BUDGET) == Some(true)
-                    })
-                });
-                if refuted {
-                    Containment::No
-                } else {
-                    Containment::Unknown(reason)
+        // The restrictions `other` does not share are tried before the whole difference: in two
+        // versions of one document they are few, and each costs far less to take away. They run on
+        // a context of their own, so what they approximate within their allowance is not
+        // remembered for the walks after them.
+        let early = self.context_over(definitions, cyclic);
+        let (refuted, _) = early.capped(COVERS_DIFFERENCE_BUDGET, || {
+            restrictions_where_differing(&merged.left, &merged.right, &early, RESTRICTION_DEPTH)
+                .iter()
+                .filter(|restriction| **restriction != merged.left)
+                .any(|restriction| {
+                    left_over(&early, restriction, COVERS_RESTRICTION_BUDGET) == Some(true)
+                })
+        });
+        if refuted {
+            return Ok(Containment::No);
+        }
+        Ok(
+            match left_over(&context, &merged.left, COVERS_DIFFERENCE_BUDGET) {
+                Some(true) => Containment::No,
+                // Nothing left over is the coverage itself, proven the other way round.
+                Some(false) => Containment::Yes,
+                // A value that breaks one restriction of this schema is a value it rejects, whatever
+                // the restrictions that stayed undecided say.
+                None => {
+                    // A proof that ran out may still hold, which no failed refutation tells.
+                    let reason = if context.proof_outgrew() {
+                        UnknownContainmentReason::TooManyRecursiveReferences
+                    } else {
+                        reason.get()
+                    };
+                    let (refuted, _) = context.capped(COVERS_DIFFERENCE_BUDGET, || {
+                        // The restrictions `other` does not share come first: in two versions of one
+                        // document they are few, and the rest cannot tell the versions apart.
+                        restrictions_where_differing(
+                            &merged.left,
+                            &merged.right,
+                            &context,
+                            RESTRICTION_DEPTH,
+                        )
+                        .iter()
+                        .filter(|restriction| **restriction != merged.left)
+                        .chain(&single_restrictions(
+                            &merged.left,
+                            &context,
+                            RESTRICTION_DEPTH,
+                        ))
+                        .any(|restriction| {
+                            left_over(&context, restriction, COVERS_RESTRICTION_BUDGET)
+                                == Some(true)
+                        })
+                    });
+                    if refuted {
+                        Containment::No
+                    } else {
+                        Containment::Unknown(reason)
+                    }
                 }
-            }
-        })
+            },
+        )
     }
 
     /// Every value this schema rejects. Negating a schema that accepts nothing returns `true`.

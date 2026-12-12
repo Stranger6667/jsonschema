@@ -62,6 +62,7 @@
 - `iter_errors` faster on valid objects of schemas with `required`.
 - Validator construction faster for Draft 2019-09 and 2020-12 schemas.
 - `CanonicalSchema.subtract()` faster for objects whose properties are `$ref`s to many definitions.
+- `CanonicalSchema.covers()` up to 20x faster for a small change in a document with large unchanged definitions.
 
 ## [0.65.0] - 2026-12-07
 
