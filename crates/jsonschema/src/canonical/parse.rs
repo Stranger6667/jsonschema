@@ -598,7 +598,7 @@ fn parse_once<'a>(
             needs_tracking: false,
         };
     }
-    let scope = Scope::of_document(resolver.clone(), ctx.root_dialect());
+    let scope = Scope::of_document(resolver.clone(), ctx);
     let parsed = parse_root(value, ctx, &scope, &mut state)?;
     // An intermediate intersection the IR cannot express exactly may have produced nodes, so
     // discard the whole document rather than just that pairing site. An `allOf` outgrowing what the
@@ -1118,6 +1118,13 @@ struct Scope<'a> {
     dialect: Dialect,
     /// The dialect the document itself is read under, which its canonical form is written in.
     document: Dialect,
+    /// Whether the caller said to assert `format` or not, which then holds in every resource.
+    format_assertion: Option<bool>,
+}
+
+/// Whether the two drafts read the format `name` as the same check.
+fn is_one_format(name: &str, left: Draft, right: Draft) -> bool {
+    StringFormat::from_name(left, name) == StringFormat::from_name(right, name)
 }
 
 impl<'a> Deref for Scope<'a> {
@@ -1133,11 +1140,13 @@ impl<'a> Scope<'a> {
         self.dialect.draft
     }
 
-    fn of_document(resolver: Resolver<'a>, document: Dialect) -> Self {
+    fn of_document(resolver: Resolver<'a>, ctx: &CanonicalizationContext) -> Self {
+        let document = ctx.root_dialect();
         Self {
             resolver,
             dialect: document,
             document,
+            format_assertion: ctx.format_assertion(),
         }
     }
 
@@ -1190,16 +1199,16 @@ impl<'a> Scope<'a> {
         } else {
             Dialect {
                 draft,
-                // Whether the document was told to assert formats is not known here, so a resource
-                // of another draft counts as asserting them where either could make it so.
-                asserts_formats: self.document.asserts_formats
-                    || formats_are_assertions_by_default(draft),
+                asserts_formats: self
+                    .format_assertion
+                    .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
             }
         };
         Self {
             resolver,
             dialect,
             document: self.document,
+            format_assertion: self.format_assertion,
         }
     }
 }
@@ -1992,9 +2001,12 @@ impl<'v> Keywords<'v> {
                 // An annotation-only `format` constrains nothing, so it leaves no trace in the IR.
                 ("format", Value::String(name)) if scope.draft().is_known_keyword("format") => {
                     if scope.dialect.asserts_formats {
-                        // The built-in formats differ between drafts, and so does whether the
-                        // written form asserts them.
-                        if scope.reads_another_draft() {
+                        // Written under the document's draft, the format has to be asserted there
+                        // too, and as the same check.
+                        if scope.reads_another_draft()
+                            && !(scope.document.asserts_formats
+                                && is_one_format(name, scope.draft(), scope.document.draft))
+                        {
                             return Ok(Some(Step::Done(None)));
                         }
                         keywords

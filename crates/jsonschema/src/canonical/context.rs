@@ -68,6 +68,9 @@ pub(crate) struct CanonicalizationContext {
     pattern_options: PatternEngineOptions,
     /// When false `format` is an annotation, constrains nothing, and is dropped.
     validate_formats: bool,
+    /// Whether the caller said to assert `format` or not, which then holds in every resource.
+    /// `None` leaves it to each resource's draft.
+    format_assertion: Option<bool>,
     /// `None` caches a rejected pattern so callers don't recompile it.
     regex_cache: RefCell<AHashMap<Arc<str>, Option<Arc<CompiledMatcher>>>>,
     /// The compiled patterns of the document this run reads, which outlive it: every run over that
@@ -139,6 +142,7 @@ impl CanonicalizationContext {
             draft,
             pattern_options,
             validate_formats,
+            format_assertion: None,
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
@@ -438,6 +442,17 @@ impl CanonicalizationContext {
     /// A run with the same settings and nothing remembered.
     pub(crate) fn fresh(&self) -> Self {
         Self::new(self.draft, self.pattern_options, self.validate_formats)
+            .asserting_formats_as_told(self.format_assertion)
+    }
+
+    #[must_use]
+    pub(crate) fn asserting_formats_as_told(mut self, format_assertion: Option<bool>) -> Self {
+        self.format_assertion = format_assertion;
+        self
+    }
+
+    pub(crate) fn format_assertion(&self) -> Option<bool> {
+        self.format_assertion
     }
 
     pub(crate) fn record_inexact_intersection(&self) {
