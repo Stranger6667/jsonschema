@@ -712,7 +712,7 @@
     "schema": {
       "prefixItems": [
         {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       ]
     },
@@ -721,7 +721,7 @@
     "expected": {
       "prefixItems": [
         {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       ]
     }
@@ -731,7 +731,7 @@
     "schema": {
       "items": [
         {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       ]
     },
@@ -740,7 +740,7 @@
     "expected": {
       "items": [
         {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       ]
     }
@@ -752,7 +752,7 @@
         true
       ],
       "additionalItems": {
-        "$schema": "http://json-schema.org/draft-06/schema#"
+        "$schema": "http://json-schema.org/draft-04/schema#"
       }
     },
     "draft": "draft2019-09",
@@ -762,7 +762,7 @@
         true
       ],
       "additionalItems": {
-        "$schema": "http://json-schema.org/draft-06/schema#"
+        "$schema": "http://json-schema.org/draft-04/schema#"
       }
     }
   }

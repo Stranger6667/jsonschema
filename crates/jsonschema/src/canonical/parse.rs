@@ -10,7 +10,7 @@ use crate::{
     canonical::{
         algebra,
         context::{CanonicalizationContext, Dialect},
-        emptiness,
+        emit, emptiness,
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, BoundCardinality,
             BoundNumber, BoundRational, CanonicalJson, ContainsFacet, Distinctness, Divisors,
@@ -20,6 +20,7 @@ use crate::{
         negate, rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
     },
+    compiler::formats_are_assertions_by_default,
     options::PatternSyntax,
     JsonType, JsonTypeSet,
 };
@@ -597,10 +598,7 @@ fn parse_once<'a>(
             needs_tracking: false,
         };
     }
-    let scope = Scope {
-        resolver: resolver.clone(),
-        dialect: ctx.root_dialect(),
-    };
+    let scope = Scope::of_document(resolver.clone(), ctx.root_dialect());
     let parsed = parse_root(value, ctx, &scope, &mut state)?;
     // An intermediate intersection the IR cannot express exactly may have produced nodes, so
     // discard the whole document rather than just that pairing site. An `allOf` outgrowing what the
@@ -620,6 +618,23 @@ fn parse_once<'a>(
             sources: state.sources,
         });
     };
+    // What a resource of another draft says may have no keyword in the draft the form is written
+    // in, and a dynamic scope crossing drafts holds anchors of two kinds, which one digest does not
+    // tell apart.
+    if state.facts.reads_another_draft
+        && (state.dynamic_scope.tracked()
+            || state.dynamic_scope.needs_tracking()
+            || !std::iter::once(&root)
+                .chain(state.definitions.values())
+                .all(|schema| emit::has_keywords_for(schema, scope.document.draft)))
+    {
+        ctx.note_declined(std::ptr::from_ref(value) as usize);
+        return Ok(DocumentParse {
+            output: None,
+            needs_dynamic_scope: false,
+            sources: state.sources,
+        });
+    }
     state.note_parsed_node(value, Some(&root));
     let needs_dynamic_scope = state.dynamic_scope.needs_tracking();
     if pruning == Pruning::Prune {
@@ -686,6 +701,8 @@ struct DocumentFacts {
     /// `reference_to_definition` is the only producer of `Reference`, so this gates the emptiness
     /// pass.
     has_references: bool,
+    /// Whether some resource read is written in another draft than the document.
+    reads_another_draft: bool,
     /// The choices between pointers left undecided for want of a body still being parsed.
     pending_choices: Vec<Vec<Schema>>,
 }
@@ -1099,6 +1116,8 @@ fn parse_root<'a>(
 struct Scope<'a> {
     resolver: Resolver<'a>,
     dialect: Dialect,
+    /// The dialect the document itself is read under, which its canonical form is written in.
+    document: Dialect,
 }
 
 impl<'a> Deref for Scope<'a> {
@@ -1114,27 +1133,73 @@ impl<'a> Scope<'a> {
         self.dialect.draft
     }
 
-    /// The scope of `value`, a subschema of the node this one is at.
-    fn descend_into(&self, value: &Value) -> Result<Self, CanonicalizationError> {
-        let resolver = self
-            .resolver
-            .descend_into(self.draft().create_resource_ref(value))?;
-        Ok(self.at(resolver))
+    fn of_document(resolver: Resolver<'a>, document: Dialect) -> Self {
+        Self {
+            resolver,
+            dialect: document,
+            document,
+        }
     }
 
-    /// The scope of `value`, a schema applied at the node this one is at.
-    fn in_subresource(&self, value: &Value) -> Result<Self, CanonicalizationError> {
+    /// Whether the resource is written in another draft than the document.
+    fn reads_another_draft(&self) -> bool {
+        self.dialect.draft != self.document.draft
+    }
+
+    /// Whether the resource and the document disagree on `1.0` being an integer, which the canonical
+    /// form says one way for the whole document.
+    fn disagrees_on_integers(&self) -> bool {
+        matches!(self.dialect.draft, Draft::Draft4) != matches!(self.document.draft, Draft::Draft4)
+    }
+
+    /// The scope of `value`, a subschema of the node this one is at. Its own `$schema` names the
+    /// draft it is read under.
+    fn descend_into(&self, value: &Value) -> Result<Self, CanonicalizationError> {
+        let draft = self.draft().detect(value);
+        let resolver = self
+            .resolver
+            .descend_into(draft.create_resource_ref(value))?;
+        Ok(self.at(resolver, draft))
+    }
+
+    /// The scope of `siblings`, the keywords written beside a reference at the node this one is at.
+    /// The node is read under the draft it was reached with, whatever `$schema` it carries.
+    fn beside_reference(&self, siblings: &Value) -> Result<Self, CanonicalizationError> {
+        let resolver = self
+            .resolver
+            .descend_into(self.draft().create_resource_ref(siblings))?;
+        Ok(self.at(resolver, self.draft()))
+    }
+
+    /// The scope of `value`, a schema applied at the node this one is at, or `None` where it is
+    /// written in another draft: what is read off it would be said in this node's terms.
+    fn in_subresource(&self, value: &Value) -> Result<Option<Self>, CanonicalizationError> {
+        if self.draft().detect(value) != self.draft() {
+            return Ok(None);
+        }
         let resolver = self
             .resolver
             .in_subresource(self.draft().create_resource_ref(value))?;
-        Ok(self.at(resolver))
+        Ok(Some(self.at(resolver, self.draft())))
     }
 
-    /// The scope a resolver reached from this one is at.
-    fn at(&self, resolver: Resolver<'a>) -> Self {
+    /// The scope a resolver reached from this one is at, in a resource written in `draft`.
+    fn at(&self, resolver: Resolver<'a>, draft: Draft) -> Self {
+        let dialect = if draft == self.document.draft {
+            self.document
+        } else {
+            Dialect {
+                draft,
+                // Whether the document was told to assert formats is not known here, so a resource
+                // of another draft counts as asserting them where either could make it so.
+                asserts_formats: self.document.asserts_formats
+                    || formats_are_assertions_by_default(draft),
+            }
+        };
         Self {
             resolver,
-            dialect: self.dialect,
+            dialect,
+            document: self.document,
         }
     }
 }
@@ -1694,14 +1759,14 @@ impl<'v> Keywords<'v> {
             match (key.as_str(), entry) {
                 ("$schema", Value::String(uri)) => {
                     let declared = Draft::from_schema_uri(uri);
-                    // An unknown dialect has unknowable semantics. A nested one naming the dialect
-                    // already in force is inert - every bundled `meta/*.json` writes it that way.
-                    //
-                    // TODO(canonical): not modeled yet - a nested `$schema` that switches dialect.
-                    if matches!(declared, Draft::Unknown) || (!is_root && declared != scope.draft())
+                    // An unknown dialect has unknowable semantics.
+                    if matches!(declared, Draft::Unknown)
+                        || (!is_root && declared != scope.draft())
+                        || scope.disagrees_on_integers()
                     {
                         return Ok(Some(Step::Done(None)));
                     }
+                    state.facts.reads_another_draft |= scope.reads_another_draft();
                 }
                 // A dynamic anchor names a resource for a later `$dynamicRef`; it accepts every value.
                 // Matched against its declared value shape, so a mistyped one still keeps the doc raw.
@@ -1927,6 +1992,11 @@ impl<'v> Keywords<'v> {
                 // An annotation-only `format` constrains nothing, so it leaves no trace in the IR.
                 ("format", Value::String(name)) if scope.draft().is_known_keyword("format") => {
                     if scope.dialect.asserts_formats {
+                        // The built-in formats differ between drafts, and so does whether the
+                        // written form asserts them.
+                        if scope.reads_another_draft() {
+                            return Ok(Some(Step::Done(None)));
+                        }
                         keywords
                             .formats
                             .push(StringFormat::from_name(scope.draft(), name));
@@ -1942,6 +2012,12 @@ impl<'v> Keywords<'v> {
                 // Together the two decode-then-check the encoded string, which the leaf's independent
                 // facets cannot express - each alone checks the string it sits beside directly, so the
                 // guard only fires when both keywords share this schema object.
+                // Written under another draft, both would be annotations.
+                ("contentMediaType" | "contentEncoding", Value::String(_))
+                    if scope.draft() == Draft::Draft7 && scope.reads_another_draft() =>
+                {
+                    return Ok(Some(Step::Done(None)));
+                }
                 ("contentMediaType", Value::String(name))
                     if scope.draft() == Draft::Draft7 && !map.contains_key("contentEncoding") =>
                 {
@@ -2420,6 +2496,14 @@ fn subschema<'v, 'a: 'v>(
     call_stack_levels: u8,
 ) -> Result<Subschema<'v, 'a>, CanonicalizationError> {
     let scope = scope.descend_into(value)?;
+    if scope.reads_another_draft() {
+        state.facts.reads_another_draft = true;
+        if matches!(scope.draft(), Draft::Unknown) || scope.disagrees_on_integers() {
+            ctx.note_declined(address(value));
+            state.note_parsed_node(value, None);
+            return Ok(Subschema::Parsed(None));
+        }
+    }
     let parsed = match (call_stack_levels.checked_sub(1), value) {
         (Some(_), Value::Bool(accepts)) => {
             state.keep_next_parts = false;
@@ -2776,7 +2860,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         siblings.remove("id");
         let siblings = written.keep(Value::Object(siblings));
         state.keep_next_parts = recording;
-        let scope = self.scope.descend_into(siblings)?;
+        let scope = self.scope.beside_reference(siblings)?;
         self.stage = Stage::Siblings {
             combined,
             siblings,
@@ -3605,7 +3689,9 @@ fn branch_conditionals(
         Value::Object(map) => map,
         Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
     };
-    let scope = scope.in_subresource(branch)?;
+    let Some(scope) = scope.in_subresource(branch)? else {
+        return Ok(None);
+    };
     let scoped = scoped || map.contains_key("$id");
     applied_conditionals(map, ctx, &scope, walk, scoped, base, false, skipped, out)
 }
@@ -4120,7 +4206,7 @@ fn fold_reference(
         match target {
             // No keywords, so nothing is annotated.
             Value::Bool(_) => Ok(Some(())),
-            Value::Object(map) => fold(map, &scope.at(target_resolver), walk),
+            Value::Object(map) => fold(map, &scope.at(target_resolver, target_draft), walk),
             Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => Ok(None),
         }
     })();
@@ -4144,7 +4230,9 @@ fn property_cover(
     };
     // A branch may carry its own `$id`, shifting the base for a `$ref` inside it - same shift
     // the parse performs for every subschema it reads.
-    let scope = scope.in_subresource(branch)?;
+    let Some(scope) = scope.in_subresource(branch)? else {
+        return Ok(None);
+    };
     property_cover_in_scope(map, ctx, &scope, walk, cover)
 }
 
@@ -4309,7 +4397,9 @@ fn item_cover(
         Value::Object(map) => map,
         Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
     };
-    let scope = scope.in_subresource(branch)?;
+    let Some(scope) = scope.in_subresource(branch)? else {
+        return Ok(None);
+    };
     item_cover_in_scope(map, ctx, &scope, walk, cover)
 }
 
@@ -4738,8 +4828,16 @@ fn reference_to_definition<'a>(
 ) -> Result<ResolvedReference<'a>, CanonicalizationError> {
     state.facts.has_references = true;
     let (target, target_resolver, target_draft) = resolved.into_inner();
+    let target_scope = scope.at(target_resolver, target_draft);
+    if scope.reads_another_draft() || target_scope.reads_another_draft() {
+        state.facts.reads_another_draft = true;
+        if matches!(target_draft, Draft::Unknown) || target_scope.disagrees_on_integers() {
+            return Ok(ResolvedReference::Settled(None));
+        }
+    }
+    let target_resolver = &target_scope.resolver;
     let env = if state.dynamic_scope.tracked() {
-        dynamic_scope_digest(&target_resolver, scope.draft())?
+        dynamic_scope_digest(target_resolver, scope.draft())?
     } else {
         empty_environment()
     };
@@ -4761,9 +4859,6 @@ fn reference_to_definition<'a>(
         };
         return Ok(ResolvedReference::Settled(Some(schema)));
     }
-    if target_draft != scope.draft() {
-        return Ok(ResolvedReference::Settled(None));
-    }
     let raw_key = canonical_reference_uri(reference, location, &state.root_base_uri);
     Ok(match register_definition(&raw_key, target, &env, state) {
         Registered::Taken => ResolvedReference::Settled(None),
@@ -4771,7 +4866,7 @@ fn reference_to_definition<'a>(
         Registered::Unparsed(key) => ResolvedReference::Unparsed {
             key,
             target,
-            scope: scope.at(target_resolver),
+            scope: target_scope,
         },
     })
 }

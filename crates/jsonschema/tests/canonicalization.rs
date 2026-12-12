@@ -100,7 +100,7 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
 #[test_case(
     &json!({"properties": {"a": {
         "if": {"required": ["x"]},
-        "then": {"properties": {"b": {"$schema": "http://json-schema.org/draft-06/schema#"}}},
+        "then": {"properties": {"b": {"$schema": "http://json-schema.org/draft-04/schema#"}}},
         "unevaluatedProperties": false
     }}}),
     RawReason::Unmodeled,
@@ -2563,10 +2563,6 @@ fn bundled_metaschemas_are_modeled() {
     &json!({"allOf": [{"prefixItems": [true]}], "prefixItems": 5, "unevaluatedItems": false});
     "padded tuple is not an array"
 )]
-#[test_case(
-    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer"});
-    "target declares another draft"
-)]
 fn unvalidated_registry_target_keeps_the_document_raw(target: &Value) {
     let registry = Registry::new()
         .add("https://example.com/target", target)
@@ -2582,6 +2578,242 @@ fn unvalidated_registry_target_keeps_the_document_raw(target: &Value) {
 
     assert_eq!(canonical.kind(), CanonicalKind::Raw);
     assert_eq!(canonical.to_json_schema(), document);
+}
+
+#[test_case(
+    Draft::Draft202012,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "items": [{"type": "string"}],
+        "additionalItems": false
+    }),
+    &[json!([]), json!(["a"]), json!(5)],
+    &[json!([1]), json!(["a", "b"])];
+    "a 2019-09 tuple under 2020-12"
+)]
+#[test_case(
+    Draft::Draft201909,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "prefixItems": [{"type": "string"}],
+        "items": false
+    }),
+    &[json!([]), json!(["a"]), json!(5)],
+    &[json!([1]), json!(["a", "b"])];
+    "a 2020-12 tuple under 2019-09"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "object",
+        "if": {"required": ["a"]},
+        "then": false
+    }),
+    &[json!({}), json!({"a": 1})],
+    &[json!(5)];
+    "a draft 6 resource holding the name of a draft 7 keyword"
+)]
+#[test_case(
+    Draft::Draft202012,
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/whole",
+        "type": "string",
+        "definitions": {"whole": {"type": "integer"}}
+    }),
+    &[json!(1)],
+    &[json!("a"), json!(1.5)];
+    "a draft 7 reference beside other keywords under 2020-12"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$ref": "#/$defs/whole",
+        "minimum": 3,
+        "$defs": {"whole": {"type": "integer"}}
+    }),
+    &[json!(3)],
+    &[json!("a"), json!(2)];
+    "a 2019-09 reference beside other keywords under draft 7"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "dependentRequired": {"a": ["b"]}
+    }),
+    &[json!({}), json!({"a": 1, "b": 2}), json!({"b": 1})],
+    &[json!({"a": 1})];
+    "a 2019-09 keyword draft 7 writes another way"
+)]
+fn a_referenced_resource_is_read_under_its_own_draft(
+    draft: Draft,
+    target: &Value,
+    accepted: &[Value],
+    rejected: &[Value],
+) {
+    let registry = Registry::new()
+        .add("https://example.com/target", target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$ref": "https://example.com/target"});
+    let canonical = options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .canonicalize(&document)
+        .expect("canonicalizes");
+    let written = jsonschema::options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .build(&document)
+        .expect("the document builds");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let reduced = jsonschema::options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .build(&canonical.to_json_schema())
+        .expect("the canonical form builds");
+
+    for instance in accepted {
+        assert!(written.is_valid(instance), "{instance}");
+        assert!(reduced.is_valid(instance), "{instance}");
+    }
+    for instance in rejected {
+        assert!(!written.is_valid(instance), "{instance}");
+        assert!(!reduced.is_valid(instance), "{instance}");
+    }
+}
+
+#[test_case(
+    Draft::Draft7,
+    "https://example.com/target",
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "contains": {"type": "string"},
+        "minContains": 2
+    });
+    "a count of matching items under a draft without one"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "format": "ipv4"});
+    "a format the resource asserts and the document does not"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"});
+    "a content keyword only draft 7 asserts"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"});
+    "a draft 4 resource under a later draft"
+)]
+#[test_case(
+    Draft::Draft4,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "integer"});
+    "a later resource under draft 4"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target#/definitions/whole",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "definitions": {"whole": {"type": "integer"}}
+    });
+    "a schema inside a draft 4 resource under a later draft"
+)]
+fn a_referenced_resource_the_document_draft_cannot_express_keeps_the_document_raw(
+    draft: Draft,
+    reference: &str,
+    target: &Value,
+) {
+    let registry = Registry::new()
+        .add("https://example.com/target", target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$ref": reference});
+    let canonical = options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .canonicalize(&document)
+        .expect("canonicalizes");
+
+    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+    assert_eq!(canonical.to_json_schema(), document);
+}
+
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/$defs/any",
+        "$defs": {"any": true},
+        "dependentRequired": {"a": ["b"]}
+    });
+    "at the root of a document read under a draft it does not declare"
+)]
+#[test_case(
+    &json!({
+        "$ref": "#/examples/0",
+        "examples": [{
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$ref": "#/$defs/any",
+            "dependentRequired": {"a": ["b"]}
+        }],
+        "$defs": {"any": true}
+    });
+    "at a reference target outside any subschema position"
+)]
+fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(document: &Value) {
+    let canonical = options()
+        .with_draft(Draft::Draft201909)
+        .canonicalize(document)
+        .expect("canonicalizes");
+    let build = |schema: &Value| {
+        jsonschema::options()
+            .with_draft(Draft::Draft201909)
+            .build(schema)
+            .expect("the schema builds")
+    };
+    let written = build(document);
+    let reduced = build(&canonical.to_json_schema());
+
+    for instance in [json!({"a": 1}), json!({"a": 1, "b": 2}), json!({})] {
+        assert_eq!(
+            written.is_valid(&instance),
+            reduced.is_valid(&instance),
+            "{instance}"
+        );
+    }
+    assert!(!written.is_valid(&json!({"a": 1})));
+}
+
+#[test]
+fn a_dynamic_reference_beside_a_resource_of_another_draft_keeps_the_document_raw() {
+    let document = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root",
+        "$dynamicAnchor": "node",
+        "properties": {
+            "old": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/old",
+                "type": "string"
+            },
+            "next": {"$dynamicRef": "#node"}
+        }
+    });
+    let canonical = canonicalize(&document).expect("canonicalizes");
+
+    assert_eq!(canonical.kind(), CanonicalKind::Raw);
 }
 
 // The suite pins the error variant; these pin what a caller reads off it.

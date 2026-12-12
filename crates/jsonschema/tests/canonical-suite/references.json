@@ -2473,5 +2473,86 @@
       { "data": { "a": 1 }, "valid": true },
       { "data": { "a": 1.0 }, "valid": false }
     ]
+  },
+  {
+    "description": "ir: an embedded resource of another draft is read under its own",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://example.com/root",
+      "type": "object",
+      "properties": { "pair": { "$ref": "https://example.com/old" } },
+      "$defs": {
+        "old": {
+          "$schema": "https://json-schema.org/draft/2019-09/schema",
+          "$id": "https://example.com/old",
+          "type": "array",
+          "items": [{ "type": "string" }],
+          "additionalItems": false
+        }
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "pair": { "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fold" }
+      },
+      "$defs": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fold": {
+          "type": "array",
+          "prefixItems": [{ "type": "string" }],
+          "maxItems": 1
+        }
+      }
+    },
+    "tests": [
+      { "data": {}, "valid": true },
+      { "data": { "pair": [] }, "valid": true },
+      { "data": { "pair": ["a"] }, "valid": true },
+      { "data": { "pair": [1] }, "valid": false },
+      { "data": { "pair": ["a", "b"] }, "valid": false },
+      { "data": { "pair": 5 }, "valid": false }
+    ]
+  },
+  {
+    "description": "ir: resources of two drafts referencing each other",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://example.com/root",
+      "type": "object",
+      "properties": { "next": { "$ref": "https://example.com/old" } },
+      "$defs": {
+        "old": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/old",
+          "type": "object",
+          "properties": { "back": { "$ref": "https://example.com/root" } },
+          "dependencies": { "back": ["tag"] }
+        }
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "next": { "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fold" }
+      },
+      "$defs": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fold": {
+          "anyOf": [
+            { "type": "object", "properties": { "back": false } },
+            { "type": "object", "properties": { "back": { "$ref": "#" } }, "required": ["tag"] }
+          ]
+        }
+      }
+    },
+    "tests": [
+      { "data": {}, "valid": true },
+      { "data": { "next": {} }, "valid": true },
+      { "data": { "next": { "back": {}, "tag": 1 } }, "valid": true },
+      { "data": { "next": { "back": {} } }, "valid": false },
+      { "data": { "next": { "back": { "next": 5 }, "tag": 1 } }, "valid": false },
+      { "data": { "next": 5 }, "valid": false }
+    ]
   }
 ]
