@@ -45,6 +45,7 @@
 - For an optional property added to an object with `additionalProperties: false`.
 - For an object that must hold a property only `propertyNames` or `additionalProperties: false` names, also for `satisfiability`.
 - For a change nested under properties or array items of a document with large unchanged definitions.
+- For a change inside one `anyOf` branch or `allOf` subschema of a document with large unchanged definitions.
 - For a property added to an object with `additionalProperties: false` and eight or more other properties.
 - For a raised `maxItems` or `maxProperties` of 64 or more, also for `satisfiability` of arrays and objects that long.
 - For a property added to an object with `additionalProperties: false` that sits under `additionalProperties` or `patternProperties`.

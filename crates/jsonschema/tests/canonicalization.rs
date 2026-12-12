@@ -6908,6 +6908,82 @@ fn covers_refutes_through_one_restriction_next_to_an_undecided_choice(
     assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
 }
 
+// Both sides choose a target by `version`, and differ in one target and in the type they accept,
+// so the refutation rests on a restriction taken where their choices differ.
+#[test]
+fn covers_refutes_where_two_choices_between_targets_differ() {
+    let chosen_by_version = |pattern: &str, target: &str| json!({"if": {"properties": {"version": {"pattern": pattern}}}, "then": {"$ref": target}});
+    let any_value = json!({
+        "allOf": [
+            chosen_by_version("^1", "#/$defs/first"),
+            chosen_by_version("^2", "#/$defs/third"),
+            chosen_by_version("^3", "#/$defs/second")
+        ],
+        "$defs": {
+            "first": {"properties": {"version": {"$ref": "#/$defs/first"}}},
+            "second": {},
+            "third": {}
+        }
+    });
+    let objects_only = json!({
+        "type": "object",
+        "allOf": [
+            chosen_by_version("^1", "#/$defs/first"),
+            chosen_by_version("^2", "#"),
+            chosen_by_version("^3", "#/$defs/second")
+        ],
+        "$defs": {
+            "first": {"properties": {"version": {"$ref": "#/$defs/first"}}},
+            "second": {}
+        }
+    });
+    let covered = canonicalize(&any_value).expect("canonicalizes");
+    let covering = canonicalize(&objects_only).expect("canonicalizes");
+
+    assert_eq!(
+        covering.covers(&covered).expect("compares"),
+        Containment::No
+    );
+    let number = json!(5);
+    assert!(validator_for(&any_value)
+        .expect("compiles")
+        .is_valid(&number));
+    assert!(!validator_for(&objects_only)
+        .expect("compiles")
+        .is_valid(&number));
+}
+
+// The covering side accepts every value: its one `then` target holds a format no checker knows.
+// A restriction taken from the branch that differs has to keep the branches next to it.
+#[test_case(&json!({"version": 0, "name": "a"}); "the version the covered side constrains")]
+#[test_case(&json!({"version": 1}); "the version the covering side names")]
+#[test_case(&json!({"version": 2, "name": 3}); "another version")]
+#[test_case(&json!(5); "a value that is no object")]
+fn covers_does_not_refute_a_side_accepting_every_value(instance: &Value) {
+    let chosen_by_version = |version: u64, release: Value| {
+        json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "allOf": [{
+                "if": {"properties": {"version": {"const": version}}},
+                "then": {"$ref": "#/$defs/release"}
+            }],
+            "$defs": {"release": release}
+        })
+    };
+    let any_value = chosen_by_version(1, json!({"properties": {"version": {"format": "custom"}}}));
+    let named = chosen_by_version(0, json!({"properties": {"name": {"type": "string"}}}));
+    let covering = canonicalize(&any_value).expect("canonicalizes");
+    let covered = canonicalize(&named).expect("canonicalizes");
+
+    assert_ne!(
+        covering.covers(&covered).expect("compares"),
+        Containment::No
+    );
+    assert!(validator_for(&any_value)
+        .expect("compiles")
+        .is_valid(instance));
+}
+
 // The property holding the choice is itself undecided, so the refutation rests on one restriction
 // of that property.
 #[test]
