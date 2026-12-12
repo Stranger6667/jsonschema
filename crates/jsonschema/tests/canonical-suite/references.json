@@ -2649,5 +2649,51 @@
       { "data": "nope", "valid": false },
       { "data": 5, "valid": false }
     ]
+  },
+  {
+    "description": "ir: a draft 4 document tells its own integers from those of an embedded later resource",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "id": "https://example.com/root",
+      "type": "object",
+      "properties": {
+        "own": { "type": "integer" },
+        "other": { "$ref": "https://example.com/later" }
+      },
+      "definitions": {
+        "later": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/later",
+          "type": "integer",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "type": "object",
+      "properties": {
+        "other": {
+          "$ref": "#/definitions/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Flater"
+        },
+        "own": { "type": "integer" }
+      },
+      "definitions": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Flater": {
+          "type": "number",
+          "minimum": 1,
+          "multipleOf": 1
+        }
+      }
+    },
+    "tests": [
+      { "data": {}, "valid": true },
+      { "data": { "own": 1 }, "valid": true },
+      { "data": { "own": 1.0 }, "valid": false },
+      { "data": { "other": 1 }, "valid": true },
+      { "data": { "other": 1.0 }, "valid": true },
+      { "data": { "other": 0 }, "valid": false },
+      { "data": { "other": 1.5 }, "valid": false }
+    ]
   }
 ]

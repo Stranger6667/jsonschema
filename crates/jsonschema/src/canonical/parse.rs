@@ -10,7 +10,7 @@ use crate::{
     canonical::{
         algebra,
         context::{CanonicalizationContext, Dialect},
-        emit, emptiness,
+        draft4, emit, emptiness,
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, BoundCardinality,
             BoundNumber, BoundRational, CanonicalJson, ContainsFacet, Distinctness, Divisors,
@@ -1155,10 +1155,10 @@ impl<'a> Scope<'a> {
         self.dialect.draft != self.document.draft
     }
 
-    /// Whether the resource and the document disagree on `1.0` being an integer, which the canonical
-    /// form says one way for the whole document.
-    fn disagrees_on_integers(&self) -> bool {
-        matches!(self.dialect.draft, Draft::Draft4) != matches!(self.document.draft, Draft::Draft4)
+    /// Whether the resource is written in Draft 4 and the document is not. Only Draft 4 tells `1`
+    /// from `1.0`, which the form of a later document has no way to say.
+    fn is_draft4_under_a_later_document(&self) -> bool {
+        matches!(self.dialect.draft, Draft::Draft4) && !matches!(self.document.draft, Draft::Draft4)
     }
 
     /// The scope of `value`, a subschema of the node this one is at. Its own `$schema` names the
@@ -1771,7 +1771,7 @@ impl<'v> Keywords<'v> {
                     // An unknown dialect has unknowable semantics.
                     if matches!(declared, Draft::Unknown)
                         || (!is_root && declared != scope.draft())
-                        || scope.disagrees_on_integers()
+                        || scope.is_draft4_under_a_later_document()
                     {
                         return Ok(Some(Step::Done(None)));
                     }
@@ -2392,6 +2392,13 @@ impl<'v> Keywords<'v> {
             ));
         }
 
+        // A draft after 4 counts `1.0` as an integer. Read where the run does not, its `integer` is
+        // every number a whole divisor accepts.
+        let integers_hold_whole_numbers = !ctx.integer_valued_numbers_are_integers()
+            && !matches!(scope.draft(), Draft::Draft4)
+            && type_set.is_some_and(|set| {
+                set.contains(JsonType::Integer) && !set.contains(JsonType::Number)
+            });
         if real_minimum.is_some() || real_maximum.is_some() || !multiple_of.is_empty() {
             let leaf = NumberLeaf {
                 minimum: real_minimum,
@@ -2404,7 +2411,9 @@ impl<'v> Keywords<'v> {
             // intersected with `integer` through an `allOf`, and there it is the only form left to
             // express.
             let bounds = algebra::integer_bounds_within(&leaf)?;
-            if type_set == Some(JsonTypeSet::from(JsonType::Integer)) {
+            if type_set == Some(JsonTypeSet::from(JsonType::Integer))
+                && !integers_hold_whole_numbers
+            {
                 parts.push((
                     PartKind::Number,
                     algebra::integer_leaf(
@@ -2454,8 +2463,20 @@ impl<'v> Keywords<'v> {
 
         let base = match (type_set, accepted_values(enum_values, const_value)) {
             (None, None) => Schema::truthy(),
+            (Some(set), None) if integers_hold_whole_numbers => {
+                let whole = draft4::integer_valued_numbers(ctx);
+                let rest = set.remove(JsonType::Integer);
+                if rest.is_empty() {
+                    whole
+                } else {
+                    algebra::union(vec![type_set_schema(rest), whole], ctx)
+                }
+            }
             (Some(set), None) => type_set_schema(set),
             (None, Some(values)) => canonicalize_value_set(values),
+            (Some(set), Some(values)) if integers_hold_whole_numbers => {
+                canonicalize_value_set(values_of_types(values, set))
+            }
             (Some(set), Some(values)) => restrict_values_to_types(values, set, ctx),
         };
         // A schema object's keywords all apply to the same value at once, so combine them by intersection.
@@ -2513,7 +2534,7 @@ fn subschema<'v, 'a: 'v>(
     let scope = scope.descend_into(value)?;
     if scope.reads_another_draft() {
         state.facts.reads_another_draft = true;
-        if matches!(scope.draft(), Draft::Unknown) || scope.disagrees_on_integers() {
+        if matches!(scope.draft(), Draft::Unknown) || scope.is_draft4_under_a_later_document() {
             ctx.note_declined(address(value));
             state.note_parsed_node(value, None);
             return Ok(Subschema::Parsed(None));
@@ -4846,7 +4867,8 @@ fn reference_to_definition<'a>(
     let target_scope = scope.at(target_resolver, target_draft);
     if scope.reads_another_draft() || target_scope.reads_another_draft() {
         state.facts.reads_another_draft = true;
-        if matches!(target_draft, Draft::Unknown) || target_scope.disagrees_on_integers() {
+        if matches!(target_draft, Draft::Unknown) || target_scope.is_draft4_under_a_later_document()
+        {
             return Ok(ResolvedReference::Settled(None));
         }
     }
@@ -5196,17 +5218,22 @@ fn accepted_values(
     values
 }
 
+/// The values whose type is in the set.
+fn values_of_types(values: Vec<CanonicalJson>, set: JsonTypeSet) -> Vec<CanonicalJson> {
+    let cover = SchemaKind::semantic_cover(set);
+    values
+        .into_iter()
+        .filter(|value| cover.contains(value.json_type()))
+        .collect()
+}
+
 /// Intersect accepted values with a `type` set: drop values outside it, then pack the rest.
 pub(crate) fn restrict_values_to_types(
     values: Vec<CanonicalJson>,
     set: JsonTypeSet,
     ctx: &CanonicalizationContext,
 ) -> Schema {
-    let cover = SchemaKind::semantic_cover(set);
-    let filtered: Vec<CanonicalJson> = values
-        .into_iter()
-        .filter(|value| cover.contains(value.json_type()))
-        .collect();
+    let filtered = values_of_types(values, set);
     if !keeps_draft4_integer_guard(set, ctx) {
         return canonicalize_value_set(filtered);
     }

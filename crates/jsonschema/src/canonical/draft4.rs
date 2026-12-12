@@ -27,6 +27,11 @@ pub(crate) fn under_draft4(schema: &Schema, draft4: &CanonicalizationContext) ->
     rename::replace_references(schema, &IntegersAsNumbers { draft4 })
 }
 
+/// The numbers a draft counting `1.0` as an integer calls integers, said under Draft 4.
+pub(crate) fn integer_valued_numbers(draft4: &CanonicalizationContext) -> Schema {
+    IntegersAsNumbers { draft4 }.as_number(&IntegerLeaf::default())
+}
+
 struct IntegersAsNumbers<'a> {
     draft4: &'a CanonicalizationContext,
 }
