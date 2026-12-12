@@ -3935,6 +3935,8 @@ fn settings_chosen_by_kind(kinds: usize) -> Value {
 #[test_case(64; "sixty four kinds")]
 #[test_case(125; "one hundred and twenty five kinds")]
 #[test_case(200; "two hundred kinds")]
+#[test_case(225; "two hundred and twenty five kinds")]
+#[test_case(255; "two hundred and fifty five kinds")]
 fn many_conditionals_on_one_key_are_modeled(kinds: usize) {
     let document = settings_chosen_by_kind(kinds);
     let canonical = canonicalize(&document).expect("canonicalizes");
@@ -3958,6 +3960,27 @@ fn many_conditionals_on_one_key_are_modeled(kinds: usize) {
             "{instance}"
         );
     }
+}
+
+// Minimizing a union this wide costs more than one union may spend, so its branches are written
+// as they came: none takes on a sibling's kinds.
+#[test]
+fn a_union_too_wide_to_minimize_keeps_its_branches() {
+    const KINDS: usize = 125;
+    let form = canonicalize(&settings_chosen_by_kind(KINDS))
+        .expect("canonicalizes")
+        .to_json_schema();
+
+    let objects: Vec<&Value> = form["anyOf"]
+        .as_array()
+        .expect("a choice between kinds")
+        .iter()
+        .filter(|branch| branch["type"] == "object")
+        .collect();
+    assert_eq!(objects.len(), KINDS + 1);
+    assert!(objects
+        .iter()
+        .all(|branch| branch["properties"]["kind"].get("anyOf").is_none()));
 }
 
 fn tagged_envelope_with_conditionals(condition: fn(&str) -> Value) -> Value {
