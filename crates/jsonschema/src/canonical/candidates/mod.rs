@@ -53,6 +53,7 @@ pub(crate) type Visit<'v> = dyn FnMut(Value) -> ControlFlow<()> + 'v;
 
 /// Offer each instance worth trying against `node` to `visit` until it breaks. A candidate proves
 /// nothing on its own - `algebra::accepts_value` decides - so the sequence only has to be short.
+/// A search started while another runs offers nothing.
 pub(crate) fn search<'a>(
     node: &'a Schema,
     target: &dyn Fn(&str) -> Option<&'a Schema>,
@@ -62,17 +63,20 @@ pub(crate) fn search<'a>(
     ctx: &CanonicalizationContext,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    search_on_one_value(
-        node,
-        target,
-        depth,
-        IN_PLACE_STEPS,
-        keys,
-        budget,
-        &FirstInstances::default(),
-        ctx,
-        visit,
-    )
+    ctx.outermost_candidate_search(|| {
+        search_on_one_value(
+            node,
+            target,
+            depth,
+            IN_PLACE_STEPS,
+            keys,
+            budget,
+            &FirstInstances::default(),
+            ctx,
+            visit,
+        )
+    })
+    .unwrap_or(ControlFlow::Continue(()))
 }
 
 /// The first instance built for a schema at a depth, by the address of the schema: a schema that

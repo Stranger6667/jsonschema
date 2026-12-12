@@ -50,6 +50,7 @@
 #### Canonicalization
 
 - `CanonicalSchema.covers()` raising an error for two schemas that each use `$ref: "#"`.
+- Stack overflow in `CanonicalSchema.covers()` for recursive objects with many properties.
 - `CanonicalSchema.subtract()` keeping a difference `CanonicalSchema.satisfiability()` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema.to_json_schema()` for deeply nested schemas.

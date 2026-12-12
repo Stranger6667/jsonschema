@@ -6641,6 +6641,78 @@ fn negate_intersected_draft4_closed_pattern_maps_keeps_validation_parity(instanc
     );
 }
 
+// A union of many object branches looks for a value one branch takes and its siblings miss, and
+// that search negates property schemas, which builds unions of its own.
+// Spawning a thread with a set stack size is unsupported on wasm targets.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn covers_fits_a_default_stack_for_a_recursive_object_with_many_properties() {
+    let document = json!({
+        "$ref": "#/$defs",
+        "required": ["b", "ref"],
+        "additionalProperties": false,
+        "anyOf": [
+            {"required": ["first"]},
+            {"required": ["second"]},
+            {"required": ["third"]}
+        ],
+        "properties": {
+            "b": {},
+            "e": {"pattern": " "},
+            "ref": {},
+            "c": {"type": "array"},
+            "first": {},
+            "fourth": {"type": "object"},
+            "a": {"$ref": "#/$defs/node"},
+            "third": {"type": "array"},
+            "second": {"type": "array"},
+            "d": {"$ref": ""}
+        },
+        "$defs": {
+            "node": {
+                "$ref": "#/$defs",
+                "additionalProperties": false,
+                "properties": {
+                    "third": {"type": "object"},
+                    "first": {"type": "object"},
+                    "b": {"$ref": "#/$defs/leaf"}
+                }
+            },
+            "leaf": {
+                "additionalProperties": false,
+                "properties": {
+                    "second": {"type": "array"},
+                    "fourth": {"type": "object"},
+                    "third": {"type": "array"},
+                    "first": {"type": "array"},
+                    "e": {"type": "object", "additionalProperties": {"$ref": "#/$defs/leaf"}},
+                    "a": {},
+                    "b": {}
+                },
+                "dependentSchemas": {
+                    "second": {"properties": {"a": false, "b": false}}
+                }
+            }
+        }
+    });
+    let (narrower, wider) = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let recursive = canonicalize(&document).expect("canonicalizes");
+            let anything = canonicalize(&json!({})).expect("canonicalizes");
+            (
+                anything.covers(&recursive).expect("compares"),
+                recursive.covers(&anything).expect("compares"),
+            )
+        })
+        .expect("spawns")
+        .join()
+        .expect("returns");
+    assert_eq!(narrower, Containment::Yes);
+    // The empty object lacks the required keys.
+    assert_ne!(wider, Containment::Yes);
+}
+
 // Intersecting two documents reshapes a key constraint past the closed map either was parsed from.
 #[test_case(
     &json!({"patternProperties": {"^a": {"type": "integer"}}, "additionalProperties": false}),
