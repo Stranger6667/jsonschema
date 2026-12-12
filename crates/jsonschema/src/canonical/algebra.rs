@@ -2901,7 +2901,8 @@ fn drop_size_bound_covered_by_sibling(
 /// agree. The objects the widening adds all hold the key with a value the sibling's entry accepts,
 /// so the check needs no negation: the widened leaf with the key required under the sibling's entry
 /// must sit inside the sibling. A union with the sibling entry lifted to `True` drops the entry.
-/// Widening only ever widens an entry, and there are finitely many, so the loop is bounded.
+/// Widening only ever widens an entry, and there are finitely many, so the loop is bounded. One
+/// call widens every entry it can: each widening costs a walk over all pairs to find.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "properties": {"a": {"type": "string"}}},
@@ -2915,6 +2916,7 @@ fn widen_entry_covered_by_sibling(
     leaves: &mut [ObjectLeaf],
     ctx: &CanonicalizationContext,
 ) -> bool {
+    let mut any_widened = false;
     for index in 0..leaves.len() {
         if leaves[index].additional.is_some() {
             continue;
@@ -2954,7 +2956,7 @@ fn widen_entry_covered_by_sibling(
                 let entry = leaves[index]
                     .properties
                     .get(&key)
-                    .expect("the key came from this leaf");
+                    .expect("a widening that drops the entry ends the walk over its siblings");
                 let sibling_entry = leaves[sibling].properties.get(&key);
                 if sibling_entry == Some(entry) {
                     continue;
@@ -2968,6 +2970,33 @@ fn widen_entry_covered_by_sibling(
                     })
                 });
                 if entry_covers_sibling {
+                    continue;
+                }
+                // What the widening adds holds the key under the sibling's entry whatever the
+                // union comes to, so whether the sibling covers it is asked first: most pairs end
+                // here, before a union is built for them.
+                let mut gained = leaves[index].clone();
+                match sibling_entry {
+                    Some(other) => {
+                        gained.properties.insert(Arc::clone(&key), other.clone());
+                    }
+                    None => {
+                        gained.properties.remove(&key);
+                    }
+                }
+                if let Err(position) = gained.required.binary_search(&key) {
+                    gained.required.insert(position, Arc::clone(&key));
+                }
+                let gained = object_leaf(gained, ctx);
+                let covered = holds_exactly(ctx, || {
+                    matches!(gained.kind(), SchemaKind::False)
+                        || intersect(
+                            gained.clone(),
+                            object_leaf(leaves[sibling].clone(), ctx),
+                            ctx,
+                        ) == gained
+                });
+                if !covered {
                     continue;
                 }
                 let mut widened = leaves[index].clone();
@@ -3015,35 +3044,16 @@ fn widen_entry_covered_by_sibling(
                         widened.properties.remove(&key);
                     }
                 }
-                let mut gained = widened.clone();
-                match leaves[sibling].properties.get(&key) {
-                    Some(other) => {
-                        gained.properties.insert(Arc::clone(&key), other.clone());
-                    }
-                    None => {
-                        gained.properties.remove(&key);
-                    }
-                }
-                if let Err(position) = gained.required.binary_search(&key) {
-                    gained.required.insert(position, Arc::clone(&key));
-                }
-                let gained = object_leaf(gained, ctx);
-                let covered = holds_exactly(ctx, || {
-                    matches!(gained.kind(), SchemaKind::False)
-                        || intersect(
-                            gained.clone(),
-                            object_leaf(leaves[sibling].clone(), ctx),
-                            ctx,
-                        ) == gained
-                });
-                if covered {
-                    leaves[index] = widened;
-                    return true;
+                let entry_stays = widened.properties.contains_key(&key);
+                leaves[index] = widened;
+                any_widened = true;
+                if !entry_stays {
+                    break;
                 }
             }
         }
     }
-    false
+    any_widened
 }
 
 /// Which operand of an intersection a union was.
