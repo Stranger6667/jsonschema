@@ -3361,6 +3361,10 @@ const PROPERTY_FROM_NEW_DEFINITION: &str = r##"{"type": "object", "properties": 
 const ROOT_AT_SECOND_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/1", "$defs": {"A": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}}"##;
 const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs": {"A": {"anyOf": [{"type": "string", "maxLength": 3}]}}}"##;
 
+// Each version embeds the resource under one definition name and a different `$id`.
+const ROOT_AT_EMBEDDED_ITEM: &str = r#"{"$ref": "https://example.com/item/1", "$defs": {"item": {"$id": "https://example.com/item/1", "type": "string"}}}"#;
+const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/2", "$defs": {"item": {"$id": "https://example.com/item/2", "type": "string", "maxLength": 3}}}"#;
+
 #[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
 #[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
 #[test_case(ANY_OBJECT, UNSUPPORTED, &["--output", "json"], 4, "compare_json_unsupported"; "json report for an unsupported schema")]
@@ -3392,6 +3396,7 @@ const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs"
 #[test_case(INTEGER_OR_STRING, INTEGER_OR_SHORT_STRING, &[], 1, "compare_alternative_changed"; "narrowing located in an alternative changed in place")]
 #[test_case(INLINE_PROPERTY, PROPERTY_FROM_NEW_DEFINITION, &[], 1, "compare_root_with_new_definition"; "narrowing located at a root referring to a new definition")]
 #[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
+#[test_case(ROOT_AT_EMBEDDED_ITEM, ROOT_AT_EMBEDDED_SHORT_ITEM, &[], 1, "compare_embedded_resource_replaced"; "narrowing located at a root referring to an embedded resource with another identifier")]
 #[test_case(ANY_STRING, EMAIL, &[], 0, "compare_equal"; "format as an annotation")]
 #[test_case(ANY_STRING, EMAIL, &["--assert-format"], 1, "compare_format_asserted"; "format as an assertion")]
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, &[], 0, "compare_equal"; "one schema under two drafts")]
