@@ -55,6 +55,7 @@
 - `covers` returning an `IncompatibleOperands` error for two schemas that each use `$ref: "#"`.
 - `subtract` keeping a difference `satisfiability` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
+- `PreparedDocument::canonicalize_at` reading a schema inside an embedded resource by the draft and base URI of the document instead of the resource's own.
 - Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.
 - **CLI**: `jsonschema-cli canonicalize` failing on a remote `$ref` instead of fetching it.
 

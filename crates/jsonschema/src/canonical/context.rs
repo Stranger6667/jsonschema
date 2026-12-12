@@ -92,6 +92,9 @@ pub(crate) struct CanonicalizationContext {
     /// Whether the caller said to assert `format` or not, which then holds in every resource.
     /// `None` leaves it to each resource's draft.
     format_assertion: Option<bool>,
+    /// The draft of the resource the schema this run reads belongs to, where the run reads a
+    /// schema selected out of a document rather than the document.
+    selected_from: Option<Draft>,
     /// `None` caches a rejected pattern so callers don't recompile it.
     regex_cache: RefCell<AHashMap<Arc<str>, Option<Arc<CompiledMatcher>>>>,
     /// The compiled patterns of the document this run reads, which outlive it: every run over that
@@ -165,6 +168,7 @@ impl CanonicalizationContext {
             pattern_options,
             validate_formats,
             format_assertion: None,
+            selected_from: None,
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
@@ -466,6 +470,17 @@ impl CanonicalizationContext {
     pub(crate) fn reading_integers(mut self, integers: IntegerRule) -> Self {
         self.integers = integers;
         self
+    }
+
+    /// The same context reading a schema selected out of a resource written in `draft`.
+    #[must_use]
+    pub(crate) fn selecting_from(mut self, draft: Draft) -> Self {
+        self.selected_from = Some(draft);
+        self
+    }
+
+    pub(crate) fn selected_from(&self) -> Option<Draft> {
+        self.selected_from
     }
 
     /// A run with the same settings and nothing remembered.
