@@ -1803,6 +1803,12 @@ fn choice_of(definition: &Value) -> Option<(&'static str, &Vec<Value>)> {
     })
 }
 
+/// Whether the two definitions are embedded resources with different identifiers. References
+/// choose such a resource by its identifier, so one does not stand in for the other.
+fn are_different_resources(old: &Value, new: &Value) -> bool {
+    old.get("$id").and_then(Value::as_str) != new.get("$id").and_then(Value::as_str)
+}
+
 /// `schema` without `keywords`.
 fn without(schema: &Value, keywords: &[&str]) -> Value {
     match schema {
@@ -1834,6 +1840,9 @@ fn edits(old: &Value, new: &Value) -> Vec<Edit> {
             let Some(new_body) = new_definitions.get(name) else {
                 continue;
             };
+            if are_different_resources(old_body, new_body) {
+                continue;
+            }
             let (old_choice, new_choice) = (choice_of(old_body), choice_of(new_body));
             let (Some((choice, old_alternatives)), Some((_, new_alternatives))) =
                 (old_choice, new_choice)
@@ -1889,6 +1898,8 @@ fn edits(old: &Value, new: &Value) -> Vec<Edit> {
 
 /// The old version with one part taken from the new one. Definitions only the new version holds
 /// come along, since the part may refer to them; a definition nothing refers to changes nothing.
+/// An embedded resource of the new version comes along under a free name when the old version
+/// holds another resource under its name.
 fn with_edit(old: &Value, new: &Value, edit: &Edit) -> Value {
     let mut hybrid = old.clone();
     for container in DEFINITION_KEYWORDS {
@@ -1902,8 +1913,18 @@ fn with_edit(old: &Value, new: &Value, edit: &Edit) -> Value {
             continue;
         };
         for (name, body) in new_definitions {
-            if !definitions.contains_key(name) {
-                definitions.insert(name.clone(), body.clone());
+            match definitions.get(name) {
+                None => {
+                    definitions.insert(name.clone(), body.clone());
+                }
+                Some(held) if are_different_resources(held, body) => {
+                    let mut free = format!("{name}-new");
+                    while definitions.contains_key(&free) || new_definitions.contains_key(&free) {
+                        free.push_str("-new");
+                    }
+                    definitions.insert(free, body.clone());
+                }
+                Some(_) => {}
             }
         }
     }

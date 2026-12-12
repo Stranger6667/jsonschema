@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- **CLI**: `jsonschema-cli compare` listing parts as undecided for bundled schemas whose embedded resources changed their `$id`.
+
 ## [0.66.0] - 2026-12-12
 
 ### Added
