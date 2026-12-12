@@ -512,17 +512,23 @@ impl CanonicalSchema {
     /// Emit this canonical schema back to JSON Schema.
     #[must_use]
     pub fn to_json_schema(&self) -> Value {
+        let formats = emit::Formats::new(self.validate_formats);
         if self.inner == self.document.root {
             // Parsing already drops what the document never names, so the whole map belongs here.
-            return emit::to_json_schema(&self.inner, self.draft, &self.document.definitions);
+            return emit::to_json_schema(
+                &self.inner,
+                self.draft,
+                &self.document.definitions,
+                &formats,
+            );
         }
         let definitions = emit::reachable_definitions(
             &self.inner,
             &self.document.root,
             &self.document.definitions,
         );
-        let value = emit::to_json_schema(&self.inner, self.draft, &definitions);
-        emit::rebind_document_root(value, &self.document.root, self.draft)
+        let value = emit::to_json_schema(&self.inner, self.draft, &definitions, &formats);
+        emit::rebind_document_root(value, &self.document.root, self.draft, &formats)
     }
 
     /// Whether any instance satisfies this schema.

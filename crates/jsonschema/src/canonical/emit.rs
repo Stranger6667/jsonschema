@@ -1,6 +1,6 @@
 //! IR -> JSON Schema emit.
 
-use std::{borrow::Cow, iter::Zip, sync::Arc, vec::Drain};
+use std::{borrow::Cow, cell::Cell, iter::Zip, sync::Arc, vec::Drain};
 
 use referencing::Draft;
 use serde_json::{json, Map, Value};
@@ -11,7 +11,7 @@ use crate::{
         ir::{
             ArrayLeaf, BoundCardinality, BoundRational, CanonicalJson, ContainsFacet, Distinctness,
             Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf, ObjectViolation,
-            Schema, SchemaKind, StringLeaf,
+            Schema, SchemaKind, StringFormat, StringLeaf,
         },
         DefinitionMap, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
     },
@@ -109,12 +109,84 @@ pub(crate) fn has_keywords_for(schema: &Schema, draft: Draft) -> bool {
     }
 }
 
-pub(crate) fn to_json_schema(root: &Schema, draft: Draft, definitions: &DefinitionMap) -> Value {
-    let value = emit(root.kind(), draft);
+/// How the formats a form asserts are written.
+pub(crate) struct Formats {
+    /// Whether the draft the form is written in asserts `format`.
+    asserted: bool,
+    /// How many strings were written as a resource of a draft that asserts `format`. Names the
+    /// next one.
+    resources: Cell<u32>,
+}
+
+impl Formats {
+    pub(crate) fn new(asserted: bool) -> Self {
+        Self {
+            asserted,
+            resources: Cell::new(0),
+        }
+    }
+
+    /// `written`, the keywords of `leaf`, as a resource of a draft that asserts the formats it
+    /// holds, where the draft around it reads `format` as an annotation.
+    // e.g.  2020-12: {"type": "string", "format": "ipv4"}
+    //       =>  {"$id": "urn:jsonschema:asserted-format:0",
+    //            "$schema": "http://json-schema.org/draft-07/schema#",
+    //            "type": "string", "format": "ipv4"}
+    fn asserting(&self, written: Value, leaf: &StringLeaf) -> Value {
+        if self.asserted || (leaf.formats.is_empty() && leaf.excluded_formats.is_empty()) {
+            return written;
+        }
+        let Value::Object(mut map) = written else {
+            return written;
+        };
+        let read_alike = |draft: Draft| {
+            leaf.formats
+                .iter()
+                .chain(&leaf.excluded_formats)
+                .all(|format| StringFormat::from_name(draft, format.as_str()) == *format)
+        };
+        let draft = if read_alike(Draft::Draft7) {
+            Draft::Draft7
+        } else {
+            debug_assert!(
+                read_alike(Draft::Draft6),
+                "a format asserted under a draft that does not assert them was read under Draft 6 or 7"
+            );
+            Draft::Draft6
+        };
+        let resource = self.resources.get();
+        self.resources.set(resource + 1);
+        map.insert(
+            "$id".into(),
+            Value::String(format!("{ASSERTED_FORMAT_PREFIX}{resource}")),
+        );
+        if let Some(uri) = schema_uri(draft) {
+            map.insert("$schema".into(), Value::String(uri.into()));
+        }
+        Value::Object(map)
+    }
+}
+
+/// Starts the `$id` of a string written as a resource of a draft that asserts `format`.
+const ASSERTED_FORMAT_PREFIX: &str = "urn:jsonschema:asserted-format:";
+
+pub(crate) fn to_json_schema(
+    root: &Schema,
+    draft: Draft,
+    definitions: &DefinitionMap,
+    formats: &Formats,
+) -> Value {
+    let value = emit(root.kind(), draft, formats);
     if matches!(root.kind(), SchemaKind::Raw(_)) {
         return value;
     }
-    let value = attach_definitions(value, definitions, draft);
+    // The root takes the `$schema` of the form, so a resource of another draft goes below it.
+    let value = if value.get("$schema").is_some() {
+        keyed("allOf", Value::Array(vec![value]))
+    } else {
+        value
+    };
+    let value = attach_definitions(value, definitions, draft, formats);
     match schema_uri(draft) {
         Some(uri) => with_schema_uri(value, uri),
         None => value,
@@ -125,12 +197,14 @@ pub(crate) fn to_json_schema(root: &Schema, draft: Draft, definitions: &Definiti
 /// list, so the call stack stays this shallow however deep the schema nests.
 const CALL_STACK_LEVELS: u8 = 16;
 
-fn emit(root: &SchemaKind, draft: Draft) -> Value {
+fn emit(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
     emit_holder(
         root,
         draft,
+        formats,
         Subschemas::Called {
             draft,
+            formats,
             levels: CALL_STACK_LEVELS,
         },
     )
@@ -139,7 +213,11 @@ fn emit(root: &SchemaKind, draft: Draft) -> Value {
 /// Where the values of a schema's subschemas come from.
 enum Subschemas<'a, 'b> {
     /// Each is emitted by a call, under which `levels` more may nest.
-    Called { draft: Draft, levels: u8 },
+    Called {
+        draft: Draft,
+        formats: &'b Formats,
+        levels: u8,
+    },
     /// All are emitted already, in the order they are listed.
     Listed(Zip<Drain<'b, &'a Schema>, Drain<'b, Value>>),
 }
@@ -147,16 +225,22 @@ enum Subschemas<'a, 'b> {
 impl Subschemas<'_, '_> {
     fn take(&mut self, schema: &Schema) -> Value {
         match self {
-            Self::Called { draft, levels } => match levels.checked_sub(1) {
+            Self::Called {
+                draft,
+                formats,
+                levels,
+            } => match levels.checked_sub(1) {
                 Some(levels) => emit_holder(
                     schema.kind(),
                     *draft,
+                    formats,
                     Subschemas::Called {
                         draft: *draft,
+                        formats,
                         levels,
                     },
                 ),
-                None => emit_listed(schema.kind(), *draft),
+                None => emit_listed(schema.kind(), *draft, formats),
             },
             // A schema may leave a listed subschema unplaced, so the ones ahead are passed over.
             Self::Listed(listed) => listed
@@ -178,7 +262,7 @@ struct Holder<'a> {
 
 /// Emit `root`, keeping the schemas still waiting for their subschemas in a list instead of on the
 /// call stack.
-fn emit_listed(root: &SchemaKind, draft: Draft) -> Value {
+fn emit_listed(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
     let mut subschemas = Vec::new();
     let mut values = Vec::new();
     list_subschemas(root, &mut subschemas);
@@ -206,7 +290,7 @@ fn emit_listed(root: &SchemaKind, draft: Draft) -> Value {
                 .drain(holder.first_subschema..)
                 .zip(values.drain(holder.first_value..)),
         );
-        let value = emit_holder(holder.kind, draft, listed);
+        let value = emit_holder(holder.kind, draft, formats, listed);
         holders.pop();
         if holders.is_empty() {
             return value;
@@ -266,7 +350,12 @@ fn emit_true(draft: Draft) -> Value {
 }
 
 /// Emit `kind` around the values of its subschemas.
-fn emit_holder(kind: &SchemaKind, draft: Draft, mut subschemas: Subschemas<'_, '_>) -> Value {
+fn emit_holder(
+    kind: &SchemaKind,
+    draft: Draft,
+    formats: &Formats,
+    mut subschemas: Subschemas<'_, '_>,
+) -> Value {
     let subschemas = &mut subschemas;
     match kind {
         SchemaKind::True => emit_true(draft),
@@ -279,7 +368,7 @@ fn emit_holder(kind: &SchemaKind, draft: Draft, mut subschemas: Subschemas<'_, '
         }
         SchemaKind::Const(value) => keyed("const", value.to_value()),
         SchemaKind::Enum(values) => emit_enum(values.as_slice()),
-        SchemaKind::String(leaf) => emit_string(leaf.get()),
+        SchemaKind::String(leaf) => formats.asserting(emit_string(leaf.get()), leaf.get()),
         SchemaKind::Integer(leaf) => emit_integer(leaf.get()),
         SchemaKind::Number(leaf) => emit_number(leaf.get(), draft),
         SchemaKind::Array(leaf) => emit_array(leaf.get(), draft, subschemas),
@@ -335,7 +424,12 @@ fn emit_reference(uri: &str, draft: Draft) -> Value {
     keyed("$ref", Value::String(reference))
 }
 
-fn attach_definitions(mut value: Value, definitions: &DefinitionMap, draft: Draft) -> Value {
+fn attach_definitions(
+    mut value: Value,
+    definitions: &DefinitionMap,
+    draft: Draft,
+    formats: &Formats,
+) -> Value {
     if definitions.is_empty() {
         return value;
     }
@@ -347,13 +441,13 @@ fn attach_definitions(mut value: Value, definitions: &DefinitionMap, draft: Draf
         let mut entries: Map<_, _> = definitions
             .iter()
             .filter_map(|(uri, schema)| {
-                definition_name(uri, prefix).map(|name| (name, emit(schema.kind(), draft)))
+                definition_name(uri, prefix).map(|name| (name, emit(schema.kind(), draft, formats)))
             })
             .collect();
         if keyword == generated_keyword {
             for (uri, schema) in definitions {
                 if uri.starts_with(CANONICAL_REFERENCE_PREFIX) {
-                    entries.insert(uri.as_ref().to_owned(), emit(schema.kind(), draft));
+                    entries.insert(uri.as_ref().to_owned(), emit(schema.kind(), draft, formats));
                 }
             }
         }
@@ -377,14 +471,19 @@ const SCHEMA_MAP_KEYWORDS: [&str; 4] = ["properties", "patternProperties", "$def
 /// Give the document root a name of its own inside `value`, so the pointers a node carries keep
 /// naming that root once the node is read as a document. A node naming no root stands alone
 /// already and takes no copy of one.
-pub(crate) fn rebind_document_root(mut value: Value, root: &Schema, draft: Draft) -> Value {
+pub(crate) fn rebind_document_root(
+    mut value: Value,
+    root: &Schema,
+    draft: Draft,
+    formats: &Formats,
+) -> Value {
     let keyword = definition_keyword(draft);
     let name = free_definition_name(value.get(keyword));
     let pointer = format!("#/{keyword}/{name}");
     if !rebind_root_pointers(&mut value, &pointer) {
         return value;
     }
-    let mut body = emit(root.kind(), draft);
+    let mut body = emit(root.kind(), draft, formats);
     rebind_root_pointers(&mut body, &pointer);
     if let Value::Object(map) = &mut value {
         if let Some(Value::Object(entries)) = map.get_mut(keyword) {
