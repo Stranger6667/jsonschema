@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.66.0] - 2026-12-12
+
 ### Added
 
 - `CanonicalSchema.excludes_integer_valued_floats` for whether `integer` rejects a whole number written with a fraction, like `1.0`.
@@ -1965,7 +1967,8 @@
 ## 0.1.0 - 2020-06-09
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.65.0...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.0...HEAD
+[0.66.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.65.0...python-v0.66.0
 [0.65.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.1...python-v0.65.0
 [0.64.1]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.0...python-v0.64.1
 [0.64.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.63.2...python-v0.64.0
