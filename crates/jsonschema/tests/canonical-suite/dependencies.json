@@ -286,7 +286,7 @@
     "schema": {
       "dependentSchemas": {
         "a": {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       }
     },
@@ -295,7 +295,7 @@
     "expected": {
       "dependentSchemas": {
         "a": {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       }
     }
@@ -305,7 +305,7 @@
     "schema": {
       "dependencies": {
         "a": {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       }
     },
@@ -314,7 +314,7 @@
     "expected": {
       "dependencies": {
         "a": {
-          "$schema": "http://json-schema.org/draft-06/schema#"
+          "$schema": "http://json-schema.org/draft-04/schema#"
         }
       }
     }

@@ -5,6 +5,7 @@
 ### Changed
 
 - Canonicalization of object schemas with many `if`/`then` branches on one property's `const`, which ran out of intersections and kept the document `Raw`.
+- Canonicalization of schemas that reference or embed a resource written in another draft, among Drafts 6 to 2020-12, which kept the document `Raw`.
 - **BREAKING**: `CanonicalSchema#covers` to answer with the reason it could not decide, one of `Canonical::UnknownContainmentReason::ALL`, in place of `:unknown`.
 - **BREAKING**: `CanonicalSchema#satisfiability` to answer with the reason it could not decide, one of `Canonical::UnknownSatisfiabilityReason::ALL`, in place of `:unknown`.
 
