@@ -232,8 +232,9 @@ fn single_restrictions(
 }
 
 /// Schemas that each keep one restriction of `covering`, taken where `covered` differs from it: a
-/// property or the array elements both describe differently, down to the innermost such place.
-/// Each accepts every value `covering` accepts. Empty where the two are equal.
+/// property, the array elements, or a subschema of `allOf` or `anyOf` both describe differently,
+/// down to the innermost such place. Each accepts every value `covering` accepts. Empty where the
+/// two are equal.
 // e.g.  covering {"properties": {"a": {"properties": {"b": {"type": "string"}}}, "c": {"type": "null"}}}
 //       covered  {"properties": {"a": {"properties": {"b": {}}}, "c": {"type": "null"}}}
 //       =>  [{"properties": {"a": {"properties": {"b": {"type": "string"}}}}}]
@@ -286,6 +287,68 @@ fn restrictions_where_differing(
                         ctx,
                     )
                 }));
+            }
+        }
+        (SchemaKind::AllOf(these), SchemaKind::AllOf(others))
+            if these.as_slice().len() == others.as_slice().len() =>
+        {
+            restrictions.push(covering.clone());
+            let pairs = || these.as_slice().iter().zip(others.as_slice());
+            // What both sides demand alike stays beside each restriction, unless it names a
+            // target: negating a whole target costs more than the restriction saves.
+            let shared: Vec<&Schema> = pairs()
+                .filter(|(conjunct, counterpart)| {
+                    conjunct == counterpart && !algebra::contains_reference(conjunct)
+                })
+                .map(|(conjunct, _)| conjunct)
+                .collect();
+            for (conjunct, counterpart) in pairs() {
+                if conjunct == counterpart {
+                    continue;
+                }
+                for nested in restrictions_where_differing(conjunct, counterpart, ctx, depth) {
+                    if nested == *conjunct && matches!(conjunct.kind(), SchemaKind::Reference(_)) {
+                        continue;
+                    }
+                    restrictions.push(shared.iter().fold(nested, |restriction, conjunct| {
+                        algebra::intersect(restriction, (*conjunct).clone(), ctx)
+                    }));
+                }
+            }
+        }
+        (SchemaKind::AnyOf(these), SchemaKind::AnyOf(others))
+            if these.as_slice().len() == others.as_slice().len() =>
+        {
+            restrictions.push(covering.clone());
+            let mut differing = false;
+            let branches: Vec<Schema> = these
+                .as_slice()
+                .iter()
+                .zip(others.as_slice())
+                .map(|(branch, counterpart)| {
+                    let nested = restrictions_where_differing(branch, counterpart, ctx, depth)
+                        .into_iter()
+                        .find(|nested| nested != branch);
+                    if let Some(nested) = nested {
+                        differing = true;
+                        return nested;
+                    }
+                    // A branch the other side shares keeps what it demands without naming a
+                    // target.
+                    let SchemaKind::AllOf(conjuncts) = branch.kind() else {
+                        return branch.clone();
+                    };
+                    conjuncts
+                        .as_slice()
+                        .iter()
+                        .filter(|conjunct| !algebra::contains_reference(conjunct))
+                        .cloned()
+                        .reduce(|left, right| algebra::intersect(left, right, ctx))
+                        .unwrap_or_else(|| branch.clone())
+                })
+                .collect();
+            if differing {
+                restrictions.push(algebra::union(branches, ctx));
             }
         }
         _ => {}
