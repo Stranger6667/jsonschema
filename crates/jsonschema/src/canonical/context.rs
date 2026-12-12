@@ -147,6 +147,8 @@ pub(crate) struct CanonicalizationContext {
     /// Address of the first subschema whose parse declined, for the pointer naming it. Compared
     /// against the document's nodes, never read through.
     declined_at: Cell<Option<usize>>,
+    /// Whether a search for candidate instances is running.
+    searching_candidates: Cell<bool>,
 }
 
 /// Intersections one run may take before giving up and leaving the document `Raw`; a row of
@@ -182,6 +184,7 @@ impl CanonicalizationContext {
             intersections_taken: Cell::new(0),
             outgrew_cases: Cell::new(false),
             declined_at: Cell::new(None),
+            searching_candidates: Cell::new(false),
             definitions: None,
             cyclic: BTreeSet::new(),
             guarded: OnceCell::new(),
@@ -481,6 +484,17 @@ impl CanonicalizationContext {
 
     pub(crate) fn selected_from(&self) -> Option<Draft> {
         self.selected_from
+    }
+
+    /// Run `search` unless a search for candidate instances is already running. A search builds
+    /// schemas of its own, and one started for those would start more without end.
+    pub(crate) fn outermost_candidate_search<T>(&self, search: impl FnOnce() -> T) -> Option<T> {
+        if self.searching_candidates.replace(true) {
+            return None;
+        }
+        let found = search();
+        self.searching_candidates.set(false);
+        Some(found)
     }
 
     /// A run with the same settings and nothing remembered.
