@@ -54,6 +54,7 @@
 - `CanonicalSchema.subtract()` keeping a difference `CanonicalSchema.satisfiability()` cannot decide for a `$ref` under `additionalProperties` or `patternProperties` taken from a copy of its target.
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - Stack overflow in `CanonicalSchema.to_json_schema()` for deeply nested schemas.
+- Canonicalization of objects with dozens of `if`/`then` on one property, which kept the document `Raw`.
 
 ### Performance
 

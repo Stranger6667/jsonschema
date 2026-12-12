@@ -58,6 +58,7 @@
 - Stack overflow in `canonicalize` for long `$ref` chains.
 - `PreparedDocument::canonicalize_at` reading a schema inside an embedded resource by the draft and base URI of the document instead of the resource's own.
 - Stack overflow in `CanonicalSchema::to_json_schema` for deeply nested schemas.
+- Canonicalization of objects with dozens of `if`/`then` on one property, which kept the document `Raw`.
 - **CLI**: `jsonschema-cli canonicalize` failing on a remote `$ref` instead of fetching it.
 
 ### Performance

@@ -3911,6 +3911,55 @@ fn payload_definitions() -> Value {
     definitions
 }
 
+fn settings_chosen_by_kind(kinds: usize) -> Value {
+    let conditionals: Vec<Value> = (0..kinds)
+        .map(|index| {
+            json!({
+                "if": {"properties": {"kind": {"const": format!("kind{index}")}}},
+                "then": {"properties": {"settings": {
+                    "type": "object",
+                    "properties": {format!("option{index}"): {"type": "string"}}
+                }}}
+            })
+        })
+        .collect();
+    json!({
+        "type": "object",
+        "required": ["kind"],
+        "additionalProperties": false,
+        "properties": {"kind": {"type": "string"}, "settings": {"type": "object"}},
+        "allOf": conditionals
+    })
+}
+
+#[test_case(64; "sixty four kinds")]
+#[test_case(125; "one hundred and twenty five kinds")]
+#[test_case(200; "two hundred kinds")]
+fn many_conditionals_on_one_key_are_modeled(kinds: usize) {
+    let document = settings_chosen_by_kind(kinds);
+    let canonical = canonicalize(&document).expect("canonicalizes");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let original = validator_for(&document).expect("compiles");
+    let reduced = validator_for(&canonical.to_json_schema()).expect("the canonical form compiles");
+
+    for instance in [
+        json!({"kind": "kind3", "settings": {"option3": "a"}}),
+        json!({"kind": "kind3", "settings": {"option3": 1}}),
+        json!({"kind": "kind3", "settings": {"option4": 1}}),
+        json!({"kind": "other", "settings": {"option3": 1}}),
+        json!({"kind": "kind3"}),
+        json!({"settings": {}}),
+        json!({"kind": "kind3", "more": 1}),
+        json!(1),
+    ] {
+        assert_eq!(
+            reduced.is_valid(&instance),
+            original.is_valid(&instance),
+            "{instance}"
+        );
+    }
+}
+
 fn tagged_envelope_with_conditionals(condition: fn(&str) -> Value) -> Value {
     let tags: Vec<String> = (0..PAYLOAD_TAGS).map(|tag| format!("tag{tag}")).collect();
     let conditionals: Vec<Value> = tags
