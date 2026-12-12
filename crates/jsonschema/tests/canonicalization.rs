@@ -2700,12 +2700,6 @@ fn a_referenced_resource_is_read_under_its_own_draft(
 #[test_case(
     Draft::Draft202012,
     "https://example.com/target",
-    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "format": "ipv4"});
-    "a format the resource asserts and the document does not"
-)]
-#[test_case(
-    Draft::Draft202012,
-    "https://example.com/target",
     &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"});
     "a content keyword only draft 7 asserts"
 )]
@@ -2840,6 +2834,14 @@ fn a_dynamic_reference_beside_a_resource_of_another_draft_keeps_the_document_raw
     true;
     "in a resource whose draft does not assert, under a document whose draft does"
 )]
+#[test_case(
+    Draft::Draft202012,
+    None,
+    "https://json-schema.org/draft/2020-12/schema",
+    "http://json-schema.org/draft-07/schema#",
+    false;
+    "in a resource whose draft asserts, under a document whose draft does not"
+)]
 fn a_format_in_a_referenced_resource_is_asserted_as_that_resource_says(
     draft: Draft,
     validate_formats: Option<bool>,
@@ -2878,6 +2880,38 @@ fn a_format_in_a_referenced_resource_is_asserted_as_that_resource_says(
         assert!(!validator.is_valid(&json!(5)));
         assert_eq!(validator.is_valid(&json!("nope")), accepts_other_strings);
     }
+}
+
+#[test]
+fn a_document_reaching_an_asserted_format_compares_with_one_of_its_own_draft() {
+    let target = json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "string",
+        "format": "ipv4"
+    });
+    let registry = Registry::new()
+        .add("https://example.com/target", &target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonicalize = |document: &Value| {
+        options()
+            .with_draft(Draft::Draft202012)
+            .with_registry(&registry)
+            .canonicalize(document)
+            .expect("canonicalizes")
+    };
+    let any_string = canonicalize(&json!({"type": "string"}));
+    let address = canonicalize(&json!({"$ref": "https://example.com/target"}));
+
+    assert_eq!(
+        any_string.covers(&address).expect("comparable"),
+        Containment::Yes
+    );
+    assert_eq!(
+        address.covers(&any_string).expect("comparable"),
+        Containment::No
+    );
 }
 
 #[test]
