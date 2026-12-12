@@ -3166,6 +3166,81 @@ fn strings_under_a_format_two_drafts_check_differently_do_not_intersect() {
     ));
 }
 
+#[test_case(
+    "/properties/value",
+    &[json!(1.0)],
+    &[json!(1), json!(2.0)];
+    "the resource itself"
+)]
+#[test_case(
+    "/properties/value/definitions/whole",
+    &[json!(1)],
+    &[json!(1.0), json!("a")];
+    "a schema inside the resource"
+)]
+#[test_case(
+    "/properties/value/definitions/named",
+    &[json!(1)],
+    &[json!(1.0), json!("a")];
+    "a reference inside the resource, relative to it"
+)]
+#[test_case(
+    "/properties/address",
+    &[json!("127.0.0.1"), json!(1)],
+    &[json!("nope")];
+    "a resource of a draft that asserts formats"
+)]
+#[test_case(
+    "/properties/a~1b%25c",
+    &[json!(1)],
+    &[json!(1.0)];
+    "a resource under a key a pointer and a fragment both escape"
+)]
+fn a_selected_schema_is_read_under_the_draft_of_its_resource(
+    pointer: &str,
+    accepted: &[Value],
+    rejected: &[Value],
+) {
+    let document = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root",
+        "properties": {
+            "value": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "id": "https://example.com/old",
+                "not": {"type": "integer"},
+                "enum": [1],
+                "definitions": {
+                    "whole": {"type": "integer"},
+                    "named": {"$ref": "#/definitions/whole"}
+                }
+            },
+            "address": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$id": "https://example.com/address",
+                "format": "ipv4"
+            },
+            "a/b%25c": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "id": "https://example.com/escaped",
+                "type": "integer"
+            }
+        }
+    });
+    let prepared = options().prepare(&document).expect("prepares");
+    let canonical = prepared.canonicalize_at(pointer).expect("canonicalizes");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let form = canonical.to_json_schema();
+    let reduced = jsonschema::validator_for(&form).expect("the canonical form builds");
+
+    for instance in accepted {
+        assert!(reduced.is_valid(instance), "{instance} against {form}");
+    }
+    for instance in rejected {
+        assert!(!reduced.is_valid(instance), "{instance} against {form}");
+    }
+}
+
 #[test]
 fn a_prepared_document_keeps_draft4_integers_in_every_read() {
     let document = json!({

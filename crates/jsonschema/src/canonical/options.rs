@@ -7,7 +7,7 @@ use std::{
 };
 
 use ahash::{AHashMap, AHashSet};
-use referencing::{Draft, Registry, Retrieve, Uri};
+use referencing::{Draft, Registry, Resolver, Retrieve, Uri};
 use serde_json::Value;
 
 use crate::{
@@ -205,6 +205,14 @@ impl PreparedDocument<'_> {
             .sharing_regexes(Arc::clone(&self.regexes))
     }
 
+    /// A context for reading a schema of this document out of a resource written in `draft`.
+    fn selecting(&self, draft: Option<Draft>) -> CanonicalizationContext {
+        match draft {
+            Some(draft) => self.context().selecting_from(draft),
+            None => self.context(),
+        }
+    }
+
     /// The draft the document was read under.
     #[must_use]
     pub fn draft(&self) -> Draft {
@@ -217,7 +225,7 @@ impl PreparedDocument<'_> {
     ///
     /// Same as [`crate::canonicalize`].
     pub fn canonicalize(&self) -> Result<CanonicalSchema, CanonicalizationError> {
-        self.reduce(self.document)
+        self.reduce(self.document, None)
     }
 
     /// Canonicalize the subschema at `pointer`, in the document's context.
@@ -230,11 +238,29 @@ impl PreparedDocument<'_> {
         let target = referencing::pointer(self.document, pointer)
             .ok_or_else(|| CanonicalizationError::PointerNotFound(pointer.to_string()))?;
         match target {
-            Value::Bool(_) | Value::Object(_) => self.reduce(target),
+            Value::Bool(_) | Value::Object(_) => {
+                self.reduce(target, self.resource_of(pointer, target))
+            }
             other @ (Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
                 Err(CanonicalizationError::InvalidSchemaType(other.to_string()))
             }
         }
+    }
+
+    /// Where `target`, the schema at `pointer`, resolves its references from, and the draft of the
+    /// resource it belongs to. A resource embedded in the document has its own of both.
+    fn resource_of(&self, pointer: &str, target: &Value) -> Option<(Resolver<'_>, Draft)> {
+        let (registry, base_uri) = self.resolution.as_ref()?;
+        let fragment = format!(
+            "#{}",
+            percent_encoding::utf8_percent_encode(pointer, POINTER_IN_FRAGMENT)
+        );
+        let (found, resolver, draft) = registry
+            .resolver(base_uri.clone())
+            .lookup(&fragment)
+            .ok()?
+            .into_inner();
+        std::ptr::eq(found, target).then_some((resolver, draft))
     }
 
     /// The subschemas that accept no value, by pointer, each with why.
@@ -343,7 +369,11 @@ impl PreparedDocument<'_> {
         }
     }
 
-    fn reduce(&self, target: &Value) -> Result<CanonicalSchema, CanonicalizationError> {
+    fn reduce(
+        &self,
+        target: &Value,
+        resource: Option<(Resolver<'_>, Draft)>,
+    ) -> Result<CanonicalSchema, CanonicalizationError> {
         let opaque = |target: &Value, reason: RawReason, pointer: Option<Arc<str>>| {
             CanonicalSchema::new(
                 Schema::new(SchemaKind::Raw(RawJson::new(
@@ -362,7 +392,10 @@ impl PreparedDocument<'_> {
         let Some((registry, base_uri)) = &self.resolution else {
             return Ok(opaque(target, RawReason::UnknownDialect, None));
         };
-        let resolver = registry.resolver(base_uri.clone());
+        let (resolver, selected_from) = match resource {
+            Some((resolver, draft)) => (resolver, Some(draft)),
+            None => (registry.resolver(base_uri.clone()), None),
+        };
         let unmodeled = |context: &CanonicalizationContext| {
             let reason = raw_reason(context);
             // Only an unmodeled construct sits at one node; a run out of allowance gave up on the
@@ -378,7 +411,7 @@ impl PreparedDocument<'_> {
             // Folded now every body is known, so this entry point and the set operations agree.
             Ok::<_, CanonicalizationError>(refold::through_targets(parsed, context))
         };
-        let context = self.context();
+        let context = self.selecting(selected_from);
         let seed = self.seed();
         let (parsed, grown) = parse::parse(target, &context, &resolver, seed.as_deref())?;
         if let Some(grown) = grown {
@@ -393,7 +426,7 @@ impl PreparedDocument<'_> {
             // as Draft 4 does, the document either tells `1` from `1.0` somewhere and holds that
             // rule, or accepts both alike, which is what the first run made of it.
             let as_draft4 = self
-                .context()
+                .selecting(selected_from)
                 .reading_integers(IntegerRule::WrittenWithoutFraction);
             let (reread, _) = parse::parse(target, &as_draft4, &resolver, None)?;
             let Some(reread) = reread else {
@@ -428,6 +461,9 @@ impl PreparedDocument<'_> {
         ))
     }
 }
+
+/// What a JSON Pointer escapes to stand in a URI fragment a lookup decodes.
+const POINTER_IN_FRAGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS.add(b'%');
 
 /// Validate the document and index it for reference resolution.
 fn prepare<'a, 'r: 'a>(

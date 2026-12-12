@@ -615,7 +615,13 @@ fn parse_once<'a>(
         };
     }
     let scope = Scope::of_document(resolver.clone(), ctx);
-    let parsed = parse_root(value, ctx, &scope, &mut state)?;
+    state.facts.reads_another_draft |= scope.reads_another_draft();
+    state.facts.reads_draft4_under_a_later_draft |= scope.is_draft4_under_a_later_document();
+    let parsed = if matches!(scope.draft(), Draft::Unknown) && scope.reads_another_draft() {
+        None
+    } else {
+        parse_root(value, ctx, &scope, &mut state)?
+    };
     // An intermediate intersection the IR cannot express exactly may have produced nodes, so
     // discard the whole document rather than just that pairing site. An `allOf` outgrowing what the
     // run may write out leaves the same partial nodes behind.
@@ -1169,11 +1175,15 @@ impl<'a> Scope<'a> {
 
     fn of_document(resolver: Resolver<'a>, ctx: &CanonicalizationContext) -> Self {
         let document = ctx.root_dialect();
-        Self {
+        let scope = Self {
             resolver,
             dialect: document,
             document,
             format_assertion: ctx.format_assertion(),
+        };
+        match ctx.selected_from() {
+            Some(draft) => scope.at(scope.resolver.clone(), draft),
+            None => scope,
         }
     }
 
