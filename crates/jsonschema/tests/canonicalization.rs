@@ -2816,6 +2816,92 @@ fn a_dynamic_reference_beside_a_resource_of_another_draft_keeps_the_document_raw
     assert_eq!(canonical.kind(), CanonicalKind::Raw);
 }
 
+#[test_case(
+    Draft::Draft202012,
+    Some(false),
+    "https://json-schema.org/draft/2020-12/schema",
+    "http://json-schema.org/draft-07/schema#",
+    true;
+    "told not to assert, in a resource whose draft asserts"
+)]
+#[test_case(
+    Draft::Draft7,
+    Some(true),
+    "http://json-schema.org/draft-07/schema#",
+    "https://json-schema.org/draft/2020-12/schema",
+    false;
+    "told to assert, in a resource whose draft does not"
+)]
+#[test_case(
+    Draft::Draft7,
+    None,
+    "http://json-schema.org/draft-07/schema#",
+    "https://json-schema.org/draft/2020-12/schema",
+    true;
+    "in a resource whose draft does not assert, under a document whose draft does"
+)]
+fn a_format_in_a_referenced_resource_is_asserted_as_that_resource_says(
+    draft: Draft,
+    validate_formats: Option<bool>,
+    document_draft: &str,
+    target_draft: &str,
+    accepts_other_strings: bool,
+) {
+    let target = json!({"$schema": target_draft, "type": "string", "format": "ipv4"});
+    let registry = Registry::new()
+        .add("https://example.com/target", &target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$schema": document_draft, "$ref": "https://example.com/target"});
+    let mut canonical_options = options().with_draft(draft).with_registry(&registry);
+    let mut validator_options = jsonschema::options()
+        .with_draft(draft)
+        .with_registry(&registry);
+    if let Some(enabled) = validate_formats {
+        canonical_options = canonical_options.should_validate_formats(enabled);
+        validator_options = validator_options.should_validate_formats(enabled);
+    }
+    let canonical = canonical_options
+        .canonicalize(&document)
+        .expect("canonicalizes");
+
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let written = validator_options
+        .build(&document)
+        .expect("the document builds");
+    let reduced = validator_options
+        .build(&canonical.to_json_schema())
+        .expect("the canonical form builds");
+    for validator in [&written, &reduced] {
+        assert!(validator.is_valid(&json!("127.0.0.1")));
+        assert!(!validator.is_valid(&json!(5)));
+        assert_eq!(validator.is_valid(&json!("nope")), accepts_other_strings);
+    }
+}
+
+#[test]
+fn a_format_only_the_referenced_draft_has_keeps_the_document_raw() {
+    let target = json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "format": "duration"
+    });
+    let registry = Registry::new()
+        .add("https://example.com/target", &target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$ref": "https://example.com/target"});
+    let canonical = options()
+        .with_draft(Draft::Draft7)
+        .with_registry(&registry)
+        .should_validate_formats(true)
+        .canonicalize(&document)
+        .expect("canonicalizes");
+
+    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+}
+
 // The suite pins the error variant; these pin what a caller reads off it.
 #[test]
 fn a_resolution_error_carries_its_cause() {

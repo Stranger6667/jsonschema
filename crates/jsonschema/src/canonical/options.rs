@@ -187,6 +187,8 @@ pub struct PreparedDocument<'a> {
     draft: Draft,
     pattern_options: PatternEngineOptions,
     validate_formats: bool,
+    /// What the caller said about asserting `format`, if anything.
+    format_assertion: Option<bool>,
     // `None` when the draft is unknown: nothing resolves, and every selection stays verbatim.
     resolution: Option<(Registry<'a>, Uri<String>)>,
     regexes: SharedRegexes,
@@ -196,6 +198,12 @@ pub struct PreparedDocument<'a> {
 }
 
 impl PreparedDocument<'_> {
+    fn context(&self) -> CanonicalizationContext {
+        CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
+            .asserting_formats_as_told(self.format_assertion)
+            .sharing_regexes(Arc::clone(&self.regexes))
+    }
+
     /// The draft the document was read under.
     #[must_use]
     pub fn draft(&self) -> Draft {
@@ -243,9 +251,7 @@ impl PreparedDocument<'_> {
             return Ok(BTreeMap::new());
         };
         let resolver = registry.resolver(base_uri.clone());
-        let context =
-            CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
-                .sharing_regexes(Arc::clone(&self.regexes));
+        let context = self.context();
         let Some(mut parsed) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
         else {
             return Ok(BTreeMap::new());
@@ -343,9 +349,7 @@ impl PreparedDocument<'_> {
             return Ok(opaque(target, RawReason::UnknownDialect, None));
         };
         let resolver = registry.resolver(base_uri.clone());
-        let context =
-            CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
-                .sharing_regexes(Arc::clone(&self.regexes));
+        let context = self.context();
         let seed = self.seed();
         let (parsed, grown) = parse::parse(target, &context, &resolver, seed.as_deref())?;
         if let Some(grown) = grown {
@@ -400,6 +404,7 @@ fn prepare<'a, 'r: 'a>(
             draft,
             pattern_options,
             validate_formats: options.validate_formats.unwrap_or(false),
+            format_assertion: options.validate_formats,
             resolution: None,
             regexes: SharedRegexes::default(),
             seed: Mutex::new(None),
@@ -425,6 +430,7 @@ fn prepare<'a, 'r: 'a>(
         draft,
         pattern_options,
         validate_formats,
+        format_assertion: options.validate_formats,
         resolution: Some((registry, base_uri)),
         regexes: SharedRegexes::default(),
         seed: Mutex::new(None),
