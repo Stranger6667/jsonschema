@@ -33,6 +33,9 @@ pub(crate) struct ParseOutput {
     /// producer of `SchemaKind::Reference`, so `false` means the emptiness pass has no graph to
     /// build.
     pub(crate) has_references: bool,
+    /// Whether some resource read is written in Draft 4 under a later document. Its `integer`
+    /// was read by the rule of the run, which a run under the document's own rule gets wrong.
+    pub(crate) reads_draft4_under_a_later_draft: bool,
     /// The choices between pointers left undecided for want of a body still being parsed.
     pub(crate) pending_choices: Vec<Vec<Schema>>,
     /// The keys naming a body written inside this document rather than a resource retrieved from
@@ -74,6 +77,8 @@ pub(crate) struct Seed {
     /// Addresses, never read through: a source is only ever compared for identity, and keeping
     /// them as references would tie the seed to the borrow that produced it.
     sources: AHashMap<Arc<str>, usize>,
+    /// Whether some body was read from a Draft 4 resource under a later document.
+    reads_draft4_under_a_later_draft: bool,
 }
 
 type Referrers = AHashMap<Arc<str>, Vec<Arc<str>>>;
@@ -87,6 +92,7 @@ impl Seed {
         parsed_root: &Schema,
         definitions: &DefinitionMap,
         sources: AHashMap<Arc<str>, usize>,
+        reads_draft4_under_a_later_draft: bool,
     ) -> Option<Seed> {
         // Only bodies the seed lacks: the ones it holds point at no `#`.
         let mut added: DefinitionMap = definitions
@@ -127,6 +133,7 @@ impl Seed {
                 definitions: added,
                 referrers,
                 sources,
+                reads_draft4_under_a_later_draft,
             });
         };
         // A seeded parse carries the seed's own keys back out, so equal counts mean nothing new.
@@ -143,6 +150,8 @@ impl Seed {
             definitions: merged,
             referrers: merged_referrers,
             sources,
+            reads_draft4_under_a_later_draft: reads_draft4_under_a_later_draft
+                || seed.reads_draft4_under_a_later_draft,
         })
     }
 
@@ -225,9 +234,16 @@ pub(crate) fn parse<'a>(
         Recording::Skip,
         seed,
     )?;
-    let grown = output
-        .as_ref()
-        .and_then(|output| Seed::grown(seed, value, &output.root, &output.definitions, sources));
+    let grown = output.as_ref().and_then(|output| {
+        Seed::grown(
+            seed,
+            value,
+            &output.root,
+            &output.definitions,
+            sources,
+            output.reads_draft4_under_a_later_draft,
+        )
+    });
     Ok((output, grown))
 }
 
@@ -626,7 +642,11 @@ fn parse_once<'a>(
             || state.dynamic_scope.needs_tracking()
             || !std::iter::once(&root)
                 .chain(state.definitions.values())
-                .all(|schema| emit::has_keywords_for(schema, scope.document.draft)))
+                .all(|schema| {
+                    emit::has_keywords_for(schema, scope.document.draft)
+                        && (scope.document.asserts_formats
+                            || emit::formats_have_an_asserting_draft(schema))
+                }))
     {
         ctx.note_declined(std::ptr::from_ref(value) as usize);
         return Ok(DocumentParse {
@@ -652,6 +672,7 @@ fn parse_once<'a>(
             local_definitions,
             definitions: state.definitions,
             has_references: state.facts.has_references,
+            reads_draft4_under_a_later_draft: state.facts.reads_draft4_under_a_later_draft,
             pending_choices: state.facts.pending_choices,
             parsed_nodes: state.parsed_nodes,
             parsed_definitions: state.parsed_definitions,
@@ -703,6 +724,8 @@ struct DocumentFacts {
     has_references: bool,
     /// Whether some resource read is written in another draft than the document.
     reads_another_draft: bool,
+    /// Whether some resource read is written in Draft 4 under a later document.
+    reads_draft4_under_a_later_draft: bool,
     /// The choices between pointers left undecided for want of a body still being parsed.
     pending_choices: Vec<Vec<Schema>>,
 }
@@ -752,7 +775,11 @@ impl<'a, 'b> ParseState<'a, 'b> {
         Self {
             root,
             root_base_uri: Arc::from(root_base_uri),
-            facts: DocumentFacts::default(),
+            facts: DocumentFacts {
+                reads_draft4_under_a_later_draft: seed
+                    .is_some_and(|seed| seed.reads_draft4_under_a_later_draft),
+                ..DocumentFacts::default()
+            },
             definitions,
             in_progress: AHashSet::new(),
             sources,
@@ -1769,13 +1796,13 @@ impl<'v> Keywords<'v> {
                 ("$schema", Value::String(uri)) => {
                     let declared = Draft::from_schema_uri(uri);
                     // An unknown dialect has unknowable semantics.
-                    if matches!(declared, Draft::Unknown)
-                        || (!is_root && declared != scope.draft())
-                        || scope.is_draft4_under_a_later_document()
+                    if matches!(declared, Draft::Unknown) || (!is_root && declared != scope.draft())
                     {
                         return Ok(Some(Step::Done(None)));
                     }
                     state.facts.reads_another_draft |= scope.reads_another_draft();
+                    state.facts.reads_draft4_under_a_later_draft |=
+                        scope.is_draft4_under_a_later_document();
                 }
                 // A dynamic anchor names a resource for a later `$dynamicRef`; it accepts every value.
                 // Matched against its declared value shape, so a mistyped one still keeps the doc raw.
@@ -2007,7 +2034,7 @@ impl<'v> Keywords<'v> {
                         let writable = if scope.document.asserts_formats {
                             is_one_format(name, scope.draft(), scope.document.draft)
                         } else {
-                            matches!(scope.draft(), Draft::Draft6 | Draft::Draft7)
+                            matches!(scope.draft(), Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
                         };
                         if scope.reads_another_draft() && !writable {
                             return Ok(Some(Step::Done(None)));
@@ -2534,7 +2561,8 @@ fn subschema<'v, 'a: 'v>(
     let scope = scope.descend_into(value)?;
     if scope.reads_another_draft() {
         state.facts.reads_another_draft = true;
-        if matches!(scope.draft(), Draft::Unknown) || scope.is_draft4_under_a_later_document() {
+        state.facts.reads_draft4_under_a_later_draft |= scope.is_draft4_under_a_later_document();
+        if matches!(scope.draft(), Draft::Unknown) {
             ctx.note_declined(address(value));
             state.note_parsed_node(value, None);
             return Ok(Subschema::Parsed(None));
@@ -4867,8 +4895,9 @@ fn reference_to_definition<'a>(
     let target_scope = scope.at(target_resolver, target_draft);
     if scope.reads_another_draft() || target_scope.reads_another_draft() {
         state.facts.reads_another_draft = true;
-        if matches!(target_draft, Draft::Unknown) || target_scope.is_draft4_under_a_later_document()
-        {
+        state.facts.reads_draft4_under_a_later_draft |=
+            target_scope.is_draft4_under_a_later_document();
+        if matches!(target_draft, Draft::Unknown) {
             return Ok(ResolvedReference::Settled(None));
         }
     }

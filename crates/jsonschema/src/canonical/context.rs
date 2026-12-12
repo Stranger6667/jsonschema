@@ -56,6 +56,26 @@ impl CompiledMatcher {
     }
 }
 
+/// Which numbers `integer` accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum IntegerRule {
+    /// Every number without a fractional part, `1.0` included.
+    WholeNumbers,
+    /// Only a number written without a fraction, which is what Draft 4 says. `1.0` is a number
+    /// that is not an integer.
+    WrittenWithoutFraction,
+}
+
+impl IntegerRule {
+    pub(crate) fn of(draft: Draft) -> Self {
+        if matches!(draft, Draft::Draft4) {
+            Self::WrittenWithoutFraction
+        } else {
+            Self::WholeNumbers
+        }
+    }
+}
+
 /// The draft a resource is written in and whether its `format` is an assertion.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Dialect {
@@ -65,6 +85,7 @@ pub(crate) struct Dialect {
 
 pub(crate) struct CanonicalizationContext {
     draft: Draft,
+    integers: IntegerRule,
     pattern_options: PatternEngineOptions,
     /// When false `format` is an annotation, constrains nothing, and is dropped.
     validate_formats: bool,
@@ -140,6 +161,7 @@ impl CanonicalizationContext {
     ) -> Self {
         Self {
             draft,
+            integers: IntegerRule::of(draft),
             pattern_options,
             validate_formats,
             format_assertion: None,
@@ -434,14 +456,22 @@ impl CanonicalizationContext {
         }
     }
 
-    /// Whether `1.0` is an integer. It is not under Draft 4.
+    /// Whether `1.0` is an integer.
     pub(crate) fn integer_valued_numbers_are_integers(&self) -> bool {
-        !matches!(self.draft, Draft::Draft4)
+        self.integers == IntegerRule::WholeNumbers
+    }
+
+    /// The same context reading `integer` by `integers`, whatever the draft of the document says.
+    #[must_use]
+    pub(crate) fn reading_integers(mut self, integers: IntegerRule) -> Self {
+        self.integers = integers;
+        self
     }
 
     /// A run with the same settings and nothing remembered.
     pub(crate) fn fresh(&self) -> Self {
         Self::new(self.draft, self.pattern_options, self.validate_formats)
+            .reading_integers(self.integers)
             .asserting_formats_as_told(self.format_assertion)
     }
 

@@ -2421,7 +2421,7 @@
     ]
   },
   {
-    "description": "raw: a reference below a nested $schema keeps the document raw",
+    "description": "ir: a reference below a nested $schema reads its target under that draft",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": { "a": { "$ref": "#/$defs/x/allOf/0" } },
@@ -2429,12 +2429,25 @@
         "x": { "$schema": "http://json-schema.org/draft-04/schema#", "allOf": [{ "type": "integer" }] }
       }
     },
-    "kind": "raw",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": { "a": { "$ref": "#/$defs/x/allOf/0" } },
+      "anyOf": [
+        { "type": ["null", "boolean", "number", "string", "array"] },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523%252F%2524defs%252Fx%252FallOf%252F0"
+            }
+          }
+        }
+      ],
       "$defs": {
-        "x": { "$schema": "http://json-schema.org/draft-04/schema#", "allOf": [{ "type": "integer" }] }
+        "urn:jsonschema:canonical:json-schema%3A%2F%2F%2F%23%2F%24defs%2Fx%2FallOf%2F0": {
+          "$id": "urn:jsonschema:draft4-integer:0",
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "type": "integer"
+        }
       }
     },
     "tests": [
@@ -2443,7 +2456,7 @@
     ]
   },
   {
-    "description": "raw: a reference into an embedded resource with its own $schema keeps the document raw",
+    "description": "ir: a reference into an embedded resource with its own $schema reads its target under that draft",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "properties": { "a": { "$ref": "#/$defs/x/allOf/0" } },
@@ -2456,16 +2469,24 @@
         }
       }
     },
-    "kind": "raw",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "properties": { "a": { "$ref": "#/$defs/x/allOf/0" } },
+      "anyOf": [
+        { "type": ["null", "boolean", "number", "string", "array"] },
+        {
+          "type": "object",
+          "properties": {
+            "a": {
+              "$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523%252F%2524defs%252Fx%252FallOf%252F0"
+            }
+          }
+        }
+      ],
       "$defs": {
-        "x": {
-          "$id": "https://example.com/x",
-          "id": "https://example.com/x",
+        "urn:jsonschema:canonical:json-schema%3A%2F%2F%2F%23%2F%24defs%2Fx%2FallOf%2F0": {
+          "$id": "urn:jsonschema:draft4-integer:0",
           "$schema": "http://json-schema.org/draft-04/schema#",
-          "allOf": [{ "type": "integer" }]
+          "type": "integer"
         }
       }
     },
@@ -2694,6 +2715,113 @@
       { "data": { "other": 1.0 }, "valid": true },
       { "data": { "other": 0 }, "valid": false },
       { "data": { "other": 1.5 }, "valid": false }
+    ]
+  },
+  {
+    "description": "ir: a later document tells its own integers from those of an embedded draft 4 resource",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "https://example.com/root",
+      "type": "object",
+      "properties": {
+        "own": { "type": "integer", "minimum": 0 },
+        "other": { "$ref": "https://example.com/old" },
+        "inline": {
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "id": "https://example.com/inline",
+          "type": ["integer", "null"]
+        }
+      },
+      "$defs": {
+        "old": {
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "id": "https://example.com/old",
+          "type": "integer",
+          "minimum": 0,
+          "exclusiveMinimum": true
+        }
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "inline": {
+          "$id": "urn:jsonschema:draft4-integer:0",
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "type": ["null", "integer"]
+        },
+        "other": {
+          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fold"
+        },
+        "own": { "type": "integer", "minimum": 0 }
+      },
+      "$defs": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fold": {
+          "$id": "urn:jsonschema:draft4-integer:1",
+          "$schema": "http://json-schema.org/draft-04/schema#",
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "tests": [
+      { "data": {}, "valid": true },
+      { "data": { "own": 1 }, "valid": true },
+      { "data": { "own": 1.0 }, "valid": true },
+      { "data": { "own": -1 }, "valid": false },
+      { "data": { "own": 1.5 }, "valid": false },
+      { "data": { "other": 1 }, "valid": true },
+      { "data": { "other": 1.0 }, "valid": false },
+      { "data": { "other": 0 }, "valid": false },
+      { "data": { "inline": 1 }, "valid": true },
+      { "data": { "inline": null }, "valid": true },
+      { "data": { "inline": 1.0 }, "valid": false }
+    ]
+  },
+  {
+    "description": "ir: an embedded draft 4 resource that tells no integer apart leaves the form of the later draft",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "count": { "type": "integer" },
+          "name": {
+            "allOf": [
+              {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "id": "https://example.com/old",
+                "anyOf": [{ "type": "integer" }, { "type": "number" }, { "type": "string" }]
+              }
+            ]
+          }
+        }
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+          "count": { "type": "integer" },
+          "name": { "type": ["number", "string"] }
+        }
+      }
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        { "type": ["null", "boolean", "number", "string", "array"] },
+        {
+          "type": "object",
+          "properties": {
+            "count": { "type": "integer" },
+            "name": { "type": ["number", "string"] }
+          }
+        }
+      ]
+    },
+    "tests": [
+      { "data": { "count": 1.0, "name": 1.0 }, "valid": true },
+      { "data": { "count": 1.5 }, "valid": false },
+      { "data": { "name": null }, "valid": false }
     ]
   }
 ]

@@ -8,6 +8,7 @@ use crate::{
     canonical::{
         algebra,
         context::CanonicalizationContext,
+        emit,
         ir::{
             type_set_schema, BoundInteger, BoundNumber, BoundRational, Divisors, IntegerLeaf,
             NumberLeaf, Schema, SchemaKind,
@@ -30,6 +31,43 @@ pub(crate) fn under_draft4(schema: &Schema, draft4: &CanonicalizationContext) ->
 /// The numbers a draft counting `1.0` as an integer calls integers, said under Draft 4.
 pub(crate) fn integer_valued_numbers(draft4: &CanonicalizationContext) -> Schema {
     IntegersAsNumbers { draft4 }.as_number(&IntegerLeaf::default())
+}
+
+/// Whether `kind` itself, under Draft 4, accepts one of `1` and `1.0` and not the other.
+pub(crate) fn tells_integers_apart(kind: &SchemaKind) -> bool {
+    match kind {
+        SchemaKind::Integer(_) => true,
+        SchemaKind::TypedGroup { ty, .. } => *ty == JsonType::Integer,
+        SchemaKind::MultiType(set) => {
+            set.contains(JsonType::Integer) && !set.contains(JsonType::Number)
+        }
+        SchemaKind::Number(leaf) => leaf.get().excludes_integers,
+        SchemaKind::String(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::AnyOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => false,
+    }
+}
+
+/// Whether `schema` or anything below it tells `1` from `1.0`.
+pub(crate) fn tells_integers_apart_anywhere(schema: &Schema) -> bool {
+    let mut pending = vec![schema];
+    while let Some(schema) = pending.pop() {
+        if tells_integers_apart(schema.kind()) {
+            return true;
+        }
+        emit::list_subschemas(schema.kind(), &mut pending);
+    }
+    false
 }
 
 struct IntegersAsNumbers<'a> {

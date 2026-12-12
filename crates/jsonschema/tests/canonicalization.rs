@@ -100,7 +100,7 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
 #[test_case(
     &json!({"properties": {"a": {
         "if": {"required": ["x"]},
-        "then": {"properties": {"b": {"$schema": "http://json-schema.org/draft-04/schema#"}}},
+        "then": {"properties": {"b": {"$schema": "https://example.com/unknown-dialect"}}},
         "unevaluatedProperties": false
     }}}),
     RawReason::Unmodeled,
@@ -2738,17 +2738,18 @@ fn a_referenced_resource_is_read_under_its_own_draft(
 #[test_case(
     Draft::Draft202012,
     "https://example.com/target",
-    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"});
-    "a draft 4 resource under a later draft"
-)]
-#[test_case(
-    Draft::Draft202012,
-    "https://example.com/target#/definitions/whole",
     &json!({
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "definitions": {"whole": {"type": "integer"}}
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "allOf": [
+            {"type": "string", "format": "hostname"},
+            {
+                "$schema": "http://json-schema.org/draft-06/schema#",
+                "$id": "https://example.com/earlier",
+                "format": "hostname"
+            }
+        ]
     });
-    "a schema inside a draft 4 resource under a later draft"
+    "one string under a format two drafts check differently"
 )]
 fn a_referenced_resource_the_document_draft_cannot_express_keeps_the_document_raw(
     draft: Draft,
@@ -2937,6 +2938,297 @@ fn a_document_reaching_an_asserted_format_compares_with_one_of_its_own_draft() {
     assert_eq!(
         address.covers(&any_string).expect("comparable"),
         Containment::No
+    );
+}
+
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}),
+    &[json!(1)],
+    &[json!(1.0), json!(1.5), json!("a")];
+    "an integer"
+)]
+#[test_case(
+    Draft::Draft7,
+    "https://example.com/target#/definitions/whole",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "definitions": {"whole": {"type": "integer"}}
+    }),
+    &[json!(1)],
+    &[json!(1.0), json!("a")];
+    "a schema inside the resource"
+)]
+#[test_case(
+    Draft::Draft201909,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": ["integer", "string"]}),
+    &[json!(1), json!("a")],
+    &[json!(1.0), json!(null)];
+    "an integer beside another type"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "integer",
+        "enum": [1, 2.5]
+    }),
+    &[json!(1)],
+    &[json!(1.0), json!(2.5)];
+    "listed values of an integer"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "number",
+        "not": {"type": "integer"}
+    }),
+    &[json!(1.0), json!(1.5)],
+    &[json!(1), json!("a")];
+    "a number that is not an integer"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "integer",
+        "minimum": 0,
+        "exclusiveMinimum": true
+    }),
+    &[json!(1)],
+    &[json!(0), json!(1.0)];
+    "an integer above an excluded bound"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "format": "ipv4"}),
+    &[json!("127.0.0.1"), json!(1)],
+    &[json!("nope")];
+    "a format"
+)]
+#[test_case(
+    Draft::Draft202012,
+    "https://example.com/target",
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "string",
+        "format": "uri-reference"
+    }),
+    &[json!("\\\\WINDOWS\\fileshare")],
+    &[json!(1)];
+    "a format draft 4 does not check and later drafts do"
+)]
+fn a_draft4_resource_under_a_later_draft_keeps_its_own_integers(
+    draft: Draft,
+    reference: &str,
+    target: &Value,
+    accepted: &[Value],
+    rejected: &[Value],
+) {
+    let registry = Registry::new()
+        .add("https://example.com/target", target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$ref": reference});
+    let canonical = options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .canonicalize(&document)
+        .expect("canonicalizes");
+    let written = jsonschema::options()
+        .with_draft(draft)
+        .with_registry(&registry)
+        .build(&document)
+        .expect("the document builds");
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    let form = canonical.to_json_schema();
+    let reduced = jsonschema::options()
+        .with_draft(draft)
+        .build(&form)
+        .expect("the canonical form builds");
+
+    for instance in accepted {
+        assert!(written.is_valid(instance), "{instance}");
+        assert!(reduced.is_valid(instance), "{instance} against {form}");
+    }
+    for instance in rejected {
+        assert!(!written.is_valid(instance), "{instance}");
+        assert!(!reduced.is_valid(instance), "{instance} against {form}");
+    }
+}
+
+#[test]
+fn a_document_reaching_a_draft4_integer_compares_with_one_of_its_own_draft() {
+    let target = json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"});
+    let registry = Registry::new()
+        .add("https://example.com/target", &target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonicalize = |document: &Value| {
+        options()
+            .with_draft(Draft::Draft202012)
+            .with_registry(&registry)
+            .canonicalize(document)
+            .expect("canonicalizes")
+    };
+    let whole_number = canonicalize(&json!({"type": "integer"}));
+    let written_as_integer = canonicalize(&json!({"$ref": "https://example.com/target"}));
+
+    assert_eq!(
+        whole_number
+            .covers(&written_as_integer)
+            .expect("comparable"),
+        Containment::Yes
+    );
+    assert_eq!(
+        written_as_integer
+            .covers(&whole_number)
+            .expect("comparable"),
+        Containment::No
+    );
+    assert!(written_as_integer.excludes_integer_valued_floats());
+    assert!(!whole_number.excludes_integer_valued_floats());
+}
+
+#[test_case(false; "the later document first")]
+#[test_case(true; "the draft 4 integer first")]
+fn a_document_reaching_a_draft4_integer_combines_with_one_of_its_own_draft(swapped: bool) {
+    let target = json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"});
+    let registry = Registry::new()
+        .add("https://example.com/target", &target)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonicalize = |document: &Value| {
+        options()
+            .with_draft(Draft::Draft202012)
+            .with_registry(&registry)
+            .canonicalize(document)
+            .expect("canonicalizes")
+    };
+    let whole_number = canonicalize(&json!({"type": "integer", "minimum": 0}));
+    let written_as_integer = canonicalize(&json!({"$ref": "https://example.com/target"}));
+    let (left, right) = if swapped {
+        (&written_as_integer, &whole_number)
+    } else {
+        (&whole_number, &written_as_integer)
+    };
+    let validator = |schema: &CanonicalSchema| {
+        jsonschema::validator_for(&schema.to_json_schema()).expect("the canonical form builds")
+    };
+    let both = validator(&left.intersect(right).expect("intersects"));
+    let either = validator(&left.union(right).expect("unites"));
+
+    assert!(both.is_valid(&json!(1)));
+    assert!(!both.is_valid(&json!(1.0)));
+    assert!(!both.is_valid(&json!(-1)));
+    assert!(either.is_valid(&json!(1.0)));
+    assert!(either.is_valid(&json!(-1)));
+    assert!(!either.is_valid(&json!(-1.0)));
+}
+
+#[test]
+fn strings_under_a_format_two_drafts_check_differently_do_not_intersect() {
+    let earlier =
+        json!({"$schema": "http://json-schema.org/draft-06/schema#", "format": "hostname"});
+    let later = json!({"$schema": "http://json-schema.org/draft-07/schema#", "format": "hostname"});
+    let registry = Registry::new()
+        .add("https://example.com/earlier", &earlier)
+        .expect("resource URI is valid")
+        .add("https://example.com/later", &later)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonicalize = |reference: &str| {
+        options()
+            .with_draft(Draft::Draft202012)
+            .with_registry(&registry)
+            .canonicalize(&json!({"type": "string", "allOf": [{"$ref": reference}]}))
+            .expect("canonicalizes")
+    };
+    let earlier = canonicalize("https://example.com/earlier");
+    let later = canonicalize("https://example.com/later");
+
+    assert_ne!(earlier.kind(), CanonicalKind::Raw);
+    assert_ne!(later.kind(), CanonicalKind::Raw);
+    assert!(matches!(
+        earlier.intersect(&later),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
+}
+
+#[test]
+fn a_prepared_document_keeps_draft4_integers_in_every_read() {
+    let document = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "first": {"$ref": "#/$defs/list"},
+            "second": {"allOf": [{"$ref": "#/$defs/list"}]}
+        },
+        "$defs": {
+            "list": {"items": {"$ref": "#/$defs/old"}},
+            "old": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "id": "https://example.com/old",
+                "type": "integer"
+            }
+        }
+    });
+    let prepared = options().prepare(&document).expect("prepares");
+    let first = prepared
+        .canonicalize_at("/properties/first")
+        .expect("canonicalizes");
+    let second = prepared
+        .canonicalize_at("/properties/second")
+        .expect("canonicalizes");
+    let whole = prepared.canonicalize().expect("canonicalizes");
+
+    for (canonical, accepted, rejected) in [
+        (first, json!([1]), json!([1.0])),
+        (second, json!([1]), json!([1.0])),
+        (whole, json!({"first": [1]}), json!({"first": [1.0]})),
+    ] {
+        let form = canonical.to_json_schema();
+        let reduced = jsonschema::validator_for(&form).expect("the canonical form builds");
+        assert!(canonical.excludes_integer_valued_floats(), "{form}");
+        assert!(reduced.is_valid(&accepted), "{form}");
+        assert!(!reduced.is_valid(&rejected), "{form}");
+    }
+}
+
+#[test]
+fn a_draft4_subschema_accepting_only_an_integer_valued_float_is_not_reported_empty() {
+    let document = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "value": {
+                "allOf": [{
+                    "$schema": "http://json-schema.org/draft-04/schema#",
+                    "id": "https://example.com/old",
+                    "not": {"type": "integer"},
+                    "enum": [1]
+                }]
+            }
+        }
+    });
+    let prepared = options().prepare(&document).expect("prepares");
+
+    assert_eq!(prepared.unsatisfiable().expect("reports"), BTreeMap::new());
+    assert_eq!(
+        prepared
+            .canonicalize_at("/properties/value")
+            .expect("canonicalizes")
+            .satisfiability(),
+        Satisfiability::Yes
     );
 }
 

@@ -521,6 +521,17 @@ RSpec.describe "JSONSchema.canonicalize" do
     expect(JSONSchema.canonicalize({}, draft: :draft4).draft).to eq(:draft4)
   end
 
+  it "tells whether an integer rejects a whole number written with a fraction" do
+    draft4 = "http://json-schema.org/draft-04/schema#"
+    embedded = {
+      "$schema" => "https://json-schema.org/draft/2020-12/schema",
+      "allOf" => [{ "$schema" => draft4, "type" => "integer" }]
+    }
+    expect(JSONSchema.canonicalize({ "type" => "integer" }).excludes_integer_valued_floats?).to be(false)
+    expect(JSONSchema.canonicalize({ "$schema" => draft4, "type" => "integer" }).excludes_integer_valued_floats?).to be(true)
+    expect(JSONSchema.canonicalize(embedded).excludes_integer_valued_floats?).to be(true)
+  end
+
   it "definitions exposes canonical reference targets" do
     schema = { "$defs" => { "a" => {} }, "$ref" => "#/$defs/a" }
     canonical = JSONSchema.canonicalize(schema)

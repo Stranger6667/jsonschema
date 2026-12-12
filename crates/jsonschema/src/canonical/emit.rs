@@ -7,7 +7,8 @@ use serde_json::{json, Map, Value};
 
 use crate::{
     canonical::{
-        emptiness,
+        context::IntegerRule,
+        draft4, emptiness,
         ir::{
             ArrayLeaf, BoundCardinality, BoundRational, CanonicalJson, ContainsFacet, Distinctness,
             Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf, ObjectViolation,
@@ -109,20 +110,81 @@ pub(crate) fn has_keywords_for(schema: &Schema, draft: Draft) -> bool {
     }
 }
 
-/// How the formats a form asserts are written.
-pub(crate) struct Formats {
+/// How a form writes what its own draft has no keyword for: as a resource of a draft that has.
+pub(crate) struct OtherDrafts {
     /// Whether the draft the form is written in asserts `format`.
     asserted: bool,
-    /// How many strings were written as a resource of a draft that asserts `format`. Names the
-    /// next one.
+    /// Which numbers an `integer` of the schema accepts.
+    integers: IntegerRule,
+    /// How many resources of another draft were written. Names the next one.
     resources: Cell<u32>,
 }
 
-impl Formats {
-    pub(crate) fn new(asserted: bool) -> Self {
+impl OtherDrafts {
+    pub(crate) fn new(asserted: bool, integers: IntegerRule) -> Self {
         Self {
             asserted,
+            integers,
             resources: Cell::new(0),
+        }
+    }
+
+    /// `written` as a resource of `draft` named after `prefix`.
+    fn resource(&self, mut written: Map<String, Value>, prefix: &str, draft: Draft) -> Value {
+        let resource = self.resources.get();
+        self.resources.set(resource + 1);
+        written.insert("$id".into(), Value::String(format!("{prefix}{resource}")));
+        if let Some(uri) = schema_uri(draft) {
+            written.insert("$schema".into(), Value::String(uri.into()));
+        }
+        Value::Object(written)
+    }
+
+    /// `written`, the keywords of a number `leaf` holding whole numbers only, under `integer`.
+    /// A draft after 4 means the same by both, and its own documents say `integer`.
+    // e.g.  2020-12: {"type": "number", "multipleOf": 1, "minimum": 0}
+    //       =>  {"type": "integer", "minimum": 0}
+    fn naming_integers(&self, written: Value, leaf: &NumberLeaf, draft: Draft) -> Value {
+        let whole_only = leaf
+            .multiple_of
+            .sole()
+            .is_some_and(BoundRational::accepts_only_whole);
+        let Value::Object(mut map) = written else {
+            return written;
+        };
+        if !matches!(draft, Draft::Draft4)
+            && self.integers == IntegerRule::WrittenWithoutFraction
+            && whole_only
+        {
+            map.insert("type".into(), Value::String("integer".into()));
+            if map.get("multipleOf").and_then(Value::as_u64) == Some(1) {
+                map.remove("multipleOf");
+            }
+        }
+        Value::Object(map)
+    }
+
+    /// `kind` as a Draft 4 resource where it tells `1` from `1.0` and the draft around it cannot.
+    // e.g.  2020-12: an integer that excludes `1.0`
+    //       =>  {"$id": "urn:jsonschema:draft4-integer:0",
+    //            "$schema": "http://json-schema.org/draft-04/schema#",
+    //            "type": "integer"}
+    fn telling_integers_apart(&self, kind: &SchemaKind, draft: Draft) -> Option<Value> {
+        if matches!(draft, Draft::Draft4)
+            || self.integers == IntegerRule::WholeNumbers
+            || !draft4::tells_integers_apart(kind)
+        {
+            return None;
+        }
+        match emit(kind, Draft::Draft4, self) {
+            Value::Object(written) => {
+                Some(self.resource(written, DRAFT4_INTEGER_PREFIX, Draft::Draft4))
+            }
+            other @ (Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::String(_)
+            | Value::Array(_)) => unreachable!("a typed schema emits an object: {other:?}"),
         }
     }
 
@@ -136,36 +198,48 @@ impl Formats {
         if self.asserted || (leaf.formats.is_empty() && leaf.excluded_formats.is_empty()) {
             return written;
         }
-        let Value::Object(mut map) = written else {
+        let Value::Object(map) = written else {
             return written;
         };
-        let read_alike = |draft: Draft| {
+        let draft = asserting_draft(leaf);
+        debug_assert!(
+            draft.is_some(),
+            "a document whose strings no asserting draft reads alike stays unmodeled"
+        );
+        self.resource(map, ASSERTED_FORMAT_PREFIX, draft.unwrap_or(Draft::Draft7))
+    }
+}
+
+/// The draft asserting `format` by default that reads every format of `leaf` as the leaf holds
+/// it. A name one draft checks may be unknown to another, or checked differently.
+fn asserting_draft(leaf: &StringLeaf) -> Option<Draft> {
+    [Draft::Draft7, Draft::Draft6, Draft::Draft4]
+        .into_iter()
+        .find(|draft| {
             leaf.formats
                 .iter()
                 .chain(&leaf.excluded_formats)
-                .all(|format| StringFormat::from_name(draft, format.as_str()) == *format)
-        };
-        let draft = if read_alike(Draft::Draft7) {
-            Draft::Draft7
-        } else {
-            debug_assert!(
-                read_alike(Draft::Draft6),
-                "a format asserted under a draft that does not assert them was read under Draft 6 or 7"
-            );
-            Draft::Draft6
-        };
-        let resource = self.resources.get();
-        self.resources.set(resource + 1);
-        map.insert(
-            "$id".into(),
-            Value::String(format!("{ASSERTED_FORMAT_PREFIX}{resource}")),
-        );
-        if let Some(uri) = schema_uri(draft) {
-            map.insert("$schema".into(), Value::String(uri.into()));
-        }
-        Value::Object(map)
-    }
+                .all(|format| StringFormat::from_name(*draft, format.as_str()) == *format)
+        })
 }
+
+/// Whether each string at or below `schema` holds only formats that one draft asserting `format`
+/// reads as the string does, so a form whose own draft does not assert them can write it.
+pub(crate) fn formats_have_an_asserting_draft(schema: &Schema) -> bool {
+    let mut pending = vec![schema];
+    while let Some(schema) = pending.pop() {
+        if let SchemaKind::String(leaf) = schema.kind() {
+            if asserting_draft(leaf.get()).is_none() {
+                return false;
+            }
+        }
+        list_subschemas(schema.kind(), &mut pending);
+    }
+    true
+}
+
+/// Starts the `$id` of a schema written as a Draft 4 resource to tell `1` from `1.0`.
+const DRAFT4_INTEGER_PREFIX: &str = "urn:jsonschema:draft4-integer:";
 
 /// Starts the `$id` of a string written as a resource of a draft that asserts `format`.
 const ASSERTED_FORMAT_PREFIX: &str = "urn:jsonschema:asserted-format:";
@@ -174,9 +248,9 @@ pub(crate) fn to_json_schema(
     root: &Schema,
     draft: Draft,
     definitions: &DefinitionMap,
-    formats: &Formats,
+    resources: &OtherDrafts,
 ) -> Value {
-    let value = emit(root.kind(), draft, formats);
+    let value = emit(root.kind(), draft, resources);
     if matches!(root.kind(), SchemaKind::Raw(_)) {
         return value;
     }
@@ -186,7 +260,7 @@ pub(crate) fn to_json_schema(
     } else {
         value
     };
-    let value = attach_definitions(value, definitions, draft, formats);
+    let value = attach_definitions(value, definitions, draft, resources);
     match schema_uri(draft) {
         Some(uri) => with_schema_uri(value, uri),
         None => value,
@@ -197,14 +271,14 @@ pub(crate) fn to_json_schema(
 /// list, so the call stack stays this shallow however deep the schema nests.
 const CALL_STACK_LEVELS: u8 = 16;
 
-fn emit(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
+fn emit(root: &SchemaKind, draft: Draft, resources: &OtherDrafts) -> Value {
     emit_holder(
         root,
         draft,
-        formats,
+        resources,
         Subschemas::Called {
             draft,
-            formats,
+            resources,
             levels: CALL_STACK_LEVELS,
         },
     )
@@ -215,7 +289,7 @@ enum Subschemas<'a, 'b> {
     /// Each is emitted by a call, under which `levels` more may nest.
     Called {
         draft: Draft,
-        formats: &'b Formats,
+        resources: &'b OtherDrafts,
         levels: u8,
     },
     /// All are emitted already, in the order they are listed.
@@ -227,20 +301,20 @@ impl Subschemas<'_, '_> {
         match self {
             Self::Called {
                 draft,
-                formats,
+                resources,
                 levels,
             } => match levels.checked_sub(1) {
                 Some(levels) => emit_holder(
                     schema.kind(),
                     *draft,
-                    formats,
+                    resources,
                     Subschemas::Called {
                         draft: *draft,
-                        formats,
+                        resources,
                         levels,
                     },
                 ),
-                None => emit_listed(schema.kind(), *draft, formats),
+                None => emit_listed(schema.kind(), *draft, resources),
             },
             // A schema may leave a listed subschema unplaced, so the ones ahead are passed over.
             Self::Listed(listed) => listed
@@ -262,7 +336,7 @@ struct Holder<'a> {
 
 /// Emit `root`, keeping the schemas still waiting for their subschemas in a list instead of on the
 /// call stack.
-fn emit_listed(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
+fn emit_listed(root: &SchemaKind, draft: Draft, resources: &OtherDrafts) -> Value {
     let mut subschemas = Vec::new();
     let mut values = Vec::new();
     list_subschemas(root, &mut subschemas);
@@ -290,7 +364,7 @@ fn emit_listed(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
                 .drain(holder.first_subschema..)
                 .zip(values.drain(holder.first_value..)),
         );
-        let value = emit_holder(holder.kind, draft, formats, listed);
+        let value = emit_holder(holder.kind, draft, resources, listed);
         holders.pop();
         if holders.is_empty() {
             return value;
@@ -300,7 +374,7 @@ fn emit_listed(root: &SchemaKind, draft: Draft, formats: &Formats) -> Value {
 }
 
 /// Append the subschemas `kind` holds, in the order emitting it places them.
-fn list_subschemas<'a>(kind: &'a SchemaKind, listed: &mut Vec<&'a Schema>) {
+pub(crate) fn list_subschemas<'a>(kind: &'a SchemaKind, listed: &mut Vec<&'a Schema>) {
     match kind {
         SchemaKind::True
         | SchemaKind::False
@@ -353,9 +427,12 @@ fn emit_true(draft: Draft) -> Value {
 fn emit_holder(
     kind: &SchemaKind,
     draft: Draft,
-    formats: &Formats,
+    resources: &OtherDrafts,
     mut subschemas: Subschemas<'_, '_>,
 ) -> Value {
+    if let Some(resource) = resources.telling_integers_apart(kind, draft) {
+        return resource;
+    }
     let subschemas = &mut subschemas;
     match kind {
         SchemaKind::True => emit_true(draft),
@@ -368,9 +445,11 @@ fn emit_holder(
         }
         SchemaKind::Const(value) => keyed("const", value.to_value()),
         SchemaKind::Enum(values) => emit_enum(values.as_slice()),
-        SchemaKind::String(leaf) => formats.asserting(emit_string(leaf.get()), leaf.get()),
+        SchemaKind::String(leaf) => resources.asserting(emit_string(leaf.get()), leaf.get()),
         SchemaKind::Integer(leaf) => emit_integer(leaf.get()),
-        SchemaKind::Number(leaf) => emit_number(leaf.get(), draft),
+        SchemaKind::Number(leaf) => {
+            resources.naming_integers(emit_number(leaf.get(), draft), leaf.get(), draft)
+        }
         SchemaKind::Array(leaf) => emit_array(leaf.get(), draft, subschemas),
         SchemaKind::Object(leaf) => emit_object(leaf.get(), draft, subschemas),
         SchemaKind::MultiType(set) => emit_multi_type(*set),
@@ -428,7 +507,7 @@ fn attach_definitions(
     mut value: Value,
     definitions: &DefinitionMap,
     draft: Draft,
-    formats: &Formats,
+    resources: &OtherDrafts,
 ) -> Value {
     if definitions.is_empty() {
         return value;
@@ -441,13 +520,17 @@ fn attach_definitions(
         let mut entries: Map<_, _> = definitions
             .iter()
             .filter_map(|(uri, schema)| {
-                definition_name(uri, prefix).map(|name| (name, emit(schema.kind(), draft, formats)))
+                definition_name(uri, prefix)
+                    .map(|name| (name, emit(schema.kind(), draft, resources)))
             })
             .collect();
         if keyword == generated_keyword {
             for (uri, schema) in definitions {
                 if uri.starts_with(CANONICAL_REFERENCE_PREFIX) {
-                    entries.insert(uri.as_ref().to_owned(), emit(schema.kind(), draft, formats));
+                    entries.insert(
+                        uri.as_ref().to_owned(),
+                        emit(schema.kind(), draft, resources),
+                    );
                 }
             }
         }
@@ -475,7 +558,7 @@ pub(crate) fn rebind_document_root(
     mut value: Value,
     root: &Schema,
     draft: Draft,
-    formats: &Formats,
+    resources: &OtherDrafts,
 ) -> Value {
     let keyword = definition_keyword(draft);
     let name = free_definition_name(value.get(keyword));
@@ -483,7 +566,7 @@ pub(crate) fn rebind_document_root(
     if !rebind_root_pointers(&mut value, &pointer) {
         return value;
     }
-    let mut body = emit(root.kind(), draft, formats);
+    let mut body = emit(root.kind(), draft, resources);
     rebind_root_pointers(&mut body, &pointer);
     if let Value::Object(map) = &mut value {
         if let Some(Value::Object(entries)) = map.get_mut(keyword) {

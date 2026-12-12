@@ -961,6 +961,11 @@ class CanonicalSchema:
         ...
 
     @property
+    def excludes_integer_valued_floats(self) -> bool:
+        """Whether an ``integer`` of this schema rejects a whole number written with a fraction, like ``1.0``."""
+        ...
+
+    @property
     def kind(self) -> canonical.CanonicalKind:
         """Structural kind of this node."""
         ...
