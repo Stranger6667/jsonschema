@@ -1319,6 +1319,10 @@ fn pairwise_overlaps(branches: &[Schema], ctx: &CanonicalizationContext) -> Vec<
 /// them cost more than the smaller form they would reach is worth.
 const OBJECT_BRANCH_LIMIT: usize = 256;
 
+/// Intersections one union may spend minimizing its object branches. The limit is the union's own,
+/// so the form it reaches does not depend on what the run has spent elsewhere.
+const OBJECT_BRANCH_BUDGET: u64 = 150_000;
+
 /// The schema accepting every value any of the `branches` accepts (`anyOf`), in normal form.
 ///
 /// A branch that is a pointer stays one: resolving it would give the union one form here and
@@ -1497,27 +1501,41 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     // did not, so the folds run before the widening below picks such leaves up. Merging and
     // narrowing feed each other; each pass shrinks the leaf count or the requirement count, which
     // bounds the loop. Past `OBJECT_BRANCH_LIMIT` branches none of it runs, here or on a later pass
-    // that adds more: the branches stand as they are, accepting the same values.
+    // that adds more: the branches stand as they are, accepting the same values. They also stand
+    // as they entered where the folds would spend more than `OBJECT_BRANCH_BUDGET`: a smaller form
+    // is not worth the document.
     let mut objects: Vec<ObjectLeaf> = objects.into_iter().collect();
-    while objects.len() <= OBJECT_BRANCH_LIMIT {
-        merge_sole_differing_keys(&mut objects, ctx);
-        if drop_object_branch_covered_by_siblings(&mut objects, ctx) {
-            continue;
-        }
-        if drop_required_covered_by_sibling(&mut objects, ctx) {
-            continue;
-        }
-        if drop_size_bound_covered_by_sibling(&mut objects, ctx) {
-            continue;
-        }
-        if collapse_object_leaves_covering_domain(&mut objects, ctx) {
-            continue;
-        }
-        if widen_size_window_covered_by_siblings(&mut objects, ctx) {
-            continue;
-        }
-        if !widen_entry_covered_by_sibling(&mut objects, ctx) {
-            break;
+    if objects.len() > 1 {
+        let entered = objects.clone();
+        let (((), inexact), outgrew) = ctx.capped(OBJECT_BRANCH_BUDGET, || {
+            ctx.probe(|| {
+                while objects.len() <= OBJECT_BRANCH_LIMIT {
+                    merge_sole_differing_keys(&mut objects, ctx);
+                    if drop_object_branch_covered_by_siblings(&mut objects, ctx) {
+                        continue;
+                    }
+                    if drop_required_covered_by_sibling(&mut objects, ctx) {
+                        continue;
+                    }
+                    if drop_size_bound_covered_by_sibling(&mut objects, ctx) {
+                        continue;
+                    }
+                    if collapse_object_leaves_covering_domain(&mut objects, ctx) {
+                        continue;
+                    }
+                    if widen_size_window_covered_by_siblings(&mut objects, ctx) {
+                        continue;
+                    }
+                    if !widen_entry_covered_by_sibling(&mut objects, ctx) {
+                        break;
+                    }
+                }
+            })
+        });
+        if outgrew && !ctx.outgrew_distribution() {
+            objects = entered;
+        } else if inexact {
+            ctx.record_inexact_intersection();
         }
     }
     let mut widened = types;
