@@ -71,6 +71,7 @@
 - `#[jsonschema::validator]` validators faster, and faster to compile, for objects with hundreds of properties whose names have the same length.
 - Validator construction faster for Draft 2019-09 and 2020-12 schemas.
 - `subtract` faster for objects whose properties are `$ref`s to many definitions.
+- `covers` up to 20x faster for a small change in a document with large unchanged definitions.
 
 ## [0.65.0] - 2026-12-07
 
