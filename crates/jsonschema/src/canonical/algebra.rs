@@ -2,7 +2,6 @@
 use std::{cell::Cell, collections::BTreeSet, ops::ControlFlow, sync::Arc};
 
 use ahash::AHashSet;
-use referencing::Draft;
 use serde_json::Value;
 
 use crate::{
@@ -1416,7 +1415,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     //       ]  =>  {"type": "string"}
     // Draft 4 keeps such a value beside its type, since `1` also matches `1.0` (which `integer` rejects), so
     // anyOf [{"type": "integer"}, {"enum": [1]}] stays whole.
-    members.retain(|member| !type_set_covers_member(cover, member, ctx.draft()));
+    members.retain(|member| !type_set_covers_member(cover, member, ctx));
     groups.retain(|(ty, _)| !cover.contains(*ty));
     // A leaf is redundant once the type set covers its type.
     if cover.contains(JsonType::String) {
@@ -2011,7 +2010,7 @@ fn lift_degenerate_member(
         // where it is: `7` there also matches `7.0`, which an `integer` window rejects.
         Value::Number(number)
             if !integers.is_empty()
-                && !matches!(ctx.draft(), Draft::Draft4)
+                && ctx.integer_valued_numbers_are_integers()
                 && BoundInteger::from_number(number).is_some() =>
         {
             let bound = BoundInteger::from_number(number).expect("checked in the guard");
@@ -3145,10 +3144,10 @@ fn restrict_members(
                 .filter(|member| integer_leaf_accepts(leaf.get(), member))
                 .collect();
             let value_set = canonicalize_value_set(kept);
-            if matches!(ctx.draft(), Draft::Draft4) {
-                typed_group(JsonType::Integer, value_set)
-            } else {
+            if ctx.integer_valued_numbers_are_integers() {
                 value_set
+            } else {
+                typed_group(JsonType::Integer, value_set)
             }
         }
         // `other` is a typed group: keep the members that match its type AND sit in its value set.
@@ -3229,12 +3228,16 @@ fn restrict_members(
 /// `number`: a value is matched by equality, so it also accepts its float form `1.0`, which the
 /// Draft 4 `integer` type rejects. The type set then does not fully cover the value, so `member` is
 /// kept.
-fn type_set_covers_member(cover: JsonTypeSet, member: &CanonicalJson, draft: Draft) -> bool {
+fn type_set_covers_member(
+    cover: JsonTypeSet,
+    member: &CanonicalJson,
+    ctx: &CanonicalizationContext,
+) -> bool {
     let ty = member.json_type();
     if !cover.contains(ty) {
         return false;
     }
-    !(matches!(draft, Draft::Draft4)
+    !(!ctx.integer_valued_numbers_are_integers()
         && ty == JsonType::Integer
         && !cover.contains(JsonType::Number))
 }
@@ -3293,7 +3296,7 @@ fn leaf_covers_member(
         // keeps the value beside an `integer` interval, which rejects `7.0`.
         Value::Number(_) => {
             numbers.iter().any(|leaf| number_leaf_accepts(leaf, member))
-                || (!matches!(ctx.draft(), Draft::Draft4)
+                || (ctx.integer_valued_numbers_are_integers()
                     && integers
                         .iter()
                         .any(|leaf| integer_leaf_accepts(leaf, member)))
@@ -3663,7 +3666,7 @@ fn intersect_integer_leaves(first: IntegerLeaf, second: IntegerLeaf) -> IntegerL
 pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Schema {
     // Outside Draft 4 the draft's integers are exactly the multiples of one, so the exclusion
     // is rewritten as a barred divisor and both forms land on one.
-    let leaf = if leaf.excludes_integers && !matches!(ctx.draft(), Draft::Draft4) {
+    let leaf = if leaf.excludes_integers && ctx.integer_valued_numbers_are_integers() {
         NumberLeaf {
             not_multiple_of: leaf
                 .not_multiple_of
@@ -3677,7 +3680,7 @@ pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Sc
     let leaf = snap_to_progression(leaf);
     // Every draft after 4 counts `2.0` as an integer, so a whole divisor already restricts the leaf
     // to the integers it accepts and both forms accept the same values.
-    if ctx.draft() != Draft::Draft4
+    if ctx.integer_valued_numbers_are_integers()
         && leaf
             .multiple_of
             .sole()
@@ -4277,7 +4280,7 @@ fn contains_verdict(
                 // matches the demand on part of what it stands for, which counts toward
                 // `maxContains` but not `minContains`.
                 Verdict::Rejects => {
-                    if matches!(ctx.draft(), Draft::Draft4)
+                    if !ctx.integer_valued_numbers_are_integers()
                         && !rejects_value(&facet.schema, element, ctx)
                     {
                         possible += 1;
@@ -4350,7 +4353,7 @@ fn restrict_array_member(
     };
     debug_assert!(
         contains.is_empty()
-            || matches!(ctx.draft(), Draft::Draft4)
+            || !ctx.integer_valued_numbers_are_integers()
             || leaf
                 .contains
                 .iter()
@@ -5049,7 +5052,7 @@ fn accepts_in_form(
     }
     let accepted = resolved(intersection, ctx);
     if accepted != member {
-        if matches!(form, NumberForm::Both) || !matches!(ctx.draft(), Draft::Draft4) {
+        if matches!(form, NumberForm::Both) || ctx.integer_valued_numbers_are_integers() {
             return Verdict::Rejects;
         }
         let written = accepts_as_written(&accepted, value, ctx);
@@ -5085,7 +5088,8 @@ fn accepts_through_cycles(
             .map_or(Verdict::Unknown, accepts),
         // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one is not an
         // acceptance of the other under `not`.
-        SchemaKind::Not(inner) if !matches!(ctx.draft(), Draft::Draft4) => match accepts(inner) {
+        SchemaKind::Not(inner) if ctx.integer_valued_numbers_are_integers() => match accepts(inner)
+        {
             Verdict::Accepts => Verdict::Rejects,
             Verdict::Rejects => Verdict::Accepts,
             Verdict::Unknown => Verdict::Unknown,
@@ -6110,7 +6114,7 @@ fn restrict_number_member(
         leaf.clone(),
     );
     debug_assert!(
-        matches!(ctx.draft(), Draft::Draft4),
+        !ctx.integer_valued_numbers_are_integers(),
         "the integer exclusion survives normalization only under Draft 4"
     );
     let restricted = number_leaf(window, ctx);
@@ -6150,10 +6154,10 @@ pub(crate) fn integer_leaf(leaf: IntegerLeaf, ctx: &CanonicalizationContext) -> 
             let value = Schema::new(SchemaKind::Const(CanonicalJson::from_value(
                 &Value::Number(point),
             )));
-            return if matches!(ctx.draft(), Draft::Draft4) {
-                typed_group(JsonType::Integer, value)
-            } else {
+            return if ctx.integer_valued_numbers_are_integers() {
                 value
+            } else {
+                typed_group(JsonType::Integer, value)
             };
         }
     }

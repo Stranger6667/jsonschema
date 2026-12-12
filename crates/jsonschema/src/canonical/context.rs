@@ -56,6 +56,13 @@ impl CompiledMatcher {
     }
 }
 
+/// The draft a resource is written in and whether its `format` is an assertion.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Dialect {
+    pub(crate) draft: Draft,
+    pub(crate) asserts_formats: bool,
+}
+
 pub(crate) struct CanonicalizationContext {
     draft: Draft,
     pattern_options: PatternEngineOptions,
@@ -415,8 +422,22 @@ impl CanonicalizationContext {
             .contains(uri)
     }
 
-    pub(crate) fn draft(&self) -> Draft {
-        self.draft
+    /// The dialect of the document this run reads, before any resource of its own says otherwise.
+    pub(crate) fn root_dialect(&self) -> Dialect {
+        Dialect {
+            draft: self.draft,
+            asserts_formats: self.validate_formats,
+        }
+    }
+
+    /// Whether `1.0` is an integer. It is not under Draft 4.
+    pub(crate) fn integer_valued_numbers_are_integers(&self) -> bool {
+        !matches!(self.draft, Draft::Draft4)
+    }
+
+    /// A run with the same settings and nothing remembered.
+    pub(crate) fn fresh(&self) -> Self {
+        Self::new(self.draft, self.pattern_options, self.validate_formats)
     }
 
     pub(crate) fn record_inexact_intersection(&self) {
@@ -551,10 +572,6 @@ impl CanonicalizationContext {
     /// The written schema is parsed: the decline noted before it stands again.
     pub(crate) fn leave_rewritten(&self, declined: Option<usize>) {
         self.declined_at.set(declined);
-    }
-
-    pub(crate) fn validate_formats(&self) -> bool {
-        self.validate_formats
     }
 
     /// The pattern compiled under the configured engine, or `None` if the engine rejects it. Compiled
