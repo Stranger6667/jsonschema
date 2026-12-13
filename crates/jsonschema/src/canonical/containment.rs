@@ -129,12 +129,12 @@ fn intersected(
     inner: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Option<(Schema, Schema)> {
-    // A facet no checker covers reads here as met, so the equality would prove a containment a
-    // validator carrying that checker does not have - unless `inner` demands those facets too,
-    // where its own values carry them.
-    let unchecked = algebra::uncheckable_string_facets(outer, ctx);
+    // A keyword no checker covers reads here as satisfied, so the equality would prove a
+    // containment a validator with that checker does not have - unless `inner` has those keywords
+    // too, so its own values satisfy them.
+    let unchecked = algebra::uncheckable_string_keywords(outer, ctx);
     if !unchecked.is_empty()
-        && !unchecked.is_subset(&algebra::uncheckable_string_facets(inner, ctx))
+        && !unchecked.is_subset(&algebra::uncheckable_string_keywords(inner, ctx))
     {
         return None;
     }
@@ -229,7 +229,7 @@ impl Replacement for ReadTargets<'_> {
         expanded.unwrap_or_else(|| Schema::new(SchemaKind::OneOf(branches)))
     }
 
-    // A facet that was a pointer folds into the leaf as the copy of its target does; the union
+    // A keyword that was a pointer merges into the leaf as the copy of its target does; the union
     // reads a leaf left accepting every array as the bare type.
     fn array(&self, leaf: ArrayLeaf) -> Schema {
         let (packed, inexact) = self
@@ -244,18 +244,18 @@ impl Replacement for ReadTargets<'_> {
 
     // As for an array leaf.
     fn object(&self, mut leaf: ObjectLeaf) -> Schema {
-        // No object carries a key breaking a schema every key meets.
+        // No object has a key breaking a schema every key satisfies.
         if leaf.violations.iter().any(algebra::no_key_breaks) {
             return Schema::falsy();
         }
-        // Every key breaks a schema no key meets, so that demand is for a key.
-        let demands = leaf.violations.len();
+        // Every key breaks a schema no key satisfies, so that requirement only asks for a key.
+        let violation_count = leaf.violations.len();
         leaf.violations.retain(|violation| match violation {
             ObjectViolation::NameFails(names) => !matches!(names.kind(), SchemaKind::False),
             ObjectViolation::UndeclaredValueFails { .. }
             | ObjectViolation::PatternValueFails { .. } => true,
         });
-        if leaf.violations.len() < demands {
+        if leaf.violations.len() < violation_count {
             leaf.sizes = leaf.sizes.intersect(LengthBounds {
                 minimum: Some(BoundCardinality::from(1)),
                 maximum: None,
@@ -282,7 +282,7 @@ fn contained_by_assumption(
     if ctx.assumes_contained(inner, outer) {
         return true;
     }
-    if let Some(held) = ctx.settled_containment(inner, outer) {
+    if let Some(held) = ctx.decided_containment(inner, outer) {
         return held;
     }
     let (Some(outer_body), Some(inner_body)) =
@@ -297,7 +297,7 @@ fn contained_by_assumption(
         ctx.record_proof_outgrew();
     }
     let held = !outgrew && proven == Some(Verdict::Accepts);
-    ctx.settle_containment(inner, outer, held);
+    ctx.record_containment(inner, outer, held);
     held
 }
 

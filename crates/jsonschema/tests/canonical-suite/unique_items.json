@@ -66,7 +66,7 @@
     ]
   },
   {
-    "description": "a uniqueness floor past the values a pointer's target holds is unsatisfiable",
+    "description": "a minItems under uniqueItems past the values a pointer's target holds is unsatisfiable",
     "schema": {
       "type": "array",
       "items": {"$ref": "#/$defs/nil"},
@@ -83,7 +83,7 @@
     ]
   },
   {
-    "description": "the ceiling follows a chain of pointers to the values at its end",
+    "description": "the derived maxItems follows a chain of pointers to the values at its end",
     "schema": {
       "type": "array",
       "items": {"$ref": "#/$defs/bit"},
@@ -103,7 +103,7 @@
     ]
   },
   {
-    "description": "a pointer on a cycle holds no countable values, so it sets no ceiling",
+    "description": "a pointer on a cycle holds no countable values, so it sets no maxItems",
     "schema": {
       "type": "array",
       "items": {"$ref": "#/$defs/list"},
@@ -123,7 +123,7 @@
     ]
   },
   {
-    "description": "a demand for more distinct matches than a pointer's target holds is unsatisfiable",
+    "description": "a requirement for more distinct matches than a pointer's target holds is unsatisfiable",
     "schema": {
       "type": "array",
       "contains": {"$ref": "#/$defs/nil"},
@@ -140,7 +140,7 @@
     ]
   },
   {
-    "description": "the ceiling reads a draft 4 pointer into definitions",
+    "description": "the derived maxItems reads a draft 4 pointer into definitions",
     "draft": "draft4",
     "schema": {
       "type": "array",
@@ -190,7 +190,7 @@
     ]
   },
   {
-    "description": "ir: allOf keeps uniqueness demanded by either side",
+    "description": "ir: allOf keeps uniqueness required by either side",
     "schema": {
       "allOf": [
         {"type": "array", "uniqueItems": true},
@@ -319,7 +319,7 @@
     ]
   },
   {
-    "description": "ir: a branch demanding uniqueness is dropped by one that does not",
+    "description": "ir: a branch requiring uniqueness is dropped by one that does not",
     "schema": {
       "anyOf": [
         {"type": "array", "uniqueItems": true},
@@ -397,7 +397,7 @@
     ]
   },
   {
-    "description": "ir: uniqueness and a property-count facet split the untyped domain",
+    "description": "ir: uniqueness and a property-count keyword split the untyped domain",
     "schema": {"uniqueItems": true, "minProperties": 1},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -415,7 +415,7 @@
     ]
   },
   {
-    "description": "ir: allOf picks up uniqueness demanded only by the later branch",
+    "description": "ir: allOf picks up uniqueness required only by the later branch",
     "schema": {
       "allOf": [
         {"type": "array", "minItems": 2},
@@ -435,7 +435,7 @@
     ]
   },
   {
-    "description": "ir: a unique window is dropped by a wider one that does not demand distinctness",
+    "description": "ir: a unique window is dropped by a wider one that does not require distinctness",
     "schema": {
       "anyOf": [
         {"type": "array", "uniqueItems": true, "minItems": 2, "maxItems": 3},
@@ -455,7 +455,7 @@
     ]
   },
   {
-    "description": "ir: a window of at most one item folds into a leaf demanding distinctness",
+    "description": "ir: a window of at most one item merges into a leaf requiring distinctness",
     "schemas": [
       {
         "anyOf": [
@@ -645,7 +645,7 @@
     ]
   },
   {
-    "description": "ir: an item domain unbounded on one side sets no ceiling under uniqueItems",
+    "description": "ir: an item domain unbounded on one side sets no maxItems under uniqueItems",
     "schema": {"type": "array", "items": {"type": "integer", "minimum": 0}, "uniqueItems": true},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -659,7 +659,7 @@
     ]
   },
   {
-    "description": "ir: a prefix position inside the item domain claims no slot of its own",
+    "description": "ir: a prefix position inside the item domain takes no slot of its own",
     "schemas": [
       {
         "type": "array",
@@ -702,7 +702,7 @@
     "satisfiable": false
   },
   {
-    "description": "ir: prefix positions competing with each other leave the ceiling wide",
+    "description": "ir: prefix positions competing with each other leave maxItems wide",
     "schema": {
       "type": "array",
       "prefixItems": [{"const": true}, {"const": true}],
@@ -723,7 +723,7 @@
     ]
   },
   {
-    "description": "ir: a prefix position outside the item domain claims a slot of its own",
+    "description": "ir: a prefix position outside the item domain takes a slot of its own",
     "schema": {
       "type": "array",
       "prefixItems": [{"const": "x"}],
@@ -745,7 +745,7 @@
     ]
   },
   {
-    "description": "ir: prefix positions raise the ceiling a finite item domain sets",
+    "description": "ir: prefix positions raise the maxItems a finite item domain sets",
     "schema": {
       "type": "array",
       "prefixItems": [{"type": "string"}],
@@ -839,7 +839,7 @@
     ]
   },
   {
-    "description": "ir: an unbounded contains domain under uniqueItems sets no minContains ceiling",
+    "description": "ir: an unbounded contains domain under uniqueItems puts no limit on minContains",
     "schema": {"type": "array", "contains": {"type": "string"}, "minContains": 99, "uniqueItems": true},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -854,7 +854,7 @@
     ]
   },
   {
-    "description": "ir: a window of at most one item drops into a wider one demanding distinctness",
+    "description": "ir: a window of at most one item drops into a wider one requiring distinctness",
     "schema": {"anyOf": [
       {"type": "array", "maxItems": 1, "prefixItems": [{"type": "array"}]},
       {"type": "array", "maxItems": 4, "uniqueItems": true}
@@ -874,7 +874,7 @@
     ]
   },
   {
-    "description": "a repeat-demanding leaf keeps only the repeating members of a value set",
+    "description": "a repeat-requiring leaf keeps only the repeating members of a value set",
     "schema": {"allOf": [
       {"type": "array", "not": {"uniqueItems": true}},
       {"enum": [[1, 1], [1, 2], "x"]}

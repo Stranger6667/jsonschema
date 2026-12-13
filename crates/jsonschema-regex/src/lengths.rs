@@ -89,7 +89,7 @@ impl Visitor for MatchLengths {
                     .filter(|byte| (**byte & 0xC0) != 0x80)
                     .count() as u64,
             ),
-            // One scalar value: a class of bytes holds only ASCII when the parser demands UTF-8.
+            // One scalar value: a class of bytes holds only ASCII when the parser requires UTF-8.
             HirKind::Class(_) => Matched::exactly(1),
             HirKind::Empty
             | HirKind::Look(

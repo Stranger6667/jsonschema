@@ -1,6 +1,6 @@
 [
   {
-    "description": "ir: contains demands one matching element",
+    "description": "ir: contains requires one matching element",
     "schema": {"type": "array", "contains": {"type": "string"}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -126,7 +126,7 @@
     ]
   },
   {
-    "description": "ir: minContains zero with a maximum keeps the ceiling",
+    "description": "ir: minContains zero beside maxContains keeps maxContains",
     "schema": {"type": "array", "contains": {"type": "string"}, "minContains": 0, "maxContains": 1},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -213,7 +213,7 @@
     ]
   },
   {
-    "description": "ir: contains beside an empty-array ceiling rejects every array",
+    "description": "ir: contains beside an empty-array maxItems rejects every array",
     "schema": {"type": "array", "maxItems": 0, "contains": {"type": "null"}},
     "satisfiable": false,
     "expected": {
@@ -310,7 +310,7 @@
     ]
   },
   {
-    "description": "ir: duplicate contains schemas fold to one",
+    "description": "ir: duplicate contains schemas merge into one",
     "schemas": [
       {"type": "array", "contains": {"type": "integer"}},
       {"allOf": [{"type": "array", "contains": {"type": "integer"}}, {"contains": {"type": "integer"}}]}
@@ -345,7 +345,7 @@
     ]
   },
   {
-    "description": "ir: a contains branch does not hand its empty-array floor to a window branch",
+    "description": "ir: a contains branch does not hand its empty-array minimum to a window branch",
     "schema": {
       "anyOf": [
         {"type": "array", "minItems": 1, "maxItems": 1},
@@ -384,7 +384,7 @@
     ]
   },
   {
-    "description": "ir: contains beside a uniform item schema keeps both demands",
+    "description": "ir: contains beside a uniform item schema keeps both requirements",
     "schema": {
       "type": "array",
       "items": {"type": "integer", "multipleOf": 2},
@@ -431,7 +431,7 @@
     ]
   },
   {
-    "description": "ir: allOf keeps the tighter of two maxContains ceilings",
+    "description": "ir: allOf keeps the tighter of two maxContains values",
     "schema": {
       "allOf": [
         {"type": "array", "contains": {"type": "boolean"}, "maxContains": 3},
@@ -451,7 +451,7 @@
     ]
   },
   {
-    "description": "ir: contains true folds its ceiling into an existing item maximum",
+    "description": "ir: contains true merges its maxContains into an existing maxItems",
     "schemas": [
       {"type": "array", "contains": true, "maxContains": 2, "maxItems": 5},
       {"type": "array", "minItems": 1, "maxItems": 2}
@@ -493,13 +493,13 @@
     ]
   },
   {
-    "description": "ir: a contains demand no element position can satisfy is unsatisfiable",
+    "description": "ir: a contains requirement no element position can satisfy is unsatisfiable",
     "schema": {"type": "array", "contains": {"type": "integer"}, "items": {"type": "string"}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false
   },
   {
-    "description": "ir: a contains demand outnumbering the positions that can satisfy it is unsatisfiable",
+    "description": "ir: a contains requirement outnumbering the positions that can satisfy it is unsatisfiable",
     "schema": {
       "type": "array",
       "prefixItems": [{"type": "string"}],
@@ -511,7 +511,7 @@
     "satisfiable": false
   },
   {
-    "description": "ir: a contains demand a prefix position satisfies survives a rejecting tail",
+    "description": "ir: a contains requirement a prefix position satisfies survives a rejecting tail",
     "schema": {
       "type": "array",
       "prefixItems": [{"type": "string"}, {"type": "string"}],
@@ -534,7 +534,7 @@
     ]
   },
   {
-    "description": "a contains ceiling counts an element whose format no checker covers",
+    "description": "a maxContains counts an element whose format no checker covers",
     "draft": "draft2020-12",
     "validate_formats": true,
     "schema": {
@@ -551,7 +551,7 @@
     ]
   },
   {
-    "description": "ir: contains demands no element satisfies together floor the length",
+    "description": "ir: contains requirements no element satisfies together set the minimum length",
     "schemas": [
       {"type": "array", "allOf": [{"contains": {"const": 1}}, {"contains": {"const": 2}}]},
       {
@@ -574,7 +574,7 @@
     ]
   },
   {
-    "description": "ir: a length ceiling under that floor is unsatisfiable",
+    "description": "ir: a maxItems under that minimum length is unsatisfiable",
     "schema": {
       "type": "array",
       "maxItems": 1,
@@ -589,7 +589,7 @@
     ]
   },
   {
-    "description": "ir: the floor sums every demand no two of which one element satisfies",
+    "description": "ir: the minimum length sums every requirement no two of which one element satisfies",
     "schema": {
       "type": "array",
       "maxItems": 2,
@@ -607,7 +607,7 @@
     ]
   },
   {
-    "description": "ir: the largest count survives a demand overlapping it",
+    "description": "ir: the largest count survives a requirement overlapping it",
     "schema": {
       "type": "array",
       "maxItems": 2,
@@ -622,7 +622,7 @@
     ]
   },
   {
-    "description": "ir: demands one element can satisfy together leave the length alone",
+    "description": "ir: requirements one element can satisfy together leave the length alone",
     "schema": {
       "type": "array",
       "maxItems": 1,
@@ -642,7 +642,7 @@
     ]
   },
   {
-    "description": "draft 4 keeps the whole number a contains demand takes and drops its float twin",
+    "description": "draft 4 keeps the whole number a contains requirement takes and drops its float twin",
     "schema": {
       "allOf": [
         {"enum": [[1]]},

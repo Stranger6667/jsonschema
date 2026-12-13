@@ -229,7 +229,7 @@
     "satisfiability": "yes"
   },
   {
-    "description": "a contradiction folds to nothing",
+    "description": "a contradiction simplifies to nothing",
     "schema": {
       "type": "integer",
       "minimum": 10,

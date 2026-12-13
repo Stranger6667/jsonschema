@@ -122,7 +122,7 @@
 //! # }
 //! ```
 //!
-//! [`ValidationError::kind`] carries the failed keyword's operands, so a caller does not need to
+//! [`ValidationError::kind`] holds the failed keyword's operands, so a caller does not need to
 //! re-read the schema to describe what was expected:
 //!
 //! ```rust
@@ -537,7 +537,7 @@
 //!
 //! ## Custom retrievers
 //!
-//! A retriever fetches documents on demand, from a database or a cache. When the set of documents
+//! A retriever fetches documents when needed, from a database or a cache. When the set of documents
 //! is known up front, put them in a [`Registry`] instead.
 //!
 //! You can implement custom retrievers for both blocking and non-blocking retrieval:
@@ -2240,7 +2240,7 @@ pub mod meta {
     ///
     /// # Note
     ///
-    /// A custom `$schema` is fetched with the default retriever; to supply the meta-schema
+    /// A custom `$schema` is fetched with the default retriever; to provide the meta-schema
     /// yourself, use [`meta::options().with_registry(...)`](crate::meta::options).
     #[must_use]
     pub fn is_valid(schema: &Value) -> bool {
@@ -2277,7 +2277,7 @@ pub mod meta {
     ///
     /// # Note
     ///
-    /// A custom `$schema` is fetched with the default retriever; to supply the meta-schema
+    /// A custom `$schema` is fetched with the default retriever; to provide the meta-schema
     /// yourself, use [`meta::options().with_registry(...)`](crate::meta::options).
     pub fn validate(schema: &Value) -> Result<(), ValidationError<'_>> {
         let validator = try_meta_validator_for(schema, None)?;
@@ -2314,7 +2314,7 @@ pub mod meta {
     ///
     /// # Note
     ///
-    /// A custom `$schema` is fetched with the default retriever; to supply the meta-schema
+    /// A custom `$schema` is fetched with the default retriever; to provide the meta-schema
     /// yourself, use [`meta::options().with_registry(...)`](crate::meta::options).
     pub fn validator_for(
         schema: &Value,
@@ -3510,14 +3510,14 @@ pub mod __private {
         std::thread_local! {
             static MATCHES: RefCell<Option<Box<MatchAssumptions>>> = const { RefCell::new(None) };
             /// Whether `MATCHES` holds a record, readable without borrowing it.
-            static MET: Cell<bool> = const { Cell::new(false) };
+            static REACHED_UNFINISHED: Cell<bool> = const { Cell::new(false) };
         }
 
-        /// Whether a run on this thread met a regex match the engine could not finish.
+        /// Whether a run on this thread reached a regex match the engine could not finish.
         #[inline]
         #[must_use]
-        pub fn met() -> bool {
-            MET.get()
+        pub fn reached_unfinished_match() -> bool {
+            REACHED_UNFINISHED.get()
         }
 
         /// Whether `regex` matches `subject`. A match the engine cannot finish is recorded at
@@ -3530,7 +3530,7 @@ pub mod __private {
             schema_path: &str,
             instance_path: Option<&LazyLocation>,
         ) -> bool {
-            if MET.get() {
+            if REACHED_UNFINISHED.get() {
                 if let Some(matches) =
                     resolve_unfinished(regex, subject, schema_path, instance_path)
                 {
@@ -3574,7 +3574,7 @@ pub mod __private {
                 error,
                 pattern: regex.as_str().into(),
             };
-            MET.set(true);
+            REACHED_UNFINISHED.set(true);
             MATCHES.with_borrow_mut(|matches| {
                 matches
                     .get_or_insert_with(Box::default)
@@ -3588,12 +3588,12 @@ pub mod __private {
 
         fn swap(matches: &mut Option<Box<MatchAssumptions>>) {
             MATCHES.with_borrow_mut(|current| std::mem::swap(current, matches));
-            MET.set(MATCHES.with_borrow(Option::is_some));
+            REACHED_UNFINISHED.set(MATCHES.with_borrow(Option::is_some));
         }
 
-        /// Runs `run` under each combination of outcomes for the unfinished matches it meets,
+        /// Runs `run` under each combination of outcomes for the unfinished matches it reaches,
         /// starting from a state of its own: the record the entry's run left may belong to an
-        /// enclosing run. `Err` carries the result of a run that met none.
+        /// enclosing run. `Err` holds the result of a run that reached none.
         #[cold]
         fn under_each_outcome<T>(mut run: impl FnMut() -> T) -> Result<Outcomes<T>, T> {
             let mut swapped = |matches: &mut Option<Box<MatchAssumptions>>| {
@@ -3610,7 +3610,7 @@ pub mod __private {
             }
         }
 
-        /// `is_valid` for an entry whose run met an unfinished match. `run` is the generated
+        /// `is_valid` for an entry whose run reached an unfinished match. `run` is the generated
         /// function itself, taken by pointer so the entry's own call to it stays inlinable.
         #[cold]
         #[must_use]
@@ -3621,7 +3621,7 @@ pub mod __private {
             }
         }
 
-        /// `validate` for an entry whose run met an unfinished match.
+        /// `validate` for an entry whose run reached an unfinished match.
         #[cold]
         #[must_use]
         pub fn validate<'i, N: Copy>(
@@ -3632,7 +3632,7 @@ pub mod __private {
             collect_errors(instance, collect, node).into_iter().next()
         }
 
-        /// `collect_errors` for an entry whose run met an unfinished match.
+        /// `collect_errors` for an entry whose run reached an unfinished match.
         #[cold]
         #[must_use]
         pub fn collect_errors<'i, N: Copy>(

@@ -1,4 +1,4 @@
-//! Folding `allOf` over `$ref` through the schema the reference names.
+//! Merging `allOf` over `$ref` with the schema the reference names.
 //!
 //! Parsing cannot do this: it runs before the `$defs` bodies are known. The set operations can, so
 //! without this pass `canonicalize(doc)` and `intersect` over the same parts give different forms.
@@ -11,59 +11,61 @@ use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
     emptiness,
-    ir::{ArrayLeaf, ContainsFacet, ObjectLeaf, ObjectViolation, PropertyMap, Schema, SchemaKind},
+    ir::{
+        ArrayLeaf, ContainsConstraint, ObjectLeaf, ObjectViolation, PropertyMap, Schema, SchemaKind,
+    },
     negate,
     parse::{self, ParseOutput},
     DefinitionMap, ROOT_DEFINITION_KEY,
 };
 
-/// Intersections one pass may spend. Past it the document is left as parsed - sound, but it will
-/// not match what the set operations produce for the same schema.
-const FOLD_BUDGET: u64 = 40_000;
+/// Intersections one pass may spend. Past it the document is left as parsed: still correct, but
+/// different from what the set operations produce for the same schema.
+const MERGE_BUDGET: u64 = 40_000;
 
-/// Folding rounds one schema may take to settle. A round can rebuild a leaf without reading
-/// targets, leaving `allOf`s the next round folds; past the cap the last round's form stands.
-const SETTLE_ROUNDS: usize = 8;
+/// Merge rounds one schema may take to stop changing. A round can rebuild a leaf without reading
+/// targets, leaving `allOf`s the next round merges; past the cap the last round's form stands.
+const MERGE_ROUNDS: usize = 8;
 
-/// `parsed` with every `allOf` folded through the schemas its branches reference.
+/// `parsed` with every `allOf` merged with the schemas its branches reference.
 pub(crate) fn through_targets(
     mut parsed: ParseOutput,
     ctx: &CanonicalizationContext,
 ) -> ParseOutput {
-    let Some(settled) = Settled::of(&parsed, ctx) else {
+    let Some(merged) = MergedDocument::of(&parsed, ctx) else {
         return parsed;
     };
-    let Some(root) = settled.settle(&parsed.root) else {
+    let Some(root) = merged.merge(&parsed.root) else {
         return parsed;
     };
     parsed.root = root;
-    parsed.definitions = settled.into_definitions();
-    // Folding inlines targets, which can leave definitions unreferenced.
+    parsed.definitions = merged.into_definitions();
+    // Merging inlines targets, which can leave definitions unreferenced.
     parse::prune_unreachable_definitions(&parsed.root, &mut parsed.definitions);
     parsed
 }
 
-/// A document's bodies folded through what they reference, for settling the schemas read
-/// against them the same way.
-pub(crate) struct Settled {
+/// A document's bodies merged with what they reference, for merging the schemas read against
+/// them the same way.
+pub(crate) struct MergedDocument {
     /// One context for the whole pass, so the intersection cache and the budget are shared. It
-    /// owns its copy of the map, so a settled body lands in place and later bodies read it.
+    /// owns its copy of the map, so a merged body replaces the original and later bodies read it.
     resolving: CanonicalizationContext,
     /// Normalization must not read targets, or it would produce forms the parse cannot.
     plain: CanonicalizationContext,
 }
 
-impl Settled {
-    /// `None` where the document cannot be folded: it holds no reference, a shape `foldable`
+impl MergedDocument {
+    /// `None` where the document cannot be merged: it holds no reference, a shape `can_merge`
     /// refuses, a reference cycle, or a body the pass could only approximate.
     pub(crate) fn of(parsed: &ParseOutput, ctx: &CanonicalizationContext) -> Option<Self> {
-        if !parsed.has_references || !foldable(parsed) {
+        if !parsed.has_references || !can_merge(parsed) {
             return None;
         }
-        // Bails on a cycle: a partly-folded cycle is meaningless, and an acyclic map is what lets
+        // Bails on a cycle: a partly merged cycle is meaningless, and an acyclic map is what lets
         // `algebra::resolved` walk without a visited set. The order puts each body after the
         // bodies it references, so one pass suffices instead of one round per level of the chain.
-        let order = emptiness::settling_order(&parsed.definitions)?;
+        let order = emptiness::dependency_order(&parsed.definitions)?;
         let plain = ctx.fresh();
         let mut resolving = reading(&parsed.definitions, ctx);
         for uri in order {
@@ -72,37 +74,37 @@ impl Settled {
                 .get(&uri)
                 .cloned()
                 .expect("the order names the map's own keys");
-            let settled = settle(&body, resolving.targets(), &resolving, &plain);
+            let merged = merge_until_stable(&body, resolving.targets(), &resolving, &plain);
             // An approximated result is not a canonical form; keep what the parse built. Both
-            // contexts answer, since the union folds run against `plain`.
+            // contexts are checked, since the union merges run against `plain`.
             if approximated(&resolving) || approximated(&plain) {
                 return None;
             }
-            if settled == body {
+            if merged == body {
                 continue;
             }
-            resolving.targets_mut().insert(uri, settled);
+            resolving.targets_mut().insert(uri, merged);
         }
         Some(Self { resolving, plain })
     }
 
-    /// `schema` folded through the settled bodies, or `None` where the pass could only
+    /// `schema` merged with the document's merged bodies, or `None` where the pass could only
     /// approximate it.
-    pub(crate) fn settle(&self, schema: &Schema) -> Option<Schema> {
-        let settled = settle(
+    pub(crate) fn merge(&self, schema: &Schema) -> Option<Schema> {
+        let merged = merge_until_stable(
             schema,
             self.resolving.targets(),
             &self.resolving,
             &self.plain,
         );
-        (!approximated(&self.resolving) && !approximated(&self.plain)).then_some(settled)
+        (!approximated(&self.resolving) && !approximated(&self.plain)).then_some(merged)
     }
 
     pub(crate) fn definitions(&self) -> &DefinitionMap {
         self.resolving.targets()
     }
 
-    /// The context reading through the settled bodies.
+    /// The context that reads the merged bodies.
     pub(crate) fn context(&self) -> &CanonicalizationContext {
         &self.resolving
     }
@@ -112,17 +114,17 @@ impl Settled {
     }
 }
 
-/// `folded` until it stops changing, since one round's rebuilt leaves can hold `allOf`s the next
-/// round folds.
-fn settle(
+/// `merged` until it stops changing, since one round's rebuilt leaves can hold `allOf`s the next
+/// round merges.
+fn merge_until_stable(
     schema: &Schema,
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
     plain: &CanonicalizationContext,
 ) -> Schema {
     let mut current = schema.clone();
-    for _ in 0..SETTLE_ROUNDS {
-        let next = folded(&current, definitions, ctx, plain);
+    for _ in 0..MERGE_ROUNDS {
+        let next = merged(&current, definitions, ctx, plain);
         if approximated(ctx) || approximated(plain) || next == current {
             return next;
         }
@@ -139,38 +141,38 @@ fn approximated(ctx: &CanonicalizationContext) -> bool {
 /// A context that resolves references through `definitions`, which hold no cycle.
 fn reading(definitions: &DefinitionMap, ctx: &CanonicalizationContext) -> CanonicalizationContext {
     ctx.fresh()
-        .within(FOLD_BUDGET)
+        .within(MERGE_BUDGET)
         .resolving(Arc::new(definitions.clone()), BTreeSet::new())
 }
 
-/// Whether this document can be folded at all.
+/// Whether this document can be merged at all.
 ///
 /// Two shapes are refused: a `propertyNames` or violation schema holding a `$ref`, since
 /// resolving it can yield something an object leaf cannot hold, and a reference to the document
 /// root, which the definition map does not contain.
-fn foldable(parsed: &ParseOutput) -> bool {
+fn can_merge(parsed: &ParseOutput) -> bool {
     parsed
         .definitions
         .values()
         .chain(std::iter::once(&parsed.root))
-        .all(settled)
+        .all(mergeable)
 }
 
-fn settled(schema: &Schema) -> bool {
+fn mergeable(schema: &Schema) -> bool {
     match schema.kind() {
         SchemaKind::Reference(uri) => uri.as_ref() != ROOT_DEFINITION_KEY,
-        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => settled(inner),
+        SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => mergeable(inner),
         SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
-            branches.as_slice().iter().all(settled)
+            branches.as_slice().iter().all(mergeable)
         }
-        SchemaKind::OneOf(branches) => branches.iter().all(settled),
+        SchemaKind::OneOf(branches) => branches.iter().all(mergeable),
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
             leaf.prefix
                 .iter()
                 .chain(leaf.items.iter())
-                .chain(leaf.contains.iter().map(|facet| &facet.schema))
-                .all(settled)
+                .chain(leaf.contains.iter().map(|contains| &contains.schema))
+                .all(mergeable)
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
@@ -191,7 +193,7 @@ fn settled(schema: &Schema) -> bool {
                     .values()
                     .chain(leaf.pattern_properties.values())
                     .chain(leaf.additional.iter())
-                    .all(settled)
+                    .all(mergeable)
         }
         SchemaKind::MultiType(_)
         | SchemaKind::String(_)
@@ -205,12 +207,12 @@ fn settled(schema: &Schema) -> bool {
     }
 }
 
-/// `schema` with every `allOf` below it folded.
+/// `schema` with every `allOf` below it merged.
 ///
-/// `ctx` resolves references - that is what lets an `allOf` settle. `plain` does not; the union
-/// and negation folds run against it, since a resolving union would replace a branch with the
+/// `ctx` resolves references, which lets an `allOf` merge. `plain` does not; the union
+/// and negation steps run against it, since a resolving union would replace a branch with the
 /// schema it references, which the parse never does.
-fn folded(
+fn merged(
     schema: &Schema,
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
@@ -218,14 +220,16 @@ fn folded(
 ) -> Schema {
     match schema.kind() {
         SchemaKind::AllOf(branches) => {
-            let folded = each(branches.as_slice(), definitions, ctx, plain);
+            let merged_branches = each(branches.as_slice(), definitions, ctx, plain);
             // Nothing changed below and no branch resolves: leave it alone.
-            if folded == branches.as_slice()
-                && !folded.iter().any(|branch| names_a_body(branch, ctx))
+            if merged_branches == branches.as_slice()
+                && !merged_branches
+                    .iter()
+                    .any(|branch| names_a_body(branch, ctx))
             {
                 return schema.clone();
             }
-            folded
+            merged_branches
                 .into_iter()
                 .reduce(|left, right| algebra::intersect(left, right, ctx))
                 .unwrap_or_else(|| schema.clone())
@@ -239,8 +243,9 @@ fn folded(
         }
         SchemaKind::OneOf(branches) => {
             let choice = each(branches, definitions, ctx, plain);
-            // The parse's own route: settling can leave branches repeated or disjoint where the
-            // parse saw neither, and the output must reduce as its re-parse would.
+            // Built the way the parse builds a `oneOf`: merging can leave branches repeated or
+            // disjoint where the parse saw neither, and the output must reduce as its re-parse
+            // would.
             algebra::one_of(
                 choice,
                 definitions,
@@ -251,13 +256,13 @@ fn folded(
             .unwrap_or_else(|| schema.clone())
         }
         SchemaKind::Not(inner) => {
-            let body = folded(inner, definitions, ctx, plain);
+            let body = merged(inner, definitions, ctx, plain);
             if body == *inner {
                 return schema.clone();
             }
-            // The folded body may be one negation expresses, or nothing at all: wrapping it raw
+            // The merged body may have a direct negation, or accept nothing: wrapping it as is
             // would leave a `not` the parse never builds, such as `not: false`. Where negation
-            // still declines, the node stands unfolded.
+            // still declines, the node stays as it is.
             negate::negate_in_place(&body, definitions, plain).unwrap_or_else(|| schema.clone())
         }
         SchemaKind::Array(leaf) => {
@@ -269,19 +274,19 @@ fn folded(
                 items: leaf
                     .items
                     .as_ref()
-                    .map(|schema| folded(schema, definitions, ctx, plain)),
+                    .map(|schema| merged(schema, definitions, ctx, plain)),
                 contains: leaf
                     .contains
                     .iter()
-                    .map(|facet| ContainsFacet {
-                        schema: folded(&facet.schema, definitions, ctx, plain),
-                        minimum: facet.minimum.clone(),
-                        maximum: facet.maximum.clone(),
+                    .map(|contains| ContainsConstraint {
+                        schema: merged(&contains.schema, definitions, ctx, plain),
+                        minimum: contains.minimum.clone(),
+                        maximum: contains.maximum.clone(),
                     })
                     .collect(),
             };
-            // A pointer in the tail or in a demand bounds the length through its target, which only
-            // the resolving run can read.
+            // A pointer in the tail or in a `contains` entry bounds the length through its target,
+            // which only the resolving run can read.
             let reads_a_body = leaf
                 .items
                 .as_ref()
@@ -289,7 +294,7 @@ fn folded(
                 || leaf
                     .contains
                     .iter()
-                    .any(|facet| names_a_body(&facet.schema, ctx));
+                    .any(|contains| names_a_body(&contains.schema, ctx));
             if items == *leaf && !reads_a_body {
                 return schema.clone();
             }
@@ -301,7 +306,7 @@ fn folded(
                 PropertyMap::from_sorted(
                     map.iter()
                         .map(|(key, schema)| {
-                            (Arc::clone(key), folded(schema, definitions, ctx, plain))
+                            (Arc::clone(key), merged(schema, definitions, ctx, plain))
                         })
                         .collect(),
                 )
@@ -315,7 +320,7 @@ fn folded(
                 additional: leaf
                     .additional
                     .as_ref()
-                    .map(|schema| folded(schema, definitions, ctx, plain)),
+                    .map(|schema| merged(schema, definitions, ctx, plain)),
                 violations: leaf.violations.clone(),
             };
             if keys == *leaf {
@@ -350,7 +355,7 @@ fn each(
 ) -> Vec<Schema> {
     branches
         .iter()
-        .map(|branch| folded(branch, definitions, ctx, plain))
+        .map(|branch| merged(branch, definitions, ctx, plain))
         .collect()
 }
 

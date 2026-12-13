@@ -109,10 +109,10 @@ impl Ord for Rational {
 }
 
 /// What a divisor becomes over the integers.
-enum IntegerFold {
-    /// Every integer is a multiple, so the divisor leaves no trace.
-    Vacuous,
-    Divisor(BoundInteger),
+enum IntegerDivisor {
+    /// Every integer is a multiple, so the divisor constrains nothing.
+    EveryInteger,
+    Exact(BoundInteger),
     /// The integer form would take different arithmetic than the divisor as written.
     Unfaithful,
 }
@@ -233,8 +233,8 @@ impl BoundRational {
         maximum.is_inclusive() || candidate < high
     }
 
-    /// This divisor with the factors `other` already supplies removed, or `None` when nothing can
-    /// go. Only factors `other` carries at least as often may go, or the pair would constrain less.
+    /// This divisor with the factors `other` already has removed, or `None` when nothing can go.
+    /// Only factors `other` has at least as often may go, or the pair would constrain less.
     /// e.g.  6 beside 2^52  =>  3      (the twos are already there)
     ///       4 beside 6     =>  None   (6 has one two, 4 needs both)
     pub(crate) fn without_factors_of(&self, other: &Self) -> Option<Self> {
@@ -297,38 +297,38 @@ impl BoundRational {
     }
 
     /// Whether every whole value is a multiple, which leaves the divisor no work on the integers.
-    pub(crate) fn is_vacuous_over_integers(&self) -> bool {
-        matches!(self.integer_fold(), IntegerFold::Vacuous)
+    pub(crate) fn divides_every_integer(&self) -> bool {
+        matches!(self.integer_divisor(), IntegerDivisor::EveryInteger)
     }
 
     /// The divisor as exact integer arithmetic reads it, when that matches the validator.
     pub(crate) fn exact_integer(&self) -> Option<BoundInteger> {
-        match self.integer_fold() {
-            IntegerFold::Divisor(divisor) => Some(divisor),
-            IntegerFold::Vacuous | IntegerFold::Unfaithful => None,
+        match self.integer_divisor() {
+            IntegerDivisor::Exact(divisor) => Some(divisor),
+            IntegerDivisor::EveryInteger | IntegerDivisor::Unfaithful => None,
         }
     }
 
     /// What this divisor becomes over the integers. A whole divisor keeps its own arithmetic; a
-    /// fractional one only folds when every integer already qualifies, since the numerator would
-    /// otherwise move it onto integer modulo.
-    fn integer_fold(&self) -> IntegerFold {
+    /// fractional one only simplifies when every integer already qualifies, since the numerator
+    /// would otherwise move it onto integer modulo.
+    fn integer_divisor(&self) -> IntegerDivisor {
         let Some(numerator) = self
             .exact_value()
             .and_then(|value| value.numerator.to_string().parse().ok())
             .and_then(|numerator: Number| BoundInteger::from_number(&numerator))
         else {
-            return IntegerFold::Unfaithful;
+            return IntegerDivisor::Unfaithful;
         };
         if numerator.is_one() {
-            return IntegerFold::Vacuous;
+            return IntegerDivisor::EveryInteger;
         }
         // Integer progressions are reasoned about exactly, which past `f64` precision is not how
         // the validator reads the divisor.
         match self.kind() {
-            DivisorKind::Whole if numerator.is_exact_in_f64() => IntegerFold::Divisor(numerator),
+            DivisorKind::Whole if numerator.is_exact_in_f64() => IntegerDivisor::Exact(numerator),
             DivisorKind::Whole | DivisorKind::WholeLossy | DivisorKind::Fractional => {
-                IntegerFold::Unfaithful
+                IntegerDivisor::Unfaithful
             }
         }
     }

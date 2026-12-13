@@ -297,8 +297,9 @@ schema to a later draft is reported as a widening.
 | `--offline` | Refuse to fetch references outside `--resource` |
 | `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
 
-Narrowing breaks whoever sends data the schema validates. Widening breaks whoever reads data the
-schema describes. Pick `--fail-on` by which of the two your schema is for.
+Narrowing breaks clients that send data the schema validates, such as request bodies. Widening
+breaks clients that read data the schema describes, such as responses. Pick `--fail-on` by which of
+the two your schema is for.
 
 ### Examples
 
@@ -361,9 +362,9 @@ narrowed: new.json rejects values old.json accepts
   at old.json#/$defs/Node/oneOf/2
 ```
 
-`undecided at` marks a changed part the tool could not judge alone, with the reason on the next
-line. In the JSON report each entry of `narrowing_undecided_at` and `widening_undecided_at` carries
-it as `reason`.
+`undecided at` marks a changed part the tool could not decide, with the reason on the
+next line. In the JSON report each entry of `narrowing_undecided_at` and `widening_undecided_at`
+holds it as `reason`.
 
 In GitHub Actions, compare the schema with the one on the base branch:
 
@@ -382,7 +383,7 @@ undecided: new.json may reject values old.json accepts
   reason: found no value old.json accepts and new.json rejects, but could not prove there is none
 ```
 
-A schema with keywords that are not supported is undecided too:
+A schema with keywords that are not supported gives `undecided` too:
 
 ```console
 $ jsonschema-cli compare old.json new.json

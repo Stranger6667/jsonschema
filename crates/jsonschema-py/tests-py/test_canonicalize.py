@@ -205,10 +205,10 @@ def test_view_array_prefix_items():
 def test_view_array_contains():
     schema = {"type": "array", "contains": {"type": "string"}, "minContains": 0, "maxContains": 2}
     match canonicalize(schema).view():
-        case canonical.ArrayView(contains=[facet]):
-            assert facet.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
-            assert facet.min_contains == 0
-            assert facet.max_contains == 2
+        case canonical.ArrayView(contains=[entry]):
+            assert entry.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
+            assert entry.min_contains == 0
+            assert entry.max_contains == 2
         case other:
             pytest.fail(f"unexpected view: {other!r}")
 
@@ -216,10 +216,10 @@ def test_view_array_contains():
 def test_view_array_contains_default_minimum():
     schema = {"type": "array", "contains": {"type": "null"}}
     match canonicalize(schema).view():
-        case canonical.ArrayView(contains=[facet]):
-            assert facet.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "null"}
-            assert facet.min_contains is None
-            assert facet.max_contains is None
+        case canonical.ArrayView(contains=[entry]):
+            assert entry.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "null"}
+            assert entry.min_contains is None
+            assert entry.max_contains is None
         case other:
             pytest.fail(f"unexpected view: {other!r}")
 
@@ -425,7 +425,7 @@ def test_view_number_interval():
 
 
 def test_view_number_bound_off_the_float_grid():
-    # Folding `multipleOf` into an exclusive bound lands a fraction past a number no float can hold
+    # Merging `multipleOf` into an exclusive bound lands a fraction past a number no float can hold
     # apart from its neighbour, and rounding it there would accept the value the schema rejects.
     schema = {"type": "number", "multipleOf": 0.1, "exclusiveMinimum": 10**20}
     match canonicalize(schema).view():
@@ -513,7 +513,7 @@ def test_view_reference_and_definitions():
 
 
 def test_view_all_of_with_symbolic_reference():
-    # A cycle keeps the `allOf` symbolic: such a document is not folded through its targets.
+    # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
     schema = {
         "allOf": [
             {"$ref": "#/$defs/value"},
@@ -647,7 +647,7 @@ def test_string_canonical_forms(schema, expected):
     assert canonicalize(schema).to_json_schema() == expected
 
 
-# A pattern whose compiled size exceeds the default regex limit; real AWS schemas carry these.
+# A pattern whose compiled size exceeds the default regex limit; real AWS schemas include these.
 LARGE_PATTERN_SCHEMA = {"type": "string", "pattern": "^x?.{0,100000}$"}
 
 
@@ -793,7 +793,7 @@ def test_union_rejects_draft_mismatch():
 def test_result_carries_exactly_the_targets_it_still_names():
     left = canonicalize({"$defs": {"A": {"type": "string"}}, "$ref": "#/$defs/A"})
     right = canonicalize({"$defs": {"B": {"minLength": 4}}, "$ref": "#/$defs/B"})
-    # Both pointers are read through and the intersection folds into one leaf, naming neither.
+    # Both pointers are read through and the intersection merges into one leaf, naming neither.
     result = left.intersect(right)
     assert result.definitions() == {}
     assert result.to_json_schema() == {
@@ -1027,7 +1027,7 @@ def test_negate_rejects_an_unsupported_schema():
         canonicalize(UNSUPPORTED).negate()
 
 
-# The two declines are different answers, so each needs its own reachable case.
+# The two declines are different results, so each needs its own reachable case.
 def test_negate_raises_unsupported_result():
     schema = {"type": "array", "contains": {"type": "string"}, "minContains": 2}
     with pytest.raises(canonical.UnsupportedResult) as exc:

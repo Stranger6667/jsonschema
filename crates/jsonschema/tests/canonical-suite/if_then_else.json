@@ -157,7 +157,7 @@
     ]
   },
   {
-    "description": "if over an integer condition folds into the negation union",
+    "description": "if over an integer condition merges into the negation union",
     "schema": {
       "if": { "type": "integer" },
       "then": { "minimum": 5 }
@@ -282,7 +282,7 @@
     }
   },
   {
-    "description": "a barred pattern in the if branch demands the pattern on the negative arm",
+    "description": "an excluded pattern in the if branch requires the pattern on the negative arm",
     "schemas": [
       {"if": {"type": "string", "not": {"pattern": "^a"}}, "then": {"maxLength": 5}}
     ],

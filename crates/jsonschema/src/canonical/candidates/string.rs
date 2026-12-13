@@ -1,18 +1,18 @@
 //! Candidates for a string leaf.
 use serde_json::Value;
 
-use super::{demanded_length, CANDIDATE_LENGTH};
+use super::{required_length, CANDIDATE_LENGTH};
 use crate::canonical::ir::{BoundCardinality, LengthBounds, StringFormat, StringLeaf};
 
 /// Strings to try against a string leaf: the per-pattern strings joined, which alone can match a
 /// start-anchored and an end-anchored pattern, then one per pattern and one per format. A leaf
-/// barring patterns also gets strings a barred pattern tends to reject.
+/// excluding patterns also gets strings an excluded pattern tends to reject.
 pub(super) fn string(leaf: &StringLeaf) -> Vec<Value> {
     let mut proposals: Vec<String> = Vec::new();
     let per_pattern: Vec<String> = leaf
         .patterns
         .iter()
-        .filter_map(|pattern| jsonschema_regex::pattern_witness(pattern))
+        .filter_map(|pattern| jsonschema_regex::pattern_example(pattern))
         .collect();
     // Skip the concatenation when a pattern produced no string of its own: it would not be
     // checked against that pattern.
@@ -28,14 +28,14 @@ pub(super) fn string(leaf: &StringLeaf) -> Vec<Value> {
     );
     if !leaf.excluded_patterns.is_empty() {
         proposals.extend(leaf.patterns.iter().filter_map(|pattern| {
-            jsonschema_regex::pattern_witness_through_optional_parts(pattern)
+            jsonschema_regex::pattern_example_through_optional_parts(pattern)
         }));
         if leaf.patterns.is_empty() {
             proposals.extend(["a".to_owned(), " ".to_owned()]);
         }
     }
     // The shortest string the window allows, for a leaf constrained only by length.
-    if let Some(length) = demanded_length(leaf.lengths.minimum.as_ref()) {
+    if let Some(length) = required_length(leaf.lengths.minimum.as_ref()) {
         proposals.push("a".repeat(length));
     }
     proposals

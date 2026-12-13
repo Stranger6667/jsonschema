@@ -12,7 +12,7 @@ use crate::{
         emptiness,
         ir::{
             type_set_schema, ArrayLeaf, AtLeastTwo, BoundCardinality, BoundInteger, BoundNumber,
-            CanonicalJson, ContainsFacet, Discrete, Distinctness, Divisors, ExcludedDivisors,
+            CanonicalJson, ContainsConstraint, Discrete, Distinctness, Divisors, ExcludedDivisors,
             IntegerBounds, IntegerLeaf, LengthBounds, NumberLeaf, ObjectLeaf, ObjectViolation,
             PropertyMap, Schema, SchemaKind, StringLeaf,
         },
@@ -170,7 +170,7 @@ fn keep_under_not(schema: &Schema, walk: &NegationWalk<'_>) -> Option<Schema> {
 }
 
 /// Whether the node reads a target that reads itself back on the same instance. What such a target
-/// accepts is the validator's answer, so negating the node's parts does not negate the node.
+/// accepts depends on the validator, so negating the node's parts does not negate the node.
 fn reads_an_in_place_cycle(schema: &Schema, walk: &NegationWalk<'_>) -> bool {
     if walk.in_place_cycles.is_empty() {
         return false;
@@ -260,8 +260,8 @@ fn negate_one_of(
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
     // A branch naming a target already being negated is the node itself, read again. What such a
-    // cycle accepts is left to the validator, so the `oneOf` is barred whole rather than taken
-    // apart, the way an unresolvable pointer is.
+    // cycle accepts is left to the validator, so the `oneOf` is kept whole under `not` rather
+    // than taken apart, the way an unresolvable pointer is.
     // e.g.  {"$defs": {"x": {"oneOf": [{"$ref": "#/$defs/x"},
     //                                  {"type": "object", "required": ["a"]}]}}, "$ref": "#/$defs/x"}
     if !walk.active.is_empty() {
@@ -348,15 +348,15 @@ fn negate_reference(
     let finished = walk.active.pop();
     debug_assert_eq!(finished.as_ref(), Some(uri), "unbalanced negation path");
     let negation = negation?;
-    // A negation that is the target barred whole is written against the pointer, which names the
-    // same body. A `Decline` walk returns `None` here.
+    // A negation that keeps the whole target under `not` is written against the pointer, which
+    // names the same body. A `Decline` walk returns `None` here.
     if matches!(negation.kind(), SchemaKind::Not(inner) if inner == target) {
         return keep_under_not(schema, walk);
     }
     Some(negation)
 }
 
-/// The type and the body are demanded together, so the negation is the values off the type plus
+/// The type and the body are required together, so the negation is the values off the type plus
 /// the values of the type that the body rejects.
 /// ```text
 /// e.g.  draft 4: {"not": {"type": "integer", "enum": [1, 2]}}
@@ -376,7 +376,7 @@ fn negate_typed_group(
 }
 
 /// Negation of a finite value set, built per JSON type. `None` where a member is a non-empty array
-/// or object, which no facet can tell apart, or a numeric gap is inexpressible.
+/// or object, which no keyword can tell apart, or a numeric gap is inexpressible.
 /// ```text
 /// e.g.  {"not": {"const": null}}  =>  {"type": ["boolean", "number", "string", "array", "object"]}
 /// e.g.  {"not": {"const": []}}
@@ -406,7 +406,8 @@ fn negate_finite_values(values: &[CanonicalJson], ctx: &CanonicalizationContext)
                 strings.push(Arc::from(text.as_str()));
             }
             // An empty container is the only one of its size, so the sizes above it are the rest of
-            // its type. Any other one needs a value to differ somewhere, which no facet can express.
+            // its type. Any other one needs a value to differ somewhere, which no keyword can
+            // express.
             Value::Array(items) if items.is_empty() => {
                 remaining = remaining.remove(JsonType::Array);
                 empty_array = true;
@@ -490,7 +491,7 @@ fn number_gaps(numbers: &[Number], ctx: &CanonicalizationContext) -> Option<Vec<
 
 /// A window over the reals, or `None` when the integers it accepts fall outside this build's range.
 /// Such a window can still be intersected with `type: integer`, where an integer window is the only
-/// form left to carry it; clamping its ends into range would drop integers the window keeps.
+/// form left to hold it; clamping its ends into range would drop integers the window keeps.
 fn number_window(
     minimum: Option<BoundNumber>,
     maximum: Option<BoundNumber>,
@@ -510,7 +511,7 @@ fn number_window(
 /// Negation of a number window: the values of every other type plus the outer rays, each
 /// endpoint's inclusivity flipped. A value escapes a run of divisors as soon as it misses one, and
 /// a run of exclusions as soon as it lands on one, so each `multipleOf` becomes its own
-/// `not: {multipleOf}` branch and each barred divisor its own `multipleOf` branch. `None` where a
+/// `not: {multipleOf}` branch and each excluded divisor its own `multipleOf` branch. `None` where a
 /// flipped end leaves a ray the canonical form cannot express.
 /// ```text
 /// e.g.  {"not": {"type": "number", "minimum": 5}}
@@ -555,7 +556,7 @@ fn negate_number_leaf(leaf: &NumberLeaf, ctx: &CanonicalizationContext) -> Optio
 }
 
 /// Negation of an integer window: every other type, the non-integer numbers, and one branch per
-/// facet violation, or `None` where the canonical form cannot express it exactly.
+/// keyword violation, or `None` where the canonical form cannot express it exactly.
 /// ```text
 /// e.g.  {"not": {"type": "integer", "minimum": 0}}
 ///       =>  anyOf: [<non-number types>,
@@ -651,8 +652,8 @@ fn flipped(bound: &BoundNumber) -> BoundNumber {
     BoundNumber::new(&bound.to_number(), !bound.is_inclusive())
 }
 
-/// Negations of a count window: the ray below the floor and the ray above the ceiling. A floor
-/// of zero excludes nothing below it; a ceiling with no successor in this build declines.
+/// Negations of a count window: the ray below the minimum and the ray above the maximum. A minimum
+/// of zero excludes nothing below it; a maximum with no successor in this build declines.
 pub(crate) fn length_windows(lengths: &LengthBounds) -> Option<Vec<LengthBounds>> {
     let mut windows = Vec::new();
     if let Some(below) = lengths
@@ -675,8 +676,8 @@ pub(crate) fn length_windows(lengths: &LengthBounds) -> Option<Vec<LengthBounds>
     Some(windows)
 }
 
-/// A demanded pattern inverts into a barred one and a barred pattern inverts back into a demanded
-/// one, so each pattern the leaf names contributes its own branch - exactly as formats do.
+/// A required pattern inverts into an excluded one and an excluded pattern inverts back into a
+/// required one, so each pattern the leaf names contributes its own branch - exactly as formats do.
 /// ```text
 /// e.g.  {"not": {"type": "string", "minLength": 3}}
 ///       =>  anyOf: [<non-string types>, {"type": "string", "maxLength": 2}]
@@ -711,7 +712,7 @@ fn negate_string_leaf(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> Optio
         )
     }));
     // A string fails a run of formats as soon as it fails one of them, so each gets its own branch
-    // - and a branch barring one format says nothing about the length or the others.
+    // - and a branch excluding one format says nothing about the length or the others.
     branches.extend(leaf.formats.iter().map(|format| {
         algebra::string_leaf(
             StringLeaf {
@@ -731,7 +732,7 @@ fn negate_string_leaf(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> Optio
         )
     }));
     // A string fails a run of patterns as soon as it fails one of them, so each gets its own branch
-    // - and a branch barring one pattern says nothing about the length or the others.
+    // - and a branch excluding one pattern says nothing about the length or the others.
     branches.extend(leaf.patterns.iter().map(|pattern| {
         algebra::string_leaf(
             StringLeaf {
@@ -756,8 +757,8 @@ fn negate_string_leaf(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> Optio
 /// `items` fails on an array exactly when some element violates it, which is a `contains` of its
 /// negation. A `contains` fails exactly when every element violates it, which is `items` of its
 /// negation. A positional schema constrains only the arrays long enough to reach its index, so its
-/// violation carries that length as `minItems`. `uniqueItems: true` fails exactly when two elements
-/// are equal, and a demand for a repeat fails exactly when all of them differ.
+/// violation has that length as `minItems`. `uniqueItems: true` fails exactly when two elements
+/// are equal, and a requirement for a repeat fails exactly when all of them differ.
 /// ```text
 /// e.g.  {"not": {"type": "array", "maxItems": 2}}
 ///       =>  anyOf: [<non-array types>, {"type": "array", "minItems": 3}]
@@ -781,8 +782,8 @@ fn negate_array_leaf(
     walk: &mut NegationWalk<'_>,
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
-    // A demand names no position, so it cannot ask for a violation past the prefix and leave the
-    // positions in front of it alone.
+    // A `contains` entry names no position, so it cannot ask for a violation past the prefix and
+    // leave the positions in front of it alone.
     if !leaf.prefix.is_empty() && leaf.items.is_some() {
         return None;
     }
@@ -807,7 +808,7 @@ fn negate_array_leaf(
     }
     debug_assert!(
         leaf.prefix.is_empty() || leaf.items.is_none(),
-        "a positional leaf reached the position branches carrying a tail"
+        "a positional leaf reached the position branches with a tail"
     );
     for (index, schema) in leaf.prefix.iter().enumerate() {
         let mut prefix = vec![Schema::truthy(); index];
@@ -833,7 +834,7 @@ fn negate_array_leaf(
                 distinctness: Distinctness::Unconstrained,
                 prefix: Vec::new(),
                 items: None,
-                contains: vec![ContainsFacet {
+                contains: vec![ContainsConstraint {
                     schema: negate_within(items, walk, ctx)?,
                     minimum: None,
                     maximum: None,
@@ -842,10 +843,10 @@ fn negate_array_leaf(
             ctx,
         ));
     }
-    for facet in &leaf.contains {
+    for contains in &leaf.contains {
         // Only a `contains` with the default count negates, to `items` of its negation; a count
         // window needs counts outside it, which `items` cannot say.
-        if facet.maximum.is_some() || facet.effective_minimum() != BoundCardinality::from(1) {
+        if contains.maximum.is_some() || contains.effective_minimum() != BoundCardinality::from(1) {
             return None;
         }
         branches.push(algebra::array_leaf(
@@ -853,7 +854,7 @@ fn negate_array_leaf(
                 lengths: LengthBounds::default(),
                 distinctness: Distinctness::Unconstrained,
                 prefix: Vec::new(),
-                items: Some(negate_within(&facet.schema, walk, ctx)?),
+                items: Some(negate_within(&contains.schema, walk, ctx)?),
                 contains: Vec::new(),
             },
             ctx,
@@ -874,8 +875,8 @@ fn negate_array_leaf(
     Some(algebra::union(branches, ctx))
 }
 
-/// The leaf demands every one of its facets over objects, so its negation is the union of the
-/// per-facet negations beside the non-object types.
+/// The leaf requires every one of its keywords over objects, so its negation is the union of the
+/// per-keyword negations beside the non-object types.
 /// ```text
 /// e.g.  {"not": {"type": "object", "required": ["a"], "minProperties": 2}}
 ///       =>  anyOf: [<non-object types>,
@@ -921,7 +922,7 @@ fn negate_object_leaf(
             ctx,
         ));
     }
-    // `propertyNames` fails on an object exactly when some key breaks it: the demand recorded
+    // `propertyNames` fails on an object exactly when some key breaks it: the requirement recorded
     // below.
     if let Some(names) = &leaf.property_names {
         branches.push(algebra::object_leaf(
@@ -933,7 +934,7 @@ fn negate_object_leaf(
         ));
     }
     // An `additionalProperties` schema fails on an object exactly when some key outside
-    // `properties` and `patternProperties` holds a value it rejects: the demand records that
+    // `properties` and `patternProperties` holds a value it rejects: the requirement records that
     // declared key set so which keys it applies to stays exact once reinstated.
     if let Some(additional) = &leaf.additional {
         branches.push(algebra::object_leaf(
@@ -995,7 +996,7 @@ fn negate_object_leaf(
         }
     }
     // A pattern entry fails on an object exactly when some key it matches holds a value it
-    // rejects, and one pattern breaking is enough, so each records its own demand.
+    // rejects, and one pattern breaking is enough, so each records its own requirement.
     for (pattern, schema) in &leaf.pattern_properties {
         // An entry accepting every value constrains nothing, so no key can break it. It stays on
         // the leaf to say which keys `additionalProperties` skips.
@@ -1037,7 +1038,7 @@ fn object_branch(
 }
 
 /// Negation of a type set over the value space. A set accepting `integer` but not `number`
-/// leaves the non-integer numbers to a numeric facet no type set can name.
+/// leaves the non-integer numbers to a numeric keyword no type set can name.
 /// ```text
 /// e.g.  {"not": {"type": "string"}}  =>  {"type": ["null", "boolean", "number", "array", "object"]}
 /// e.g.  {"not": {"type": "integer"}}
@@ -1063,7 +1064,7 @@ fn negate_type_set(set: JsonTypeSet, ctx: &CanonicalizationContext) -> Option<Sc
         }
         return Some(algebra::union(branches, ctx));
     }
-    // A set carrying `number` accepts every number, so its negation accepts none; a set carrying
+    // A set with `number` accepts every number, so its negation accepts none; a set with
     // neither numeric type accepts no number, so its negation accepts all of them.
     if !set.contains(JsonType::Number) {
         negation = negation.insert(JsonType::Number);
@@ -1157,14 +1158,14 @@ mod tests {
                 assert!(leaf.get().minimum.is_none());
                 assert!(leaf.get().maximum.is_none());
                 assert!(leaf.get().multiple_of.is_empty());
-                let barred: Vec<Number> = leaf
+                let excluded: Vec<Number> = leaf
                     .get()
                     .not_multiple_of
                     .as_slice()
                     .iter()
                     .map(BoundRational::to_number)
                     .collect();
-                assert_eq!(barred, [Number::from(1)]);
+                assert_eq!(excluded, [Number::from(1)]);
                 matches!(value, Value::Number(number) if !number.is_i64() && !number.is_u64())
             }
             other => {

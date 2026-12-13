@@ -103,7 +103,7 @@ fn draw_key_pattern(tc: &TestCase) -> &'static str {
     tc.draw(gs::sampled_from(vec!["^a", "b$", "^x", "^[ab]$", "^a.*"]))
 }
 
-// A modeled leaf: value sets, type sets, string facets, integer interval bounds, and container sizes.
+// A modeled leaf: value sets, type sets, string keywords, integer interval bounds, container sizes.
 fn draw_leaf(tc: &TestCase) -> Value {
     match tc.draw(gs::integers::<u8>().min_value(0).max_value(105)) {
         0 => json!({}),
@@ -195,7 +195,7 @@ fn draw_leaf(tc: &TestCase) -> Value {
         // Array-valued members collide with the item leaves above.
         44 => json!({ "enum": [[tc.draw(arbitrary_scalar())]] }),
         45 => json!({ "type": "object", "patternProperties": { "^a": { "type": draw_type(tc) } } }),
-        // The pattern reaches a named key, so the two schemas fold together on it.
+        // The pattern reaches a named key, so the two schemas merge on it.
         46 => json!({
             "type": "object",
             "properties": { "ab": { "type": "string" } },
@@ -270,8 +270,8 @@ fn draw_leaf(tc: &TestCase) -> Value {
             "required": ["a"],
             "additionalProperties": false
         }),
-        // `additionalProperties`: unnamed keys answer to the schema, so these collide with every object leaf
-        // above; the named entry exercises the crossing in intersect.
+        // `additionalProperties`: unnamed keys must match the schema, so these collide with every
+        // object leaf above; the named entry exercises the crossing in intersect.
         70 => json!({ "type": "object", "additionalProperties": { "type": draw_type(tc) } }),
         71 => json!({
             "type": "object",
@@ -280,7 +280,8 @@ fn draw_leaf(tc: &TestCase) -> Value {
         }),
         72 => json!({ "type": "string", "contentMediaType": "application/json" }),
         73 => json!({ "type": "string", "contentEncoding": "base64" }),
-        // Same object composes decode-then-check, which this leaf's independent facets cannot express.
+        // Same object composes decode-then-check, which this leaf's independent keywords cannot
+        // express.
         74 => json!({
             "type": "string",
             "contentMediaType": "application/json",
@@ -294,7 +295,7 @@ fn draw_leaf(tc: &TestCase) -> Value {
             json!({ "type": "array", "prefixItems": [{ "type": "integer" }], "unevaluatedItems": false })
         }
         77 => json!({ "type": "object", "unevaluatedProperties": { "type": draw_type(tc) } }),
-        // A pattern matching finitely many keys names them, so it folds into `properties` beside
+        // A pattern matching finitely many keys names them, so it merges into `properties` beside
         // `additionalProperties`.
         78 => {
             json!({ "type": "object", "patternProperties": { "^a$": { "type": draw_type(tc) } }, "additionalProperties": { "type": draw_type(tc) } })
@@ -380,7 +381,7 @@ fn draw_leaf(tc: &TestCase) -> Value {
             },
             "properties": { "a": { "maxProperties": small_length(tc) } }
         }),
-        // A length limit beside a keyword no length can answer: `maxLength: 0` leaves the empty
+        // A length limit beside a keyword no length can satisfy: `maxLength: 0` leaves the empty
         // string alone, which the `pattern` or `format` beside it either accepts or rejects.
         100 => json!({
             "type": "string",
@@ -402,9 +403,10 @@ fn draw_leaf(tc: &TestCase) -> Value {
         // An element schema written as a negation: under Draft 4 its negation takes a whole number
         // that its own `type: integer` reading of the same value refuses.
         104 => json!({ "type": "array", "items": { "not": { "type": draw_type(tc) } } }),
-        // A one-element array member beside a demand on that element, which negating the element
-        // schema is the only way to write before Draft 6. Draft 4 reads `1` and `1.0` as one member
-        // and `type: integer` takes only the first, so the demand splits the member.
+        // A one-element array member beside a requirement on that element, which negating the
+        // element schema is the only way to write before Draft 6. Draft 4 reads `1` and `1.0` as
+        // one member and `type: integer` takes only the first, so the requirement splits the
+        // member.
         105 => json!({ "allOf": [
             { "enum": [[small_int(tc)]] },
             { "not": { "items": { "not": { "type": "integer" } } } }
@@ -417,7 +419,7 @@ fn draw_reference_uri(tc: &TestCase) -> &'static str {
     tc.draw(gs::sampled_from(vec![
         // The document root binds to the document a node was read against rather than to a key of
         // the map, so it is the one name two operands cannot merge by renaming. Without it here no
-        // generated schema reads `#` while also carrying `$defs`.
+        // generated schema reads `#` while also holding `$defs`.
         "#",
         "#/$defs/null_target",
         "#/$defs/integer_target",
@@ -796,11 +798,11 @@ fn negating_a_negation_restores_the_accepted_values(tc: TestCase) {
     );
 }
 
-// Every set operation answers about the values its operands accept, so a validator built from the
+// Every set operation acts on the values its operands accept, so a validator built from the
 // result agrees with the two it was combined from: on the union, the intersection, the difference,
 // and every coverage the engine decides.
 #[hegel::test(test_cases = 5_000)]
-fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
+fn set_operations_agree_with_the_values_their_operands_accept(tc: TestCase) {
     let draft = draw_draft(&tc);
     let validate_formats = tc.draw(gs::booleans());
     let left_source = draw_schema(&tc, 2);
@@ -838,15 +840,15 @@ fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
         let emitted = result.to_json_schema();
         let context =
             || format!("\n  left = {left_source}\n  right = {right_source}\n  {name} = {emitted}");
-        // Reading a result back must settle: set operations resolve references where parsing keeps
-        // them symbolic, so one more round can fold further, but no round after that may.
+        // Reading a result back must stop changing: set operations resolve references where parsing
+        // keeps them symbolic, so one more round can simplify further, but no round after that may.
         if let Ok(once) = canonicalize(&emitted) {
             let once = once.to_json_schema();
             if let Ok(twice) = canonicalize(&once) {
                 assert_eq!(
                     twice.to_json_schema(),
                     once,
-                    "reading the {name} back does not settle{}",
+                    "reading the {name} back does not stop changing{}",
                     context()
                 );
             }
@@ -859,11 +861,11 @@ fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
                 );
             }
         }
-        // The engine may decline to answer, but never gets the answer wrong.
+        // The engine may decline to decide, but never returns a wrong result.
         if result.satisfiability() == Satisfiability::No {
             assert!(
                 !expected,
-                "the {name} folded to nothing over an instance it accepts{}\n  instance = {instance}",
+                "the {name} became empty over an instance it accepts{}\n  instance = {instance}",
                 context()
             );
         }
@@ -918,7 +920,7 @@ fn set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
 
 /// The laws every operand obeys with itself and with the two constants, checked on the form each
 /// operation hands back: these are exact however the operands are written, so a form the
-/// engine reads through must not change the answer.
+/// engine reads through must not change the result.
 fn assert_set_algebra_laws(operands: &[(&CanonicalSchema, &Value)], draft: Draft) {
     let constant = |value: Value| {
         jsonschema::canonical::options()
@@ -959,7 +961,7 @@ fn assert_set_algebra_laws(operands: &[(&CanonicalSchema, &Value)], draft: Draft
             );
         }
         // The same laws against the operand written as a pointer: asked against the operand
-        // itself, the `a op a` shortcuts answer before the algebra runs. The twin comes from what
+        // itself, the `a op a` shortcuts return before the algebra runs. The twin comes from what
         // the operand emits, which can be a handle on one target of the document `source` names.
         let Some(twin) = pointer_twin(&side.to_json_schema()) else {
             continue;
@@ -970,8 +972,8 @@ fn assert_set_algebra_laws(operands: &[(&CanonicalSchema, &Value)], draft: Draft
         else {
             continue;
         };
-        // The difference need not fold to `false` - proving an `allOf` empty is more than the form
-        // promises - but it must accept nothing.
+        // The difference need not simplify to `false` - proving an `allOf` empty is more than the
+        // form promises - but it must accept nothing.
         for (law, difference) in [
             ("a \\ &a", side.subtract(&twin)),
             ("&a \\ a", twin.subtract(side)),
@@ -982,7 +984,7 @@ fn assert_set_algebra_laws(operands: &[(&CanonicalSchema, &Value)], draft: Draft
             assert_ne!(
                 difference.satisfiability(),
                 Satisfiability::Yes,
-                "`{law}` claims a value\n  a = {source}\n  difference = {}",
+                "`{law}` reports a value\n  a = {source}\n  difference = {}",
                 difference.to_json_schema()
             );
             let Ok(validator) = jsonschema::options()
@@ -1050,7 +1052,7 @@ fn edited_defs(tc: &TestCase, replacement: Value) -> Value {
     defs
 }
 
-/// A handle on the document, or on one of the targets it carries: an operand reached through
+/// A handle on the document, or on one of the targets it holds: an operand reached through
 /// `definition` holds a pointer of its own and reads the rest of its document through it, which is
 /// what makes two versions of one document tell each other apart.
 fn draw_operand(
@@ -1066,19 +1068,19 @@ fn draw_operand(
 }
 
 // Two versions of one document resolve their pointers through one map, so an entry they disagree on
-// leaves them incomparable - and every operation must say so rather than answer about whichever
-// body it happened to keep. Whatever an operation does answer holds on every instance.
+// leaves them incomparable - and every operation must say so rather than decide based on whichever
+// body it happened to keep. Whatever an operation does decide holds on every instance.
 #[hegel::test(test_cases = 5_000)]
-fn set_operations_over_two_versions_of_one_document_answer_or_decline(tc: TestCase) {
+fn set_operations_over_two_versions_of_one_document_decide_or_decline(tc: TestCase) {
     let draft = draw_draft(&tc);
-    // A boolean schema carries no `$defs`, so the body is wrapped where it is not an object.
+    // A boolean schema has no `$defs`, so the body is wrapped where it is not an object.
     let body = match draw_schema_node(&tc, 2) {
         object @ Value::Object(_) => object,
         other => json!({ "allOf": [other] }),
     };
     // Half the documents read `#` as well, so the pair exercises the one name a merge cannot rename
-    // apart: two versions binding the root to different bodies must decline rather than answer
-    // about whichever root the operation happened to keep.
+    // apart: two versions binding the root to different bodies must decline rather than decide
+    // based on whichever root the operation happened to keep.
     let body = if tc.draw(gs::booleans()) {
         json!({"type": "object", "allOf": [body], "properties": {"self": {"$ref": "#"}}})
     } else {
@@ -1104,7 +1106,7 @@ fn set_operations_over_two_versions_of_one_document_answer_or_decline(tc: TestCa
         return;
     };
     let (left, right) = (draw_operand(&tc, &old), draw_operand(&tc, &new));
-    // A handle on a target answers about that target, so the validators are built from what it
+    // A handle on a target describes that target, so the validators are built from what it
     // emits rather than from the document it came out of.
     let (Ok(left_validator), Ok(right_validator)) = (
         build(&left.to_json_schema()),
@@ -1136,7 +1138,7 @@ fn set_operations_over_two_versions_of_one_document_answer_or_decline(tc: TestCa
             right.to_json_schema()
         );
     }
-    // Schemas accepting the same values give one answer, whichever way round `union` and
+    // Schemas accepting the same values give one result, whichever way round `union` and
     // `intersect` are asked.
     for (name, forward, backward) in [
         ("union", left.union(&right), right.union(&left)),
@@ -1166,7 +1168,7 @@ fn set_operations_over_two_versions_of_one_document_answer_or_decline(tc: TestCa
 }
 
 // A group in normal form keeps no leaf a sibling of its own kind already holds: an intersection that
-// leaves the leaf untouched proves the sibling accepts every value the leaf does, so the fold that
+// leaves the leaf untouched proves the sibling accepts every value the leaf does, so the merge that
 // drops it was left undone. Leaves of different kinds sit in different groups, which the union
 // assembles side by side without weighing one against the other.
 #[hegel::test(test_cases = 5_000)]
@@ -1207,13 +1209,13 @@ fn a_union_keeps_no_leaf_a_sibling_of_its_kind_already_holds(tc: TestCase) {
                     continue;
                 }
                 // One divisor standing for another is decided by the arithmetic their texts
-                // share, which is a wider question than the facets a group weighs.
+                // share, which is a wider question than the keywords a group compares.
                 if divisors(branch) != divisors(sibling) {
                     continue;
                 }
-                // Minimization drops what a sibling covers, which is what intersecting the two
-                // back into the branch says. Coverage the difference decides - the empty string
-                // failing a media type, say - is a wider question than the facets a group weighs.
+                // Minimization drops what a sibling covers, which is what intersecting the two back
+                // into the branch says. Coverage the difference decides - the empty string failing
+                // a media type, say - is a wider question than the keywords a group compares.
                 assert!(
                     !matches!(sibling.intersect(branch), Ok(shared) if &shared == branch),
                     "schema = {schema}\n  branch = {}\n  sibling = {}",
@@ -1225,7 +1227,7 @@ fn a_union_keeps_no_leaf_a_sibling_of_its_kind_already_holds(tc: TestCase) {
     }
 }
 
-/// The divisors a numeric leaf carries, required and barred.
+/// The divisors a numeric leaf has, required and excluded.
 fn divisors(schema: &CanonicalSchema) -> (Vec<serde_json::Number>, Vec<serde_json::Number>) {
     match schema.view() {
         CanonicalView::Integer(leaf) => (leaf.multiple_of, leaf.not_multiple_of),
@@ -1235,7 +1237,7 @@ fn divisors(schema: &CanonicalSchema) -> (Vec<serde_json::Number>, Vec<serde_jso
 }
 
 /// The group a union collects this branch into, or `None` for a leaf whose group weighs nested
-/// schemas rather than facets alone - the algebra compares a nested schema only against itself.
+/// schemas rather than keywords alone - the algebra compares a nested schema only against itself.
 fn leaf_group(schema: &CanonicalSchema) -> Option<JsonType> {
     match schema.view() {
         CanonicalView::String(_) => Some(JsonType::String),
@@ -1265,8 +1267,8 @@ fn collect_nodes(schema: &CanonicalSchema, into: &mut Vec<CanonicalSchema>) {
             if let Some(items) = &array.items {
                 collect_nodes(items, into);
             }
-            for facet in &array.contains {
-                collect_nodes(&facet.schema, into);
+            for entry in &array.contains {
+                collect_nodes(&entry.schema, into);
             }
         }
         CanonicalView::Object(object) => {
@@ -1420,7 +1422,7 @@ fn divisor_algebra_preserves_validation(tc: TestCase) {
 }
 
 // The order divisors arrive in is not part of the schema's meaning, so it cannot change the form.
-// An unsupported document is kept as written, so only modeled ones carry the claim.
+// An unsupported document is kept as written, so only modeled ones are checked.
 #[hegel::test(test_cases = 5_000)]
 fn divisor_order_does_not_change_the_form(tc: TestCase) {
     let draft = draw_draft(&tc);
@@ -1581,7 +1583,7 @@ fn equality_preserving_rewrites_converge(tc: TestCase) {
 }
 
 // The canonical negation rejects exactly what the runtime validator accepts. A raw result
-// round-trips the document verbatim and carries no claim.
+// round-trips the document verbatim and is not checked.
 #[hegel::test(test_cases = 5_000)]
 fn negation_negations_the_validator_verdict(tc: TestCase) {
     let draft = draw_draft(&tc);
@@ -1649,7 +1651,7 @@ enum Link {
     InPlaceBranch,
     /// Two consuming edges from one body.
     TwoRequired,
-    /// Two consuming edges, both demanded by `minItems`.
+    /// Two consuming edges, both required by `minItems`.
     PrefixPair,
     /// One in-place edge and one consuming edge from the same body.
     MixedPosition,
@@ -1661,11 +1663,11 @@ enum Link {
     ContainsMixed,
     /// Terminates the ring.
     Base,
-    /// A bare reference, carrying no assertion at all.
+    /// A bare reference, with no assertion at all.
     Bare,
-    /// Two bare references conjoined, carrying no assertion at all.
+    /// Two bare references conjoined, with no assertion at all.
     BareConjunction,
-    /// Two bare references in a branch, carrying no assertion at all.
+    /// Two bare references in a branch, with no assertion at all.
     BareBranch,
 }
 
@@ -1681,9 +1683,9 @@ const WELL_FOUNDED_LINKS: &[Link] = &[
     Link::Base,
 ];
 
-/// Links that consume a *demanded* piece of the instance: satisfying one needs a strictly smaller
+/// Links that consume a *required* piece of the instance: satisfying one needs a strictly smaller
 /// value satisfying its target. A ring built from these alone descends forever.
-const DEMANDING_LINKS: &[Link] = &[
+const MANDATORY_LINKS: &[Link] = &[
     Link::RequiredProperty,
     Link::Item,
     Link::Contains,
@@ -1692,7 +1694,7 @@ const DEMANDING_LINKS: &[Link] = &[
     Link::PrefixPair,
 ];
 
-/// Links carrying no assertion, so a ring built from these alone constrains nothing.
+/// Links with no assertion, so a ring built from these alone constrains nothing.
 const BARE_LINKS: &[Link] = &[Link::Bare, Link::BareConjunction, Link::BareBranch];
 
 const ALL_LINKS: &[Link] = &[
@@ -1761,7 +1763,7 @@ fn definition_body(link: Link, next: &str, second: &str) -> Value {
 /// A graph of definitions, each reaching one or two others by index.
 ///
 /// Every target lands on the root or a definition, so the whole document is closed under the
-/// reference edges and `links` alone decides what the ring carries. [`WELL_FOUNDED_LINKS`] is the
+/// reference edges and `links` alone decides what the ring asserts. [`WELL_FOUNDED_LINKS`] is the
 /// set the validator can serve as a reference for: on an ill-founded cycle its own recursion guard
 /// depends on how the schema is written - reordering two `oneOf` branches flips its verdict with no
 /// canonicalization involved.
@@ -1854,13 +1856,13 @@ fn unsatisfiable_recursive_reference_rejects_every_candidate(tc: TestCase) {
     }
 }
 
-// Satisfying a demanding link needs a strictly smaller value satisfying its target, and every
-// target lands back inside the ring, so a value satisfying any member would carry an infinite
+// Satisfying a mandatory link needs a strictly smaller value satisfying its target, and every
+// target lands back inside the ring, so a value satisfying any member would contain an infinite
 // descending chain of sub-values. JSON values are finite, so no member accepts anything - the
 // unsatisfiability is a theorem of the construction rather than a verdict to be read off.
 #[hegel::test(test_cases = 5_000)]
-fn a_demanding_reference_ring_accepts_nothing(tc: TestCase) {
-    let schema = tc.draw(definition_graph(DEMANDING_LINKS));
+fn a_mandatory_reference_ring_accepts_nothing(tc: TestCase) {
+    let schema = tc.draw(definition_graph(MANDATORY_LINKS));
     let canonical = jsonschema::canonical::options()
         .with_draft(Draft::Draft202012)
         .canonicalize(&schema)
@@ -1868,7 +1870,7 @@ fn a_demanding_reference_ring_accepts_nothing(tc: TestCase) {
     assert_eq!(
         canonical.satisfiability(),
         Satisfiability::No,
-        "a ring of demanded sub-values accepts nothing, but the canonical form is {}\n  schema = {schema}",
+        "a ring of required sub-values accepts nothing, but the canonical form is {}\n  schema = {schema}",
         canonical.to_json_schema()
     );
 }
@@ -1885,7 +1887,7 @@ fn a_bare_reference_ring_accepts_everything(tc: TestCase) {
     assert_eq!(
         canonical.view(),
         CanonicalView::True,
-        "a ring carrying no assertion accepts every value\n  schema = {schema}"
+        "a ring with no assertion accepts every value\n  schema = {schema}"
     );
 }
 
@@ -1899,11 +1901,11 @@ fn recursive_reference_form_is_idempotent(tc: TestCase) {
     assert_eq!(once, twice, "schema = {schema}");
 }
 
-// Composed expressions answer about the values their operands accept, whatever the grouping: an
+// Composed expressions act on the values their operands accept, whatever the grouping: an
 // intermediate result re-enters the algebra as an operand, where a dispatch written per ordered
-// pair must not let the association or the written form decide the answer.
+// pair must not let the association or the written form decide the result.
 #[hegel::test(test_cases = 5_000)]
-fn composed_set_operations_answer_about_the_values_their_operands_accept(tc: TestCase) {
+fn composed_set_operations_agree_with_the_values_their_operands_accept(tc: TestCase) {
     let draft = draw_draft(&tc);
     let sources = [
         draw_schema(&tc, 2),
@@ -1996,7 +1998,7 @@ fn composed_set_operations_answer_about_the_values_their_operands_accept(tc: Tes
         if result.satisfiability() == Satisfiability::No {
             assert!(
                 !expected,
-                "`{law}` folded to nothing over an instance it accepts{}",
+                "`{law}` became empty over an instance it accepts{}",
                 context()
             );
         }
@@ -2105,7 +2107,7 @@ fn set_operations_agree_with_their_operands_over_a_pool(tc: TestCase) {
             );
             assert!(
                 !(empty && want),
-                "the {name} folded to nothing over an instance it accepts\n  left = {left_source}\n  right = {right_source}\n  instance = {instance}"
+                "the {name} became empty over an instance it accepts\n  left = {left_source}\n  right = {right_source}\n  instance = {instance}"
             );
         }
     }
@@ -2131,7 +2133,7 @@ fn set_operations_agree_with_their_operands_over_a_pool(tc: TestCase) {
     }
 }
 
-/// One chained expression: how it is written, what the algebra answered, and the values it takes.
+/// One chained expression: how it is written, what the algebra returned, and the values it takes.
 type Chain = (
     &'static str,
     Result<CanonicalSchema, jsonschema::canonical::CanonicalizationError>,
@@ -2139,10 +2141,10 @@ type Chain = (
 );
 
 // Chaining across three versions of one document renames a second time, over keys an earlier round
-// already renamed and roots an earlier round already redirected. Whatever a chain answers holds on
+// already renamed and roots an earlier round already redirected. Whatever a chain decides holds on
 // every value.
 #[hegel::test(test_cases = 5_000)]
-fn chained_set_operations_over_disagreeing_documents_answer_or_decline(tc: TestCase) {
+fn chained_set_operations_over_disagreeing_documents_decide_or_decline(tc: TestCase) {
     let draft = draw_draft(&tc);
     let body = match draw_schema_node(&tc, 2) {
         object @ Value::Object(_) => object,
@@ -2182,7 +2184,7 @@ fn chained_set_operations_over_disagreeing_documents_answer_or_decline(tc: TestC
     let pool = instance_pool();
     let mut verdicts = Vec::new();
     for operand in &operands {
-        // A handle on a target answers about that target, so the validator is built from what it
+        // A handle on a target describes that target, so the validator is built from what it
         // emits rather than from the document it came out of.
         let Ok(validator) = build(&operand.to_json_schema()) else {
             return;
@@ -2242,7 +2244,7 @@ fn chained_set_operations_over_disagreeing_documents_answer_or_decline(tc: TestC
             );
             assert!(
                 !(empty && want),
-                "`{chain}` folded to nothing over an instance it accepts\n  a = {}\n  b = {}\n  c = {}\n  instance = {instance}",
+                "`{chain}` became empty over an instance it accepts\n  a = {}\n  b = {}\n  c = {}\n  instance = {instance}",
                 a.to_json_schema(),
                 b.to_json_schema(),
                 c.to_json_schema()
@@ -2252,7 +2254,7 @@ fn chained_set_operations_over_disagreeing_documents_answer_or_decline(tc: TestC
 }
 
 // A value drawn from the canonical form is accepted by the original schema: anything else is a
-// widened facet.
+// widened keyword.
 #[hegel::test(test_cases = 5_000)]
 fn drawn_instances_are_accepted_by_the_original(tc: TestCase) {
     let draft = draw_draft(&tc);
@@ -2360,11 +2362,12 @@ fn metaschema_drawn_schemas_compile(tc: TestCase) {
         return;
     };
     if let Some(map) = schema.as_object_mut() {
-        // A drawn dialect or base-URI declaration steers compilation away from the drawn draft.
+        // A drawn dialect or base-URI declaration moves compilation away from the drawn draft.
         map.remove("$schema");
         map.remove("id");
         map.remove("$id");
-        // Stamped with the draft it was drawn under, the schema answers to the real metaschema.
+        // Stamped with the draft it was drawn under, the schema is checked against the real
+        // metaschema.
         let mut stamped = map.clone();
         stamped.insert("$schema".into(), json!(harness.dialect));
         let stamped = Value::Object(stamped);
@@ -2389,8 +2392,8 @@ fn metaschema_drawn_schemas_compile(tc: TestCase) {
     let modeled = build(&emitted).unwrap_or_else(|error| {
         panic!("canonical form does not compile: {error}\n{schema} vs {emitted}")
     });
-    // The emitted `$schema` stamp alone must steer detection to the same dialect. A `Raw`
-    // document round-trips verbatim without one, and a boolean form cannot carry one.
+    // The emitted `$schema` stamp alone must lead detection to the same dialect. A `Raw`
+    // document round-trips verbatim without one, and a boolean form cannot hold one.
     let restamped = if emitted.get("$schema").is_some() {
         Some(jsonschema::validator_for(&emitted).unwrap_or_else(|error| {
             panic!(
@@ -2650,10 +2653,10 @@ fn algebra_results_agree_with_drawn_instances(tc: TestCase) {
         _ => {
             // `covers` saying yes promises every value of the right operand to the left one.
             if let Ok(Containment::Yes) = left.covers(&right) {
-                if let Some(witness) = draw_valid_instance(&tc, &right, &right_validator) {
+                if let Some(example) = draw_valid_instance(&tc, &right, &right_validator) {
                     assert!(
-                        left_validator.is_valid(&witness),
-                        "covers said yes\n  left = {left_source}\n  right = {right_source}\n  witness = {witness}"
+                        left_validator.is_valid(&example),
+                        "covers said yes\n  left = {left_source}\n  right = {right_source}\n  example = {example}"
                     );
                 }
             }
@@ -2860,7 +2863,7 @@ fn canonicalize_or_panic(schema: &Value, draft: Draft) -> CanonicalSchema {
         .unwrap_or_else(|error| panic!("canonicalize failed: {error}\n  schema = {schema}"))
 }
 
-// Every generated document is valid, so canonicalization answers, agrees with the document on
+// Every generated document is valid, so canonicalization succeeds, agrees with the document on
 // the values its cases turn on, and is idempotent.
 #[hegel::test(test_cases = 5_000)]
 fn conditionals_beside_unevaluated_canonicalize_and_agree(tc: TestCase) {

@@ -43,7 +43,7 @@ impl IntegerLeaves {
                 && outer.multiple_of.divide_all(&inner.multiple_of)
                 && outer
                     .not_multiple_of
-                    .bars_no_more_than(&inner.not_multiple_of)
+                    .excludes_no_more_than(&inner.not_multiple_of)
         });
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
@@ -89,10 +89,10 @@ impl IntoIterator for IntegerLeaves {
 /// The divisors shared by a merge group; only the interval differs within one.
 struct Group {
     divisor: Divisors,
-    barred: ExcludedDivisors,
+    excluded: ExcludedDivisors,
 }
 
-/// Fold the intervals of leaves carrying the same divisor.
+/// Merge the intervals of leaves with the same divisor.
 /// e.g.  anyOf [
 ///         {"type": "integer", "multipleOf": 2, "maximum": 10},
 ///         {"type": "integer", "multipleOf": 2, "minimum": 10}
@@ -117,12 +117,12 @@ fn merge(mut leaves: Vec<IntegerLeaf>) -> Vec<IntegerLeaf> {
     let mut group: Option<Group> = None;
     for leaf in leaves {
         if group.as_ref().is_none_or(|open| {
-            open.divisor != leaf.multiple_of || open.barred != leaf.not_multiple_of
+            open.divisor != leaf.multiple_of || open.excluded != leaf.not_multiple_of
         }) {
             flush_group(&mut merged, group.take(), &mut windows);
             group = Some(Group {
                 divisor: leaf.multiple_of,
-                barred: leaf.not_multiple_of,
+                excluded: leaf.not_multiple_of,
             });
         }
         windows.push(leaf.bounds);
@@ -131,10 +131,10 @@ fn merge(mut leaves: Vec<IntegerLeaf>) -> Vec<IntegerLeaf> {
     merged
 }
 
-/// Emit one leaf per merged interval, all carrying the group's divisor. A gap holding a value the
+/// Emit one leaf per merged interval, all with the group's divisor. A gap holding a value the
 /// group accepts keeps the intervals on either side as separate branches.
 ///
-/// A gap the progression steps over holds no such value, so those intervals fold.
+/// A gap the progression steps over holds no such value, so those intervals merge.
 /// e.g.  anyOf [
 ///         {"type": "integer", "multipleOf": 2, "maximum": 4},
 ///         {"type": "integer", "multipleOf": 2, "minimum": 6}
@@ -152,19 +152,19 @@ fn flush_group(
 ) {
     let Some(Group {
         divisor: multiple_of,
-        barred: not_multiple_of,
+        excluded: not_multiple_of,
     }) = group
     else {
         return;
     };
     // Stepping over a gap is exact integer arithmetic, which only a lone whole divisor the validator
-    // reads the same way justifies. Without one, the bounds alone decide which intervals fold.
+    // reads the same way justifies. Without one, the bounds alone decide which intervals merge.
     let step = multiple_of.sole().and_then(BoundRational::exact_integer);
-    let folded = Bounds::merge_all_across_vacant_gaps(std::mem::take(windows), |end, start| {
+    let combined = Bounds::merge_all_across_vacant_gaps(std::mem::take(windows), |end, start| {
         step.as_ref()
             .is_some_and(|step| steps_over(step, end, start))
     });
-    for bounds in folded {
+    for bounds in combined {
         merged.push(IntegerLeaf {
             bounds,
             multiple_of: multiple_of.clone(),
@@ -174,7 +174,7 @@ fn flush_group(
 }
 
 /// Whether no multiple of `step` lies strictly between the two ends. A multiple the representable
-/// range cannot hold leaves the answer unknown, and the intervals stay apart.
+/// range cannot hold leaves the result unknown, and the intervals stay apart.
 fn steps_over(step: &BoundInteger, end: &BoundInteger, start: &BoundInteger) -> bool {
     let Some(above) = end.clone().checked_increment() else {
         return false;

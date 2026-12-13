@@ -53,7 +53,8 @@ macro_rules! label_enum {
 
         #[pymethods]
         impl $py {
-            /// Stable `snake_case` label of this member (e.g. `"yes"`, `"multi_type"`).
+            /// `snake_case` label of this member (e.g. `"yes"`, `"multi_type"`), fixed per member
+            /// and suitable for matching.
             #[getter]
             #[allow(clippy::trivially_copy_pass_by_ref)]
             fn value(&self) -> &'static str {
@@ -69,7 +70,7 @@ macro_rules! label_enum {
     };
 }
 
-/// A Python enum of the two decided answers to a question, exposing each one's `snake_case`
+/// A Python enum of the two decided results of a check, exposing each one's `snake_case`
 /// label as `.value`.
 macro_rules! decided_enum {
     ($(#[$attr:meta])* $py:ident as $name:literal) => {
@@ -91,7 +92,8 @@ macro_rules! decided_enum {
 
         #[pymethods]
         impl $py {
-            /// Stable `snake_case` label of this member (e.g. `"yes"`).
+            /// `snake_case` label of this member (e.g. `"yes"`), fixed per member and suitable for
+            /// matching.
             #[getter]
             #[allow(clippy::trivially_copy_pass_by_ref)]
             fn value(&self) -> &'static str {
@@ -193,7 +195,7 @@ pub(crate) struct PyCanonicalSchema {
 #[pymethods]
 impl PyCanonicalSchema {
     /// Convert this canonical schema back to a plain Python JSON value.
-    /// A node below the document root carries that root along, so a `#` inside it keeps naming
+    /// A node below the document root keeps that root, so a `#` inside it keeps naming
     /// the document.
     fn to_json_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         crate::value_to_python(py, &self.inner.to_json_schema())
@@ -400,17 +402,17 @@ impl PyCanonicalSchema {
                     contains: view
                         .contains
                         .into_iter()
-                        .map(|facet| {
+                        .map(|entry| {
                             Py::new(
                                 py,
                                 ContainsView {
                                     schema: Py::new(
                                         py,
                                         PyCanonicalSchema {
-                                            inner: facet.schema,
+                                            inner: entry.schema,
                                         },
                                     )?,
-                                    min_contains: facet
+                                    min_contains: entry
                                         .min_contains
                                         .map(|number| {
                                             crate::value_to_python(
@@ -419,7 +421,7 @@ impl PyCanonicalSchema {
                                             )
                                         })
                                         .transpose()?,
-                                    max_contains: facet
+                                    max_contains: entry
                                         .max_contains
                                         .map(|number| {
                                             crate::value_to_python(
@@ -514,6 +516,8 @@ impl PyCanonicalSchema {
     /// Every value this schema accepts and ``other`` rejects.
     ///
     /// ``old.subtract(new)`` is unsatisfiable when ``new`` accepts every value ``old`` accepts.
+    /// With two drafts, the result is written under the earlier draft. Raises ``UnsupportedResult``
+    /// when that draft has no keyword for the result.
     fn subtract(&self, py: Python<'_>, other: &Self) -> PyResult<Self> {
         self.inner
             .subtract(&other.inner)
@@ -525,13 +529,13 @@ impl PyCanonicalSchema {
     ///
     /// ``Containment.YES`` or ``Containment.NO`` where that is decided, and otherwise the
     /// ``UnknownContainmentReason`` member saying why it is not. Only ``YES`` proves containment: test for it,
-    /// and treat an ``UnknownContainmentReason`` answer like ``NO``.
+    /// and treat an ``UnknownContainmentReason`` result like ``NO``.
     fn covers(&self, py: Python<'_>, other: &Self) -> PyResult<Py<PyAny>> {
-        let answer = self
+        let result = self
             .inner
             .covers(&other.inner)
             .map_err(|error| canonicalization_error(py, error))?;
-        Ok(match answer {
+        Ok(match result {
             Containment::Yes => PyContainment::Yes.into_pyobject(py)?.into_any().unbind(),
             Containment::No => PyContainment::No.into_pyobject(py)?.into_any().unbind(),
             Containment::Unknown(reason) => PyUnknownContainmentReason::from(reason)
@@ -578,7 +582,7 @@ impl PyCanonicalSchema {
     ///
     /// ``Satisfiability.YES`` or ``Satisfiability.NO`` where that is decided, and otherwise the
     /// ``UnknownSatisfiabilityReason`` member saying why it is not. Only ``NO`` proves the schema
-    /// accepts nothing: test for it, and treat an ``UnknownSatisfiabilityReason`` answer like ``YES``.
+    /// accepts nothing: test for it, and treat an ``UnknownSatisfiabilityReason`` result like ``YES``.
     fn satisfiability(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         Ok(match self.inner.satisfiability() {
             Satisfiability::Yes => PySatisfiability::Yes.into_pyobject(py)?.into_any().unbind(),
@@ -719,7 +723,7 @@ impl StringView {
 }
 
 /// An array value's constraints.
-// The fields carry the keywords they came from, whose names share the suffix.
+// The fields are named after the keywords they came from, whose names share the suffix.
 #[allow(clippy::struct_field_names)]
 #[pyclass(frozen, name = "ArrayView", module = "jsonschema_rs.canonical")]
 pub(crate) struct ArrayView {
@@ -928,7 +932,8 @@ impl NumberView {
     }
 }
 
-/// An integer value within a range, optionally a multiple of a divisor.
+/// An integer value within a range, a multiple of every ``multiple_of`` divisor and of no
+/// ``not_multiple_of`` divisor.
 #[pyclass(frozen, name = "IntegerView", module = "jsonschema_rs.canonical")]
 pub(crate) struct IntegerView {
     #[pyo3(get)]
@@ -1185,7 +1190,7 @@ fn build_options<'r>(
 /// Map the JSON Pointer of each subschema that accepts no value to the reason.
 ///
 /// A pointer left out is not proven satisfiable: for a document the canonical form does not model,
-/// the map is empty and ``satisfiability()`` answers ``UNKNOWN``.
+/// the map is empty and ``satisfiability()`` returns ``UNKNOWN``.
 ///
 /// Raises :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`CanonicalizationError` when the root is not a boolean or an object.

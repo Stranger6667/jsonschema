@@ -36,7 +36,7 @@ fn run_case(case: CanonicalCase) {
         return;
     }
 
-    // Every pointer reported empty must answer `No` when selected on its own.
+    // Every pointer reported empty must return `No` when selected on its own.
     for input in &inputs {
         let Ok(prepared) = case.options().prepare(input) else {
             continue;
@@ -102,7 +102,7 @@ fn run_case(case: CanonicalCase) {
     let canonical = canonical.expect("at least one input");
 
     // `satisfiable` asks only whether the schema was proven empty; `satisfiability` pins the exact
-    // answer.
+    // result.
     let satisfiable = canonical.satisfiability() != Satisfiability::No;
     if let Some(expected) = &case.satisfiability {
         assert_eq!(
@@ -196,7 +196,7 @@ struct CanonicalCase {
     tests: Vec<SchemaTest>,
     #[serde(default)]
     satisfiable: Option<bool>,
-    /// Pins the exact three-valued answer, where `satisfiable` only asks whether it is `no`.
+    /// Pins the exact three-valued result, where `satisfiable` only asks whether it is `no`.
     #[serde(default)]
     satisfiability: Option<String>,
     /// Pins `CanonicalSchema::kind()`.

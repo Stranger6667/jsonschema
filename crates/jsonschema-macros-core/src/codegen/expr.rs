@@ -165,7 +165,7 @@ impl CompiledExpr {
         self.compile_error
     }
 
-    /// A check that cannot compile: `is_valid` carries the compile error, and the generated code
+    /// A check that cannot compile: `is_valid` holds the compile error, and the generated code
     /// reports nothing.
     pub(crate) fn from_error(is_valid: TokenStream) -> Self {
         Self {

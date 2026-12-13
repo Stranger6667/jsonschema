@@ -1,7 +1,7 @@
 //! Deciding which `$ref` targets accept no value, and which accept every value.
 //!
-//! `$ref` stays symbolic, so what sits behind one is invisible to leaf normalization. Settling a
-//! target lets `parse` substitute `False` or `True` and the existing pipeline fold.
+//! `$ref` stays symbolic, so what sits behind one is invisible to leaf normalization. Deciding a
+//! target lets `parse` substitute `False` or `True` and the existing pipeline simplify the rest.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -20,7 +20,7 @@ use crate::canonical::{
 
 /// Where a reference sits relative to the instance being validated.
 ///
-/// A purely [`Position::InPlace`] cycle is ill-founded: what it accepts is the validator's answer,
+/// A purely [`Position::InPlace`] cycle is ill-founded: what it accepts depends on the validator,
 /// so it must never be assumed empty.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub(crate) enum Position {
@@ -62,8 +62,8 @@ pub(crate) fn collect_classified_references<'a>(
             if let Some(schema) = &leaf.items {
                 collect_classified_references(schema, Position::Consuming, out);
             }
-            for facet in &leaf.contains {
-                collect_classified_references(&facet.schema, Position::Consuming, out);
+            for contains in &leaf.contains {
+                collect_classified_references(&contains.schema, Position::Consuming, out);
             }
         }
         SchemaKind::Object(leaf) => {
@@ -107,8 +107,9 @@ pub(crate) fn collect_classified_references<'a>(
 
 /// The definition keys `node` reaches, walked over the map itself.
 ///
-/// `document_root` is followed where the walk meets a pointer at the document, which is how a node
-/// below that root reaches what the root names; a walk starting at the root itself passes `None`.
+/// `document_root` is followed where the walk reaches a pointer at the document, which is how a
+/// node below that root reaches what the root names; a walk starting at the root itself passes
+/// `None`.
 pub(crate) fn reachable_definition_keys(
     node: &Schema,
     document_root: Option<&Schema>,
@@ -180,7 +181,7 @@ pub(crate) fn reference_edges(root: &Schema, definitions: &DefinitionMap) -> Ref
 /// Every definition key on a reference cycle. Following one leads back to where it started and
 /// never finishes, so callers leave these unresolved.
 ///
-/// Built on the same [`strongly_connected`] pass the folding proofs use, so the keys found do not
+/// Built on the same [`strongly_connected`] pass the emptiness proofs use, so the keys found do not
 /// depend on visit order.
 pub(crate) fn cyclic_definition_keys(
     definitions: &DefinitionMap,
@@ -209,7 +210,7 @@ pub(crate) fn cyclic_definition_keys(
 
 /// Every definition key, ordered so a body comes after every body it reads. `None` where the map
 /// holds a cycle, which allows no such order.
-pub(crate) fn settling_order(definitions: &DefinitionMap) -> Option<Vec<Arc<str>>> {
+pub(crate) fn dependency_order(definitions: &DefinitionMap) -> Option<Vec<Arc<str>>> {
     // `#` is not a key of the map, so nothing resolves through it: the graph covers the definitions
     // alone, against a root that references nothing.
     let edges = reference_edges(&Schema::truthy(), definitions);
@@ -246,7 +247,7 @@ pub(crate) fn guarded_members(edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
                 .into_iter()
                 .filter(|key| !unguarded.contains(key))
                 .collect();
-            // Filtering can leave nothing to prove, which ordinary folding already handles.
+            // Filtering can leave nothing to prove, which ordinary simplification already handles.
             let remaining = restrict(&guarded, &internal, Edges::All);
             strongly_connected(&remaining)
                 .iter()
@@ -288,9 +289,9 @@ pub(crate) fn in_place_cycle_keys(
 
 /// Whether `root` reads itself back on the same value through a body that inverts its operand.
 ///
-/// The root is the target of its own `#`. The validator answers a cycle through `not` or `oneOf`
-/// by where it enters the cycle, so on such a cycle a copy of the root's body accepts other values
-/// than the root does.
+/// The root is the target of its own `#`. The validator's result on a cycle through `not` or
+/// `oneOf` depends on where it enters the cycle, so on such a cycle a copy of the root's body
+/// accepts other values than the root does.
 pub(crate) fn root_inverts_on_an_in_place_cycle(
     root: &Schema,
     definitions: &DefinitionMap,
@@ -468,12 +469,12 @@ fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
     components
 }
 
-/// `value`'s canonical form with every settled target folded away.
+/// `value`'s canonical form with every resolved target replaced by `false` or `true`.
 ///
-/// Applying a proof folds definitions it did not name, which can expose a cycle the previous round
-/// missed, so this repeats until nothing new settles and re-canonicalizing the result folds nothing
-/// further.
-pub(crate) fn fold_definitions<'a>(
+/// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
+/// round missed, so this repeats until nothing new is resolved and re-canonicalizing the result
+/// simplifies nothing further.
+pub(crate) fn simplify_definitions<'a>(
     mut parsed: ParseOutput,
     value: &'a Value,
     ctx: &CanonicalizationContext,
@@ -484,9 +485,9 @@ pub(crate) fn fold_definitions<'a>(
     loop {
         let mut grew = false;
         let edges = reference_edges(&parsed.root, &parsed.definitions);
-        // Proving a target empty can leave a cycle with nothing on it, and folding one away can
-        // leave a target provably empty, so neither ordering settles - only running both to a
-        // fixed point does.
+        // Proving a target empty can leave a cycle with nothing on it, and removing one can
+        // leave a target provably empty, so neither order is enough - only running both to a fixed
+        // point is.
         // An inversion cannot appear on a cycle over a round that already resolved a target as
         // `true`: that only ever replaces a reference with `true`, which neither closes a cycle nor,
         // under `allOf` or `anyOf` - the only operators a qualifying body is built from - puts an
@@ -504,24 +505,24 @@ pub(crate) fn fold_definitions<'a>(
         if !grew {
             return Ok(parsed);
         }
-        // Degrading to `Raw` leaves the proofs unapplied: an under-claim, and safe.
-        let Some(refolded) = parse::parse_with(value, ctx, resolver, &assumptions)? else {
+        // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
+        let Some(reparsed) = parse::parse_with(value, ctx, resolver, &assumptions)? else {
             return Ok(parsed);
         };
-        parsed = refolded;
+        parsed = reparsed;
     }
 }
 
 /// Keys whose body names nothing but other such keys.
 ///
 /// Closed under the reference edges and free of assertions, so every walk out of a member stays
-/// inside the set forever without meeting one.
+/// inside the set forever without reaching one.
 fn unconstrained_members(parsed: &ParseOutput, edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
     // `reference_to_definition` is the only producer of `Reference`, so without one no body
     // qualifies. A member accepts every value wherever it is named, `not` and `oneOf` included. A
     // cycle through `not` or `oneOf` is another matter: it has no fixed point, so what it accepts
-    // is the validator's answer, and resolving a member it reads changes which answer that is.
-    // Both gates read the current IR, so a later round still folds what an earlier one declined.
+    // depends on the validator, and resolving a member it reads changes that result.
+    // Both gates read the current IR, so a later round still resolves what an earlier one declined.
     //
     // e.g.  {"$defs": {"a": {"$ref": "#/$defs/a"}}, "not": {"$ref": "#/$defs/a"}}  =>  false
     if !parsed.has_references || inverts_on_a_cycle(parsed, edges) {
@@ -577,12 +578,16 @@ fn inverts(schema: &Schema) -> bool {
             let leaf = leaf.get();
             leaf.prefix.iter().any(inverts)
                 || leaf.items.as_ref().is_some_and(inverts)
-                || leaf.contains.iter().any(|facet| inverts(&facet.schema))
+                || leaf
+                    .contains
+                    .iter()
+                    .any(|contains| inverts(&contains.schema))
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
             // `NameFails(S)` is `not(for every key, S(key))`: widening `S` narrows it, whatever
-            // `S` holds, so any violation demand at all inverts, not only one whose own body does.
+            // `S` holds, so any violation requirement at all inverts, not only one whose own body
+            // does.
             leaf.property_names.as_ref().is_some_and(inverts)
                 || leaf.properties.values().any(inverts)
                 || leaf.pattern_properties.values().any(inverts)
@@ -637,7 +642,7 @@ fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
 /// One parse per round, not one per member: the hypothesis is the same for all of them.
 ///
 /// `proven` holds earlier rounds' results. `parsed` reflects them, `value` does not, so every
-/// hypothesis carries `proven` beside the assumptions under test.
+/// hypothesis includes `proven` beside the assumptions under test.
 fn resolve_empty_definitions<'a>(
     parsed: &ParseOutput,
     edges: &ReferenceEdges,
@@ -663,13 +668,14 @@ fn resolve_empty_definitions<'a>(
             accepts_all: proven.accepts_all.clone(),
             finished: proven.finished.clone(),
         };
-        // A hypothesis that keeps the document `Raw` proves nothing; giving up is an under-claim.
+        // A hypothesis that keeps the document `Raw` proves nothing; giving up reports less but is
+        // safe.
         let Some(hypothetical) = parse::parse_hypothesis(value, ctx, resolver, &hypothesis)? else {
             return Ok(AHashSet::default());
         };
         let survivors: AHashSet<Arc<str>> = assumed
             .iter()
-            .filter(|key| folds_to_false(key, &hypothetical))
+            .filter(|key| parses_to_false(key, &hypothetical))
             .cloned()
             .collect();
         if survivors.len() == assumed.len() {
@@ -684,19 +690,25 @@ fn resolve_empty_definitions<'a>(
 ///
 /// A necessary condition checked on the built IR, so cycles recursing only through optional
 /// positions never pay for a hypothesis parse. Saying yes only costs one; the parse still decides.
-fn may_fold(schema: &Schema, assumed: &AHashSet<Arc<str>>) -> bool {
+fn may_become_false(schema: &Schema, assumed: &AHashSet<Arc<str>>) -> bool {
     match schema.kind() {
         SchemaKind::False => true,
         SchemaKind::Reference(uri) => assumed.contains(uri.as_ref()),
-        SchemaKind::TypedGroup { body, .. } => may_fold(body, assumed),
+        SchemaKind::TypedGroup { body, .. } => may_become_false(body, assumed),
         // One failing `allOf` branch is enough; a union needs every branch to fail.
-        SchemaKind::AllOf(branches) => branches.as_slice().iter().any(|b| may_fold(b, assumed)),
-        SchemaKind::AnyOf(branches) => branches.as_slice().iter().all(|b| may_fold(b, assumed)),
-        SchemaKind::OneOf(branches) => branches.iter().all(|b| may_fold(b, assumed)),
+        SchemaKind::AllOf(branches) => branches
+            .as_slice()
+            .iter()
+            .any(|b| may_become_false(b, assumed)),
+        SchemaKind::AnyOf(branches) => branches
+            .as_slice()
+            .iter()
+            .all(|b| may_become_false(b, assumed)),
+        SchemaKind::OneOf(branches) => branches.iter().all(|b| may_become_false(b, assumed)),
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
-            // An index is demanded when the minimum length reaches past it.
-            let demands = |index: usize| {
+            // An index is required when the minimum length reaches past it.
+            let index_required = |index: usize| {
                 leaf.lengths.minimum.as_ref().is_some_and(|minimum| {
                     u64::try_from(index)
                         .ok()
@@ -704,73 +716,72 @@ fn may_fold(schema: &Schema, assumed: &AHashSet<Arc<str>>) -> bool {
                         .is_some_and(|reach| *minimum >= BoundCardinality::from(reach))
                 })
             };
-            let demanded_prefix = leaf
-                .prefix
-                .iter()
-                .enumerate()
-                .any(|(index, schema)| demands(index) && may_fold(schema, assumed));
-            let demanded_items = leaf
-                .items
-                .as_ref()
-                .is_some_and(|schema| demands(leaf.prefix.len()) && may_fold(schema, assumed));
-            let demanded_contains = leaf.contains.iter().any(|facet| {
-                !facet.effective_minimum().is_zero() && may_fold(&facet.schema, assumed)
+            let prefix_may_fail =
+                leaf.prefix.iter().enumerate().any(|(index, schema)| {
+                    index_required(index) && may_become_false(schema, assumed)
+                });
+            let items_may_fail = leaf.items.as_ref().is_some_and(|schema| {
+                index_required(leaf.prefix.len()) && may_become_false(schema, assumed)
             });
-            demanded_prefix || demanded_items || demanded_contains
+            let contains_may_fail = leaf.contains.iter().any(|contains| {
+                !contains.effective_minimum().is_zero()
+                    && may_become_false(&contains.schema, assumed)
+            });
+            prefix_may_fail || items_may_fail || contains_may_fail
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
-            // An object owing at least one key, none of which can be named, accepts nothing.
-            let demands_a_key = !leaf.required.is_empty()
+            // An object that must have a key, none of which can be named, accepts nothing.
+            let requires_a_key = !leaf.required.is_empty()
                 || leaf
                     .sizes
                     .minimum
                     .as_ref()
                     .is_some_and(|minimum| !minimum.is_zero());
-            let demanded_names = demands_a_key
+            let names_may_fail = requires_a_key
                 && (leaf
                     .property_names
                     .as_ref()
-                    .is_some_and(|schema| may_fold(schema, assumed))
+                    .is_some_and(|schema| may_become_false(schema, assumed))
                     // A violation is a rule some key must break, not a constraint every key must satisfy.
                     || leaf.violations.iter().any(|violation| match violation {
                         ObjectViolation::NameFails(_)
                         | ObjectViolation::UndeclaredValueFails { .. }
                         | ObjectViolation::PatternValueFails { .. } => false,
                     }));
-            // With no `required` key and no `properties`, a key `minProperties` demands answers to
-            // `patternProperties` or `additionalProperties`. Deciding which pattern claims a key
-            // needs the pattern engine, so any of them counts. Widening this to named properties
-            // would send every `required` object with an optional recursive property through a
-            // hypothesis parse.
-            let demanded_catch_all = demands_a_key
+            // With no `required` key and no `properties`, any key `minProperties` asks for falls
+            // under `patternProperties` or `additionalProperties`. Deciding which pattern matches a
+            // key needs the pattern engine, so any of them counts. Widening this to named
+            // properties would send every `required` object with an optional recursive property
+            // through a hypothesis parse.
+            let catch_all_may_fail = requires_a_key
                 && leaf.required.is_empty()
                 && leaf.properties.is_empty()
                 && (leaf
                     .pattern_properties
                     .values()
-                    .any(|schema| may_fold(schema, assumed))
+                    .any(|schema| may_become_false(schema, assumed))
                     || leaf
                         .additional
                         .as_ref()
-                        .is_some_and(|schema| may_fold(schema, assumed)));
-            // A required key is demanded; an optional one accepting nothing just forbids its key.
-            let demanded_required =
+                        .is_some_and(|schema| may_become_false(schema, assumed)));
+            // A required key must be present; an optional one accepting nothing forbids its key.
+            let required_may_fail =
                 leaf.required
                     .iter()
                     .any(|key| match leaf.properties.get(key) {
-                        Some(schema) => may_fold(schema, assumed),
+                        Some(schema) => may_become_false(schema, assumed),
                         None => {
                             leaf.pattern_properties
                                 .values()
-                                .any(|schema| may_fold(schema, assumed))
+                                .any(|schema| may_become_false(schema, assumed))
                                 || leaf
                                     .additional
                                     .as_ref()
-                                    .is_some_and(|schema| may_fold(schema, assumed))
+                                    .is_some_and(|schema| may_become_false(schema, assumed))
                         }
                     });
-            demanded_names || demanded_catch_all || demanded_required
+            names_may_fail || catch_all_may_fail || required_may_fail
         }
         SchemaKind::Not(_)
         | SchemaKind::MultiType(_)
@@ -784,16 +795,19 @@ fn may_fold(schema: &Schema, assumed: &AHashSet<Arc<str>>) -> bool {
     }
 }
 
-/// `assumed` grown with every definition that could fold once the assumptions hold.
+/// `assumed` grown with every definition that could become `false` once the assumptions hold.
 ///
 /// A cycle can collapse through a definition outside it, so filtering against the bare assumptions
 /// would miss those.
-fn foldable_closure(parsed: &ParseOutput, assumed: &AHashSet<Arc<str>>) -> AHashSet<Arc<str>> {
+fn possibly_false_closure(
+    parsed: &ParseOutput,
+    assumed: &AHashSet<Arc<str>>,
+) -> AHashSet<Arc<str>> {
     let mut candidates = assumed.clone();
     loop {
         let mut grew = false;
         for (key, body) in &parsed.definitions {
-            if !candidates.contains(key) && may_fold(body, &candidates) {
+            if !candidates.contains(key) && may_become_false(body, &candidates) {
                 candidates.insert(Arc::clone(key));
                 grew = true;
             }
@@ -804,7 +818,7 @@ fn foldable_closure(parsed: &ParseOutput, assumed: &AHashSet<Arc<str>>) -> AHash
     }
 }
 
-/// Shrink `assumed` to the members that could still fold, until the set stops changing.
+/// Shrink `assumed` to the members that could still become `false`, until the set stops changing.
 fn plausible_assumptions(
     parsed: &ParseOutput,
     mut assumed: AHashSet<Arc<str>>,
@@ -814,10 +828,12 @@ fn plausible_assumptions(
         return assumed;
     }
     loop {
-        let candidates = foldable_closure(parsed, &assumed);
+        let candidates = possibly_false_closure(parsed, &assumed);
         let kept: AHashSet<Arc<str>> = assumed
             .iter()
-            .filter(|key| body_of(parsed, key).is_some_and(|body| may_fold(body, &candidates)))
+            .filter(|key| {
+                body_of(parsed, key).is_some_and(|body| may_become_false(body, &candidates))
+            })
             .cloned()
             .collect();
         if kept.len() == assumed.len() {
@@ -827,8 +843,8 @@ fn plausible_assumptions(
     }
 }
 
-/// Whether `key`'s body came back `false` from a parse carrying the round's hypothesis.
-fn folds_to_false(key: &Arc<str>, hypothetical: &ParseOutput) -> bool {
+/// Whether `key`'s body came back `false` from a parse under the round's hypothesis.
+fn parses_to_false(key: &Arc<str>, hypothetical: &ParseOutput) -> bool {
     body_of(hypothetical, key).is_some_and(|body| matches!(body.kind(), SchemaKind::False))
 }
 

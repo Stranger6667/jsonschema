@@ -13,7 +13,7 @@ use crate::{
         draft4, emit, emptiness,
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, BoundCardinality,
-            BoundNumber, BoundRational, CanonicalJson, ContainsFacet, Distinctness, Divisors,
+            BoundNumber, BoundRational, CanonicalJson, ContainsConstraint, Distinctness, Divisors,
             ExcludedDivisors, IntegerLeaf, LengthBounds, NumberLeaf, ObjectLeaf, PropertyMap,
             Schema, SchemaKind, Side, StringFormat, StringLeaf,
         },
@@ -51,8 +51,8 @@ pub(crate) struct ParseOutput {
     /// The target each definition key was generated for. Filled only when recording.
     pub(crate) sources: AHashMap<Arc<str>, usize>,
     /// Nodes whose form holds a reference, with that form: once every body is known they may
-    /// still fold to nothing. Filled only when recording.
-    pub(crate) unsettled: Vec<(usize, Schema)>,
+    /// still reduce to `false`. Filled only when recording.
+    pub(crate) with_reference: Vec<(usize, Schema)>,
 }
 
 impl ParseOutput {
@@ -84,7 +84,7 @@ pub(crate) struct Seed {
 type Referrers = AHashMap<Arc<str>, Vec<Arc<str>>>;
 
 impl Seed {
-    /// What `seed` becomes once a parse of `root` that reached `definitions` is folded in; `None`
+    /// What `seed` becomes once a parse of `root` that reached `definitions` is merged in; `None`
     /// when that parse reached no body the seed does not already hold.
     fn grown(
         seed: Option<&Seed>,
@@ -136,7 +136,7 @@ impl Seed {
                 reads_draft4_under_a_later_draft,
             });
         };
-        // A seeded parse carries the seed's own keys back out, so equal counts mean nothing new.
+        // A seeded parse returns the seed's own keys too, so equal counts mean nothing new.
         if sources.len() <= seed.sources.len() && added.is_empty() {
             return None;
         }
@@ -278,7 +278,8 @@ pub(crate) enum ParsedBody {
     Reference(Arc<str>),
 }
 
-/// One part of a schema object's keyword fold, by the keyword family that produced it.
+/// One part of the schema built from a schema object's keywords, by the keyword family that
+/// produced it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PartKind {
     Base,
@@ -294,7 +295,7 @@ pub(crate) enum PartKind {
     DependentRequired,
     DependentSchemas,
     Reference,
-    /// One `allOf` element; the i-th `Branch` tag of a fold is `allOf[i]`.
+    /// One `allOf` element; the i-th `Branch` tag of one schema object is `allOf[i]`.
     Branch,
 }
 
@@ -445,14 +446,14 @@ pub(crate) struct Assumptions {
     /// Resolved as `true`.
     pub(crate) accepts_all: AHashSet<Arc<str>>,
     /// Bodies a finished round produced, for the decisions a target still being parsed cannot
-    /// answer. A body only ever narrows between rounds, so a decision this map settles stays
-    /// settled the same way.
+    /// make. A body only ever narrows between rounds, so a decision made with this map stays the
+    /// same.
     pub(crate) finished: DefinitionMap,
 }
 
 /// [`parse`] under `assumptions`.
 ///
-/// One parse applies the `assumptions` of a whole round of settling definitions, so every body
+/// One parse applies the `assumptions` of a whole round of resolving definitions, so every body
 /// comes back canonicalized under them.
 pub(crate) fn parse_with<'a>(
     value: &'a Value,
@@ -473,7 +474,7 @@ pub(crate) fn parse_with<'a>(
 
 /// [`parse_with`] keeping every body, including those the `assumptions` made unreachable.
 ///
-/// Folding every reference to a key is what makes it unreachable, and settling the definitions
+/// Replacing every reference to a key is what makes it unreachable, and resolving the definitions
 /// reads that body to decide whether the assumption held - so pruning here would delete the
 /// evidence.
 pub(crate) fn parse_hypothesis<'a>(
@@ -533,23 +534,23 @@ fn parse_capturing<'a>(
     recording: Recording,
     seed: Option<&Seed>,
 ) -> Result<CapturedParse, CanonicalizationError> {
-    // A body that came out `false` accepts nothing, so every reference to it folds as well -
-    // but `resolve_reference` can only fold a target whose body already finished parsing, which
-    // makes that dependent on the order definitions were registered in. Re-parsing with the folded
-    // keys added, until none are new, settles it: the result no longer depends on the order.
-    let mut folded = assumptions.clone();
+    // A body that came out `false` accepts nothing, so every reference to it becomes `false` as
+    // well - but `resolve_reference` can only replace a target whose body already finished parsing,
+    // which makes that dependent on the order definitions were registered in. Re-parsing with the
+    // empty keys added, until none are new, removes that: the result does not depend on the order.
+    let mut assumed = assumptions.clone();
     let mut tracks = false;
     let mut reparsed_for_bodies = false;
     loop {
         let attempt = parse_once(
-            value, ctx, resolver, &folded, pruning, tracks, recording, seed,
+            value, ctx, resolver, &assumed, pruning, tracks, recording, seed,
         )?;
         if attempt.needs_dynamic_scope {
             debug_assert!(!tracks, "a tracked parse never requests tracking");
-            // A referenced resource carries a dynamic reference the root document does not, so the
+            // A referenced resource has a dynamic reference the root document does not, so the
             // definitions generated so far were keyed without the environment; reparse with it
-            // tracked. Untracked keys carry an empty digest, the same string a tracked parse
-            // generates for them, so the folded set stays valid.
+            // tracked. Untracked keys have an empty digest, the same string a tracked parse
+            // generates for them, so the assumed set stays valid.
             tracks = true;
             continue;
         }
@@ -560,23 +561,22 @@ fn parse_capturing<'a>(
         let mut grew = false;
         for (key, body) in &parsed.definitions {
             if matches!(body.kind(), SchemaKind::False) {
-                grew |= folded.empty.insert(Arc::clone(key));
+                grew |= assumed.empty.insert(Arc::clone(key));
             }
         }
         if !grew {
             // A choice between pointers reads the bodies they name, and one still being parsed has
             // none to read - which would make the form depend on the order the targets registered
-            // in. One re-parse with this round's bodies known settles every such choice: what the
-            // choice reads off a body is which types it accepts, and folding one cannot change
+            // in. One re-parse with this round's bodies known decides every such choice: what the
+            // choice reads off a body is which types it accepts, and simplifying one cannot change
             // that.
-            let settles = !reparsed_for_bodies
-                && parsed
-                    .pending_choices
-                    .iter()
-                    .any(|branches| algebra::choice_folds(branches, &parsed.definitions, ctx));
-            if settles {
+            let reparse_for_choices = !reparsed_for_bodies
+                && parsed.pending_choices.iter().any(|branches| {
+                    algebra::one_of_becomes_any_of(branches, &parsed.definitions, ctx)
+                });
+            if reparse_for_choices {
                 reparsed_for_bodies = true;
-                folded.finished = parsed.definitions.clone();
+                assumed.finished = parsed.definitions.clone();
                 continue;
             }
             return Ok((Some(parsed), sources));
@@ -681,7 +681,7 @@ fn parse_once<'a>(
             parsed_definitions: state.parsed_definitions,
             kept_parts: state.kept_parts,
             sources,
-            unsettled: state.unsettled,
+            with_reference: state.with_reference,
         }),
         needs_dynamic_scope,
         sources: state.sources,
@@ -698,7 +698,7 @@ struct ParseState<'a, 'b> {
     in_progress: AHashSet<Arc<str>>,
     /// The target each definition key was generated for, so a key cannot be reused for another one.
     sources: AHashMap<Arc<str>, usize>,
-    /// Empty on every parse outside the rounds that settle definitions.
+    /// Empty on every parse outside the rounds that resolve definitions.
     assumptions: &'b Assumptions,
     dynamic_scope: DynamicScope,
     /// Entries for [`ParseOutput::parsed_nodes`].
@@ -713,7 +713,7 @@ struct ParseState<'a, 'b> {
     /// The parts of the nodes `drill` may look into, `base` first.
     kept_parts: AHashMap<usize, Vec<(PartKind, Schema)>>,
     /// Nodes whose form holds a reference, with that form.
-    unsettled: Vec<(usize, Schema)>,
+    with_reference: Vec<(usize, Schema)>,
     /// The `unevaluated*` nodes whose rewrite is being parsed, outermost first; the outermost is
     /// not kept.
     rewriting: Vec<Option<Map<String, Value>>>,
@@ -794,7 +794,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             pending_reason: None,
             keep_next_parts: false,
             kept_parts: AHashMap::default(),
-            unsettled: Vec::new(),
+            with_reference: Vec::new(),
             rewriting: Vec::new(),
         }
     }
@@ -892,8 +892,8 @@ impl<'a, 'b> ParseState<'a, 'b> {
         }
     }
 
-    /// Keep the sides a caller asked for, and those holding a reference: every body known, the
-    /// node may still fold to nothing, and is then settled and named through them.
+    /// Keep the sides a caller asked for, and those holding a reference: once every body is
+    /// known, the node may still reduce to `false`, and is then resolved and named through them.
     fn record_sides(
         &mut self,
         node: usize,
@@ -901,12 +901,12 @@ impl<'a, 'b> ParseState<'a, 'b> {
         result: &Schema,
         keep: bool,
     ) {
-        let unsettled =
+        let holds_reference =
             !matches!(result.kind(), SchemaKind::False) && algebra::contains_reference(result);
-        if unsettled {
-            self.unsettled.push((node, result.clone()));
+        if holds_reference {
+            self.with_reference.push((node, result.clone()));
         }
-        if keep || unsettled {
+        if keep || holds_reference {
             self.kept_parts.insert(node, sides);
         }
     }
@@ -998,7 +998,7 @@ fn resource_root_has_recursive_anchor(contents: &Value) -> bool {
         == Some(true)
 }
 
-/// Whether this schema object carries a reference whose resolver consults the dynamic scope.
+/// Whether this schema object has a reference whose resolver consults the dynamic scope.
 fn has_dynamic_reference(map: &Map<String, Value>, draft: Draft) -> bool {
     (draft.is_known_keyword("$dynamicRef") && map.get("$dynamicRef").is_some_and(Value::is_string))
         || (matches!(draft, Draft::Draft201909)
@@ -1007,7 +1007,7 @@ fn has_dynamic_reference(map: &Map<String, Value>, draft: Draft) -> bool {
 
 /// The definition key `key` takes under `env`.
 ///
-/// Any target reached under a binding is specialized, whether or not it carries a dynamic reference
+/// Any target reached under a binding is specialized, whether or not it has a dynamic reference
 /// itself: it may only *reach* one through a `$ref`, and its canonical form still differs per
 /// binding. Filtering on the target's own text instead would let a plain-keyed intermediary be
 /// cached from the first path and wrongly reused for the second.
@@ -1053,7 +1053,7 @@ fn specialized_key(key: &Arc<str>, env: &DynamicEnv) -> Arc<str> {
 const SPECIALIZATION_COMPONENT: &percent_encoding::AsciiSet =
     &percent_encoding::CONTROLS.add(b'%').add(b'|').add(b'@');
 
-/// Parse a root whose resolver already carries its base URI.
+/// Parse a root whose resolver already has its base URI.
 ///
 /// A schema waits on an explicit stack while one of its subschemas or a definition it refers to
 /// is parsed, so neither nesting nor a chain of references deepens the call stack.
@@ -1164,7 +1164,7 @@ impl<'a> Scope<'a> {
     }
 
     /// The scope of `siblings`, the keywords written beside a reference at the node this one is at.
-    /// The node is read under the draft it was reached with, whatever `$schema` it carries.
+    /// The node is read under the draft it was reached with, whatever `$schema` it declares.
     fn beside_reference(&self, siblings: &Value) -> Result<Self, CanonicalizationError> {
         let resolver = self
             .resolver
@@ -1265,7 +1265,7 @@ enum Step<'v, 'a> {
 }
 
 /// How many levels of subschemas a schema taken off the explicit stack parses on the call stack.
-/// Deeper ones, and those carrying a reference or an `unevaluated*` keyword, go on the explicit
+/// Deeper ones, and those with a reference or an `unevaluated*` keyword, go on the explicit
 /// stack, so the call stack stays this shallow whatever the document nests or refers to.
 const CALL_STACK_LEVELS: u8 = 2;
 
@@ -1289,7 +1289,7 @@ enum Recorded {
 struct PendingSchema<'v, 'a> {
     value: &'v Value,
     is_root: bool,
-    /// Carries the base URI of the resource holding `value`.
+    /// The base URI of the resource holding `value`.
     scope: Scope<'a>,
     recorded: Recorded,
     /// Whether the caller asked for the parts of this node.
@@ -1362,7 +1362,7 @@ struct Keywords<'v> {
     content_media_types: Vec<Arc<str>>,
     content_encodings: Vec<Arc<str>>,
     // The number domain keeps each end as written: on the reals an excluded bound has no successor
-    // to fold it into, unlike the integer path.
+    // to merge it into, unlike the integer path.
     real_minimum: Option<BoundNumber>,
     real_maximum: Option<BoundNumber>,
     parts: Vec<(PartKind, Schema)>,
@@ -1370,7 +1370,7 @@ struct Keywords<'v> {
     rare: Option<Box<RareKeywords<'v>>>,
 }
 
-/// What the keywords few schema objects carry have built so far.
+/// What the rarely used keywords have built so far.
 #[derive(Default)]
 struct RareKeywords<'v> {
     min_length: Option<BoundCardinality>,
@@ -1476,7 +1476,7 @@ impl<'v> Keywords<'v> {
     }
 
     /// The string keywords as one part.
-    fn fold_string_keywords(&mut self, ctx: &CanonicalizationContext) {
+    fn merge_string_keywords(&mut self, ctx: &CanonicalizationContext) {
         let mut lengths = LengthBounds {
             minimum: None,
             maximum: None,
@@ -1516,7 +1516,7 @@ impl<'v> Keywords<'v> {
                 excluded: Vec::new(),
             };
             self.parts
-                .push((PartKind::String, string_facet_schema(leaf, ctx)));
+                .push((PartKind::String, string_keywords_schema(leaf, ctx)));
         }
     }
 
@@ -1660,7 +1660,7 @@ impl<'v> Keywords<'v> {
                 }
                 // A schema accepting everything says nothing about a key, so `true`/`{}` leaves no
                 // trace; one accepting nothing forbids the unmatched keys, which the key constraint
-                // carries; anything in between exempts the named keys and constrains the rest.
+                // holds; anything in between exempts the named keys and constrains the rest.
                 Reading::AdditionalProperties => {
                     let schema = awaited(&mut parsed);
                     match schema.kind() {
@@ -1870,7 +1870,7 @@ impl<'v> Keywords<'v> {
                     keywords.reading = Reading::Items;
                     upcoming = Some(value);
                 }
-                // The 2020-12 tuple: each element carries the schema at its index.
+                // The 2020-12 tuple: each element matches the schema at its index.
                 ("prefixItems", Value::Array(schemas))
                     if scope.draft().is_known_keyword("prefixItems") =>
                 {
@@ -2016,9 +2016,9 @@ impl<'v> Keywords<'v> {
                         scope.draft(),
                         Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
                     ) => {}
-                // Together the two decode-then-check the encoded string, which the leaf's independent
-                // facets cannot express - each alone checks the string it sits beside directly, so the
-                // guard only fires when both keywords share this schema object.
+                // Together the two decode-then-check the encoded string, which the leaf's
+                // independent keywords cannot express - each alone checks the string it sits beside
+                // directly, so the guard only fires when both keywords share this schema object.
                 // Written under another draft, both would be annotations.
                 ("contentMediaType" | "contentEncoding", Value::String(_))
                     if scope.draft() == Draft::Draft7 && scope.reads_another_draft() =>
@@ -2097,9 +2097,10 @@ impl<'v> Keywords<'v> {
                     keywords.reading = Reading::Else;
                     upcoming = Some(value);
                 }
-                // Property dependencies: each key, when held by an object, demands its consequent -
-                // more required keys in the array form, a whole-value schema in the schema form. Every
-                // draft validates `dependencies`, 2019-09 onward also under its split keywords.
+                // Property dependencies: each key, when held by an object, requires its
+                // consequent - more required keys in the array form, a whole-value schema in the
+                // schema form. Every draft validates `dependencies`, 2019-09 onward also under its
+                // split keywords.
                 ("dependencies", Value::Object(entries)) => {
                     keywords.reading = Reading::Dependencies {
                         rest: linked_order(entries).into_iter(),
@@ -2159,8 +2160,8 @@ impl<'v> Keywords<'v> {
             }
         }
 
-        // Folded before the tuple tail is parsed, the order the keywords combine in.
-        keywords.fold_string_keywords(ctx);
+        // Merged before the tuple tail is parsed, the order the keywords combine in.
+        keywords.merge_string_keywords(ctx);
         if let Some(tail) = keywords.tuple_tail(scope.draft()) {
             keywords.reading = Reading::AdditionalItems;
             match subschema(tail, scope, ctx, state, written, call_stack_levels)? {
@@ -2174,9 +2175,9 @@ impl<'v> Keywords<'v> {
         Ok(None)
     }
 
-    /// Fold every keyword into the schema the object `value` stands for; `None` keeps the
+    /// Combine every keyword into the schema the object `value` stands for; `None` keeps the
     /// document raw.
-    fn fold(
+    fn combine(
         self,
         value: &Value,
         keep: bool,
@@ -2268,8 +2269,8 @@ impl<'v> Keywords<'v> {
             }
         };
         // `minContains`/`maxContains` constrain the `contains` count and say nothing without it.
-        let contains: Vec<ContainsFacet> = contains_schema
-            .map(|schema| ContainsFacet {
+        let contains: Vec<ContainsConstraint> = contains_schema
+            .map(|schema| ContainsConstraint {
                 schema,
                 minimum: min_contains,
                 maximum: max_contains,
@@ -2285,7 +2286,7 @@ impl<'v> Keywords<'v> {
         {
             parts.push((
                 PartKind::Array,
-                array_facet_schema(
+                array_keywords_schema(
                     ArrayLeaf {
                         lengths: LengthBounds {
                             minimum: min_items,
@@ -2311,10 +2312,10 @@ impl<'v> Keywords<'v> {
         // A pattern matching finitely many keys names them outright, so its schema moves onto them and
         // the pattern goes. Only the patterns left pair with `additionalProperties`, which already
         // skips a named key.
-        fold_finite_key_patterns(&mut pattern_properties, &mut properties, ctx);
+        move_finite_key_patterns(&mut pattern_properties, &mut properties, ctx);
         // A pattern matching every key leaves none for `additionalProperties` to apply to or
         // forbid.
-        let forbid_unmatched_keys = !fold_patterns_matching_every_key(
+        let forbid_unmatched_keys = !move_patterns_matching_every_key(
             &mut pattern_properties,
             &mut properties,
             &mut additional_schema,
@@ -2366,7 +2367,7 @@ impl<'v> Keywords<'v> {
             required.sort();
             parts.push((
                 PartKind::Object,
-                object_facet_schema(
+                object_keywords_schema(
                     ObjectLeaf {
                         sizes: LengthBounds {
                             minimum: min_properties,
@@ -2418,7 +2419,7 @@ impl<'v> Keywords<'v> {
                     ),
                 ));
             } else {
-                parts.push((PartKind::Number, number_facet_schema(leaf, ctx)));
+                parts.push((PartKind::Number, number_keywords_schema(leaf, ctx)));
             }
         }
 
@@ -2477,7 +2478,7 @@ impl<'v> Keywords<'v> {
                 algebra::intersect(result, part, ctx)
             }));
         }
-        Some(fold_recorded(value, map, base, parts, keep, ctx, state))
+        Some(combine_recorded(value, map, base, parts, keep, ctx, state))
     }
 }
 
@@ -2498,7 +2499,7 @@ fn boolean_schema(accepts: bool, state: &mut ParseState<'_, '_>) -> Schema {
     Schema::falsy()
 }
 
-/// Whether reading the schema object `map` starts with its keywords: it carries no reference, no
+/// Whether reading the schema object `map` starts with its keywords: it has no reference, no
 /// `unevaluated*` keyword and no `allOf` of conditionals pinning a key, which is rewritten first.
 fn starts_with_keywords(map: &Map<String, Value>) -> bool {
     map.iter().all(|(key, value)| match key.as_str() {
@@ -2543,7 +2544,7 @@ fn subschema<'v, 'a: 'v>(
             let keep = recording && std::mem::take(&mut state.keep_next_parts);
             let mut keywords = Keywords::new(map);
             match keywords.read(None, false, &scope, ctx, state, written, call_stack_levels)? {
-                None => keywords.fold(value, keep, &scope, ctx, state),
+                None => keywords.combine(value, keep, &scope, ctx, state),
                 Some(Step::Done(parsed)) => parsed,
                 Some(step @ (Step::Parse(_) | Step::ParseBelow(_))) => {
                     let waiting = PendingSchema {
@@ -2756,7 +2757,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                     step
                 }
                 Some(step @ Step::Done(_)) => step,
-                None => Step::Done(keywords.fold(self.value, self.keep, &self.scope, ctx, state)),
+                None => {
+                    Step::Done(keywords.combine(self.value, self.keep, &self.scope, ctx, state))
+                }
             },
         )
     }
@@ -2849,8 +2852,8 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                 }
             };
             match resolved {
-                ResolvedReference::Settled(Some(schema)) => references.resolved.push(schema),
-                ResolvedReference::Settled(None) => return Ok(Step::Done(None)),
+                ResolvedReference::Resolved(Some(schema)) => references.resolved.push(schema),
+                ResolvedReference::Resolved(None) => return Ok(Step::Done(None)),
                 ResolvedReference::Unparsed { key, target, scope } => {
                     references.awaited = Some(AwaitedDefinition { key, target });
                     return Ok(Step::Parse(PendingSchema::new(
@@ -2864,7 +2867,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         }
         let resolved = std::mem::take(&mut references.resolved);
         let combined = combine_references(resolved, ctx)
-            .expect("a schema resolving references carries a reference keyword");
+            .expect("a schema resolving references has a reference keyword");
         if matches!(
             self.scope.draft(),
             Draft::Draft4 | Draft::Draft6 | Draft::Draft7
@@ -2959,9 +2962,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
             return Ok(step);
         }
         let Stage::Keywords(keywords) = std::mem::replace(&mut self.stage, Stage::Finished) else {
-            unreachable!("only a schema reading its keywords folds them")
+            unreachable!("only a schema reading its keywords combines them")
         };
-        Ok(Step::Done(keywords.fold(
+        Ok(Step::Done(keywords.combine(
             self.value,
             self.keep,
             &self.scope,
@@ -2971,9 +2974,10 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
     }
 }
 
-/// The fold under `Record`: names why the first `False` was reached, and keeps the parts a caller
-/// asked for. Takes every intersection the plain fold takes, so both parses spend the same budget.
-fn fold_recorded(
+/// `combine` under `Record`: names why the first `False` was reached, and keeps the parts a caller
+/// asked for. Takes every intersection the plain combination takes, so both parses spend the same
+/// budget.
+fn combine_recorded(
     value: &Value,
     map: &Map<String, Value>,
     base: Schema,
@@ -3033,7 +3037,8 @@ pub(crate) fn attribute(
             named.push((schema, cause));
         }
     }
-    // Pairs ending on the latest side first: at parse time that is the side the fold stopped on.
+    // Pairs ending on the latest side first: at parse time that is the side the combination stopped
+    // on.
     for later in (1..named.len()).rev() {
         for earlier in 0..later {
             let (first_schema, first_cause) = &named[earlier];
@@ -3154,8 +3159,8 @@ fn kept_parts_for_reference<'k>(
 }
 
 /// Move every pattern matching finitely many keys onto those keys, intersected into whatever the property
-/// map already demands of each, and drop the pattern.
-fn fold_finite_key_patterns(
+/// map already requires of each, and drop the pattern.
+fn move_finite_key_patterns(
     pattern_properties: &mut PropertyMap,
     properties: &mut PropertyMap,
     ctx: &CanonicalizationContext,
@@ -3181,7 +3186,7 @@ fn fold_finite_key_patterns(
 ///        "patternProperties": {".*": {"type": "string"}}}
 ///       =>  {"type": "object", "properties": {"a": {"type": "string", "minLength": 1}},
 ///            "additionalProperties": {"type": "string"}}
-fn fold_patterns_matching_every_key(
+fn move_patterns_matching_every_key(
     pattern_properties: &mut PropertyMap,
     properties: &mut PropertyMap,
     additional: &mut Option<Schema>,
@@ -3392,8 +3397,8 @@ fn split_on_discriminating_key(
     let Discriminator {
         key, requires_key, ..
     } = shared?;
-    // A value that is no object meets every condition requiring the key, which their alternatives
-    // do not model.
+    // A value that is no object satisfies every condition requiring the key, which their
+    // alternatives do not model.
     if cases.len() < 2
         || (requires_key && map.get("type").and_then(Value::as_str) != Some("object"))
     {
@@ -3413,7 +3418,7 @@ fn split_on_discriminating_key(
             }
         }
     }
-    // Every alternative carries a copy of the node's other keywords and `allOf` branches.
+    // Every alternative gets a copy of the node's other keywords and `allOf` branches.
     base.insert(
         "allOf".to_string(),
         Value::Array(others.into_iter().cloned().collect()),
@@ -3490,11 +3495,11 @@ fn hoistable(value: &Value, scoped: bool, draft: Draft) -> bool {
 }
 
 /// The conditionals the split left alone: whether there were any, and the node's own, which the
-/// variants carry because the node's conditional keywords are stripped from them.
+/// variants include because the node's conditional keywords are stripped from them.
 #[derive(Default)]
 struct Skipped {
     any: bool,
-    carried: Vec<Value>,
+    included: Vec<Value>,
 }
 
 /// What the node evaluates without its conditionals; a conditional reaching no further keeps no case.
@@ -3555,7 +3560,7 @@ fn body_covers(
 
 /// Whether `body` running leaves the evaluated keys and indices exactly as they were.
 ///
-/// A body carrying conditionals of its own has no cover to read, so it never answers yes.
+/// A body with conditionals of its own has no cover to read, so it never returns `true`.
 fn reaches_nothing_new(
     body: &Value,
     base: &Covers,
@@ -3594,7 +3599,7 @@ fn applied_conditionals(
                 // branch or a target stays where it is.
                 if node_level {
                     skipped
-                        .carried
+                        .included
                         .push(json!({ "dependentSchemas": { key.clone(): consequent.clone() } }));
                 }
                 continue;
@@ -3614,7 +3619,7 @@ fn applied_conditionals(
         {
             return Ok(None);
         }
-        // The condition annotates too where it holds, so it is judged beside the bodies. Where
+        // The condition annotates too where it holds, so it is checked beside the bodies. Where
         // every way it can go reaches what the node already does, it needs no case of its own.
         let mut neutral = true;
         for body in bodies.into_iter().flatten() {
@@ -3632,7 +3637,7 @@ fn applied_conditionals(
                         kept.insert(keyword.to_string(), value.clone());
                     }
                 }
-                skipped.carried.push(Value::Object(kept));
+                skipped.included.push(Value::Object(kept));
             }
         } else {
             out.push(Conditional::Condition(IfThenElse {
@@ -3665,7 +3670,7 @@ fn applied_conditionals(
             if node_level {
                 let mut kept = Map::new();
                 kept.insert(keyword.to_string(), Value::Array(branches.clone()));
-                skipped.carried.push(Value::Object(kept));
+                skipped.included.push(Value::Object(kept));
             }
             continue;
         }
@@ -3691,7 +3696,7 @@ fn applied_conditionals(
     }
     if let Some(Value::String(reference)) = map.get("$ref") {
         let document_base = scope.base_uri();
-        let Some(()) = fold_reference(reference, scope, walk, |map, target, walk| {
+        let Some(()) = read_reference(reference, scope, walk, |map, target, walk| {
             let scoped = scoped || target.base_uri().as_str() != document_base.as_str();
             applied_conditionals(map, ctx, target, walk, scoped, base, false, skipped, out)
         })?
@@ -3702,7 +3707,7 @@ fn applied_conditionals(
     Ok(Some(()))
 }
 
-/// [`applied_conditionals`] of a branch, after the scope shift its own `$id` may carry.
+/// [`applied_conditionals`] of a branch, after the scope shift its own `$id` may cause.
 fn branch_conditionals(
     branch: &Value,
     ctx: &CanonicalizationContext,
@@ -3755,7 +3760,7 @@ fn run_once(
     };
     debug_assert!(
         hoistable(body, false, scope.draft()),
-        "a body reaching a case carries no identity keyword"
+        "a body reaching a case has no identity keyword"
     );
     let mut nested = Vec::new();
     let Some(()) = branch_conditionals(body, ctx, scope, walk, false, base, skipped, &mut nested)?
@@ -3931,7 +3936,8 @@ fn expand_cases(
             else {
                 return Ok(None);
             };
-            // A non-object, where `properties` and `required` assert nothing: every member is met.
+            // A non-object, where `properties` and `required` assert nothing: every member is
+            // satisfied.
             let mut other = case;
             other.push(json!({"not": object}));
             let mut nested = Vec::new();
@@ -3992,7 +3998,7 @@ fn expand_cases(
 }
 
 /// An `unevaluated*` beside a conditional or an alternative whose branches disagree, or above one
-/// through `allOf` or `$ref`, splits into one variant per case, each carrying the subschemas that
+/// through `allOf` or `$ref`, splits into one variant per case, each holding the subschemas that
 /// ran as `allOf` branches for the covers.
 /// ```text
 /// e.g.  {"dependentSchemas": {"a": {"properties": {"b": {}}}}, "unevaluatedProperties": false}
@@ -4095,7 +4101,8 @@ fn split_conditionals(
     for (key, value) in map {
         match key.as_str() {
             "dependentSchemas" | "if" | "then" | "else" | "allOf" => split += 1,
-            // Split into cases or carried back; one that is not a list stays for the parse to reject.
+            // Split into cases or copied back; one that is not a list stays for the parse to
+            // reject.
             "anyOf" | "oneOf" if value.is_array() => split += 1,
             "$id" | "id" | "$schema" | "$anchor" | "$dynamicAnchor" | "$recursiveAnchor"
             | "$vocabulary" | "$defs" | "definitions" => {
@@ -4116,7 +4123,7 @@ fn split_conditionals(
         .map(|subschemas| {
             let mut variant = base.clone();
             let mut branches = shared.cloned().unwrap_or_default();
-            branches.extend(skipped.carried.iter().cloned());
+            branches.extend(skipped.included.iter().cloned());
             branches.extend(subschemas);
             variant.insert("allOf".to_string(), Value::Array(branches));
             variant
@@ -4156,7 +4163,8 @@ impl PropertyCover {
     }
 }
 
-/// Name each covered key and pattern here as a vacuous entry, so the `additional*` twin skips it.
+/// Name each covered key and pattern here as an always-true entry, so the `additional*` twin skips
+/// it.
 fn hoist_cover(degraded: &mut Map<String, Value>, cover: &PropertyCover) {
     for (keyword, names) in [
         ("properties", &cover.keys),
@@ -4177,8 +4185,9 @@ fn hoist_cover(degraded: &mut Map<String, Value>, cover: &PropertyCover) {
     }
 }
 
-/// An on-path cycle guard (push/pop around a `$ref` fold) plus a total-fold budget - a diamond-shaped
-/// `$ref` graph re-walks a shared subtree once per path reaching it, unbounded by the guard alone.
+/// An on-path cycle guard (push/pop around a `$ref` read) plus a total read budget - a
+/// diamond-shaped `$ref` graph re-walks a shared subtree once per path reaching it, unbounded by
+/// the guard alone.
 struct ReferenceWalk {
     visited: AHashSet<Arc<str>>,
     budget: u32,
@@ -4186,14 +4195,15 @@ struct ReferenceWalk {
     hoisted: bool,
 }
 
-/// Folds one `unevaluated*` computation may perform before giving up and leaving the document `Raw`.
-const REFERENCE_FOLD_BUDGET: u32 = 10_000;
+/// Reference reads one `unevaluated*` computation may perform before giving up and leaving the
+/// document `Raw`.
+const REFERENCE_READ_BUDGET: u32 = 10_000;
 
 impl ReferenceWalk {
     fn new() -> Self {
         Self {
             visited: AHashSet::default(),
-            budget: REFERENCE_FOLD_BUDGET,
+            budget: REFERENCE_READ_BUDGET,
             hoisted: false,
         }
     }
@@ -4206,13 +4216,13 @@ impl ReferenceWalk {
     }
 }
 
-/// Run `fold` over `reference`'s target: never on a cycle, past the budget, on another draft or
+/// Run `read` over `reference`'s target: never on a cycle, past the budget, on another draft or
 /// on a non-schema.
-fn fold_reference(
+fn read_reference(
     reference: &str,
     scope: &Scope<'_>,
     walk: &mut ReferenceWalk,
-    fold: impl FnOnce(
+    read: impl FnOnce(
         &Map<String, Value>,
         &Scope<'_>,
         &mut ReferenceWalk,
@@ -4235,7 +4245,7 @@ fn fold_reference(
         match target {
             // No keywords, so nothing is annotated.
             Value::Bool(_) => Ok(Some(())),
-            Value::Object(map) => fold(map, &scope.at(target_resolver, target_draft), walk),
+            Value::Object(map) => read(map, &scope.at(target_resolver, target_draft), walk),
             Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => Ok(None),
         }
     })();
@@ -4257,7 +4267,7 @@ fn property_cover(
         Value::Object(map) => map,
         Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_) => return Ok(None),
     };
-    // A branch may carry its own `$id`, shifting the base for a `$ref` inside it - same shift
+    // A branch may have its own `$id`, shifting the base for a `$ref` inside it - same shift
     // the parse performs for every subschema it reads.
     let Some(scope) = scope.in_subresource(branch)? else {
         return Ok(None);
@@ -4265,8 +4275,8 @@ fn property_cover(
     property_cover_in_scope(map, ctx, &scope, walk, cover)
 }
 
-/// [`property_cover`]'s body, once scope is settled - also used for a resolved `$ref` target, whose
-/// scope `resolver.lookup` already scoped.
+/// [`property_cover`]'s body, once scope is resolved - also used for a resolved `$ref` target,
+/// whose scope `resolver.lookup` already scoped.
 fn property_cover_in_scope(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
@@ -4305,7 +4315,7 @@ fn property_cover_in_scope(
         }
     }
     if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = fold_referenced_property_cover(reference, ctx, scope, walk, cover)? else {
+        let Some(()) = add_referenced_property_cover(reference, ctx, scope, walk, cover)? else {
             return Ok(None);
         };
     }
@@ -4342,7 +4352,7 @@ fn agreed_property_cover(
     result
 }
 
-/// Fold the alternatives on `map` into `cover`. Branches that disagree are read only once the
+/// Add the alternatives on `map` to `cover`. Branches that disagree are read only once the
 /// alternative was split into cases, or found to reach no further than the node, so a hoisted walk
 /// skips them.
 fn alternative_property_cover(
@@ -4365,17 +4375,17 @@ fn alternative_property_cover(
     Ok(Some(()))
 }
 
-/// Fold `reference`'s raw target cover in, unconditionally - a `$ref` behaves as one more `allOf`
+/// Add `reference`'s raw target cover, unconditionally - a `$ref` behaves as one more `allOf`
 /// branch. Dispatches into [`property_cover_in_scope`] directly (not [`property_cover`], which
 /// would shift scope a second time onto a base `resolver.lookup` already moved).
-fn fold_referenced_property_cover(
+fn add_referenced_property_cover(
     reference: &str,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
     walk: &mut ReferenceWalk,
     cover: &mut PropertyCover,
 ) -> Result<Option<()>, CanonicalizationError> {
-    fold_reference(reference, scope, walk, |map, scope, walk| {
+    read_reference(reference, scope, walk, |map, scope, walk| {
         property_cover_in_scope(map, ctx, scope, walk, cover)
     })
 }
@@ -4397,7 +4407,7 @@ impl ItemCover {
 }
 
 /// Extend the local tuple so the tail keyword starts past every index the branches evaluate; the
-/// branch that evaluated an index still carries its constraint.
+/// branch that evaluated an index still holds its constraint.
 fn pad_tuple(degraded: &mut Map<String, Value>, prefix_items: bool, prefix: usize) {
     if prefix == 0 {
         return;
@@ -4486,7 +4496,7 @@ fn item_cover_in_scope(
         }
     }
     if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = fold_referenced_item_cover(reference, ctx, scope, walk, cover)? else {
+        let Some(()) = add_referenced_item_cover(reference, ctx, scope, walk, cover)? else {
             return Ok(None);
         };
     }
@@ -4542,15 +4552,15 @@ fn alternative_item_cover(
     Ok(Some(()))
 }
 
-/// The item-cover twin of [`fold_referenced_property_cover`].
-fn fold_referenced_item_cover(
+/// The item-cover twin of [`add_referenced_property_cover`].
+fn add_referenced_item_cover(
     reference: &str,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
     walk: &mut ReferenceWalk,
     cover: &mut ItemCover,
 ) -> Result<Option<()>, CanonicalizationError> {
-    fold_reference(reference, scope, walk, |map, scope, walk| {
+    read_reference(reference, scope, walk, |map, scope, walk| {
         item_cover_in_scope(map, ctx, scope, walk, cover)
     })
 }
@@ -4567,7 +4577,7 @@ fn sibling_property_cover(
 ) -> Result<Option<PropertyCover>, CanonicalizationError> {
     let mut cover = PropertyCover::default();
     if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = fold_referenced_property_cover(reference, ctx, scope, walk, &mut cover)?
+        let Some(()) = add_referenced_property_cover(reference, ctx, scope, walk, &mut cover)?
         else {
             return Ok(None);
         };
@@ -4595,7 +4605,7 @@ fn sibling_item_cover(
 ) -> Result<Option<ItemCover>, CanonicalizationError> {
     let mut cover = ItemCover::default();
     if let Some(Value::String(reference)) = map.get("$ref") {
-        let Some(()) = fold_referenced_item_cover(reference, ctx, scope, walk, &mut cover)? else {
+        let Some(()) = add_referenced_item_cover(reference, ctx, scope, walk, &mut cover)? else {
             return Ok(None);
         };
     }
@@ -4619,7 +4629,7 @@ fn contains_evaluates_items(draft: Draft) -> bool {
 }
 
 /// Whether this object asserts an `unevaluated*` keyword. Both enter the vocabulary in the same
-/// draft, so one `is_known_keyword` answer covers the pair.
+/// draft, so one `is_known_keyword` check covers the pair.
 fn has_unevaluated(map: &Map<String, Value>, draft: Draft) -> bool {
     draft.is_known_keyword("unevaluatedProperties")
         && (map.contains_key("unevaluatedProperties") || map.contains_key("unevaluatedItems"))
@@ -4649,7 +4659,7 @@ fn degrade_unevaluated(
     let split = split_conditionals(map, ctx, scope, &mut walk)?;
     debug_assert!(
         walk.visited.is_empty(),
-        "every reference fold leaves the walk as it found it"
+        "every reference read leaves the walk as it found it"
     );
     match split {
         Split::Untouched { neutralized } => {
@@ -4695,7 +4705,7 @@ fn degrade_plain(
         .filter(|_| !degraded.contains_key("additionalProperties"))
     {
         // Naming a covered key here is all `additionalProperties` needs to skip it; the branch
-        // that named it still carries the constraint.
+        // that named it still holds the constraint.
         let Some(cover) = sibling_property_cover(map, ctx, scope, walk)? else {
             return Ok(None);
         };
@@ -4786,7 +4796,7 @@ fn ref_has_assertion_siblings(map: &Map<String, Value>, draft: Draft) -> bool {
     })
 }
 
-/// The reference keywords an object carries, demanded together, if any.
+/// The reference keywords an object has, required together, if any.
 fn combine_references(references: Vec<Schema>, ctx: &CanonicalizationContext) -> Option<Schema> {
     let mut references = references.into_iter();
     let first = references.next()?;
@@ -4835,7 +4845,7 @@ fn resolve_dynamic_reference<'a>(
 /// What a reference keyword comes to before the definition it names is parsed.
 enum ResolvedReference<'a> {
     /// The schema standing for the reference; `None` keeps the document raw.
-    Settled(Option<Schema>),
+    Resolved(Option<Schema>),
     /// The target is still to parse, as the body of the definition `key`.
     Unparsed {
         key: Arc<str>,
@@ -4863,7 +4873,7 @@ fn reference_to_definition<'a>(
         state.facts.reads_draft4_under_a_later_draft |=
             target_scope.is_draft4_under_a_later_document();
         if matches!(target_draft, Draft::Unknown) {
-            return Ok(ResolvedReference::Settled(None));
+            return Ok(ResolvedReference::Resolved(None));
         }
     }
     let target_resolver = &target_scope.resolver;
@@ -4880,7 +4890,7 @@ fn reference_to_definition<'a>(
             .iter()
             .all(|(_, resource)| *resource == state.root_base_uri)
     {
-        // The root is never keyed, so settling the definitions names it by the key emitted here.
+        // The root is never keyed, so resolving the definitions names it by the key emitted here.
         let schema = if state.assumes_empty(ROOT_DEFINITION_KEY) {
             Schema::falsy()
         } else if state.assumes_accepts_all(ROOT_DEFINITION_KEY) {
@@ -4888,12 +4898,12 @@ fn reference_to_definition<'a>(
         } else {
             Schema::new(SchemaKind::Reference(Arc::from(ROOT_DEFINITION_KEY)))
         };
-        return Ok(ResolvedReference::Settled(Some(schema)));
+        return Ok(ResolvedReference::Resolved(Some(schema)));
     }
     let raw_key = canonical_reference_uri(reference, location, &state.root_base_uri);
     Ok(match register_definition(&raw_key, target, &env, state) {
-        Registered::Taken => ResolvedReference::Settled(None),
-        Registered::Known(key) => ResolvedReference::Settled(Some(reference_schema(key, state))),
+        Registered::Taken => ResolvedReference::Resolved(None),
+        Registered::Known(key) => ResolvedReference::Resolved(Some(reference_schema(key, state))),
         Registered::Unparsed(key) => ResolvedReference::Unparsed {
             key,
             target,
@@ -4908,17 +4918,19 @@ fn reference_schema(key: Arc<str>, state: &ParseState<'_, '_>) -> Schema {
         state.definitions.contains_key(&key) || state.in_progress.contains(&key),
         "a resolved reference target is complete or actively being canonicalized"
     );
-    // Unlike the fold below, canonical URIs are not exempt: a cycle closed through an `$id`-bearing
-    // subresource is keyed by a generated URI, and exempting it would leave it live once proven empty.
+    // Unlike the replacement below, canonical URIs are not exempt: a cycle closed through an
+    // `$id`-bearing subresource is keyed by a generated URI, and exempting it would leave it live
+    // once proven empty.
     if state.assumes_empty(&key) {
         return Schema::falsy();
     }
     if state.assumes_accepts_all(&key) {
         return Schema::truthy();
     }
-    // Folding an empty target lets the surrounding leaf normalization see the contradiction:
-    // `required: ["a"]` beside `properties: {"a": false}` collapses, a symbolic `Reference` does
-    // not. A canonical URI is exempt because it must keep its local definition to stay idempotent.
+    // Replacing an empty target with `false` lets the surrounding leaf normalization see the
+    // contradiction: `required: ["a"]` beside `properties: {"a": false}` collapses, a symbolic
+    // `Reference` does not. A canonical URI is exempt because it must keep its local definition to
+    // stay idempotent.
     if !key.starts_with(CANONICAL_REFERENCE_PREFIX)
         && state
             .definitions
@@ -5092,7 +5104,7 @@ pub(crate) fn prune_unreachable_definitions(root: &Schema, definitions: &mut Def
             );
         }
         for (uri, _) in surviving {
-            // The root carries no definition entry of its own.
+            // The root has no definition entry of its own.
             if uri.as_ref() == ROOT_DEFINITION_KEY {
                 continue;
             }
@@ -5104,11 +5116,11 @@ pub(crate) fn prune_unreachable_definitions(root: &Schema, definitions: &mut Def
     }
 }
 
-/// The dependencies in an order that takes each one right after a dependency demanding its key.
+/// The dependencies in an order that takes each one right after a dependency requiring its key.
 ///
 /// The keywords of a node combine by intersection, and each dependency is a union over holding
 /// its key or not. Intersecting two dependencies on unrelated keys multiplies their branches, while
-/// one whose key the other demands rules out half of them. Taken in key order, a chain `a -> b`,
+/// one whose key the other requires rules out half of them. Taken in key order, a chain `a -> b`,
 /// `b -> c`, ... runs through unrelated pairs and grows exponentially before the links shrink it
 /// again; taken along the links, it stays as wide as the chain is long. The value set is the same
 /// either way.
@@ -5139,7 +5151,7 @@ fn linked_order(entries: &Map<String, Value>) -> Vec<(&String, &Value)> {
     order
 }
 
-/// The array-form dependency on `key`: holding it demands the listed keys too.
+/// The array-form dependency on `key`: holding it requires the listed keys too.
 fn required_dependency(key: &str, names: &[Value], ctx: &CanonicalizationContext) -> Schema {
     let mut required: Vec<Arc<str>> = names
         .iter()
@@ -5152,15 +5164,15 @@ fn required_dependency(key: &str, names: &[Value], ctx: &CanonicalizationContext
     dependency_schema(key, object_with_required(required, ctx), ctx)
 }
 
-/// The schema-form dependency on `key`: holding it demands the whole value satisfy `schema`.
+/// The schema-form dependency on `key`: holding it requires the whole value to satisfy `schema`.
 fn schema_dependency(key: &str, schema: Schema, ctx: &CanonicalizationContext) -> Schema {
     dependency_schema(key, schema, ctx)
 }
 
 /// A dependency triggers only on objects holding `key`: non-objects and objects without the key
-/// pass vacuously, everything else answers to `consequent`.
+/// always pass, everything else must satisfy `consequent`.
 fn dependency_schema(key: &str, consequent: Schema, ctx: &CanonicalizationContext) -> Schema {
-    let vacuous = type_set_schema(JsonTypeSet::all().remove(JsonType::Object));
+    let non_objects = type_set_schema(JsonTypeSet::all().remove(JsonType::Object));
     let absent = algebra::object_leaf(
         ObjectLeaf {
             sizes: LengthBounds::default(),
@@ -5173,7 +5185,7 @@ fn dependency_schema(key: &str, consequent: Schema, ctx: &CanonicalizationContex
         },
         ctx,
     );
-    algebra::union(vec![vacuous, absent, consequent], ctx)
+    algebra::union(vec![non_objects, absent, consequent], ctx)
 }
 
 /// An object leaf whose only constraint is the sorted `required` keys.
@@ -5296,9 +5308,9 @@ fn tighter_real(
     }
 }
 
-/// A numeric facet constrains only numbers, so `{"minimum": 3}` becomes
+/// A numeric keyword constrains only numbers, so `{"minimum": 3}` becomes
 /// `anyOf: [<non-number types>, {"type": "number", "minimum": 3}]`.
-fn number_facet_schema(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Schema {
+fn number_keywords_schema(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Schema {
     let non_number = Schema::new(SchemaKind::MultiType(
         JsonTypeSet::all()
             .remove(JsonType::Number)
@@ -5307,9 +5319,9 @@ fn number_facet_schema(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Schem
     algebra::union(vec![non_number, algebra::number_leaf(leaf, ctx)], ctx)
 }
 
-/// A string facet constrains only strings, so `{"minLength": 3}` becomes
+/// A string keyword constrains only strings, so `{"minLength": 3}` becomes
 /// `anyOf: [<non-string types>, {"type": "string", "minLength": 3}]`.
-fn string_facet_schema(leaf: StringLeaf, ctx: &CanonicalizationContext) -> Schema {
+fn string_keywords_schema(leaf: StringLeaf, ctx: &CanonicalizationContext) -> Schema {
     let non_string = Schema::new(SchemaKind::MultiType(
         JsonTypeSet::all().remove(JsonType::String),
     ));
@@ -5317,23 +5329,23 @@ fn string_facet_schema(leaf: StringLeaf, ctx: &CanonicalizationContext) -> Schem
 }
 
 /// `anyOf: [<non-array types>, {"type": "array", "minItems": 1}]`.
-fn array_facet_schema(leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> Schema {
+fn array_keywords_schema(leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> Schema {
     let non_array = Schema::new(SchemaKind::MultiType(
         JsonTypeSet::all().remove(JsonType::Array),
     ));
     algebra::union(vec![non_array, algebra::array_leaf(leaf, ctx)], ctx)
 }
 
-/// An object facet constrains only objects, so `{"minProperties": 1}` becomes
+/// An object keyword constrains only objects, so `{"minProperties": 1}` becomes
 /// `anyOf: [<non-object types>, {"type": "object", "minProperties": 1}]`.
-fn object_facet_schema(leaf: ObjectLeaf, ctx: &CanonicalizationContext) -> Schema {
+fn object_keywords_schema(leaf: ObjectLeaf, ctx: &CanonicalizationContext) -> Schema {
     let non_object = Schema::new(SchemaKind::MultiType(
         JsonTypeSet::all().remove(JsonType::Object),
     ));
     algebra::union(vec![non_object, algebra::object_leaf(leaf, ctx)], ctx)
 }
 
-/// Draft 4 says `1.0` is not an integer, so its `integer` check cannot fold into value equality.
+/// Draft 4 says `1.0` is not an integer, so its `integer` check cannot reduce to value equality.
 fn keeps_draft4_integer_guard(set: JsonTypeSet, ctx: &CanonicalizationContext) -> bool {
     !ctx.integer_valued_numbers_are_integers()
         && set.contains(JsonType::Integer)

@@ -34,13 +34,13 @@ pub(crate) const MAX_SIZE: u64 = 8;
 // Draws `draw_valid_instance` tries before giving up on the node.
 pub(crate) const MAX_ATTEMPTS: usize = 8;
 
-// A size floor no draw can reach reads as `u64::MAX`, which `MAX_SIZE` then declines.
-pub(crate) fn size_floor(bound: Option<&Number>) -> u64 {
+// A minimum size no draw can reach reads as `u64::MAX`, which `MAX_SIZE` then declines.
+pub(crate) fn size_minimum(bound: Option<&Number>) -> u64 {
     bound.map_or(0, |bound| bound.as_u64().unwrap_or(u64::MAX))
 }
 
-// A size ceiling past `u64` bounds nothing this generator builds.
-pub(crate) fn size_ceiling(bound: Option<&Number>) -> u64 {
+// A maximum size past `u64` bounds nothing this generator builds.
+pub(crate) fn size_maximum(bound: Option<&Number>) -> u64 {
     bound.map_or(u64::MAX, |bound| bound.as_u64().unwrap_or(u64::MAX))
 }
 
@@ -112,8 +112,8 @@ impl Sampler<'_> {
             CanonicalView::Array(view) => container::draw_array(self, view),
             CanonicalView::Object(view) => container::draw_object(self, schema.draft(), &view),
             CanonicalView::AllOf(branches) => {
-                // Following each pointer one hop often lets `intersect` fold the `allOf`
-                // into one node.
+                // Following each pointer one hop often lets `intersect` merge the `allOf` into one
+                // node.
                 let mut resolved = Vec::new();
                 for branch in &branches {
                     match branch.view() {
@@ -128,18 +128,18 @@ impl Sampler<'_> {
                         _ => resolved.push(branch.clone()),
                     }
                 }
-                let mut folded = resolved.first()?.clone();
-                let mut fold_failed = false;
+                let mut merged = resolved.first()?.clone();
+                let mut merge_failed = false;
                 for other in &resolved[1..] {
-                    if let Ok(next) = folded.intersect(other) {
-                        folded = next;
+                    if let Ok(next) = merged.intersect(other) {
+                        merged = next;
                     } else {
-                        fold_failed = true;
+                        merge_failed = true;
                         break;
                     }
                 }
-                if !fold_failed && !matches!(folded.view(), CanonicalView::AllOf(_)) {
-                    return self.descend(&folded);
+                if !merge_failed && !matches!(merged.view(), CanonicalView::AllOf(_)) {
+                    return self.descend(&merged);
                 }
                 let index = self.tc.draw(
                     gs::integers::<usize>()

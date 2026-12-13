@@ -1,6 +1,6 @@
 [
   {
-    "description": "ir: property names carry a string facet",
+    "description": "ir: property names have a string keyword",
     "schema": {"type": "object", "propertyNames": {"maxLength": 3}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -98,7 +98,7 @@
     ]
   },
   {
-    "description": "ir: demanding a key the property names reject is unsatisfiable",
+    "description": "ir: requiring a key the property names reject is unsatisfiable",
     "schema": {
       "type": "object",
       "propertyNames": {"const": "foo"},
@@ -108,7 +108,7 @@
     "satisfiable": false
   },
   {
-    "description": "ir: demanding a key the property names accept keeps both",
+    "description": "ir: requiring a key the property names accept keeps both",
     "schema": {
       "type": "object",
       "propertyNames": {"enum": ["a", "b"]},
@@ -259,7 +259,7 @@
     ]
   },
   {
-    "description": "ir: a branch demanding fewer keys does not swallow a different key constraint",
+    "description": "ir: a branch requiring fewer keys does not cover a different key constraint",
     "schema": {
       "anyOf": [
         {"type": "object", "propertyNames": {"maxLength": 3}, "required": ["a"]},
@@ -362,7 +362,7 @@
     ]
   },
   {
-    "description": "ir: a constant empty object folds into a key-constrained branch",
+    "description": "ir: a constant empty object merges into a key-constrained branch",
     "schemas": [
       {"anyOf": [{"const": {}}, {"type": "object", "propertyNames": {"const": "a"}}]},
       {"type": "object", "propertyNames": {"const": "a"}}
@@ -414,7 +414,7 @@
     ]
   },
   {
-    "description": "ir: demanding a key every branch of the property names rejects is unsatisfiable",
+    "description": "ir: requiring a key every branch of the property names rejects is unsatisfiable",
     "schema": {
       "type": "object",
       "propertyNames": {"anyOf": [{"const": "a"}, {"minLength": 3}]},
@@ -427,7 +427,7 @@
     "satisfiable": false
   },
   {
-    "description": "ir: demanding a key one branch of the property names accepts keeps both",
+    "description": "ir: requiring a key one branch of the property names accepts keeps both",
     "schema": {
       "type": "object",
       "propertyNames": {"anyOf": [{"const": "a"}, {"minLength": 3}]},
@@ -447,7 +447,7 @@
     ]
   },
   {
-    "description": "ir: a constant object with every key accepted by a branch folds into the leaf",
+    "description": "ir: a constant object with every key accepted by a branch merges into the leaf",
     "schema": {
       "anyOf": [
         {"const": {"a": 1, "xyz": 2}},

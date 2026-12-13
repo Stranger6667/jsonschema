@@ -1562,7 +1562,7 @@ impl Compared<'_> {
 
 /// Why a [`Change`] is neither shown nor ruled out.
 enum Unresolved {
-    /// The comparison ran and did not settle.
+    /// The comparison ran and did not reach a result.
     Comparison(UnknownContainmentReason),
     /// The two versions could not be compared at all, for the reason given.
     Incomparable(String),
@@ -1655,7 +1655,7 @@ impl ChangeCheck {
         }
     }
 
-    /// Why the change is undecided.
+    /// Why the change could not be decided.
     fn reason(&self, old: &str, new: &str) -> Option<String> {
         match &self.outcome {
             Outcome::Undecided(unresolved) => Some(unresolved.describe(self.change, old, new)),
@@ -1973,13 +1973,13 @@ fn with_edit(old: &Value, new: &Value, edit: &Edit) -> Value {
     }
 }
 
-/// A part whose change alone could not be judged.
+/// A part whose change alone could not be decided.
 struct UndecidedPart {
     location: Location,
     unresolved: Unresolved,
 }
 
-/// The parts of the schema whose change alone narrows or widens it, and those left undecided.
+/// The parts of the schema whose change alone narrows or widens it, and those not decided.
 #[derive(Default)]
 struct Located {
     narrowed: Vec<Location>,
@@ -2058,7 +2058,7 @@ impl Located {
         located
     }
 
-    /// The parts responsible for `change`, then those left undecided.
+    /// The parts responsible for `change`, then those not decided.
     fn of(&self, change: Change) -> (&[Location], &[UndecidedPart]) {
         match change {
             Change::Narrowing => (&self.narrowed, &self.narrowing_undecided),

@@ -523,7 +523,7 @@ mod tests {
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     use test_case::test_case;
 
-    /// Serve `body` as JSON to one request on a local port and return the URL it answers on.
+    /// Serve `body` as JSON to one request on a local port and return the URL it listens on.
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     fn serve_once(body: &serde_json::Value) -> String {
         use std::io::{BufRead, BufReader, Write};

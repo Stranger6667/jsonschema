@@ -8,9 +8,9 @@ use crate::ValidationError;
 pub enum OperandMismatch {
     /// The operands were canonicalized under different drafts.
     Drafts {
-        /// Draft of the receiver.
+        /// Draft of `a` in `a.intersect(&b)` or `a.union(&b)`.
         left: Draft,
-        /// Draft of the argument.
+        /// Draft of `b` in `a.intersect(&b)` or `a.union(&b)`.
         right: Draft,
     },
     /// One operand asserts `format`, the other annotates it.

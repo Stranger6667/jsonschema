@@ -205,7 +205,7 @@
     ]
   },
   {
-    "description": "ir: a constant array folds into a branch whose items accept it",
+    "description": "ir: a constant array merges into a branch whose items accept it",
     "schema": {
       "anyOf": [
         {"const": [1]},
@@ -318,7 +318,7 @@
     ]
   },
   {
-    "description": "ir: the empty array satisfies any item schema vacuously",
+    "description": "ir: the empty array satisfies any item schema",
     "schema": {
       "allOf": [
         {"const": []},
@@ -421,7 +421,7 @@
     ]
   },
   {
-    "description": "ir: a checkable format folds a constant array its item schema accepts",
+    "description": "ir: a checkable format merges a constant array its item schema accepts",
     "schema": {
       "anyOf": [
         {"const": ["user@example.com"]},
@@ -690,7 +690,7 @@
     ]
   },
   {
-    "description": "ir: draft 4 pinned elements carry the member's distinctness, so uniqueItems says nothing more",
+    "description": "ir: draft 4 pinned elements keep the member's distinctness, so uniqueItems says nothing more",
     "schema": {"enum": [[1, 2]], "items": {"type": "integer"}, "uniqueItems": true},
     "draft": "draft4",
     "expected": {

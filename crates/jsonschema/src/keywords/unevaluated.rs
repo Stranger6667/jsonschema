@@ -18,11 +18,11 @@ use crate::{
 
 use super::{ref_, BuiltinKeyword};
 
-/// Which answer the marks feed. A failing `allOf` branch, `$ref` or taken `then`/`else` evaluates
-/// nothing but fails the schema, so the true/false answer may count it.
+/// Which result the marks feed. A failing `allOf` branch, `$ref` or taken `then`/`else` evaluates
+/// nothing but fails the schema, so the true/false result may count it.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Marking {
-    /// The true/false answer: every subschema counts.
+    /// The true/false result: every subschema counts.
     Verdict,
     /// Members as errors and `evaluate()` report them: a subschema counts only where it validates.
     Report,

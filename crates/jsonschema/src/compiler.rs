@@ -370,12 +370,12 @@ impl<F: Json> Clone for InProgressTarget<F> {
     }
 }
 
-/// A cached node, the round that compiled it, and whether it is settled.
+/// A cached node, the round that compiled it, and whether it is final.
 ///
-/// Round 0 is the schema, each later round one deferred target. A settled node reaches only
+/// Round 0 is the schema, each later round one deferred target. A final node reaches only
 /// compiled nodes and no deferred target: no `$ref` cycle passes through it, and owning it keeps
-/// no later round alive, so any round may own it. An unsettled node is owned only from its own
-/// round, and a deferred target only from earlier ones, so `Arc` edges form no cycle.
+/// no later round alive, so any round may own it. Only its own round owns a node that is not final,
+/// and only earlier rounds own a deferred target, so `Arc` edges form no cycle.
 struct CachedNode<F: Json> {
     node: SchemaNode<F>,
     round: usize,
@@ -404,7 +404,7 @@ pub(crate) enum CachedTarget<F: Json> {
 
 /// A node found for a `$ref` target and whether its referrer may own it.
 pub(crate) enum TargetNode<F: Json> {
-    /// Compiled in the current round, or settled.
+    /// Compiled in the current round, or final.
     Owned(SchemaNode<F>),
     /// An unsettled node from an earlier round; the tree owns it.
     Shared(SchemaNode<F>),
@@ -961,7 +961,7 @@ impl<'a, F: Json> Context<'a, F> {
         self.shared.reaches_unsettled.replace(false)
     }
 
-    /// Whether the node started with `outer` is settled; the enclosing node reaches what it does.
+    /// Whether the node started with `outer` is final; the enclosing node reaches what it does.
     fn finish_node(&self, outer: bool) -> bool {
         let reaches_unsettled = self.shared.reaches_unsettled.get();
         self.shared

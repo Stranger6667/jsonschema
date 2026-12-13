@@ -48,7 +48,7 @@
     ]
   },
   {
-    "description": "ir: demanding a key no value can fill is unsatisfiable",
+    "description": "ir: requiring a key no value can fill is unsatisfiable",
     "schema": {"type": "object", "properties": {"a": false}, "required": ["a"]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,
@@ -268,7 +268,7 @@
     ]
   },
   {
-    "description": "ir: a conditional entry beside the key's typed demand unites the demands",
+    "description": "ir: a conditional entry beside the key's typed requirement unites the requirements",
     "schema": {
       "anyOf": [
         {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]},
@@ -288,7 +288,7 @@
     ]
   },
   {
-    "description": "ir: the empty object widens a touching window carrying property schemas",
+    "description": "ir: the empty object widens a touching window with property schemas",
     "schema": {
       "anyOf": [
         {"const": {}},
@@ -322,7 +322,7 @@
     ]
   },
   {
-    "description": "ir: a constant object folds into a branch whose property accepts it",
+    "description": "ir: a constant object merges into a branch whose property accepts it",
     "schema": {
       "anyOf": [
         {"const": {"a": 1}},
@@ -521,7 +521,7 @@
     ]
   },
   {
-    "description": "ir: a checkable format folds a constant object its property accepts",
+    "description": "ir: a checkable format merges a constant object its property accepts",
     "schema": {
       "anyOf": [
         {"const": {"a": "user@example.com"}},
@@ -557,7 +557,7 @@
     ]
   },
   {
-    "description": "ir: demanding a key whose schema accepts no value is unsatisfiable without a literal false",
+    "description": "ir: requiring a key whose schema accepts no value is unsatisfiable without a literal false",
     "schema": {
       "type": "object",
       "properties": {"a": {"allOf": [{"type": "string"}, {"type": "integer"}]}},
@@ -610,7 +610,7 @@
     ]
   },
   {
-    "description": "ir: a gap between the empty object and a property-carrying window keeps them apart",
+    "description": "ir: a gap between the empty object and a window with property schemas keeps them apart",
     "schema": {
       "anyOf": [
         {"const": {}},

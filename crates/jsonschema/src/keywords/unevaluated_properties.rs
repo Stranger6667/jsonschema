@@ -141,7 +141,7 @@ impl<F: Json> Contributions<F> {
 
 /// Evaluated properties as a set that holds for every instance plus parts that hold under conditions.
 ///
-/// Only the true/false answer is exact: a sibling keyword that fails fails the schema anyway, so
+/// Only the true/false result is exact: a sibling keyword that fails fails the schema anyway, so
 /// the parts assume every `allOf` branch and every present `dependentSchemas` entry validates.
 struct Contributions<F: Json> {
     base: StaticEvaluated,
@@ -1555,8 +1555,8 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
             .is_none_or(|own| own.is_valid(instance, ctx))
     }
 
-    /// Only for callers that need the true/false answer. A failing `allOf` branch fails the
-    /// schema anyway, so including it cannot change that answer, but it can drop errors.
+    /// Only for callers that need the true/false result. A failing `allOf` branch fails the
+    /// schema anyway, so including it cannot change that result, but it can drop errors.
     fn static_evaluated(&self) -> Option<&StaticEvaluated> {
         self.static_evaluated
             .get_or_init(|| {
@@ -1568,7 +1568,7 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
             .as_ref()
     }
 
-    /// Only for callers that need the true/false answer, as [`Self::static_evaluated`].
+    /// Only for callers that need the true/false result, as [`Self::static_evaluated`].
     fn contributions(&self) -> Option<&Contributions<F>> {
         self.contributions
             .get_or_init(|| self.collect_contributions(Marking::Verdict))

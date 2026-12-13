@@ -9,8 +9,8 @@ use strum::{IntoStaticStr, VariantArray};
 
 /// What stopped a run from modeling a document.
 ///
-/// Exhaustive on purpose: a new reason must break every consumer that reads it, the bindings
-/// included, rather than reaching a runtime fallback.
+/// Not `#[non_exhaustive]` on purpose: adding a reason must fail to compile in every crate that
+/// matches on it, the bindings included, so none of them falls back silently at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "snake_case")]
 pub enum RawReason {

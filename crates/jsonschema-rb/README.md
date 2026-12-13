@@ -330,7 +330,7 @@ Use it to deduplicate schemas that differ only in key order.
 
 > **Experimental**: the canonicalization API may change in minor releases.
 
-`JSONSchema.canonicalize` reduces a schema to a normal form that accepts the same values. Many schemas that accept the same values reduce to equal `CanonicalSchema` objects, and a schema proven to accept nothing reduces to `false`:
+`JSONSchema.canonicalize` reduces a schema to a normal form that accepts the same values. The normal form drops annotations such as `title` and `description`. Many schemas that accept the same values reduce to equal `CanonicalSchema` objects, and a schema proven to accept nothing reduces to `false`:
 
 ```ruby
 canonical = JSONSchema.canonicalize(
@@ -349,9 +349,11 @@ JSONSchema.canonicalize({ "type" => "integer", "minimum" => 10, "maximum" => 5 }
 # => :no, which is JSONSchema::Canonical::Satisfiability::NO
 ```
 
-A schema the canonical form cannot model exactly comes back unchanged, with `kind == :raw`. Its `view.reason` names why it stayed raw, and `view.pointer` the subschema at fault when a single one is.
+`kind` names the kind of a canonical node as a symbol, such as `:string`. `view` returns one view object for that kind, such as `StringView` or `ObjectView`, with the node's constraints as methods; views support `case`/`in` pattern matching.
 
-Canonical schemas combine like sets of values. Every emitted schema carries `$schema`; the comments below leave it out:
+A schema the canonical form cannot model exactly comes back unchanged, with `kind == :raw`. Its `view.reason` names why it stayed raw, and `view.pointer` the subschema at fault when a single one is. A reference into a resource of another draft is read under that draft. When the document's own draft has no keyword for what that resource says, the document stays `:raw`. For example, a Draft 7 document that refers to a Draft 2020-12 schema with `minContains` stays `:raw`, because Draft 7 has no `minContains`.
+
+Canonical schemas combine like sets of values. Every emitted schema has `$schema`; the comments below leave it out:
 
 ```ruby
 non_negative = JSONSchema.canonicalize({ "type" => "integer", "minimum" => 0 })
@@ -381,7 +383,7 @@ non_negative.satisfiability     # => :yes
 
 ### Comparing two versions of a schema
 
-`subtract` tells you what an edit did to a schema. `old.subtract(new)` accepts exactly the values `old` accepts and `new` rejects, so it accepts nothing when the edit lost nothing.
+`subtract` tells you what an edit did to a schema. `old.subtract(new)` accepts exactly the values `old` accepts and `new` rejects, so it accepts nothing when the edit removed no value.
 
 ```ruby
 old = JSONSchema.canonicalize({ "type" => "string" })
@@ -400,19 +402,25 @@ new.subtract(old).satisfiability
 The direction to check depends on who sends the value:
 
 - For a request schema, check `old.subtract(new)`. It accepts the payloads existing callers send that the new schema rejects.
-- For a response schema, check `new.subtract(old)`. It accepts the values the new schema lets a server return that callers never agreed to read.
+- For a response schema, check `new.subtract(old)`. It accepts the values that the new schema lets a server return and the old schema rejects. Existing callers never agreed to read these values.
 
-Use `covers` when you only need the verdict: `new.covers(old)` is `:yes` when `new` accepts every value `old` accepts. The two versions may declare different drafts.
+Use `covers` when you only need the verdict: `new.covers(old)` is `:yes` when `new` accepts every value `old` accepts. The two versions may declare different drafts: `subtract` and `covers` read each schema under its own draft. `subtract` writes its result under the earlier draft, and raises `UnsupportedResult` when that draft has no keyword for the result.
 
-Some schemas are too hard to decide. `covers` and `satisfiability` then return the reason as a symbol, such as `:counterexample_not_found` or `:example_not_found`. Neither proves anything, so treat an undecided `covers` as `:no` and an undecided `satisfiability` as `:yes`.
+Some schemas are too hard to decide. Then `covers` and `satisfiability` return the reason symbol instead of `:yes` or `:no`, such as `:counterexample_not_found` or `:example_not_found`. Neither proves anything: test `covers` for `:yes` and treat a reason like `:no`, and test `satisfiability` for `:no` and treat a reason like `:yes`. `UnknownContainmentReason::ALL.include?(result)` tells an unknown `covers` result apart, and `UnknownSatisfiabilityReason::ALL.include?(result)` an unknown `satisfiability` result.
 
-Set operations raise an error from `JSONSchema::Canonical` when they cannot give an exact result:
+On a `:raw` schema, `satisfiability` returns `:unsupported_schema`. `covers`, `negate` and the set operations need a modeled schema, so they raise `UnsupportedOperand`.
 
-- `IncompatibleOperands`: the operands were canonicalized with different settings, or `intersect` or `union` got two drafts.
+The operations merge the `$defs` of both operands. When the two give one key different bodies, one side's key is renamed, so a result may show a generated name.
+
+Set operations raise an error from `JSONSchema::Canonical` when the operands cannot be combined or when they cannot give an exact result:
+
+- `IncompatibleOperands`: the operands cannot be combined. `intersect` and `union` need the same draft, `format` setting and `pattern_options:` engine on both sides. `subtract` and `covers` accept two drafts, but refuse operands with different engines, and operands with different `format` settings when both have the same draft. Operands that resolve one external URI to different schemas also raise it: canonicalize both with one registry.
 - `UnsupportedOperand`: an operand is `:raw`.
 - `UnsupportedResult`: no schema expresses the result exactly.
 
-`JSONSchema::Canonical` holds every answer as a constant, such as `Containment::YES`, and each group has an `ALL` list.
+The document root `#` has no key to rename. When both operands refer to `#` and it is a different schema on each side, `intersect`, `union` and `subtract` raise `IncompatibleOperands`. Write the recursion through a `$defs` entry instead, as in `{"$defs": {"Node": ...}, "$ref": "#/$defs/Node"}`.
+
+`JSONSchema::Canonical` holds the view classes, and every result and reason as a constant, such as `Containment::YES` or `UnknownContainmentReason::COUNTEREXAMPLE_NOT_FOUND`. Each group has an `ALL` list of its values; the reason groups are `UnknownContainmentReason`, `UnknownSatisfiabilityReason` and `RawReason`.
 
 ### Finding the dead subschemas of a document
 
@@ -672,7 +680,7 @@ validator = JSONSchema.validator_for(
 
 ## Error Handling
 
-A `ValidationError` carries the message, the instance and schema paths, and a `kind` with keyword-specific details:
+A `ValidationError` holds the message, the instance and schema paths, and a `kind` with keyword-specific details:
 
 ```ruby
 schema = { "type" => "string", "maxLength" => 5 }

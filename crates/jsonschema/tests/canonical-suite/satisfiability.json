@@ -2701,7 +2701,7 @@
     }
   },
   {
-    "description": "a candidate is built for an array holding what it demands",
+    "description": "a candidate is built for an array holding what it requires",
     "schema": {
       "type": "array",
       "contains": {
@@ -2787,7 +2787,7 @@
     }
   },
   {
-    "description": "a candidate is built through a key barring a named schema",
+    "description": "a candidate is built through a key excluding a named schema",
     "schema": {
       "$defs": {
         "s": {
@@ -2827,7 +2827,7 @@
     }
   },
   {
-    "description": "a candidate is built through a key whose branches carry a format",
+    "description": "a candidate is built through a key whose branches have a format",
     "schema": {
       "type": "object",
       "required": [
@@ -3253,7 +3253,7 @@
     }
   },
   {
-    "description": "a demand under a zero ceiling accepts nothing",
+    "description": "a requirement that some key fail a zero maxLength accepts nothing",
     "schema": {
       "allOf": [
         {
@@ -3400,7 +3400,7 @@
     }
   },
   {
-    "description": "a contains demand over a window excluding zero accepts a value",
+    "description": "a contains requirement over a window excluding zero accepts a value",
     "schema": {
       "type": "array",
       "contains": {
@@ -3433,7 +3433,7 @@
     }
   },
   {
-    "description": "a filler key answers to the pattern entry that governs it",
+    "description": "a filler key's value satisfies the pattern entry that governs it",
     "schema": {
       "type": "object",
       "minProperties": 1,
@@ -3555,7 +3555,7 @@
     }
   },
   {
-    "description": "a demanded element sits past the indices the prefix governs",
+    "description": "a required element sits past the indices the prefix governs",
     "schema": {
       "type": "array",
       "minItems": 2,
@@ -3608,7 +3608,7 @@
     }
   },
   {
-    "description": "a demanded element sits inside a window that excludes its own end",
+    "description": "a required element sits inside a window that excludes its own end",
     "schema": {
       "type": "array",
       "minItems": 1,
@@ -3643,7 +3643,7 @@
     }
   },
   {
-    "description": "a demanded key holds a window that excludes its own end",
+    "description": "a required key holds a window that excludes its own end",
     "schema": {
       "type": "object",
       "required": [
@@ -4152,7 +4152,7 @@
     }
   },
   {
-    "description": "draft4 array demanding an integer element holds one",
+    "description": "draft4 array requiring an integer element holds one",
     "schema": {
       "type": "array",
       "items": {

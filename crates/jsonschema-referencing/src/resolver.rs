@@ -395,7 +395,7 @@ impl<'r> Resolver<'r> {
     }
 
     /// Vocabulary of `contents` when it declares `$schema`; otherwise of the `$schema` above it
-    /// that its resource root does not settle, or of the containing resource root (the resolver's
+    /// that its resource root does not decide, or of the containing resource root (the resolver's
     /// base URI), so a `$schema`-less subschema inherits it.
     #[must_use]
     pub fn find_vocabularies(&self, draft: Draft, contents: &Value) -> VocabularySet {

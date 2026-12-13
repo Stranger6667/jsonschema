@@ -8,12 +8,12 @@ pub(crate) enum Verdict {
     Unknown,
 }
 
-/// How to read a facet no checker covers. A validator without a checker skips the keyword, so a
-/// demanded facet passes the value and a barred one rejects it; a value set carries no facet of its
-/// own, so intersection can express only that reading. Union keeps such a facet undecided instead,
-/// because dropping a branch as covered on a guess loses values a checker would have kept.
+/// How to read a keyword no checker covers. A validator without a checker skips the keyword, so a
+/// required keyword passes the value and an excluded one rejects it; a value set has no keywords of
+/// its own, so intersection can express only that reading. Union keeps such a keyword undecided
+/// instead, because dropping a branch as covered on a guess loses values a checker would have kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum UncheckableFacet {
+pub(crate) enum UncheckableKeyword {
     Skipped,
     Undecided,
 }
@@ -37,7 +37,7 @@ impl Verdict {
     }
 
     /// Logical AND over three values: a definite rejection wins, and one undecided input leaves
-    /// the whole answer undecided.
+    /// the whole result undecided.
     pub(crate) fn and(self, other: Self) -> Self {
         match (self, other) {
             (Verdict::Rejects, Verdict::Accepts | Verdict::Rejects | Verdict::Unknown)
@@ -59,8 +59,8 @@ impl Verdict {
         result
     }
 
-    /// Logical OR over three values: a definite admission wins, and one undecided input leaves
-    /// the whole answer undecided.
+    /// Logical OR over three values: a definite acceptance wins, and one undecided input leaves
+    /// the whole result undecided.
     pub(crate) fn any(verdicts: impl IntoIterator<Item = Self>) -> Self {
         let mut result = Verdict::Rejects;
         for verdict in verdicts {
@@ -103,7 +103,7 @@ mod tests {
     #[test_case(vec![Verdict::Accepts, Verdict::Unknown], Verdict::Unknown)]
     #[test_case(vec![Verdict::Unknown, Verdict::Rejects], Verdict::Rejects)]
     #[test_case(vec![Verdict::Rejects, Verdict::Unknown], Verdict::Rejects)]
-    fn all_folds(verdicts: Vec<Verdict>, expected: Verdict) {
+    fn all_combines(verdicts: Vec<Verdict>, expected: Verdict) {
         assert_eq!(Verdict::all(verdicts), expected);
     }
 
@@ -112,7 +112,7 @@ mod tests {
     #[test_case(vec![Verdict::Rejects, Verdict::Unknown], Verdict::Unknown)]
     #[test_case(vec![Verdict::Unknown, Verdict::Accepts], Verdict::Accepts)]
     #[test_case(vec![Verdict::Accepts, Verdict::Rejects], Verdict::Accepts)]
-    fn any_folds(verdicts: Vec<Verdict>, expected: Verdict) {
+    fn any_combines(verdicts: Vec<Verdict>, expected: Verdict) {
         assert_eq!(Verdict::any(verdicts), expected);
     }
 }

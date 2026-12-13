@@ -85,7 +85,7 @@ fn referencing_error_type(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
 }
 
 /// Whether the float `value` is the same number as the JSON literal `text`.
-fn float_spells(value: f64, text: &str) -> bool {
+fn float_equals_literal(value: f64, text: &str) -> bool {
     // Two written forms of one value share a canonical form, so this compares values, not text: `1e20`
     // and `100000000000000000000` agree, while `100000000000000000000.1` differs from both.
     let same_value = |written: &str| {
@@ -111,10 +111,10 @@ pub(crate) fn number_to_python(py: Python<'_>, n: &serde_json::Number) -> PyResu
         let s = n.as_str();
         let is_float = s.bytes().any(|b| b == b'.' || b == b'e' || b == b'E');
         if is_float {
-            if let Some(f) = n.as_f64().filter(|f| float_spells(*f, s)) {
+            if let Some(f) = n.as_f64().filter(|f| float_equals_literal(*f, s)) {
                 Ok(pyo3::types::PyFloat::new(py, f).into_any().unbind())
             } else {
-                // Fall back to decimal.Decimal for values no float carries, so Python callers
+                // Fall back to decimal.Decimal for values no float can hold, so Python callers
                 // observe the exact literal from JSON instead of ValueError/inf when numbers
                 // exceed binary64 limits, or a rounded neighbour when they exceed its
                 // precision. A canonical bound can sit a fraction away from a round number,

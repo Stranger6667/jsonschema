@@ -1461,7 +1461,7 @@
     ]
   },
   {
-    "description": "widening over an integer-carrying type set canonicalizes the grown set",
+    "description": "widening over a type set holding integer canonicalizes the grown set",
     "schema": {
       "anyOf": [
         {

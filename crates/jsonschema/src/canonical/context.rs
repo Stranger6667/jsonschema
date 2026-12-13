@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// Containment pairs the proofs of one run may assume at once. Each nested pair opens two more
-/// bodies one level deeper on the stack, and a proof needing more settles nothing.
+/// bodies one level deeper on the stack, and a proof needing more decides nothing.
 pub(crate) const ASSUMED_PAIRS: usize = 64;
 
 /// Two definition keys, `(inner, outer)`: a target and one a containment proof holds it inside.
@@ -36,7 +36,7 @@ type TargetPair = (Arc<str>, Arc<str>);
 const INTERSECTION_CACHE_CAPACITY: usize = 1 << 20;
 
 /// Past this many remembered nodes a run walks them again rather than grow without end.
-const FACET_CACHE_CAPACITY: usize = 1 << 16;
+const UNCHECKABLE_CACHE_CAPACITY: usize = 1 << 16;
 
 /// Patterns compiled under one document's engine, shared by every run over it.
 pub(crate) type SharedRegexes = Arc<Mutex<AHashMap<Arc<str>, Option<Arc<CompiledMatcher>>>>>;
@@ -108,9 +108,9 @@ pub(crate) struct CanonicalizationContext {
     /// The union each `oneOf` read so far accepts the same values as, or `None` where it has none.
     /// Kept like `intersections`: what an assumption decided is gone with it.
     one_of_unions: RefCell<AHashMap<Schema, Option<Schema>>>,
-    /// Every containment query reads the facets of the node it asks about, and the object walks ask
-    /// about the same handful of nodes once per piece they cut out.
-    uncheckable_facets: RefCell<AHashMap<Schema, Arc<BTreeSet<Arc<str>>>>>,
+    /// Every containment query reads the keywords of the node it asks about, and the object walks
+    /// ask about the same handful of nodes once per piece they cut out.
+    uncheckable_keywords: RefCell<AHashMap<Schema, Arc<BTreeSet<Arc<str>>>>>,
     /// An intersection reached during this run that the canonical form cannot express exactly.
     /// Nodes built around it may already be wrong, so the whole run is discarded rather than the site.
     inexact_intersection: Cell<bool>,
@@ -125,10 +125,10 @@ pub(crate) struct CanonicalizationContext {
     guarded: OnceCell<AHashSet<Arc<str>>>,
     /// The pairs the containment proofs in progress assume, outermost first.
     assumed: RefCell<Vec<TargetPair>>,
-    /// The pairs a proof started with nothing assumed settled, and whether each held. Those outcomes
-    /// rest on no assumption, so they hold for the whole run. A list: a run starts a handful of such
-    /// proofs, and creating a hashed map costs every run that starts none.
-    settled: RefCell<Vec<(TargetPair, bool)>>,
+    /// The pairs decided by a proof that started with nothing assumed, and whether each held. Those
+    /// outcomes rest on no assumption, so they hold for the whole run. A list: a run starts a
+    /// handful of such proofs, and creating a hashed map costs every run that starts none.
+    decided: RefCell<Vec<(TargetPair, bool)>>,
     /// The pairs a nested proof was started for under the assumptions now in force.
     attempted: RefCell<Vec<TargetPair>>,
     /// The targets whose bodies are being read in place of their pointers, outermost first.
@@ -180,7 +180,7 @@ impl CanonicalizationContext {
             pattern_lengths: RefCell::new(AHashMap::new()),
             intersections: RefCell::new(AHashMap::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
-            uncheckable_facets: RefCell::new(AHashMap::new()),
+            uncheckable_keywords: RefCell::new(AHashMap::new()),
             inexact_intersection: Cell::new(false),
             intersections_left: Cell::new(INTERSECTION_BUDGET),
             variants_left: Cell::new(VARIANT_BUDGET),
@@ -193,7 +193,7 @@ impl CanonicalizationContext {
             cyclic: BTreeSet::new(),
             guarded: OnceCell::new(),
             assumed: RefCell::new(Vec::new()),
-            settled: RefCell::new(Vec::new()),
+            decided: RefCell::new(Vec::new()),
             attempted: RefCell::new(Vec::new()),
             opened: RefCell::new(Vec::new()),
             proof_outgrew: Cell::new(false),
@@ -229,31 +229,31 @@ impl CanonicalizationContext {
     pub(crate) fn targets(&self) -> &DefinitionMap {
         self.definitions
             .as_deref()
-            .expect("a settling run reads targets")
+            .expect("a merge run reads targets")
     }
 
-    /// The targets, for a settling pass to move on. What the run already remembers stays: a pass
-    /// settles a body only after every body it reads met those bodies in their final form.
+    /// The targets, for a merge pass to update. What the run already remembers stays: a pass
+    /// merges a body only after every body it reads is in its final form.
     pub(crate) fn targets_mut(&mut self) -> &mut DefinitionMap {
         let definitions = self
             .definitions
             .as_mut()
-            .expect("a settling run reads targets");
+            .expect("a merge run reads targets");
         // Held here alone, so the edit lands in place instead of copying the map per body.
         debug_assert_eq!(
             Arc::strong_count(definitions),
             1,
-            "a settling run holds its targets alone"
+            "a merge run holds its targets alone"
         );
         // Found over the bodies, so an edited map is asked again.
         self.guarded.take();
-        self.settled.get_mut().clear();
+        self.decided.get_mut().clear();
         self.unreadable_targets.get_mut().clear();
         Arc::make_mut(definitions)
     }
 
     pub(crate) fn into_targets(self) -> DefinitionMap {
-        Arc::unwrap_or_clone(self.definitions.expect("a settling run reads targets"))
+        Arc::unwrap_or_clone(self.definitions.expect("a merge run reads targets"))
     }
 
     pub(crate) fn pattern_options(&self) -> PatternEngineOptions {
@@ -356,30 +356,28 @@ impl CanonicalizationContext {
 
     /// Whether a proof of `inner` inside `outer` started with nothing assumed held, where this run
     /// has one. Asked with assumptions in force there is none: an outcome under them is theirs.
-    pub(crate) fn settled_containment(&self, inner: &Arc<str>, outer: &Arc<str>) -> Option<bool> {
+    pub(crate) fn decided_containment(&self, inner: &Arc<str>, outer: &Arc<str>) -> Option<bool> {
         if self.assumes_any() {
             return None;
         }
-        self.settled
+        self.decided
             .borrow()
             .iter()
-            .find(|((settled_inner, settled_outer), _)| {
-                settled_inner == inner && settled_outer == outer
-            })
+            .find(|((known_inner, known_outer), _)| known_inner == inner && known_outer == outer)
             .map(|(_, held)| *held)
     }
 
     /// Record how a proof of `inner` inside `outer` ended, kept only where it started with nothing
     /// assumed.
-    pub(crate) fn settle_containment(&self, inner: &Arc<str>, outer: &Arc<str>, held: bool) {
+    pub(crate) fn record_containment(&self, inner: &Arc<str>, outer: &Arc<str>, held: bool) {
         if self.assumes_any() {
             return;
         }
         debug_assert!(
-            self.settled_containment(inner, outer).is_none(),
-            "a settled pair is read back, not proven again"
+            self.decided_containment(inner, outer).is_none(),
+            "a decided pair is read back, not proven again"
         );
-        self.settled
+        self.decided
             .borrow_mut()
             .push(((Arc::clone(inner), Arc::clone(outer)), held));
     }
@@ -551,13 +549,13 @@ impl CanonicalizationContext {
 
     /// Run `probe`, reporting whether it reached an intersection the canonical form cannot express
     /// exactly. The flag is left as it was, so what a probe reaches decides nothing beyond its own
-    /// answer. The intersection budget is not restored: it bounds the work one run may do, and
+    /// result. The intersection budget is not restored: it bounds the work one run may do, and
     /// speculative work is work.
     pub(crate) fn probe<T>(&self, probe: impl FnOnce() -> T) -> (T, bool) {
         let before = self.inexact_intersection.replace(false);
-        let answer = probe();
+        let result = probe();
         let inexact = self.inexact_intersection.replace(before);
-        (answer, inexact)
+        (result, inexact)
     }
 
     /// Take one intersection from what this run may still spend, reporting whether it had any. Once
@@ -598,26 +596,26 @@ impl CanonicalizationContext {
     }
 
     /// Run `work` against at most `cap` intersections, reporting whether it ran out. What it spends
-    /// counts against the run's budget, so a bounded side question cannot exhaust the main answer.
+    /// counts against the run's budget, so a bounded side question cannot use up the main budget.
     pub(crate) fn capped<T>(&self, cap: u64, work: impl FnOnce() -> T) -> (T, bool) {
         let before = self.intersections_left.get();
         let allowance = before.min(cap);
         self.intersections_left.set(allowance);
-        let answer = work();
+        let result = work();
         let left = self.intersections_left.get();
         self.intersections_left.set(before - (allowance - left));
-        (answer, left == 0)
+        (result, left == 0)
     }
 
     /// Run `work` without letting it change the run: the budget it spends is given back and the
     /// inexactness it reaches is forgotten. A recording parse must spend exactly what the plain
     /// parse spends. What it remembers stays: a pair the probe could only approximate had less
-    /// budget than any later computation of the same pair, so the run reads the same answer.
+    /// budget than any later computation of the same pair, so the run reads the same result.
     pub(crate) fn speculate<T>(&self, work: impl FnOnce() -> T) -> T {
         let budget = self.intersections_left.get();
-        let (answer, _) = self.probe(work);
+        let (result, _) = self.probe(work);
         self.intersections_left.set(budget);
-        answer
+        result
     }
 
     #[cfg(test)]
@@ -716,18 +714,19 @@ impl CanonicalizationContext {
         lengths
     }
 
-    /// The facets of `schema` no checker covers, walking the node the first time it is asked about.
-    pub(crate) fn uncheckable_facets(
+    /// The keywords of `schema` no checker covers, walking the node the first time it is asked
+    /// about.
+    pub(crate) fn uncheckable_keywords(
         &self,
         schema: &Schema,
         walk: impl FnOnce() -> BTreeSet<Arc<str>>,
     ) -> Arc<BTreeSet<Arc<str>>> {
-        if let Some(cached) = self.uncheckable_facets.borrow().get(schema) {
+        if let Some(cached) = self.uncheckable_keywords.borrow().get(schema) {
             return Arc::clone(cached);
         }
         let found = Arc::new(walk());
-        let mut cache = self.uncheckable_facets.borrow_mut();
-        if cache.len() < FACET_CACHE_CAPACITY {
+        let mut cache = self.uncheckable_keywords.borrow_mut();
+        if cache.len() < UNCHECKABLE_CACHE_CAPACITY {
             cache.insert(schema.clone(), Arc::clone(&found));
         }
         found

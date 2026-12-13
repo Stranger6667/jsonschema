@@ -12,7 +12,7 @@ use crate::{
     LazyInstance, ValidationError,
 };
 
-/// Runs past which the outcome of unfinished regex matches is reported as undecided.
+/// Runs past which the outcome of unfinished regex matches is reported as unknown.
 const MAX_ASSUMED_RUNS: usize = 64;
 
 #[derive(Clone, PartialEq, Eq)]
@@ -116,12 +116,12 @@ impl MatchFailure {
     }
 }
 
-/// Outcomes one run assumes for unfinished matches, and the first one it met without an outcome.
+/// Outcomes one run assumes for unfinished matches, and the first one it reached without one.
 #[derive(Default)]
 pub(crate) struct MatchAssumptions {
     assumed: Vec<AssumedMatch>,
     unassumed: Option<Unassumed>,
-    /// The match the error reports, and where this run met it with its instance location.
+    /// The match the error reports, and where this run reached it with its instance location.
     reported: Option<UnfinishedMatch>,
     reported_site: Option<MatchSite>,
     /// Patterns the engine could not finish, by subject, kept so later runs do not run the engine
@@ -131,7 +131,7 @@ pub(crate) struct MatchAssumptions {
 
 struct Unassumed {
     unfinished: UnfinishedMatch,
-    /// `None` when met without the engine, in a later run whose failure goes unreported.
+    /// `None` when reached without the engine, in a later run whose failure goes unreported.
     failure: Option<MatchFailure>,
 }
 
@@ -231,10 +231,10 @@ pub(crate) enum Outcomes<T> {
 }
 
 /// Runs `run` under each combination of outcomes for the regex matches the engine could not
-/// finish, starting from the first one a run met. The real outcome is one of the combinations, so
-/// results shared by all are exact.
+/// finish, starting from the first one a run reached. The real outcome is one of the combinations,
+/// so results shared by all are exact.
 ///
-/// `run` receives the outcomes to assume and leaves the ones it met.
+/// `run` receives the outcomes to assume and leaves the ones it reached.
 #[cold]
 pub(crate) fn assume_each_outcome<T>(
     mut run: impl FnMut(&mut Option<Box<MatchAssumptions>>) -> T,

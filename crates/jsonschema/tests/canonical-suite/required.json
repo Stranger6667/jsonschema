@@ -216,7 +216,7 @@
     "satisfiable": false
   },
   {
-    "description": "ir: a constant object carrying every required key survives",
+    "description": "ir: a constant object with every required key survives",
     "schema": {
       "allOf": [
         {"const": {"a": 1, "b": 2}},

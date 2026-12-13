@@ -13,7 +13,7 @@ use super::super::{
 };
 
 /// Match pattern for a type checked by its JSON type alone.
-/// `None` for "number"/"integer", whose checks carry an integer sub-guard.
+/// `None` for "number"/"integer", whose checks include an integer sub-guard.
 pub(crate) fn simple_type_pattern<E: ValueEmitter>(ty: &str) -> Option<TokenStream> {
     Some(match ty {
         "string" => E::pattern_string(),

@@ -11,11 +11,11 @@ use crate::{
         ir::{
             canonicalize_value_set, tighter, type_set_schema, typed_group, ArrayLeaf, ArrayLeaves,
             AscendingMembership, AtLeastTwo, BoundCardinality, BoundInteger, BoundNumber,
-            BoundRational, CanonicalJson, ContainsFacet, Discrete, Distinctness, Divisors,
+            BoundRational, CanonicalJson, ContainsConstraint, Discrete, Distinctness, Divisors,
             ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves, LengthBounds, NonEmpty,
             NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves, ObjectViolation,
             PropertyMap, Round, Schema, SchemaKind, Side, StringLeaf, StringLeaves,
-            UncheckableFacet, Verdict,
+            UncheckableKeyword, Verdict,
         },
         negate, parse, DefinitionMap,
     },
@@ -47,15 +47,16 @@ pub(crate) fn intersect(left: Schema, right: Schema, ctx: &CanonicalizationConte
         };
         (left_target, right_target, pointers)
     };
-    // A side that decides the result on its own returns the node it already holds. Answering here
-    // beats reaching the cache below, whose key comparison walks the other side's whole subtree. A
-    // pointer is resolved first, or the target deciding the pair would reach the dispatch below.
+    // A side that decides the result on its own returns the node it already holds. Returning here
+    // costs less than reaching the cache below, whose key comparison walks the other side's whole
+    // subtree. A pointer is resolved first, or the target deciding the pair would reach the
+    // dispatch below.
     match (left.kind(), right.kind()) {
         (SchemaKind::False, _) | (_, SchemaKind::True) => return pointers.reshare(left),
         (SchemaKind::True, _) | (_, SchemaKind::False) => return pointers.reshare(right),
         _ => {}
     }
-    // A node reached from two places is a node the product will reach again, and answering from the
+    // A node reached from two places is a node the product will reach again, and returning from the
     // first visit stops the whole subtree below it from being walked a second time. A node held
     // nowhere else cannot come back, so remembering it would only cost the room.
     if let Some(remembered) = ctx.recall_intersection(&left, &right) {
@@ -166,7 +167,7 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
         }
         // `intersect` returns the other side before dispatching here.
         (SchemaKind::True, _) | (_, SchemaKind::True) => {
-            unreachable!("a `True` side is answered before the pair is dispatched")
+            unreachable!("a `True` side is handled before the pair is dispatched")
         }
         // References stay opaque; equal references deduplicate.
         (SchemaKind::Reference(first), SchemaKind::Reference(second)) if first == second => {
@@ -183,12 +184,12 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
             }
         }
         // Both sides are unions: every pair goes into one union, not into a union per branch of
-        // whichever side came first. An inner union normalizes what it holds, and a leaf folded
+        // whichever side came first. An inner union normalizes what it holds, and a leaf merged
         // away there never merges with the sibling that would have completed it, so nesting would
         // let the operand order pick the form.
         // e.g.  anyOf [{"type": "number"}, {"type": "integer", "minimum": -2}]
         //         and anyOf [{"type": "integer", "maximum": -3}, {"type": "number", "minimum": -2}]
-        //       =>  nested, `integer >= -2` folds into `number >= -2` before it can merge
+        //       =>  nested, `integer >= -2` becomes part of `number >= -2` before it can merge
         //           `integer <= -3` into the whole `integer` line; flat, the two windows merge.
         (SchemaKind::AnyOf(left_branches), SchemaKind::AnyOf(right_branches)) => {
             let left_branches = left_branches.as_slice();
@@ -443,9 +444,10 @@ fn typed_group_within(set: JsonTypeSet, ty: JsonType, group: &Schema) -> Schema 
     }
 }
 
-/// `schema` intersected with `negated`, a barred union, once the union has lost every branch
-/// sharing no value with `schema`: barring those takes nothing away, and the rest is narrow enough
-/// to negate branch by branch. `None` where nothing is lost, or the narrower union has no negation.
+/// `schema` intersected with `negated`, a negated union, once the union has lost every branch
+/// sharing no value with `schema`: excluding those takes nothing away, and the rest is narrow
+/// enough to negate branch by branch. `None` where nothing is lost, or the narrower union has no
+/// negation.
 /// ```text
 /// e.g.  A and not (A' or B or C), with B and C sharing no value with A
 ///       =>  A and not A'
@@ -455,7 +457,7 @@ fn without_disjoint_branches(
     negated: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Option<Schema> {
-    let SchemaKind::Not(barred) = negated.kind() else {
+    let SchemaKind::Not(excluded) = negated.kind() else {
         return None;
     };
     if matches!(
@@ -465,8 +467,8 @@ fn without_disjoint_branches(
         return None;
     }
     let definitions = ctx.definitions()?;
-    let barred = resolved(barred.clone(), ctx);
-    let SchemaKind::AnyOf(branches) = barred.kind() else {
+    let excluded = resolved(excluded.clone(), ctx);
+    let SchemaKind::AnyOf(branches) = excluded.kind() else {
         return None;
     };
     let shared: Vec<Schema> = branches
@@ -623,7 +625,7 @@ fn opaque_intersection(left: Schema, right: Schema, ctx: &CanonicalizationContex
         }
     }
     // `symbolic` may be empty: a containment proof reading pointers through their targets keeps
-    // an `allOf` of plain branches it could not combine exactly, and those fold into `structural`.
+    // an `allOf` of plain branches it could not combine exactly, and those merge into `structural`.
     // A `oneOf` whose every branch shares no value with the structural side accepts nothing beside
     // it.
     // e.g.  allOf [{"type": "string"}, {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]}]
@@ -771,9 +773,9 @@ pub(crate) fn one_of(
             negations.push(negation);
         }
         if negations.len() == duplicates.len() {
-            // Survivors re-enter from the top, not wrapped in a `OneOf` here: the duplicates may
-            // have held the only references, and a reference-free remainder must take the concrete
-            // route or it emits a form that canonicalizes to something else.
+            // The remaining branches go through `one_of` again instead of into a `OneOf` here: the
+            // duplicates may have held the only references, and a reference-free remainder must
+            // take the concrete route or it emits a form that canonicalizes to something else.
             let mut result = one_of(singles, definitions, finished, pending, ctx)?;
             for negation in negations {
                 result = intersect(result, negation, ctx);
@@ -817,15 +819,15 @@ pub(crate) fn one_of(
                 pending.push(branches.clone());
             }
         }
-        // A body the round has yet to produce leaves the `oneOf` for the caller to settle.
+        // A body this round has not produced yet leaves the `oneOf` to the caller.
         None if awaits_body => pending.push(branches.clone()),
         None => {}
     }
     Some(Schema::new(SchemaKind::OneOf(branches)))
 }
 
-/// Whether a `oneOf` over these branches folds to `anyOf` once every body they name is known.
-pub(crate) fn choice_folds(
+/// Whether a `oneOf` over these branches simplifies to `anyOf` once every body they name is known.
+pub(crate) fn one_of_becomes_any_of(
     branches: &[Schema],
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
@@ -873,8 +875,9 @@ fn pointer_target<'a>(
 
 /// Whether no two targets hold a value in common, so "exactly one matches" is "at least one does".
 ///
-/// A tag is weighed only where every branch is a pointer. `union` keeps those symbolic, so folding
-/// them costs one pass; inline bodies would need the leaf merge, which keeping the `oneOf` avoids.
+/// A tag is checked only where every branch is a pointer. `union` keeps those symbolic, so
+/// rewriting the `oneOf` as `anyOf` costs one pass; inline bodies would need the leaf merge, which
+/// keeping the `oneOf` avoids.
 fn targets_are_disjoint<'a>(
     branches: &[Schema],
     targets: &[&'a Schema],
@@ -889,7 +892,7 @@ fn targets_are_disjoint<'a>(
             && tagged_bodies_are_disjoint(targets, resolve))
 }
 
-/// Object leaves one `oneOf` may read through its targets before the tag is left unweighed.
+/// Object leaves one `oneOf` may read through its targets before the tag is left unchecked.
 const TAGGED_LEAVES: usize = 64;
 
 /// Whether one required property tells the targets apart, the way a tagged union is written. A
@@ -910,7 +913,7 @@ fn tagged_bodies_are_disjoint<'a>(
         }
         groups.push(leaves);
     }
-    // A tag every leaf demands is among the keys the first one demands.
+    // A tag every leaf requires is among the keys the first one requires.
     groups[0][0]
         .required
         .iter()
@@ -957,8 +960,8 @@ fn tagged_leaves<'a>(
     }
 }
 
-/// Whether every leaf demands `key` and pins it to a value no leaf of another target shares. Left
-/// optional by two of them, an object carrying no such key satisfies both.
+/// Whether every leaf requires `key` and pins it to a value no leaf of another target shares. Left
+/// optional by two of them, an object without such a key satisfies both.
 fn tag_tells_apart(key: &str, groups: &[Vec<&ObjectLeaf>]) -> bool {
     let mut taken: ahash::AHashSet<&CanonicalJson> = ahash::AHashSet::new();
     for leaves in groups {
@@ -967,8 +970,8 @@ fn tag_tells_apart(key: &str, groups: &[Vec<&ObjectLeaf>]) -> bool {
             if !leaf.required.iter().any(|required| &**required == key) {
                 return false;
             }
-            // A demanded key the leaf does not name answers to `additionalProperties`, which pins
-            // nothing.
+            // A required key the leaf does not name is checked by `additionalProperties`, which
+            // pins nothing.
             let Some(values) = leaf
                 .properties
                 .get(key)
@@ -986,7 +989,7 @@ fn tag_tells_apart(key: &str, groups: &[Vec<&ObjectLeaf>]) -> bool {
     true
 }
 
-/// Whether the nodes share no value, weighed one against another. Only scalar bodies are weighed:
+/// Whether the nodes share no value, compared pairwise. Only scalar bodies are compared:
 /// an array or object body costs as much to intersect as the document it came from.
 fn scalar_bodies_are_disjoint(targets: &[&Schema], ctx: &CanonicalizationContext) -> bool {
     let scalar = |schema: &Schema| {
@@ -1036,7 +1039,7 @@ fn types_are_disjoint(targets: &[&Schema]) -> bool {
 }
 
 /// The JSON types a node can accept, over-approximated: a node holding a reference or a negation
-/// stands for every type, which keeps a disjointness claim conservative.
+/// stands for every type, which keeps a disjointness result conservative.
 fn accepted_types(schema: &Schema) -> JsonTypeSet {
     match schema.kind() {
         SchemaKind::False => JsonTypeSet::empty(),
@@ -1483,9 +1486,9 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         });
     }
 
-    // A window left unbounded on both sides - and, for a string, carrying no pattern - accepts every
-    // value of its type, so it *is* that type. Fold it into the type set and re-run, which lets the
-    // wider set cover further branches.
+    // A window left unbounded on both sides - and, for a string, with no pattern - accepts every
+    // value of its type, so it *is* that type. Merge it into the type set and re-run, which lets
+    // the wider set cover further branches.
     // e.g.  anyOf [
     //         {"type": "integer", "maximum": 0},
     //         {"type": "integer", "minimum": 1}
@@ -1497,12 +1500,12 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     debug_assert!(numbers.is_empty() || !cover.contains(JsonType::Number));
     debug_assert!(arrays.is_empty() || !cover.contains(JsonType::Array));
     debug_assert!(objects.is_empty() || !cover.contains(JsonType::Object));
-    // Folding object leaves can produce a leaf spanning the whole domain even though its inputs
-    // did not, so the folds run before the widening below picks such leaves up. Merging and
+    // Merging object leaves can produce a leaf spanning the whole domain when none of its inputs
+    // did, so the merges run before the widening below, which picks such leaves up. Merging and
     // narrowing feed each other; each pass shrinks the leaf count or the requirement count, which
     // bounds the loop. Past `OBJECT_BRANCH_LIMIT` branches none of it runs, here or on a later pass
     // that adds more: the branches stand as they are, accepting the same values. They also stand
-    // as they entered where the folds would spend more than `OBJECT_BRANCH_BUDGET`: a smaller form
+    // as they entered where the merges would spend more than `OBJECT_BRANCH_BUDGET`: a smaller form
     // is not worth the document.
     let mut objects: Vec<ObjectLeaf> = objects.into_iter().collect();
     if objects.len() > 1 {
@@ -1719,8 +1722,9 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     }
 
     let value_set = canonicalize_value_set(members);
-    // Packing the loose values may fill a whole type's domain (all of `null`/`boolean`), turning them into a
-    // type. As a type it can now cover more values/groups, so fold it back in and re-run the whole pass.
+    // Packing the loose values may fill a whole type's domain (all of `null`/`boolean`), turning
+    // them into a type. As a type it can now cover more values/groups, so merge it back in and
+    // re-run the whole pass.
     // e.g.  anyOf [
     //         {"const": null},
     //         {"const": false},
@@ -1873,7 +1877,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     }
 
     // Dropping a branch out of an `allOf` leaves a plain leaf where the `allOf` stood, and leaves
-    // are weighed against each other in the per-type groups this pass has already run, so the pass
+    // are compared against each other in the per-type groups this pass has already run, so the pass
     // runs again over the shortened branches. Every drop lowers the number of `allOf` branches held
     // between them and a pass adds no `allOf` of its own, which bounds the recursion.
     // e.g.  anyOf [
@@ -1909,9 +1913,9 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     drop_covered_all_ofs(&mut out, ctx);
     drop_property_alternatives_covered_by_sibling(&mut out, ctx);
     // A narrowed branch is rebuilt through `intersect`, which distributes over a union the target
-    // of a resolved `$ref` holds, and answers everything once the run has no intersection left to
-    // spend, so the branch can come back as a union of its own or as `true`. Running the branches
-    // again flattens a union into this one and weighs what it held against the siblings, and a
+    // of a resolved `$ref` holds, and returns `true` once the run has no intersection budget left,
+    // so the branch can come back as a union of its own or as `true`. Running the branches
+    // again flattens a union into this one and compares what it held against the siblings, and a
     // `true` branch makes this union `true`. Every narrowing spends exact intersections, which the
     // run's budget bounds.
     if out
@@ -1921,13 +1925,13 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         return union(out, ctx);
     }
 
-    // A leaf can fold to nothing as it is built, which contributes nothing to the union. None folds
-    // to everything: only the type set could, and a set grown to every type returned above - the
-    // widening that grows it reruns the fold, which returns there.
+    // A leaf can simplify to `false` as it is built and then adds nothing to the union. No branch
+    // simplifies to `true`: only the type set could, and a set grown to every type returned above,
+    // because the widening that grows it reruns the union, which returns there.
     debug_assert!(
         !out.iter()
             .any(|branch| matches!(branch.kind(), SchemaKind::True)),
-        "a branch accepting everything is answered before the branches are assembled"
+        "a branch accepting everything is handled before the branches are assembled"
     );
     out.retain(|branch| !matches!(branch.kind(), SchemaKind::False));
 
@@ -2045,7 +2049,7 @@ fn lift_degenerate_member(
         // A number window accepts every written form of its values, so the one-value window says
         // the same thing in every draft; the merge fuses it with a window it touches. A window
         // bound can hold less precision than the value, so only a window collapsing back to the
-        // same constant carries it.
+        // same constant represents it.
         // e.g.  anyOf [
         //         {"type": "number", "exclusiveMinimum": 0},
         //         {"const": 0}
@@ -2103,10 +2107,10 @@ fn rerun(
     union(rest, ctx)
 }
 
-/// Fold leaves alike in every facet but one key's demands by uniting those demands: the key stays
-/// required only when both sides demand it, and a held value satisfying either side's entry
-/// satisfies the union of the entries, a missing entry accepting anything. Each fold removes a
-/// leaf, so the loop is bounded.
+/// Merge leaves equal in every keyword except what they require of one key, by taking the union
+/// of those requirements: the key stays required only when both sides require it, and a value
+/// satisfying either side's entry satisfies the union of the entries, a missing entry accepting
+/// anything. Each merge removes a leaf, so the loop is bounded.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "properties": {"a": {"type": "null"}}},
@@ -2118,9 +2122,9 @@ fn rerun(
 ///       ]  =>  {"type": "object"}
 /// ```
 fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &CanonicalizationContext) {
-    let mut folded = true;
-    while folded {
-        folded = false;
+    let mut changed = true;
+    while changed {
+        changed = false;
         'search: for first in 0..leaves.len() {
             for second in first + 1..leaves.len() {
                 if leaves[first].additional.is_some() || leaves[second].additional.is_some() {
@@ -2129,7 +2133,7 @@ fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &Canonicalizatio
                 if let Some(merged) = united_sole_key(&leaves[first], &leaves[second], ctx) {
                     leaves[first] = merged;
                     leaves.remove(second);
-                    folded = true;
+                    changed = true;
                     break 'search;
                 }
             }
@@ -2137,7 +2141,8 @@ fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &Canonicalizatio
     }
 }
 
-/// The one leaf `left` and `right` describe together, when a single key's demands tell them apart.
+/// The one leaf `left` and `right` describe together, when they differ only in what they require
+/// of one key.
 fn united_sole_key(
     left: &ObjectLeaf,
     right: &ObjectLeaf,
@@ -2247,8 +2252,8 @@ fn collapse_object_leaves_covering_domain(
         return false;
     }
     // The split ends on the piece that rejects every key, which is the empty object: a leaf takes
-    // it when it demands none, its size window reaches zero, and no violation asks for one. Leaves
-    // that all turn it away cover no domain.
+    // it when it requires none, its size window reaches zero, and no violation asks for one. Leaves
+    // that all reject it cover no domain.
     if !leaves.iter().any(|leaf| {
         leaf.required.is_empty()
             && leaf.violations.is_empty()
@@ -2270,7 +2275,7 @@ fn collapse_object_leaves_covering_domain(
         pattern_properties: PropertyMap::default(),
         additional: None,
         // Coverage goes through `containment::covers` (intersect plus structural equality), so a
-        // violation-carrying leaf never falsely covers a violation-free piece.
+        // leaf with violations never falsely covers a piece without them.
         violations: Vec::new(),
     };
     let packed = packed_leaves(leaves, ctx);
@@ -2285,10 +2290,10 @@ fn collapse_object_leaves_covering_domain(
 }
 
 /// Branches a union needs before a value scan pays for itself.
-const VALUE_SCAN_FLOOR: usize = 8;
+const VALUE_SCAN_MIN_BRANCHES: usize = 8;
 
 /// Whether the branch takes a value none of its siblings do. A leaf holding a `$ref` this run
-/// cannot read builds no candidate, which answers `false` and leaves the walks to decide.
+/// cannot read builds no candidate, which returns `false` and leaves the walks to decide.
 fn holds_a_value_the_siblings_miss(
     packed: &Schema,
     leaves: &[ObjectLeaf],
@@ -2299,7 +2304,7 @@ fn holds_a_value_the_siblings_miss(
         packed,
         &|uri| ctx.definition(uri),
         candidates::DEPTH,
-        candidates::Keys::Demanded,
+        candidates::Keys::Required,
         &Cell::new(candidates::NODES),
         ctx,
         &mut |candidate| {
@@ -2322,7 +2327,7 @@ fn holds_a_value_the_siblings_miss(
 }
 
 /// Pack every leaf into a node once. The coverage walk below tests one node against the same set of
-/// leaves at every step of a split, and packing carries a full copy of the property map.
+/// leaves at every step of a split, and packing makes a full copy of the property map.
 fn packed_leaves(leaves: &[ObjectLeaf], ctx: &CanonicalizationContext) -> Vec<Schema> {
     leaves
         .iter()
@@ -2369,7 +2374,7 @@ fn split_piece_is_covered(
     split_piece_is_covered_by_halves(piece, leaves, keys, ctx)
 }
 
-/// Whether the piece, made to hold every key it does not bar, accepts some object while no leaf
+/// Whether the piece, made to hold every key it does not exclude, accepts some object while no leaf
 /// accepts every object it does: each leaf constrains the value at a key the piece holds and leaves
 /// free.
 /// ```text
@@ -2421,7 +2426,7 @@ fn every_leaf_misses_the_piece_holding_every_key(
     every_leaf_misses && !matches!(object_leaf(holding, ctx).kind(), SchemaKind::False)
 }
 
-/// Whether the schema rejects at least one value, read off its kind alone. Symbolic kinds answer
+/// Whether the schema rejects at least one value, read off its kind alone. Symbolic kinds return
 /// `false`: what they reject depends on what they name.
 fn rejects_some_value(schema: &Schema) -> bool {
     match schema.kind() {
@@ -2463,7 +2468,7 @@ fn split_piece_is_covered_by_halves(
     }
     let mut any_within_reach = false;
     for leaf in leaves {
-        if !piece_satisfies_demands(&schema, leaf) {
+        if !piece_requires_every_key_of(&schema, leaf) {
             continue;
         }
         any_within_reach = true;
@@ -2471,11 +2476,11 @@ fn split_piece_is_covered_by_halves(
             return true;
         }
     }
-    // Barring a key leaves the required list alone, so a leaf out of reach here is out of reach for
-    // every piece down the chain of missing halves. That chain ends out of keys, uncovered, and -
-    // when barring cannot empty a piece - still accepting something, so it answers no, and one no
-    // settles the `&&` below.
-    if !any_within_reach && barring_keys_keeps_the_piece(&piece, keys) {
+    // Excluding a key leaves the required list unchanged, so a leaf out of reach here stays out of
+    // reach for every piece down the chain of missing halves. That chain runs out of keys while
+    // uncovered and, when excluding cannot empty a piece, still accepts something, so it returns
+    // `false`, and one `false` decides the `&&` below.
+    if !any_within_reach && excluding_keys_keeps_the_piece(&piece, keys) {
         return false;
     }
     let Some((key, rest)) = keys.split_first() else {
@@ -2491,27 +2496,27 @@ fn split_piece_is_covered_by_halves(
         && split_piece_is_covered_by_halves(missing, leaves, rest, ctx)
 }
 
-/// Whether the piece demands every key the leaf does, both already packed by [`object_leaf`].
+/// Whether the piece requires every key the leaf does, both already packed by [`object_leaf`].
 ///
 /// A leaf failing this cannot accept the piece: the intersection unions the two required lists and
-/// packing never touches that list, so a key only the leaf demands survives into the result and
+/// packing never touches that list, so a key only the leaf requires survives into the result and
 /// tells the two apart. Deciding it reads the required lists alone, where the intersection would
-/// merge the property maps - the part that costs, a piece carrying one entry per split key.
-fn piece_satisfies_demands(piece: &Schema, leaf: &Schema) -> bool {
+/// merge the property maps - the expensive part, as a piece holds one entry per split key.
+fn piece_requires_every_key_of(piece: &Schema, leaf: &Schema) -> bool {
     let (SchemaKind::Object(piece_leaf), SchemaKind::Object(other)) = (piece.kind(), leaf.kind())
     else {
         return true;
     };
-    let demanded = &piece_leaf.get().required;
+    let piece_required = &piece_leaf.get().required;
     other
         .get()
         .required
         .iter()
-        .all(|key| demanded.binary_search(key).is_ok())
+        .all(|key| piece_required.binary_search(key).is_ok())
 }
 
-/// [`piece_satisfies_demands`] for the routines holding leaves rather than packed nodes.
-fn demands_every_key_of(piece: &ObjectLeaf, leaf: &ObjectLeaf) -> bool {
+/// [`piece_requires_every_key_of`] for the routines holding leaves rather than packed nodes.
+fn requires_every_key_of(piece: &ObjectLeaf, leaf: &ObjectLeaf) -> bool {
     leaf.required
         .iter()
         .all(|key| piece.required.binary_search(key).is_ok())
@@ -2547,11 +2552,11 @@ fn free_required_keys_constrained_by<'a>(
         .map(|(key, _)| key)
 }
 
-/// Whether barring any of these keys leaves the piece saying the same thing about its required
+/// Whether excluding any of these keys leaves the piece saying the same thing about its required
 /// list and still accepting something. `propertyNames`, `additionalProperties`, `patternProperties`
-/// or `maxProperties` read the key set as a whole, so under any of them a barred key reaches
-/// further than the entry it adds; and barring a key the piece demands empties it outright.
-fn barring_keys_keeps_the_piece(piece: &ObjectLeaf, keys: &[Arc<str>]) -> bool {
+/// or `maxProperties` read the key set as a whole, so under any of them an excluded key reaches
+/// further than the entry it adds; and excluding a key the piece requires empties it outright.
+fn excluding_keys_keeps_the_piece(piece: &ObjectLeaf, keys: &[Arc<str>]) -> bool {
     piece.property_names.is_none()
         && piece.additional.is_none()
         && piece.pattern_properties.is_empty()
@@ -2562,7 +2567,7 @@ fn barring_keys_keeps_the_piece(piece: &ObjectLeaf, keys: &[Arc<str>]) -> bool {
             .all(|key| keys.binary_search(key).is_err())
 }
 
-/// Drop a size bound when the region it excludes - the leaf's other facets on the outer ray - is
+/// Drop a size bound when the region it excludes - the leaf's other keywords beyond the bound - is
 /// jointly covered by the siblings, so the wider window accepts nothing new.
 /// ```text
 /// e.g.  anyOf [
@@ -2635,10 +2640,10 @@ fn drop_object_branch_covered_by_siblings(
         }) {
             continue;
         }
-        // A value this branch takes and no sibling takes settles every question below: the piece
+        // A value this branch takes and no sibling takes decides every question below: the piece
         // holding it is part of the branch, and no split cuts it out. Worth looking for only
-        // where the splits outcost the search, which is more than a few branches.
-        if leaves.len() >= VALUE_SCAN_FLOOR
+        // where the splits cost more than the search, which is more than a few branches.
+        if leaves.len() >= VALUE_SCAN_MIN_BRANCHES
             && holds_a_value_the_siblings_miss(&packed[index], leaves, index, ctx)
         {
             continue;
@@ -2700,7 +2705,7 @@ fn drop_object_branch_covered_by_siblings(
 /// accepts while missing the key - are covered by a sibling branch. That gained set is the leaf
 /// with the key un-required and its entry pinned to `False`; a sibling covers it when intersecting
 /// changes nothing. The bare drop goes first; when it accepts too much, the `minProperties` the
-/// required count implied is kept explicit and only the key demand is given up. One weakening per
+/// required count implied is kept explicit and only the key leaves `required`. One weakening per
 /// call, so the caller re-merges before the next.
 /// ```text
 /// e.g.  anyOf [
@@ -2735,7 +2740,7 @@ fn drop_required_covered_by_sibling(
         // key: a sibling comes with the one key whose drop it waits for, if any.
         let reachable: Vec<(usize, Option<Arc<str>>)> = (0..leaves.len())
             .filter(|&sibling| sibling != index)
-            .filter(|&sibling| demands_every_key_of(&leaves[index], &leaves[sibling]))
+            .filter(|&sibling| requires_every_key_of(&leaves[index], &leaves[sibling]))
             .filter_map(|sibling| {
                 let mut blocking =
                     free_required_keys_constrained_by(&leaves[sibling], &leaves[index]);
@@ -2745,7 +2750,7 @@ fn drop_required_covered_by_sibling(
             })
             .collect();
         for key_index in 0..leaves[index].required.len() {
-            let implied_floor = BoundCardinality::from(leaves[index].required.len() as u64);
+            let implied_minimum = BoundCardinality::from(leaves[index].required.len() as u64);
             let key = Arc::clone(&leaves[index].required[key_index]);
             // Siblings ruled out by their key lists alone, before the weakened leaf is built: most
             // pairs end here, and building it costs a copy of the leaf per key.
@@ -2757,28 +2762,29 @@ fn drop_required_covered_by_sibling(
                 })
                 .map(|(sibling, _)| *sibling)
                 .collect();
-            // The pairs read once answer as the leaf without the key does.
+            // The pairs computed once pick the same siblings as a check against the leaf without
+            // the key.
             debug_assert_eq!(candidates, {
                 let mut weakened = leaves[index].clone();
                 weakened.required.remove(key_index);
                 (0..leaves.len())
                     .filter(|&sibling| sibling != index)
-                    .filter(|&sibling| demands_every_key_of(&weakened, &leaves[sibling]))
+                    .filter(|&sibling| requires_every_key_of(&weakened, &leaves[sibling]))
                     .filter(|&sibling| !constrains_a_free_required_key(&leaves[sibling], &weakened))
                     .collect::<Vec<_>>()
             });
             if candidates.is_empty() {
                 continue;
             }
-            for keep_floor in [false, true] {
+            for keep_minimum in [false, true] {
                 // An explicit minimum survives the bare drop, so the fallback adds nothing.
-                if keep_floor && leaves[index].sizes.minimum.is_some() {
+                if keep_minimum && leaves[index].sizes.minimum.is_some() {
                     break;
                 }
                 let mut weakened = leaves[index].clone();
                 weakened.required.remove(key_index);
-                if keep_floor {
-                    weakened.sizes.minimum = Some(implied_floor.clone());
+                if keep_minimum {
+                    weakened.sizes.minimum = Some(implied_minimum.clone());
                 }
                 let mut gained = weakened.clone();
                 gained.properties.insert(Arc::clone(&key), Schema::falsy());
@@ -2848,7 +2854,7 @@ fn drop_size_bound_covered_by_sibling(
                     })
                 })
         };
-        if let Some(below_ceiling) = leaves[index]
+        if let Some(below_minimum) = leaves[index]
             .sizes
             .minimum
             .as_ref()
@@ -2856,26 +2862,26 @@ fn drop_size_bound_covered_by_sibling(
         {
             let mut slice = leaves[index].clone();
             slice.sizes.minimum = None;
-            slice.sizes.maximum = Some(below_ceiling);
+            slice.sizes.maximum = Some(below_minimum);
             if slice_covered(slice, leaves) {
                 leaves[index].sizes.minimum = None;
                 return true;
             }
         }
-        if let Some(above_floor) = leaves[index]
+        if let Some(above_maximum) = leaves[index]
             .sizes
             .maximum
             .as_ref()
             .and_then(|maximum| maximum.clone().checked_increment())
         {
             let mut slice = leaves[index].clone();
-            slice.sizes.minimum = Some(above_floor.clone());
+            slice.sizes.minimum = Some(above_maximum.clone());
             slice.sizes.maximum = None;
             if slice_covered(slice, leaves) {
                 leaves[index].sizes.maximum = None;
                 return true;
             }
-            // A `maxProperties` the required keys fill makes every other entry vacuous on this
+            // A `maxProperties` the required keys fill makes every other entry a no-op on this
             // leaf, so the leaf may adopt a sibling's entries for free and drop the bound when that
             // sibling holds the slice above it.
             let slots_filled =
@@ -2894,7 +2900,7 @@ fn drop_size_bound_covered_by_sibling(
                     }
                 }
                 let mut slice = enriched.clone();
-                slice.sizes.minimum = Some(above_floor.clone());
+                slice.sizes.minimum = Some(above_maximum.clone());
                 let slice = object_leaf(slice, ctx);
                 let held = matches!(slice.kind(), SchemaKind::False)
                     || holds_exactly(ctx, || {
@@ -2948,7 +2954,7 @@ fn widen_entry_covered_by_sibling(
                 let mut beyond = leaves[sibling]
                     .required
                     .iter()
-                    .filter(|demanded| leaves[index].required.binary_search(demanded).is_err());
+                    .filter(|required| leaves[index].required.binary_search(required).is_err());
                 let first = beyond.next().cloned();
                 beyond.next().is_none().then_some((sibling, first))
             })
@@ -2960,13 +2966,14 @@ fn widen_entry_covered_by_sibling(
                 .filter(|(_, beyond)| beyond.as_ref().is_none_or(|beyond| *beyond == key))
                 .map(|(sibling, _)| *sibling)
                 .collect();
-            // The pairs read once answer as the required lists at this key do.
+            // The pairs computed once pick the same siblings as a check of the required lists at
+            // this key.
             debug_assert_eq!(
                 candidates,
                 (0..leaves.len())
                     .filter(|&sibling| sibling != index && leaves[sibling].additional.is_none())
-                    .filter(|&sibling| leaves[sibling].required.iter().all(|demanded| {
-                        *demanded == key || leaves[index].required.binary_search(demanded).is_ok()
+                    .filter(|&sibling| leaves[sibling].required.iter().all(|required| {
+                        *required == key || leaves[index].required.binary_search(required).is_ok()
                     }))
                     .collect::<Vec<_>>()
             );
@@ -2981,7 +2988,7 @@ fn widen_entry_covered_by_sibling(
                 }
                 // An entry accepting every value the sibling's does gains nothing from the union,
                 // though a pointer beside a copy of part of its target writes the union as a wider
-                // `anyOf` that each later pass would weigh again.
+                // `anyOf` that each later pass would compare again.
                 let entry_covers_sibling = sibling_entry.is_some_and(|other| {
                     holds_exactly(ctx, || {
                         containment::covers(entry, other, ctx) == Verdict::Accepts
@@ -3023,8 +3030,8 @@ fn widen_entry_covered_by_sibling(
                         // Every pattern matching the key checks it too, and the constructor keeps
                         // a named entry intersected with those. The union is narrowed the same
                         // way before it is compared or written: otherwise values the leaf's own
-                        // pattern rejects would count as a widening, and the leaf would carry the
-                        // wider entry until assembly while its siblings were weighed against it.
+                        // pattern rejects would count as a widening, and the leaf would keep the
+                        // wider entry until assembly while its siblings were compared against it.
                         // e.g.  anyOf [
                         //         {"type": "object", "properties": {"a": {"type": "string"}},
                         //          "patternProperties": {"^a": {"type": "string"}}},
@@ -3148,15 +3155,15 @@ fn restrict_members(
             let matchers = StringMatchers::compile(leaf.get(), ctx);
             let kept = members
                 .into_iter()
-                // A value set holds no facet, so a facet no checker covers cannot survive beside a
-                // member and reads here the way a validator without a checker reads it.
+                // A value set has no keywords, so a keyword no checker covers cannot stay beside a
+                // member; it is read here the way a validator without a checker reads it.
                 .filter(|member| {
                     !matches!(
                         string_leaf_accepts(
                             leaf.get(),
                             &matchers,
                             member,
-                            UncheckableFacet::Skipped,
+                            UncheckableKeyword::Skipped,
                         ),
                         Verdict::Rejects
                     )
@@ -3190,7 +3197,7 @@ fn restrict_members(
             typed_group(*ty, canonicalize_value_set(kept))
         }
         // `other` is a number interval: keep the numeric members it fully accepts, and pin a member
-        // the leaf accepts only outside its integer tokens to the leaf shape carrying that.
+        // the leaf accepts only outside its integer tokens to the leaf shape that expresses that.
         SchemaKind::Number(leaf) => {
             let mut kept = Vec::new();
             let mut partial = Vec::new();
@@ -3316,7 +3323,7 @@ fn leaf_covers_member(
         }),
         Value::String(_) => strings.iter().any(|(leaf, matchers)| {
             matches!(
-                string_leaf_accepts(leaf, matchers, member, UncheckableFacet::Undecided),
+                string_leaf_accepts(leaf, matchers, member, UncheckableKeyword::Undecided),
                 Verdict::Accepts
             )
         }),
@@ -3346,7 +3353,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
     }
     empty_exclusion_as_minimum_length(&mut leaf);
     prune_implied_formats(&mut leaf);
-    // No barred-pattern counterpart: nothing prunes a barred pattern that cannot bite.
+    // No excluded-pattern counterpart: nothing prunes an excluded pattern that has no effect.
     prune_excluded_formats(&mut leaf);
     prune_excluded(&mut leaf, ctx);
     let Some(leaf) = NonEmpty::new(leaf) else {
@@ -3365,7 +3372,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
         .is_some_and(BoundCardinality::is_zero)
     {
         let matchers = StringMatchers::compile(leaf.get(), ctx);
-        match string_leaf_accepts_text(leaf.get(), &matchers, "", UncheckableFacet::Skipped) {
+        match string_leaf_accepts_text(leaf.get(), &matchers, "", UncheckableKeyword::Skipped) {
             Verdict::Accepts => {
                 return Schema::new(SchemaKind::Const(CanonicalJson::from_value(
                     &Value::String(String::new()),
@@ -3419,10 +3426,13 @@ fn drop_all_of_branches_a_not_covers(branches: &mut [Schema]) -> bool {
     dropped
 }
 
-/// How many `allOf` branches these branches hold between them, counting a branch that is not an `allOf`
-/// as the single demand it makes.
+/// How many `allOf` members these branches hold in total, counting a branch that is not an `allOf`
+/// as one.
 fn all_of_branches_held(branches: &[Schema]) -> usize {
-    branches.iter().map(|branch| demands(branch).len()).sum()
+    branches
+        .iter()
+        .map(|branch| all_of_members(branch).len())
+        .sum()
 }
 
 /// Narrow a property entry holding several alternatives down to the ones its own branch needs: the
@@ -3510,7 +3520,7 @@ fn alternative_is_covered(
     alternative: &Schema,
     ctx: &CanonicalizationContext,
 ) -> bool {
-    let mut restricted = demands(&branches[index]).to_vec();
+    let mut restricted = all_of_members(&branches[index]).to_vec();
     let SchemaKind::Object(leaf) = restricted[slot].kind() else {
         return false;
     };
@@ -3529,8 +3539,8 @@ fn alternative_is_covered(
     })
 }
 
-/// Drop every `allOf` a sibling branch already covers: each demand the sibling makes is implied by
-/// a demand of the `allOf`, so the `allOf` accepts nothing the sibling misses.
+/// Drop every `allOf` a sibling branch already covers: each member of the sibling is implied by
+/// a member of the `allOf`, so the `allOf` accepts nothing the sibling misses.
 /// ```text
 /// e.g.  anyOf [
 ///         allOf [{"type": "object", "required": ["b"], "properties": {"a": false}},
@@ -3543,7 +3553,7 @@ fn alternative_is_covered(
 ///       ]  =>  allOf [{"type": ["object", "string"]}, {"$ref": "#/$defs/integer"}]
 /// ```
 fn drop_covered_all_ofs(branches: &mut Vec<Schema>, ctx: &CanonicalizationContext) {
-    // A branch that is not an `allOf` is weighed against its own kind among the leaves.
+    // A branch that is not an `allOf` is compared against its own kind among the leaves.
     if !branches
         .iter()
         .any(|branch| matches!(branch.kind(), SchemaKind::AllOf(_)))
@@ -3567,8 +3577,8 @@ fn conjoin(members: Vec<Schema>, ctx: &CanonicalizationContext) -> Schema {
     })
 }
 
-/// The demands a branch makes, which is the branch itself unless it holds several.
-fn demands(branch: &Schema) -> &[Schema] {
+/// The `allOf` members of a branch, which is the branch itself unless it is an `allOf`.
+fn all_of_members(branch: &Schema) -> &[Schema] {
     if let SchemaKind::AllOf(inner) = branch.kind() {
         inner.as_slice()
     } else {
@@ -3576,19 +3586,19 @@ fn demands(branch: &Schema) -> &[Schema] {
     }
 }
 
-/// Whether the `allOf` at `index` has, for every demand of some sibling, a demand of its own
-/// that intersecting with it leaves untouched - each of the sibling's demands already implied.
+/// Whether the `allOf` at `index` has, for every member of some sibling, a member of its own
+/// that intersecting with it leaves unchanged, so each of the sibling's members is already implied.
 fn all_of_is_covered(branches: &[Schema], index: usize, ctx: &CanonicalizationContext) -> bool {
     if !matches!(branches[index].kind(), SchemaKind::AllOf(_)) {
         return false;
     }
-    let covered = demands(&branches[index]);
+    let covered = all_of_members(&branches[index]);
     branches
         .iter()
         .enumerate()
         .filter(|(sibling, _)| *sibling != index)
         .any(|(_, sibling)| {
-            demands(sibling).iter().all(|wanted| {
+            all_of_members(sibling).iter().all(|wanted| {
                 covered.iter().any(|held| {
                     // Each candidate on its own: one that does not cover `wanted` may have
                     // approximated on the way, which says nothing about the one that does.
@@ -3618,7 +3628,7 @@ fn empty_exclusion_as_minimum_length(leaf: &mut StringLeaf) {
     leaf.lengths.minimum = Some(BoundCardinality::from(1));
 }
 
-/// Drop a format every string of another demanded format meets, so one value set keeps one form.
+/// Drop a format every string of another required format matches, so one value set keeps one form.
 /// e.g.  allOf [
 ///         {"type": "string", "format": "uri"},
 ///         {"type": "string", "format": "uri-reference"}
@@ -3627,13 +3637,13 @@ fn prune_implied_formats(leaf: &mut StringLeaf) {
     if leaf.formats.len() < 2 {
         return;
     }
-    let demanded = leaf.formats.clone();
+    let formats = leaf.formats.clone();
     leaf.formats
-        .retain(|format| !demanded.iter().any(|narrower| narrower.is_within(format)));
+        .retain(|format| !formats.iter().any(|narrower| narrower.is_within(format)));
 }
 
-/// Drop a barred format no string the leaf accepts could match anyway, so one value set keeps one
-/// form. A format whose grammar pins a length cannot bite on a window that misses it.
+/// Drop an excluded format no string the leaf accepts could match anyway, so one value set keeps
+/// one form. A format whose grammar pins a length has no effect on a window that misses it.
 /// e.g.  allOf [
 ///         {"type": "string", "maxLength": 3},
 ///         {"not": {"format": "date"}}
@@ -3669,7 +3679,7 @@ fn prune_excluded(leaf: &mut StringLeaf, ctx: &CanonicalizationContext) {
         .into_iter()
         .filter(|value| {
             !matches!(
-                string_leaf_accepts_text(leaf, &matchers, value, UncheckableFacet::Undecided),
+                string_leaf_accepts_text(leaf, &matchers, value, UncheckableKeyword::Undecided),
                 Verdict::Rejects
             )
         })
@@ -3693,7 +3703,7 @@ fn intersect_integer_leaves(first: IntegerLeaf, second: IntegerLeaf) -> IntegerL
 /// e.g.  {"type": "number", "minimum": 5, "maximum": 5}  =>  {"const": 5}
 pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Schema {
     // Outside Draft 4 the draft's integers are exactly the multiples of one, so the exclusion
-    // is rewritten as a barred divisor and both forms land on one.
+    // is rewritten as an excluded divisor and both forms end up as one.
     let leaf = if leaf.excludes_integers && ctx.integer_valued_numbers_are_integers() {
         NumberLeaf {
             not_multiple_of: leaf
@@ -3715,7 +3725,7 @@ pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Sc
             .is_some_and(BoundRational::accepts_only_whole)
     {
         // Snapping can move an end past the representable integers, leaving the number leaf as the
-        // only form able to carry it.
+        // only form able to express it.
         if let Some(bounds) = integer_bounds_within(&leaf) {
             return integer_leaf(
                 IntegerLeaf {
@@ -3739,7 +3749,7 @@ pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Sc
                 return Schema::new(SchemaKind::Number(leaf));
             }
             return if leaf.get().multiple_of.divide(&point)
-                && !leaf.get().not_multiple_of.bars(&point)
+                && !leaf.get().not_multiple_of.excludes(&point)
             {
                 Schema::new(SchemaKind::Const(CanonicalJson::from_value(
                     &Value::Number(point),
@@ -3757,7 +3767,7 @@ pub(crate) fn number_leaf(leaf: NumberLeaf, ctx: &CanonicalizationContext) -> Sc
     Schema::new(SchemaKind::Number(leaf))
 }
 
-/// Pack an array facet set into a node, collapsing the leaves that say something simpler.
+/// Pack an array keyword set into a node, collapsing the leaves that say something simpler.
 pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> Schema {
     if !normalize_contains(&mut leaf) {
         return Schema::falsy();
@@ -3776,43 +3786,43 @@ pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> 
         // e.g.  {"type": "array", "items": {"type": "boolean"}, "uniqueItems": true}
         //       =>  {"type": "array", "items": {"type": "boolean"}, "uniqueItems": true, "maxItems": 2}
         Distinctness::AllDistinct => {
-            // The elements meeting a demand are distinct and all drawn from its own domain, so a
-            // demand asking for more matches than that domain holds cannot be met.
+            // The elements matching a `contains` are distinct and all drawn from its own domain, so
+            // a `minContains` above the size of that domain cannot be satisfied.
             // e.g.  {"type": "array", "contains": {"type": "boolean"}, "minContains": 3, "uniqueItems": true}
             //       =>  false
-            if leaf.contains.iter().any(|facet| {
-                resolved(facet.schema.clone(), ctx)
+            if leaf.contains.iter().any(|requirement| {
+                resolved(requirement.schema.clone(), ctx)
                     .kind()
                     .finite_domain_size()
                     .is_some_and(|domain| {
-                        facet.effective_minimum() > BoundCardinality::from(domain)
+                        requirement.effective_minimum() > BoundCardinality::from(domain)
                     })
             }) {
                 return Schema::falsy();
             }
-            if let Some(ceiling) = distinct_length_ceiling(&leaf, ctx) {
+            if let Some(distinct_max) = distinct_max_length(&leaf, ctx) {
                 leaf.lengths.maximum = Some(match leaf.lengths.maximum.take() {
-                    Some(maximum) => maximum.min(ceiling),
-                    None => ceiling,
+                    Some(maximum) => maximum.min(distinct_max),
+                    None => distinct_max,
                 });
             }
         }
-        // Two equal elements are still two, so a repeat demand implies `minItems: 2`; writing it
-        // out gives the demand alone and the demand beside `minItems: 2` one form.
+        // Two equal elements are still two, so requiring a repeat implies `minItems: 2`; writing it
+        // out gives a required repeat alone and one beside `minItems: 2` the same form.
         // e.g.  {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}
         //       =>  {"type": "array", "minItems": 2,
         //            "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}
         Distinctness::SomeRepeated => {
-            let floor = BoundCardinality::from(2);
+            let repeat_minimum = BoundCardinality::from(2);
             leaf.lengths.minimum = Some(match leaf.lengths.minimum.take() {
-                Some(minimum) => minimum.max(floor),
-                None => floor,
+                Some(minimum) => minimum.max(repeat_minimum),
+                None => repeat_minimum,
             });
         }
     }
-    // An array of at most one item holds nothing that can repeat, so a demand for distinct
-    // elements says nothing more and a demand for a repeat cannot be met - the latter through the
-    // floor above, which leaves such a window empty.
+    // An array of at most one item holds nothing that can repeat, so requiring distinct elements
+    // adds nothing and requiring a repeat cannot be satisfied: the `minItems: 2` above already
+    // leaves such a window empty.
     // e.g.  {"type": "array", "maxItems": 1, "uniqueItems": true}
     //       =>  {"type": "array", "maxItems": 1}
     if leaf
@@ -3825,7 +3835,7 @@ pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> 
             Distinctness::AllDistinct => leaf.distinctness = Distinctness::Unconstrained,
             Distinctness::SomeRepeated => debug_assert!(
                 leaf.lengths.is_empty(),
-                "a repeat demand inside a single-item window survived its length floor"
+                "a required repeat inside a single-item window remained after its minimum length"
             ),
             Distinctness::Unconstrained => {}
         }
@@ -3849,9 +3859,9 @@ pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> 
     Schema::new(SchemaKind::Array(leaf))
 }
 
-/// Fold the `contains` demands into canonical form: merge the windows of one schema, turn a
-/// demand every element satisfies into a length bound, and drop the vacuous ones. `false` when no
-/// count can sit in a facet's window.
+/// Bring the `contains` keywords into canonical form: merge the windows of one schema, turn a
+/// `contains` every element satisfies into a length bound, and drop the ones that say nothing.
+/// `false` when no count fits in a `contains` window.
 /// ```text
 /// e.g.  {"type": "array", "contains": true, "minContains": 3}
 ///       =>  {"type": "array", "minItems": 3}
@@ -3860,30 +3870,36 @@ fn normalize_contains(leaf: &mut ArrayLeaf) -> bool {
     if leaf.contains.is_empty() {
         return true;
     }
-    let mut facets = std::mem::take(&mut leaf.contains);
-    facets.sort_by(|left, right| left.schema.cmp(&right.schema));
-    let mut merged: Vec<ContainsFacet> = Vec::with_capacity(facets.len());
-    for facet in facets {
+    let mut requirements = std::mem::take(&mut leaf.contains);
+    requirements.sort_by(|left, right| left.schema.cmp(&right.schema));
+    let mut merged: Vec<ContainsConstraint> = Vec::with_capacity(requirements.len());
+    for requirement in requirements {
         match merged.last_mut() {
-            // Two demands on one schema at once: the tighter end on each side.
-            Some(last) if last.schema == facet.schema => {
-                let minimum = last.effective_minimum().max(facet.effective_minimum());
+            // Two `contains` with the same schema: keep the tighter bound on each side.
+            Some(last) if last.schema == requirement.schema => {
+                let minimum = last
+                    .effective_minimum()
+                    .max(requirement.effective_minimum());
                 last.minimum = Some(minimum);
-                last.maximum = match (last.maximum.take(), facet.maximum) {
+                last.maximum = match (last.maximum.take(), requirement.maximum) {
                     (Some(left), Some(right)) => Some(left.min(right)),
                     (one, None) | (None, one) => one,
                 };
             }
-            _ => merged.push(facet),
+            _ => merged.push(requirement),
         }
     }
-    for mut facet in merged {
-        let minimum = facet.effective_minimum();
-        if facet.maximum.as_ref().is_some_and(|max| minimum > *max) {
+    for mut requirement in merged {
+        let minimum = requirement.effective_minimum();
+        if requirement
+            .maximum
+            .as_ref()
+            .is_some_and(|max| minimum > *max)
+        {
             return false;
         }
         // Every element matches, so the matching count is the length itself.
-        if matches!(facet.schema.kind(), SchemaKind::True) {
+        if matches!(requirement.schema.kind(), SchemaKind::True) {
             if !minimum.is_zero()
                 && leaf
                     .lengths
@@ -3893,7 +3909,7 @@ fn normalize_contains(leaf: &mut ArrayLeaf) -> bool {
             {
                 leaf.lengths.minimum = Some(minimum);
             }
-            if let Some(maximum) = facet.maximum {
+            if let Some(maximum) = requirement.maximum {
                 leaf.lengths.maximum = Some(match leaf.lengths.maximum.take() {
                     Some(current) => current.min(maximum),
                     None => maximum,
@@ -3902,26 +3918,26 @@ fn normalize_contains(leaf: &mut ArrayLeaf) -> bool {
             continue;
         }
         // No element matches, so the count is zero: below any positive minimum.
-        if matches!(facet.schema.kind(), SchemaKind::False) {
+        if matches!(requirement.schema.kind(), SchemaKind::False) {
             if minimum.is_zero() {
                 continue;
             }
             return false;
         }
-        if minimum.is_zero() && facet.maximum.is_none() {
+        if minimum.is_zero() && requirement.maximum.is_none() {
             continue;
         }
-        facet.minimum = (minimum != BoundCardinality::from(1)).then_some(minimum);
-        leaf.contains.push(facet);
+        requirement.minimum = (minimum != BoundCardinality::from(1)).then_some(minimum);
+        leaf.contains.push(requirement);
     }
     true
 }
 
-/// Check the `contains` demands against the settled length window: matching elements are elements,
-/// so the count they imply must fit under `maxItems`, and a `minItems` it implies is dropped as
-/// redundant.
+/// Check the `contains` keywords against the final length window: matching elements are
+/// elements, so the count they imply must fit under `maxItems`, and a `minItems` it implies is
+/// dropped as redundant.
 fn reconcile_contains_window(leaf: &mut ArrayLeaf, ctx: &CanonicalizationContext) -> bool {
-    let Some(implied) = implied_length_floor(&leaf.contains, ctx) else {
+    let Some(implied) = contains_min_length(&leaf.contains, ctx) else {
         return true;
     };
     if leaf
@@ -3945,61 +3961,61 @@ fn reconcile_contains_window(leaf: &mut ArrayLeaf, ctx: &CanonicalizationContext
             .minimum
             .as_ref()
             .is_none_or(|min| *min > implied),
-        "a length minimum the demands already imply is dropped"
+        "a length minimum the `contains` keywords already imply is dropped"
     );
     true
 }
 
-/// The shortest array the `contains` demands accept: one element cannot satisfy two demands
-/// sharing no value, so the counts of demands that are pairwise disjoint add up.
+/// The shortest array the `contains` keywords accept: one element cannot satisfy two `contains`
+/// sharing no value, so the counts of `contains` that are pairwise disjoint add up.
 /// ```text
 /// e.g.  {"type": "array", "contains": {"const": 1}, "allOf": [{"contains": {"const": 2}}]}
-///       =>  floor 2
+///       =>  minimum length 2
 ///
 ///       {"type": "array", "contains": {"type": "integer"}, "allOf": [{"contains": {"const": 1}}]}
-///       =>  floor 1
+///       =>  minimum length 1
 /// ```
-fn implied_length_floor(
-    demands: &[ContainsFacet],
+fn contains_min_length(
+    requirements: &[ContainsConstraint],
     ctx: &CanonicalizationContext,
 ) -> Option<BoundCardinality> {
-    // Taking the demands in descending order keeps the widest one, so the floor is never below the
+    // Taking the counts in descending order keeps the largest one, so the total is never below the
     // largest single count.
-    let mut order: Vec<&ContainsFacet> = demands.iter().collect();
-    order.sort_by_key(|facet| std::cmp::Reverse(facet.effective_minimum()));
+    let mut order: Vec<&ContainsConstraint> = requirements.iter().collect();
+    order.sort_by_key(|requirement| std::cmp::Reverse(requirement.effective_minimum()));
     let mut summed: Vec<&Schema> = Vec::new();
-    let mut floor: Option<BoundCardinality> = None;
-    for facet in order {
-        let minimum = facet.effective_minimum();
+    let mut total: Option<BoundCardinality> = None;
+    for requirement in order {
+        let minimum = requirement.effective_minimum();
         if minimum.is_zero() {
             continue;
         }
         let disjoint = summed.iter().all(|counted| {
             matches!(
-                intersect((*counted).clone(), facet.schema.clone(), ctx).kind(),
+                intersect((*counted).clone(), requirement.schema.clone(), ctx).kind(),
                 SchemaKind::False
             )
         });
         if !disjoint {
             continue;
         }
-        floor = match floor {
-            // Past the representable range the floor stays where it is, which only understates it.
+        total = match total {
+            // Past the representable range the total stays where it is, which only understates it.
             Some(current) => current.clone().checked_add(&minimum).or(Some(current)),
             None => Some(minimum),
         };
-        summed.push(&facet.schema);
+        summed.push(&requirement.schema);
     }
     debug_assert!(
-        demands
+        requirements
             .iter()
-            .map(ContainsFacet::effective_minimum)
+            .map(ContainsConstraint::effective_minimum)
             .max()
             .unwrap_or_default()
-            <= floor.clone().unwrap_or_default(),
-        "the floor holds at least the largest single demanded count"
+            <= total.clone().unwrap_or_default(),
+        "the total is at least the largest single `minContains`"
     );
-    floor
+    total
 }
 
 /// The longest array `uniqueItems` accepts when the tail draws from a finite domain: every element
@@ -4008,11 +4024,11 @@ fn implied_length_floor(
 /// draws from the body it names, read where the run resolves pointers.
 /// ```text
 /// e.g.  {"prefixItems": [{"const": true}], "items": {"type": "boolean"}, "uniqueItems": true}
-///       =>  ceiling 2, not 3
+///       =>  maximum length 2, not 3
 ///       {"items": {"$ref": "#/$defs/bit"}, "uniqueItems": true, "$defs": {"bit": {"type": "boolean"}}}
-///       =>  ceiling 2, once the pointer is read
+///       =>  maximum length 2, once the pointer is read
 /// ```
-fn distinct_length_ceiling(
+fn distinct_max_length(
     leaf: &ArrayLeaf,
     ctx: &CanonicalizationContext,
 ) -> Option<BoundCardinality> {
@@ -4026,21 +4042,21 @@ fn distinct_length_ceiling(
     Some(BoundCardinality::from(domain.saturating_add(independent)))
 }
 
-/// Check the `contains` demands against the element schemas: a demand is met only at a position
-/// whose own schema shares a value with it, so a demand asking for more matches than there are such
+/// Check the `contains` keywords against the element schemas: a `contains` matches only at a
+/// position whose own schema shares a value with it, so a `minContains` above the number of such
 /// positions leaves the leaf empty.
 /// ```text
 /// e.g.  {"type": "array", "contains": {"type": "integer"}, "items": {"type": "string"}}
 ///       =>  false
 /// ```
 fn reconcile_contains_positions(leaf: &ArrayLeaf, ctx: &CanonicalizationContext) -> bool {
-    for facet in &leaf.contains {
-        let minimum = facet.effective_minimum();
+    for requirement in &leaf.contains {
+        let minimum = requirement.effective_minimum();
         if minimum.is_zero() {
             continue;
         }
-        // Every element past the prefix answers to the tail alone, so once one of those positions
-        // can satisfy the demand, so can any number of them.
+        // Every element past the prefix is checked by the tail alone, so once one of those
+        // positions can match the `contains`, so can any number of them.
         let tail_reachable = leaf
             .lengths
             .maximum
@@ -4049,7 +4065,7 @@ fn reconcile_contains_positions(leaf: &ArrayLeaf, ctx: &CanonicalizationContext)
         if tail_reachable {
             let tail = leaf.items.clone().unwrap_or_else(Schema::truthy);
             if !matches!(
-                intersect(tail, facet.schema.clone(), ctx).kind(),
+                intersect(tail, requirement.schema.clone(), ctx).kind(),
                 SchemaKind::False
             ) {
                 continue;
@@ -4060,7 +4076,7 @@ fn reconcile_contains_positions(leaf: &ArrayLeaf, ctx: &CanonicalizationContext)
             .iter()
             .filter(|schema| {
                 !matches!(
-                    intersect((*schema).clone(), facet.schema.clone(), ctx).kind(),
+                    intersect((*schema).clone(), requirement.schema.clone(), ctx).kind(),
                     SchemaKind::False
                 )
             })
@@ -4072,7 +4088,7 @@ fn reconcile_contains_positions(leaf: &ArrayLeaf, ctx: &CanonicalizationContext)
     true
 }
 
-/// Fold an array leaf's per-index and tail element constraints into canonical form.
+/// Bring an array leaf's per-index and tail element constraints into canonical form.
 fn normalize_items(leaf: &mut ArrayLeaf) {
     // A tail accepting every value constrains no element beyond the prefix.
     if leaf
@@ -4103,7 +4119,8 @@ fn normalize_items(leaf: &mut ArrayLeaf) {
     {
         cap_length(leaf, rejecting);
     }
-    // No array reaches a prefix index at or beyond the length ceiling, so those schemas never apply.
+    // No array reaches a prefix index at or beyond the maximum length, so those schemas never
+    // apply.
     if leaf.lengths.maximum.is_some() {
         let keep = reachable_prefix_len(leaf);
         leaf.prefix.truncate(keep);
@@ -4133,15 +4150,15 @@ fn normalize_items(leaf: &mut ArrayLeaf) {
     );
     debug_assert!(
         reachable_prefix_len(leaf) == leaf.prefix.len(),
-        "a prefix schema beyond the length ceiling survived normalization"
+        "a prefix schema beyond the maximum length remained after normalization"
     );
     debug_assert!(
         !unreachable_tail(leaf),
-        "a tail beyond the length ceiling survived normalization"
+        "a tail beyond the maximum length remained after normalization"
     );
 }
 
-/// Whether the length ceiling leaves no element for the tail to govern.
+/// Whether the maximum length leaves no element for the tail to check.
 fn unreachable_tail(leaf: &ArrayLeaf) -> bool {
     leaf.items.is_some()
         && leaf
@@ -4165,21 +4182,21 @@ fn reachable_prefix_len(leaf: &ArrayLeaf) -> usize {
         .count()
 }
 
-/// Cap the length window so no array reaches index `ceiling`, then drop the unreachable prefix tail
-/// and the now-unreachable element tail.
-fn cap_length(leaf: &mut ArrayLeaf, ceiling: usize) {
-    let ceiling = BoundCardinality::from(ceiling as u64);
+/// Cap the length window so no array reaches index `max_length`, then drop the unreachable prefix
+/// tail and the now-unreachable element tail.
+fn cap_length(leaf: &mut ArrayLeaf, max_length: usize) {
+    let max_length = BoundCardinality::from(max_length as u64);
     leaf.lengths.maximum = Some(match leaf.lengths.maximum.take() {
-        Some(max) => max.min(ceiling),
-        None => ceiling,
+        Some(max) => max.min(max_length),
+        None => max_length,
     });
     let keep = reachable_prefix_len(leaf);
     leaf.prefix.truncate(keep);
     leaf.items = None;
 }
 
-/// Keep the arrays both leaves accept: the narrower window, the distinctness both demand, and
-/// elements both leaves accept at every index. `None` when one side demands distinct elements and
+/// Keep the arrays both leaves accept: the narrower window, the distinctness both require, and
+/// elements both leaves accept at every index. `None` when one side requires distinct elements and
 /// the other a repeat, which no array does at once.
 fn intersect_array_leaves(
     first: &ArrayLeaf,
@@ -4196,7 +4213,7 @@ fn intersect_array_leaves(
     let length = first.prefix.len().max(second.prefix.len());
     let mut prefix = Vec::with_capacity(length);
     for index in 0..length {
-        // The longer prefix always supplies a schema at every index below `length`, so an index the
+        // The longer prefix always provides a schema at every index below `length`, so an index the
         // shorter one leaves open falls back to its tail, and the pair always has something to keep.
         let left = element_constraint(first, index);
         let right = element_constraint(second, index);
@@ -4239,7 +4256,7 @@ fn has_duplicate_elements(elements: &[Value]) -> bool {
         .any(|(index, element)| elements[..index].contains(element))
 }
 
-/// Whether the elements repeat, or do not, as the leaf demands.
+/// Whether the elements repeat, or do not, as the leaf requires.
 fn satisfies_distinctness(leaf: &ArrayLeaf, elements: &[Value]) -> bool {
     match leaf.distinctness {
         Distinctness::Unconstrained => true,
@@ -4268,48 +4285,48 @@ fn array_leaf_accepts(
     contains_verdict(
         &leaf.contains,
         items,
-        UncheckableFacet::Undecided,
+        UncheckableKeyword::Undecided,
         form,
         ctx,
     )
     .and(Verdict::all(items.iter().enumerate().map(
         |(index, element)| match element_schema(leaf, index) {
             Some(schema) => {
-                accepts_in_form(schema, element, UncheckableFacet::Undecided, form, ctx)
+                accepts_in_form(schema, element, UncheckableKeyword::Undecided, form, ctx)
             }
             None => Verdict::Accepts,
         },
     )))
 }
 
-/// How the `contains` demands read `elements`. An undecided element leaves the matching count an
+/// How the `contains` keywords read `elements`. An undecided element leaves the matching count an
 /// interval: `definite` counts sure matches, `possible` also the undecided ones. A window missed
 /// at both readings rejects; one missed at only one stays undecided.
 fn contains_verdict(
-    facets: &[ContainsFacet],
+    requirements: &[ContainsConstraint],
     elements: &[Value],
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     let mut verdict = Verdict::Accepts;
-    for facet in facets {
+    for requirement in requirements {
         let mut definite: u64 = 0;
         let mut possible: u64 = 0;
         for element in elements {
-            match accepts_in_form(&facet.schema, element, uncheckable, form, ctx) {
+            match accepts_in_form(&requirement.schema, element, uncheckable, form, ctx) {
                 Verdict::Accepts => {
                     definite += 1;
                     possible += 1;
                 }
                 Verdict::Unknown => possible += 1,
                 // Draft 4 reads `1` and `1.0` as one value but gives them different types, so a
-                // demand for `integer` takes the first and refuses the second. The element then
-                // matches the demand on part of what it stands for, which counts toward
+                // `contains` of `integer` accepts the first and rejects the second. The element
+                // then matches the `contains` on part of what it stands for, which counts toward
                 // `maxContains` but not `minContains`.
                 Verdict::Rejects => {
                     if !ctx.integer_valued_numbers_are_integers()
-                        && !rejects_value(&facet.schema, element, ctx)
+                        && !rejects_value(&requirement.schema, element, ctx)
                     {
                         possible += 1;
                     }
@@ -4318,13 +4335,19 @@ fn contains_verdict(
         }
         let definite = BoundCardinality::from(definite);
         let possible = BoundCardinality::from(possible);
-        if possible < facet.effective_minimum()
-            || facet.maximum.as_ref().is_some_and(|max| definite > *max)
+        if possible < requirement.effective_minimum()
+            || requirement
+                .maximum
+                .as_ref()
+                .is_some_and(|max| definite > *max)
         {
             return Verdict::Rejects;
         }
-        if definite < facet.effective_minimum()
-            || facet.maximum.as_ref().is_some_and(|max| possible > *max)
+        if definite < requirement.effective_minimum()
+            || requirement
+                .maximum
+                .as_ref()
+                .is_some_and(|max| possible > *max)
         {
             verdict = Verdict::Unknown;
         }
@@ -4341,8 +4364,7 @@ enum MemberRestriction {
 }
 
 /// Restrict `member` to the arrays the leaf accepts. `Partial` arises when a nested constraint
-/// accepts the member as `1` but not as `1.0`, or when a symbolic `contains` demand is
-/// undecidable.
+/// accepts the member as `1` but not as `1.0`, or when a symbolic `contains` is undecidable.
 // e.g.  Draft 4, allOf [
 //         {"enum": [[1]]},
 //         {"items": {"type": "integer"}}
@@ -4365,13 +4387,13 @@ fn restrict_array_member(
     if !satisfies_distinctness(leaf, elements) {
         return MemberRestriction::Empty;
     }
-    // Counting the elements of a finite member leaves the demand undecided across a symbolic
-    // reference or a Draft 4 integer type, and that demand must survive on the member. A facet no
-    // checker covers already counted, toward both `minContains` and `maxContains`.
+    // Counting the elements of a finite member leaves the `contains` undecided across a symbolic
+    // reference or a Draft 4 integer type, and that `contains` must remain on the member. A keyword
+    // no checker covers is already counted toward both `minContains` and `maxContains`.
     let (mut full, contains) = match contains_verdict(
         &leaf.contains,
         elements,
-        UncheckableFacet::Skipped,
+        UncheckableKeyword::Skipped,
         NumberForm::Both,
         ctx,
     ) {
@@ -4385,8 +4407,8 @@ fn restrict_array_member(
             || leaf
                 .contains
                 .iter()
-                .any(|facet| contains_reference(&facet.schema)),
-        "outside Draft 4 only reference-bearing contains facets survive an undecidable finite member"
+                .any(|requirement| contains_reference(&requirement.schema)),
+        "outside Draft 4 only `contains` holding a reference remain on an undecidable finite member"
     );
     let mut restricted = Vec::with_capacity(elements.len());
     for (index, element) in elements.iter().enumerate() {
@@ -4411,7 +4433,7 @@ fn restrict_array_member(
     if full {
         debug_assert!(
             contains.is_empty(),
-            "a fully accepted array has no unresolved contains demand"
+            "a fully accepted array has no unresolved `contains`"
         );
         return MemberRestriction::Full;
     }
@@ -4423,7 +4445,7 @@ fn restrict_array_member(
                 maximum: Some(length),
             },
             // Element pinning preserves elementwise equality, so the member's own repeats
-            // carry over and the pinned tuple needs no distinctness demand of its own.
+            // stay and the pinned tuple needs no distinctness constraint of its own.
             distinctness: Distinctness::Unconstrained,
             prefix: restricted,
             items: None,
@@ -4449,17 +4471,17 @@ pub(crate) fn no_key_breaks(violation: &ObjectViolation) -> bool {
     }
 }
 
-/// Pack an object facet set into a node, collapsing the leaves that say something simpler.
+/// Pack an object keyword set into a node, collapsing the leaves that say something simpler.
 pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -> Schema {
     normalize_additional(&mut leaf, ctx);
     normalize_property_names(&mut leaf, ctx);
-    // A demand no key can break accepts nothing; negation never builds one, so reaching here is a
-    // constructor bug.
+    // A violation no key can cause accepts nothing; negation never builds one, so reaching here is
+    // a constructor bug.
     debug_assert!(
         !leaf.violations.iter().any(no_key_breaks),
-        "a demand no key can break survived construction"
+        "a violation no key can cause remained after construction"
     );
-    // Every key must satisfy the constraint, yet a demand needs one that breaks it.
+    // Every key must satisfy the constraint, yet a violation needs one that breaks it.
     if let Some(names) = &leaf.property_names {
         for violation in &leaf.violations {
             let ObjectViolation::NameFails(violated) = violation else {
@@ -4478,7 +4500,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
             }
         }
     }
-    // Every undeclared key's value must satisfy `additionalProperties`, yet a demand needs one
+    // Every undeclared key's value must satisfy `additionalProperties`, yet a violation needs one
     // that breaks it.
     if let Some(leaf_additional) = &leaf.additional {
         for violation in &leaf.violations {
@@ -4497,9 +4519,9 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
             }
         }
     }
-    // A required key already breaks the schema a `NameFails` demand names, so the key alone
-    // supplies the "some key breaks it" the demand needs; keeping the demand names the same
-    // value set twice.
+    // A required key already breaks the schema a `NameFails` violation names, so the key alone is
+    // the breaking key the violation needs; keeping the violation would give one value set two
+    // forms.
     // e.g.  allOf [{"not": {"type": "object", "propertyNames": {"maxLength": 2}}},
     //              {"type": "object", "required": ["abc"]}]
     //       =>  {"type": "object", "required": ["abc"]}
@@ -4512,8 +4534,8 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
             .iter()
             .any(|key| matches!(accepts_key(violated, key, ctx), Verdict::Rejects))
     });
-    // A surviving demand needs a key none of the required ones can be, so it needs a key beyond
-    // them; the size ceiling then has to leave room for one, or no object can carry the violation.
+    // A remaining violation needs a key none of the required ones can be, so it needs a key beyond
+    // them; `maxProperties` then has to leave room for one, or no object can have the violation.
     // e.g.  {"type": "object", "maxProperties": 1, "minProperties": 1, "required": ["a"],
     //        "properties": {"a": {"type": "string"}},
     //        "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}
@@ -4544,13 +4566,13 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     }
     drop_additional_no_key_reaches(&mut leaf, ctx);
     expand_additional_over_accepted_keys(&mut leaf, ctx);
-    // A leaf no facet survives on accepts every object, which the bare type set already describes;
+    // A leaf with no keyword left accepts every object, which the bare type set already describes;
     // keeping the leaf shape would give one value set two IR forms.
     if leaf.spans_domain() {
         return type_set_schema(JsonTypeSet::from(JsonType::Object));
     }
     // A stored `propertyNames` says something about the keys, in the domain keys live in: one
-    // accepting every string or none at all was folded into the facets above, and one narrowing
+    // accepting every string or none at all was merged into the keywords above, and one narrowing
     // never reached was dropped there rather than left for a reader that cannot read it.
     debug_assert!(
         !leaf.property_names.as_ref().is_some_and(|names| {
@@ -4560,7 +4582,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
         }),
         "a key constraint survived normalization without constraining keys"
     );
-    // A key no applicable schema leaves a value for can never be present, so demanding it accepts
+    // A key no applicable schema leaves a value for can never be present, so requiring it accepts
     // nothing. Several schemas can apply to one key, and each alone may still accept something.
     // e.g.  {"type": "object", "properties": {"a": false}, "required": ["a"]}  =>  {"not": {}}
     // e.g.  {"type": "object", "required": ["ab"],
@@ -4573,7 +4595,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     {
         return Schema::falsy();
     }
-    // A key the property names reject can never be present, so demanding it accepts nothing.
+    // A key the property names reject can never be present, so requiring it accepts nothing.
     // Collapsing to `False` narrows the schema, so only a definite rejection collapses.
     // e.g.  {"type": "object", "propertyNames": {"const": "foo"}, "required": ["bar"]}
     //       =>  {"not": {}}
@@ -4586,8 +4608,8 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
             return Schema::falsy();
         }
     }
-    // Property entries saying nothing go first, or a vacuous named key becomes a fold target and
-    // carries the pattern schema as a permanent entry the pattern-only form lacks.
+    // Property entries saying nothing go first; otherwise the matching patterns merge into such a
+    // key, which then keeps an entry the pattern-only form lacks.
     normalize_properties(&mut leaf, ctx);
     normalize_pattern_properties(&mut leaf, ctx);
     // Required keys filling `maxProperties` leave no slot for any other key, so an entry
@@ -4605,21 +4627,21 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
         leaf.properties
             .retain(|key, _| required.binary_search(key).is_ok());
     }
-    // A required key already demands a property, and so does a demand that some key break a
-    // rule, so a minimum they cover says nothing more.
+    // A required key already needs one property present, and so does a violation, which needs a
+    // key that breaks a rule, so a minimum they cover adds nothing.
     // e.g.  {"type": "object", "required": ["a", "b"], "minProperties": 2}
     //       =>  {"type": "object", "required": ["a", "b"]}
     // e.g.  {"type": "object", "minProperties": 1, "not": {"propertyNames": {"pattern": "^a"}}}
     //       =>  {"type": "object", "not": {"propertyNames": {"pattern": "^a"}}}
-    let mut demanded = leaf.required_count();
-    if !leaf.violations.is_empty() && demanded.is_zero() {
-        demanded = BoundCardinality::from(1);
+    let mut implied_size = leaf.required_count();
+    if !leaf.violations.is_empty() && implied_size.is_zero() {
+        implied_size = BoundCardinality::from(1);
     }
     if leaf
         .sizes
         .minimum
         .as_ref()
-        .is_some_and(|min| *min <= demanded)
+        .is_some_and(|min| *min <= implied_size)
     {
         leaf.sizes.minimum = None;
     }
@@ -4639,9 +4661,10 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     let Some(leaf) = NonEmpty::new(leaf) else {
         return Schema::falsy();
     };
-    // A ceiling of zero present keys accepts the empty object and nothing else, whether written as
+    // A maximum of zero present keys accepts the empty object and nothing else, whether written as
     // `maxProperties: 0` or as a finite key set whose every key is forbidden; a required key or a
-    // demand would have emptied the leaf above, both needing a key the ceiling leaves no slot for.
+    // violation would have emptied the leaf above, as both need a key the maximum leaves no room
+    // for.
     // e.g.  {"type": "object", "maxProperties": 0}  =>  {"const": {}}
     // e.g.  {"type": "object", "propertyNames": {"const": "a"}, "properties": {"a": false}}
     //       =>  {"const": {}}
@@ -4703,7 +4726,7 @@ fn normalize_property_names(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext
     leaf.property_names = Some(names);
 }
 
-/// Fold away an `additionalProperties` that adds nothing: one accepting every value says nothing,
+/// Drop an `additionalProperties` that adds nothing: one accepting every value says nothing,
 /// and one accepting none closes the map, which `propertyNames` states.
 fn normalize_additional(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     let Some(additional) = leaf.additional.take() else {
@@ -4713,7 +4736,7 @@ fn normalize_additional(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
         return;
     }
     // `additionalProperties: false` closes the map to the declared keys - including every key a
-    // pattern entry matches, or those would be barred too.
+    // pattern entry matches, or those would be excluded too.
     if matches!(additional.kind(), SchemaKind::False) {
         let named = leaf.properties.keys().map(|key| {
             Schema::new(SchemaKind::Const(CanonicalJson::from_value(
@@ -4739,7 +4762,7 @@ fn normalize_additional(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     leaf.additional = Some(additional);
 }
 
-/// Drop an `additionalProperties` no key answers to: where `patternProperties` already matches
+/// Drop an `additionalProperties` that checks no key: where `patternProperties` already matches
 /// every key `propertyNames` accepts, it applies to nothing.
 /// e.g.  {"type": "object", "propertyNames": {"pattern": "^a"},
 ///        "patternProperties": {"^a": {"type": "integer"}}, "additionalProperties": {"type": "string"}}
@@ -4769,7 +4792,7 @@ fn drop_additional_no_key_reaches(leaf: &mut ObjectLeaf, ctx: &CanonicalizationC
                 .get()
                 .patterns
                 .iter()
-                .any(|demanded| leaf.pattern_properties.contains_key(demanded))),
+                .any(|pattern| leaf.pattern_properties.contains_key(pattern))),
     };
     if unreachable {
         leaf.additional = None;
@@ -4812,7 +4835,7 @@ fn normalize_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     let names = leaf.property_names.clone();
     let has_additional = leaf.additional.is_some();
     // A finite `propertyNames` decides every key by membership, and the property map hands the
-    // keys over in the order the set is sorted in, so one walk over it settles the whole map.
+    // keys over in the order the set is sorted in, so one walk over it decides the whole map.
     let mut accepted = names
         .as_ref()
         .and_then(|names| names.kind().finite_values())
@@ -4830,9 +4853,9 @@ fn normalize_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     });
 }
 
-/// Fold the pattern map into the facets able to hold what it says: an entry saying nothing goes
-/// unless it exempts matching keys from `additionalProperties`; a pattern matching a
-/// named key moves onto that key's schema.
+/// Merge the pattern map into the keywords able to hold what it says: an entry saying nothing goes
+/// unless it exempts matching keys from `additionalProperties`; a pattern matching a named key
+/// moves onto that key's schema.
 fn normalize_pattern_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationContext) {
     let has_additional = leaf.additional.is_some();
     leaf.pattern_properties
@@ -4852,11 +4875,11 @@ fn normalize_pattern_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationCon
         }
         return;
     }
-    // A named key is checked by its own schema and by every pattern matching it, so the two fold
+    // A named key is checked by its own schema and by every pattern matching it, so the two merge
     // together. The pattern stays: it still reaches the keys the property map does not name.
     // e.g.  {"type": "object", "properties": {"ab": {"type": "string"}},
     //        "patternProperties": {"^a": {"minLength": 2}}}
-    //       =>  properties `ab` carries both, and `^a` still governs `ac`
+    //       =>  properties `ab` holds both, and `^a` still checks `ac`
     let patterns = leaf.pattern_properties.clone();
     let keys: Vec<Arc<str>> = leaf.properties.keys().cloned().collect();
     for key in keys {
@@ -4864,7 +4887,7 @@ fn normalize_pattern_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationCon
     }
 }
 
-/// Intersect into `properties` what every pattern matching `key` demands of it.
+/// Intersect into `properties` what every pattern matching `key` requires of it.
 fn merge_matching_patterns(
     properties: &mut PropertyMap,
     patterns: &PropertyMap,
@@ -4883,7 +4906,7 @@ fn merge_matching_patterns(
     }
 }
 
-/// The keys a finite `propertyNames` accepts, when the leaf carries one.
+/// The keys a finite `propertyNames` accepts, when the leaf has one.
 fn accepted_keys(leaf: &ObjectLeaf) -> Option<Vec<Arc<str>>> {
     let values = leaf.property_names.as_ref()?.kind().finite_values()?;
     Some(
@@ -4901,7 +4924,7 @@ fn accepted_keys(leaf: &ObjectLeaf) -> Option<Vec<Arc<str>>> {
     )
 }
 
-/// What the leaf demands of `key`: its entry, or `additionalProperties` where that applies,
+/// What the leaf requires of `key`: its entry, or `additionalProperties` where that applies,
 /// intersected with every matching pattern schema.
 fn key_schema(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> Schema {
     let mut schema = leaf
@@ -4927,7 +4950,7 @@ pub(crate) fn matches_key(pattern: &Arc<str>, key: &str, ctx: &CanonicalizationC
 }
 
 /// Restrict `propertyNames` to the string domain: keys are always strings, so the branches a bare
-/// facet keeps for other types say nothing about them.
+/// keyword keeps for other types say nothing about them.
 fn narrow_to_strings(names: Schema, ctx: &CanonicalizationContext) -> Schema {
     let strings = Schema::new(SchemaKind::MultiType(JsonTypeSet::from(JsonType::String)));
     intersect(names, strings, ctx)
@@ -4952,7 +4975,7 @@ fn is_string_domain(kind: &SchemaKind) -> bool {
             .iter()
             .any(|branch| is_string_domain(branch.kind())),
         // A typed group exists only under Draft 4, which has no `propertyNames`; grouping it here
-        // keeps the answer conservative, and narrowing is the identity on any string-domain schema.
+        // keeps the result conservative, and narrowing is the identity on any string-domain schema.
         SchemaKind::True
         | SchemaKind::TypedGroup { .. }
         | SchemaKind::Integer(_)
@@ -4978,11 +5001,11 @@ fn accepts_key(names: &Schema, key: &str, ctx: &CanonicalizationContext) -> Verd
                 .iter()
                 .any(|value| matches!(value.as_value(), Value::String(text) if text == key)),
         ),
-        // `propertyNames` survives on an object leaf, so an undecided facet needs no reading of
+        // `propertyNames` remains on an object leaf, so an undecided keyword needs no reading of
         // its own here: the leaf that keeps it passes it to the validator.
         SchemaKind::String(leaf) => {
             let matchers = StringMatchers::compile(leaf.get(), ctx);
-            string_leaf_accepts_text(leaf.get(), &matchers, key, UncheckableFacet::Undecided)
+            string_leaf_accepts_text(leaf.get(), &matchers, key, UncheckableKeyword::Undecided)
         }
         SchemaKind::AnyOf(branches) => Verdict::any(
             branches
@@ -4997,11 +5020,11 @@ fn accepts_key(names: &Schema, key: &str, ctx: &CanonicalizationContext) -> Verd
                 .map(|branch| accepts_key(branch, key, ctx)),
         ),
         SchemaKind::Not(_) | SchemaKind::OneOf(_) | SchemaKind::Reference(_) => Verdict::Unknown,
-        // An opaque `allOf` branch keeps the narrowing intersection from folding into a string leaf, so
-        // the type set it introduced stays a branch of its own.
+        // An opaque `allOf` branch keeps the narrowing intersection from merging into a string
+        // leaf, so the type set it introduced stays a branch of its own.
         SchemaKind::MultiType(set) => Verdict::from_bool(set.contains(JsonType::String)),
         // Normalization stores the rest of `propertyNames` as a string value set, a string leaf,
-        // or a union of those: everything else was narrowed or folded away.
+        // or a union of those: everything else was narrowed or merged away.
         SchemaKind::TypedGroup { .. }
         | SchemaKind::True
         | SchemaKind::False
@@ -5035,7 +5058,7 @@ pub(crate) fn rejects_value(schema: &Schema, value: &Value, ctx: &Canonicalizati
 pub(crate) fn accepts_value(
     schema: &Schema,
     value: &Value,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     accepts_in_form(schema, value, uncheckable, NumberForm::Both, ctx)
@@ -5047,7 +5070,7 @@ pub(crate) fn accepts_value(
 pub(crate) fn accepts_written_value(
     schema: &Schema,
     value: &Value,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
     accepts_in_form(schema, value, uncheckable, NumberForm::AsWritten, ctx)
@@ -5056,7 +5079,7 @@ pub(crate) fn accepts_written_value(
 fn accepts_in_form(
     schema: &Schema,
     value: &Value,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
@@ -5070,15 +5093,16 @@ fn accepts_in_form(
     )
 }
 
-/// What each target read so far says about one value. Several pointers to one target meet the
-/// value where a schema combines them, and targets combining the same ones nest.
+/// What each target read so far says about one value. A schema can combine several pointers to
+/// one target, and targets that combine the same pointers can nest, so without this map one walk
+/// would check the value against the same target many times.
 type TargetVerdicts = AHashMap<Arc<str>, Verdict>;
 
 /// [`accepts_in_form`] with the targets already read against `value`.
 fn accepts_one_value(
     schema: &Schema,
     value: &Value,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
     targets: &mut TargetVerdicts,
@@ -5116,10 +5140,10 @@ fn accepts_one_value(
             return written;
         }
     }
-    // Intersection reads a facet no checker covers the way a validator without one does, so its
-    // "yes" is definite only when the schema carries none.
-    if matches!(uncheckable, UncheckableFacet::Undecided)
-        && has_uncheckable_string_facet(schema, ctx)
+    // Intersection reads a keyword no checker covers the way a validator without one does, so its
+    // "yes" is definite only when the schema has none.
+    if matches!(uncheckable, UncheckableKeyword::Undecided)
+        && has_uncheckable_string_keyword(schema, ctx)
     {
         return Verdict::Unknown;
     }
@@ -5132,7 +5156,7 @@ fn accepts_one_value(
 fn accepts_keyword_by_keyword(
     schema: &Schema,
     value: &Value,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
     targets: &mut TargetVerdicts,
@@ -5234,7 +5258,7 @@ fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationCo
             },
             Value::Number(number),
         ) if number.is_i64() || number.is_u64() => Verdict::Accepts,
-        // What is left of a whole number once its integer form is barred: the value itself when
+        // What is left of a whole number once its integer form is excluded: the value itself when
         // written with a fraction.
         (SchemaKind::Number(leaf), Value::Number(number))
             if leaf.get().excludes_integers && !(number.is_i64() || number.is_u64()) =>
@@ -5269,8 +5293,8 @@ fn holds_unreadable_reference(schema: &Schema, ctx: &CanonicalizationContext) ->
 /// The targets one walk for an unreadable pointer has opened.
 struct ReferenceWalk {
     opened: AHashSet<Arc<str>>,
-    /// Whether the walk passed a target it had opened without an answer the context records, so a
-    /// "readable" answer below it may still change once that target is read.
+    /// Whether the walk passed a target it had opened without a result the context records, so a
+    /// "readable" result below it may still change once that target is read.
     skipped: bool,
 }
 
@@ -5318,7 +5342,7 @@ fn unreadable_reference(
             leaf.prefix
                 .iter()
                 .chain(&leaf.items)
-                .chain(leaf.contains.iter().map(|facet| &facet.schema))
+                .chain(leaf.contains.iter().map(|requirement| &requirement.schema))
                 .any(|schema| unreadable_reference(schema, ctx, walk))
         }
         SchemaKind::Object(leaf) => {
@@ -5381,8 +5405,8 @@ pub(crate) fn contains_reference(schema: &Schema) -> bool {
                     return true;
                 }
             }
-            for facet in &leaf.contains {
-                if contains_reference(&facet.schema) {
+            for requirement in &leaf.contains {
+                if contains_reference(&requirement.schema) {
                     return true;
                 }
             }
@@ -5430,34 +5454,38 @@ pub(crate) fn contains_reference(schema: &Schema) -> bool {
     }
 }
 
-/// Every format, media type, or encoding `schema` demands or bars that this draft cannot check.
+/// Every format, media type, or encoding `schema` requires or excludes that this draft cannot
+/// check.
 ///
-/// Pointers are read through: a facet behind a `$ref` counts the same as one written inline.
-pub(crate) fn uncheckable_string_facets(
+/// Pointers are read through: a keyword behind a `$ref` counts the same as one written inline.
+pub(crate) fn uncheckable_string_keywords(
     schema: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Arc<BTreeSet<Arc<str>>> {
-    ctx.uncheckable_facets(schema, || {
+    ctx.uncheckable_keywords(schema, || {
         let mut found = BTreeSet::new();
-        collect_uncheckable_string_facets(schema, ctx, &mut AHashSet::new(), &mut found);
+        collect_uncheckable_string_keywords(schema, ctx, &mut AHashSet::new(), &mut found);
         found
     })
 }
 
-/// Whether `schema` demands or bars any facet this draft cannot check.
-pub(crate) fn has_uncheckable_string_facet(schema: &Schema, ctx: &CanonicalizationContext) -> bool {
-    !uncheckable_string_facets(schema, ctx).is_empty()
+/// Whether `schema` requires or excludes any keyword this draft cannot check.
+pub(crate) fn has_uncheckable_string_keyword(
+    schema: &Schema,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    !uncheckable_string_keywords(schema, ctx).is_empty()
 }
 
 /// `walked` holds the targets already scanned, so a name reached twice is scanned once.
-fn collect_uncheckable_string_facets(
+fn collect_uncheckable_string_keywords(
     schema: &Schema,
     ctx: &CanonicalizationContext,
     walked: &mut AHashSet<Arc<str>>,
     found: &mut BTreeSet<Arc<str>>,
 ) {
     let walk = |schema: &Schema, walked: &mut AHashSet<Arc<str>>, found: &mut BTreeSet<_>| {
-        collect_uncheckable_string_facets(schema, ctx, walked, found);
+        collect_uncheckable_string_keywords(schema, ctx, walked, found);
     };
     match schema.kind() {
         SchemaKind::Reference(uri) => {
@@ -5532,13 +5560,13 @@ fn collect_uncheckable_string_facets(
                 .prefix
                 .iter()
                 .chain(leaf.items.iter())
-                .chain(leaf.contains.iter().map(|facet| &facet.schema))
+                .chain(leaf.contains.iter().map(|requirement| &requirement.schema))
             {
                 walk(schema, walked, found);
             }
         }
 
-        // A typed group's body is a value set, which carries no format or content check.
+        // A typed group's body is a value set, which has no format or content check.
         SchemaKind::TypedGroup { .. }
         | SchemaKind::MultiType(_)
         | SchemaKind::Integer(_)
@@ -5597,7 +5625,7 @@ fn intersect_object_leaves(
     }
 }
 
-/// What one leaf's `additionalProperties` demands of `key`, which is nothing unless that leaf
+/// What one leaf's `additionalProperties` requires of `key`, which is nothing unless that leaf
 /// leaves the key to `additionalProperties` - naming it or matching it with a pattern takes it away.
 fn additional_for_key<'leaf>(
     leaf: &'leaf ObjectLeaf,
@@ -5618,7 +5646,7 @@ fn additional_for_unnamed_key<'leaf>(
 ) -> Option<&'leaf Schema> {
     debug_assert!(
         !leaf.properties.contains_key(key),
-        "a named key answers to its entry, never to `additionalProperties`"
+        "a named key is checked by its entry, never by `additionalProperties`"
     );
     let additional = leaf.additional.as_ref()?;
     (!leaf
@@ -5628,9 +5656,9 @@ fn additional_for_unnamed_key<'leaf>(
     .then_some(additional)
 }
 
-/// The entry for every key either leaf names, intersecting what both sides demand of it: the stored
-/// entry where the side names the key, and the side's `additionalProperties` where it leaves the key to it.
-/// Both maps are sorted, so one walk over the two visits each key once in order.
+/// The entry for every key either leaf names, intersecting what both sides require of it: the
+/// stored entry where the side names the key, and the side's `additionalProperties` where it leaves
+/// the key to it. Both maps are sorted, so one walk over the two visits each key once in order.
 fn intersect_property_entries(
     first: &ObjectLeaf,
     second: &ObjectLeaf,
@@ -5641,7 +5669,7 @@ fn intersect_property_entries(
     let mut entries = Vec::with_capacity(left.len() + right.len());
     let (mut next_left, mut next_right) = (0, 0);
     loop {
-        let (key, demands) = match (left.get(next_left), right.get(next_right)) {
+        let (key, sides) = match (left.get(next_left), right.get(next_right)) {
             (None, None) => break,
             (Some((key, entry)), None) => {
                 next_left += 1;
@@ -5682,7 +5710,7 @@ fn intersect_property_entries(
                 }
             },
         };
-        let entry = demands
+        let entry = sides
             .into_iter()
             .flatten()
             .cloned()
@@ -5693,9 +5721,9 @@ fn intersect_property_entries(
     PropertyMap::from_sorted(entries)
 }
 
-/// The pattern entries of both leaves, intersected where they share a pattern. A side carrying no pattern
-/// of its own sends every key the other side's patterns match to its `additionalProperties`, which
-/// is intersected into each of those entries.
+/// The pattern entries of both leaves, intersected where they share a pattern. A side with no
+/// pattern of its own sends every key the other side's patterns match to its
+/// `additionalProperties`, which is intersected into each of those entries.
 fn intersect_pattern_entries(
     first: &ObjectLeaf,
     second: &ObjectLeaf,
@@ -5725,13 +5753,13 @@ fn intersect_pattern_entries(
     entries
 }
 
-/// Whether the merged entries say exactly what both leaves demand of every key.
+/// Whether the merged entries say exactly what both leaves require of every key.
 ///
 /// Two pattern maps beside an `additionalProperties` would need to know which keys the patterns
-/// share, since a key only one map matches answers to the other map's `additionalProperties` and a
-/// key both match answers to neither. A key the side with `additionalProperties` names is outside
-/// it, so the merge stays exact only where that `additionalProperties` accepts the key's merged
-/// entry.
+/// share, since a key only one map matches is checked by the other map's `additionalProperties` and
+/// a key both maps match is checked by neither. A key the side with `additionalProperties` names is
+/// outside it, so the merge stays exact only where that `additionalProperties` accepts the key's
+/// merged entry.
 fn entries_capture_both_leaves(
     first: &ObjectLeaf,
     second: &ObjectLeaf,
@@ -5739,9 +5767,9 @@ fn entries_capture_both_leaves(
     ctx: &CanonicalizationContext,
 ) -> bool {
     if !first.pattern_properties.is_empty() && !second.pattern_properties.is_empty() {
-        // Maps naming the same patterns match the same keys, so no key answers to one map's
-        // `additionalProperties` without answering to the other's, and the entries carry both sides
-        // for every key either matches. With `additionalProperties` on neither side there is
+        // Maps naming the same patterns match the same keys, so no key is checked by one map's
+        // `additionalProperties` without being checked by the other's, and the entries hold both
+        // sides for every key either matches. With `additionalProperties` on neither side there is
         // nothing to place in the first place.
         let same_keys = first
             .pattern_properties
@@ -5754,7 +5782,7 @@ fn entries_capture_both_leaves(
 }
 
 /// Whether `with_additional`'s `additionalProperties`, intersected into every pattern entry
-/// `patterned` carries, leaves the keys `with_additional` names as they were.
+/// `patterned` has, leaves the keys `with_additional` names as they were.
 fn additional_leaves_named_entries_alone(
     with_additional: &ObjectLeaf,
     patterned: &ObjectLeaf,
@@ -5780,7 +5808,7 @@ fn additional_leaves_named_entries_alone(
 
 /// Restrict `member` to the objects the leaf accepts. `Partial` arises only under Draft 4, where a
 /// property schema pins a nested whole number to its integer form - less than the member
-/// accepts, and something only an object leaf demanding exactly the member's keys can express.
+/// accepts, and something only an object leaf requiring exactly the member's keys can express.
 // e.g.  Draft 4, allOf [
 //         {"enum": [{"a": 1}]},
 //         {"type": "object", "properties": {"a": {"type": "integer"}}}
@@ -5848,15 +5876,15 @@ fn restrict_object_member(
                     {
                         continue;
                     }
-                    // The demand needs this value to fail `additional`, but `accepts_value` asks
+                    // The violation needs this value to fail `additional`, but `accepts_value` asks
                     // about every value equal to it: under Draft 4 `1` equals `1.0`, which an
-                    // integer schema turns away while `1` passes. Only a schema accepting neither
+                    // integer schema rejects while `1` passes. Only a schema accepting neither
                     // fails the value; less than that leaves it undecided.
                     if rejects_value(additional, value, ctx) {
                         satisfied = Verdict::Accepts;
                         break;
                     }
-                    if accepts_value(additional, value, UncheckableFacet::Undecided, ctx)
+                    if accepts_value(additional, value, UncheckableKeyword::Undecided, ctx)
                         != Verdict::Accepts
                     {
                         satisfied = Verdict::Unknown;
@@ -5884,7 +5912,7 @@ fn restrict_object_member(
                         satisfied = Verdict::Accepts;
                         break;
                     }
-                    if accepts_value(schema, value, UncheckableFacet::Undecided, ctx)
+                    if accepts_value(schema, value, UncheckableKeyword::Undecided, ctx)
                         != Verdict::Accepts
                     {
                         satisfied = Verdict::Unknown;
@@ -5992,7 +6020,7 @@ fn object_leaf_accepts(
                 {
                     continue;
                 }
-                match accepts_in_form(additional, value, UncheckableFacet::Undecided, form, ctx) {
+                match accepts_in_form(additional, value, UncheckableKeyword::Undecided, form, ctx) {
                     Verdict::Rejects => return Verdict::Accepts,
                     Verdict::Unknown => satisfied = Verdict::Unknown,
                     Verdict::Accepts => {}
@@ -6006,7 +6034,7 @@ fn object_leaf_accepts(
                 if !matches_key(pattern, key, ctx) {
                     continue;
                 }
-                match accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx) {
+                match accepts_in_form(schema, value, UncheckableKeyword::Undecided, form, ctx) {
                     Verdict::Rejects => return Verdict::Accepts,
                     Verdict::Unknown => satisfied = Verdict::Unknown,
                     Verdict::Accepts => {}
@@ -6024,10 +6052,10 @@ fn object_leaf_accepts(
             additional_for_key(leaf, key, ctx),
         ) {
             (Some(schema), _) => {
-                accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx)
+                accepts_in_form(schema, value, UncheckableKeyword::Undecided, form, ctx)
             }
             (None, Some(additional)) => {
-                accepts_in_form(additional, value, UncheckableFacet::Undecided, form, ctx)
+                accepts_in_form(additional, value, UncheckableKeyword::Undecided, form, ctx)
             }
             (None, None) => Verdict::Accepts,
         };
@@ -6037,7 +6065,7 @@ fn object_leaf_accepts(
         named.and(Verdict::all(leaf.pattern_properties.iter().map(
             |(pattern, schema)| {
                 if matches_key(pattern, key, ctx) {
-                    accepts_in_form(schema, value, UncheckableFacet::Undecided, form, ctx)
+                    accepts_in_form(schema, value, UncheckableKeyword::Undecided, form, ctx)
                 } else {
                     Verdict::Accepts
                 }
@@ -6149,7 +6177,7 @@ pub(crate) fn integer_bounds_within(leaf: &NumberLeaf) -> Option<IntegerBounds> 
 /// Whether the interval accepts every integer the window does. Dropping the window narrows the
 /// union, so a divisor the exact arithmetic cannot compare leaves the two apart.
 fn number_leaf_covers_integer_leaf(interval: &NumberLeaf, window: &IntegerLeaf) -> bool {
-    // An interval barring the draft's integers holds none of them, whatever the window spans.
+    // An interval excluding the draft's integers holds none of them, whatever the window spans.
     if interval.excludes_integers {
         return false;
     }
@@ -6167,7 +6195,7 @@ fn number_leaf_covers_integer_leaf(interval: &NumberLeaf, window: &IntegerLeaf) 
             .divide_all(&window.multiple_of)
         && interval
             .not_multiple_of
-            .bars_no_more_than(&window.not_multiple_of)
+            .excludes_no_more_than(&window.not_multiple_of)
 }
 
 /// Whether `member` is a number the interval accepts.
@@ -6183,12 +6211,12 @@ fn number_leaf_accepts(leaf: &NumberLeaf, member: &CanonicalJson) -> bool {
             .as_ref()
             .is_none_or(|max| max.accepts(number, Side::Upper))
         && leaf.multiple_of.divide(number)
-        && !leaf.not_multiple_of.bars(number)
+        && !leaf.not_multiple_of.excludes(number)
         && !(leaf.excludes_integers && jsonschema_value::types::number_is_integer(number))
 }
 
-/// Restrict `member` to the numbers the leaf accepts. `Partial` arises under Draft 4, where a
-/// whole member barred as an integer keeps its float tokens and only the leaf shape carries them.
+/// Restrict `member` to the numbers the leaf accepts. `Partial` arises under Draft 4, where a whole
+/// member excluded as an integer keeps its float tokens and only the leaf shape expresses them.
 fn restrict_number_member(
     leaf: &NumberLeaf,
     member: &CanonicalJson,
@@ -6203,7 +6231,7 @@ fn restrict_number_member(
     if !(leaf.excludes_integers && jsonschema_value::types::number_is_integer(number)) {
         return MemberRestriction::Empty;
     }
-    // The member's whole point, narrowed by every facet of the leaf; a bound the point misses
+    // The member's whole point, narrowed by every keyword of the leaf; a bound the point misses
     // empties the window rather than being replaced by it.
     let point = BoundNumber::new(number, true);
     let window = intersect_number_leaves(
@@ -6235,7 +6263,7 @@ pub(crate) fn integer_leaf(leaf: IntegerLeaf, ctx: &CanonicalizationContext) -> 
         multiple_of: leaf.multiple_of.over_integers(),
         ..leaf
     };
-    // A leaf no facet survives on accepts every integer, which the bare type set already describes;
+    // A leaf with no keyword left accepts every integer, which the bare type set already describes;
     // keeping the leaf shape would give one value set two IR forms.
     if leaf.bounds.minimum.is_none()
         && leaf.bounds.maximum.is_none()
@@ -6251,7 +6279,8 @@ pub(crate) fn integer_leaf(leaf: IntegerLeaf, ctx: &CanonicalizationContext) -> 
         if min == max {
             let point = min.to_number();
             // Only a divisor snapping could not pull onto the progression is left to check here.
-            if !leaf.get().multiple_of.divide(&point) || leaf.get().not_multiple_of.bars(&point) {
+            if !leaf.get().multiple_of.divide(&point) || leaf.get().not_multiple_of.excludes(&point)
+            {
                 return Schema::falsy();
             }
             let value = Schema::new(SchemaKind::Const(CanonicalJson::from_value(
@@ -6304,7 +6333,7 @@ fn integer_leaf_accepts(leaf: &IntegerLeaf, member: &CanonicalJson) -> bool {
     let Value::Number(number) = member.as_value() else {
         return false;
     };
-    if leaf.not_multiple_of.bars(number) {
+    if leaf.not_multiple_of.excludes(number) {
         return false;
     }
     match BoundInteger::from_number(number) {
@@ -6379,7 +6408,7 @@ fn intersect_string_leaves(first: StringLeaf, second: StringLeaf) -> StringLeaf 
     }
 }
 
-/// Whether the leaf both demands and bars one format, which no string can satisfy.
+/// Whether the leaf both requires and excludes one format, which no string can satisfy.
 fn formats_conflict(leaf: &StringLeaf) -> bool {
     leaf.excluded_formats
         .iter()
@@ -6421,8 +6450,8 @@ fn lengths_conflict(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> bool {
     window.is_empty()
 }
 
-/// Whether the leaf both demands and bars one pattern, which no string can satisfy. Syntactic, so
-/// `^a` against `^a.*` is not caught - see [`StringLeaf::excluded_patterns`].
+/// Whether the leaf both requires and excludes one pattern, which no string can satisfy. Syntactic,
+/// so `^a` against `^a.*` is not caught - see [`StringLeaf::excluded_patterns`].
 /// e.g.  allOf [
 ///         {"type": "string", "pattern": "^a"},
 ///         {"not": {"pattern": "^a"}}
@@ -6436,7 +6465,7 @@ fn patterns_conflict(leaf: &StringLeaf) -> bool {
 /// A leaf's compiled patterns, built once so a scan over many members compiles nothing per member.
 struct StringMatchers<'c> {
     required: Vec<Arc<CompiledMatcher>>,
-    barred: Vec<Arc<CompiledMatcher>>,
+    excluded_patterns: Vec<Arc<CompiledMatcher>>,
     ctx: &'c CanonicalizationContext,
 }
 
@@ -6453,7 +6482,7 @@ impl<'c> StringMatchers<'c> {
         };
         Self {
             required: compile_all(&leaf.patterns),
-            barred: compile_all(&leaf.excluded_patterns),
+            excluded_patterns: compile_all(&leaf.excluded_patterns),
             ctx,
         }
     }
@@ -6464,7 +6493,7 @@ fn string_leaf_accepts(
     leaf: &StringLeaf,
     matchers: &StringMatchers,
     member: &CanonicalJson,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
 ) -> Verdict {
     let Value::String(text) = member.as_value() else {
         return Verdict::Rejects;
@@ -6473,12 +6502,12 @@ fn string_leaf_accepts(
 }
 
 /// Whether `text` falls within the leaf's length window, matches every required pattern and no
-/// barred one, and satisfies every format, media type, and encoding.
+/// excluded one, and satisfies every format, media type, and encoding.
 fn string_leaf_accepts_text(
     leaf: &StringLeaf,
     matchers: &StringMatchers,
     text: &str,
-    uncheckable: UncheckableFacet,
+    uncheckable: UncheckableKeyword,
 ) -> Verdict {
     let length = BoundCardinality::from(bytecount::num_chars(text.as_bytes()) as u64);
     if !leaf.lengths.contains(&length)
@@ -6487,7 +6516,7 @@ fn string_leaf_accepts_text(
             .iter()
             .all(|regex| matchers.ctx.matches(regex, text))
         || matchers
-            .barred
+            .excluded_patterns
             .iter()
             .any(|regex| matchers.ctx.matches(regex, text))
         || leaf.excluded.iter().any(|value| value.as_ref() == text)
@@ -6495,35 +6524,35 @@ fn string_leaf_accepts_text(
         return Verdict::Rejects;
     }
     // A checker that is not there accepts every string it was asked about and so satisfies a
-    // demand and breaks a bar, which is why the two resolve to opposite verdicts.
-    let demanded = |checked: Option<bool>| match (checked, uncheckable) {
+    // requirement and breaks an exclusion, so the two get opposite verdicts.
+    let required = |checked: Option<bool>| match (checked, uncheckable) {
         (Some(accepted), _) => Verdict::from_bool(accepted),
-        (None, UncheckableFacet::Skipped) => Verdict::Accepts,
-        (None, UncheckableFacet::Undecided) => Verdict::Unknown,
+        (None, UncheckableKeyword::Skipped) => Verdict::Accepts,
+        (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
-    let barred = |checked: Option<bool>| match (checked, uncheckable) {
+    let excluded = |checked: Option<bool>| match (checked, uncheckable) {
         (Some(accepted), _) => Verdict::from_bool(!accepted),
-        (None, UncheckableFacet::Skipped) => Verdict::Rejects,
-        (None, UncheckableFacet::Undecided) => Verdict::Unknown,
+        (None, UncheckableKeyword::Skipped) => Verdict::Rejects,
+        (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
     Verdict::all(
         leaf.formats
             .iter()
-            .map(|format| demanded(matchers.ctx.format_accepts(format, text)))
+            .map(|format| required(matchers.ctx.format_accepts(format, text)))
             .chain(
                 leaf.excluded_formats
                     .iter()
-                    .map(|format| barred(matchers.ctx.format_accepts(format, text))),
+                    .map(|format| excluded(matchers.ctx.format_accepts(format, text))),
             )
             .chain(leaf.content_media_types.iter().map(|media_type| {
-                demanded(
+                required(
                     crate::content_media_type::DEFAULT_CONTENT_MEDIA_TYPE_CHECKS
                         .get(media_type.as_ref())
                         .map(|check| check(text)),
                 )
             }))
             .chain(leaf.content_encodings.iter().map(|encoding| {
-                demanded(
+                required(
                     crate::content_encoding::DEFAULT_CONTENT_ENCODING_CHECKS_AND_CONVERTERS
                         .get(encoding.as_ref())
                         .map(|(check, _)| check(text)),

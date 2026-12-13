@@ -9,7 +9,7 @@ from . import canonical as canonical
 _SchemaT = TypeVar("_SchemaT", bound=dict[str, Any] | bool)
 _Schema: TypeAlias = dict[str, Any] | bool
 _FormatFunc: TypeAlias = Callable[..., bool]
-# Loose JSON for inputs the caller supplies
+# Loose JSON for inputs the caller provides
 JSONType: TypeAlias = dict[str, Any] | list[Any] | tuple[Any, ...] | str | int | float | Decimal | bool | None
 # Precise recursive JSON the library returns
 JsonValue: TypeAlias = dict[str, "JsonValue"] | list["JsonValue"] | str | int | float | Decimal | bool | None
@@ -986,6 +986,8 @@ class CanonicalSchema:
         """Every value this schema accepts and ``other`` rejects.
 
         ``old.subtract(new)`` is unsatisfiable when ``new`` accepts every value ``old`` accepts.
+        With two drafts, the result is written under the earlier draft. Raises ``UnsupportedResult``
+        when that draft has no keyword for the result.
         """
         ...
 
@@ -994,7 +996,7 @@ class CanonicalSchema:
 
         ``Containment.YES`` or ``Containment.NO`` where that is decided, and otherwise the
         ``UnknownContainmentReason`` member saying why it is not. Only ``YES`` proves containment: test for it,
-        and treat an ``UnknownContainmentReason`` answer like ``NO``.
+        and treat an ``UnknownContainmentReason`` result like ``NO``.
         """
         ...
 
@@ -1020,7 +1022,7 @@ class CanonicalSchema:
     def to_json_schema(self) -> JsonValue:
         """Convert this canonical schema back to a plain Python JSON value.
 
-        A node below the document root carries that root along, so a ``#`` inside it keeps naming
+        A node below the document root keeps that root, so a ``#`` inside it keeps naming
         the document.
         """
         ...
@@ -1030,7 +1032,7 @@ class CanonicalSchema:
 
         ``Satisfiability.YES`` or ``Satisfiability.NO`` where that is decided, and otherwise the
         ``UnknownSatisfiabilityReason`` member saying why it is not. Only ``NO`` proves the schema
-        accepts nothing: test for it, and treat an ``UnknownSatisfiabilityReason`` answer like ``YES``.
+        accepts nothing: test for it, and treat an ``UnknownSatisfiabilityReason`` result like ``YES``.
         """
         ...
 

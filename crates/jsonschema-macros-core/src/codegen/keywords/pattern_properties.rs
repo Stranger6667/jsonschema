@@ -82,7 +82,7 @@ pub(crate) struct KeyMatch {
     pub(crate) located: proc_macro2::TokenStream,
 }
 
-/// `Err` carries the invalid-schema expression when regex translation fails.
+/// `Err` holds the invalid-schema expression when regex translation fails.
 pub(crate) fn key_match_expr<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     pattern: &str,

@@ -580,7 +580,7 @@
     ]
   },
   {
-    "description": "ir: a lone allOf branch folds when a oneOf sits under items",
+    "description": "ir: a lone allOf branch merges when a oneOf sits under items",
     "draft": "draft4",
     "schema": {"allOf": [{"properties": {"r": {"items": {"oneOf": [{}, {"properties": {"u": {"format": "uri"}}}]}}}}]},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"r": {"anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"type": "array", "items": {"type": "object", "required": ["u"], "properties": {"u": {"type": "string", "allOf": [{"not": {"format": "uri"}}]}}}}]}}}]},
@@ -594,7 +594,7 @@
     ]
   },
   {
-    "description": "ir: a not whose body folds through its target to nothing accepts everything",
+    "description": "ir: a not whose body simplifies through its target to nothing accepts everything",
     "schema": {"$defs": {"i": {"type": "integer"}}, "not": {"allOf": [{"const": {"a": 0}}, {"$ref": "#/$defs/i"}]}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
     "tests": [
@@ -604,7 +604,7 @@
     ]
   },
   {
-    "description": "ir: a not whose body folds to a value negation cannot express keeps the unfolded body",
+    "description": "ir: a not whose body simplifies to a value negation cannot express keeps the original body",
     "schema": {"$defs": {"o": {"type": "object", "properties": {"a": {"type": "integer"}}}}, "not": {"allOf": [{"const": {"a": 0}}, {"$ref": "#/$defs/o"}]}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

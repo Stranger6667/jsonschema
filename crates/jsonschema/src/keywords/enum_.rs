@@ -245,7 +245,7 @@ impl<F: Json, N: Nullability> Validate<F> for BigStringEnumValidator<N> {
 pub(crate) struct IntegerEnumValidator<N> {
     options: Arc<Value>,
     items: Vec<Value>,
-    /// Sorted and deduplicated; answers for instances written as an `i64`.
+    /// Sorted and deduplicated; checks instances written as an `i64`.
     integers: Vec<i64>,
     location: Location,
     nullability: PhantomData<N>,

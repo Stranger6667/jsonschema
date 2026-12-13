@@ -16,7 +16,7 @@ use crate::{
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{self, Seed},
-        refold,
+        ref_merge,
         schema::CanonicalSchema,
         CanonicalizationError, DefinitionMap, ROOT_DEFINITION_KEY,
     },
@@ -295,29 +295,29 @@ impl PreparedDocument<'_> {
             };
             parsed = reread;
         }
-        // A node holding a reference may still fold to nothing once every body is known, as
-        // `canonicalize` folds it; it is settled and named the same way here.
-        let mut settled_reasons = AHashMap::default();
-        if !parsed.unsettled.is_empty() {
-            if let Some(settled) = refold::Settled::of(&parsed, &context) {
-                for (key, body) in settled.definitions() {
+        // A node holding a reference may still simplify to `false` once every body is known, as
+        // `canonicalize` simplifies it; it is resolved and named the same way here.
+        let mut resolved_reasons = AHashMap::default();
+        if !parsed.with_reference.is_empty() {
+            if let Some(resolved) = ref_merge::MergedDocument::of(&parsed, &context) {
+                for (key, body) in resolved.definitions() {
                     if matches!(body.kind(), SchemaKind::False) {
                         parsed
                             .parsed_definitions
                             .insert(Arc::clone(key), parse::ParsedBody::Unsatisfiable);
                     }
                 }
-                let unsettled: AHashMap<usize, &Schema> = parsed
-                    .unsettled
+                let unresolved: AHashMap<usize, &Schema> = parsed
+                    .with_reference
                     .iter()
                     .map(|(address, schema)| (*address, schema))
                     .collect();
-                settle_nodes(
+                resolve_nodes(
                     self.document,
-                    &unsettled,
-                    &settled,
+                    &unresolved,
+                    &resolved,
                     &parsed.kept(),
-                    &mut settled_reasons,
+                    &mut resolved_reasons,
                 );
             }
         }
@@ -329,7 +329,7 @@ impl PreparedDocument<'_> {
                 parse::ParsedNode::Unsatisfiable(reason) => Some(reason),
                 parse::ParsedNode::Reference(_) => None,
             })
-            .chain(settled_reasons.values());
+            .chain(resolved_reasons.values());
         for reason in reasons {
             reason.for_each_node(&mut |address| {
                 named.insert(address);
@@ -341,7 +341,7 @@ impl PreparedDocument<'_> {
             self.document,
             &mut String::new(),
             &parsed,
-            &settled_reasons,
+            &resolved_reasons,
             &named,
             &mut empties,
             &mut located,
@@ -406,10 +406,10 @@ impl PreparedDocument<'_> {
                 .and_then(|address| pointer_to(target, &mut String::new(), address));
             opaque(target, reason, pointer)
         };
-        let folded = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
-            let parsed = emptiness::fold_definitions(parsed, target, context, &resolver)?;
-            // Folded now every body is known, so this entry point and the set operations agree.
-            Ok::<_, CanonicalizationError>(refold::through_targets(parsed, context))
+        let simplified = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
+            let parsed = emptiness::simplify_definitions(parsed, target, context, &resolver)?;
+            // Simplified with every body known, so this entry point and the set operations agree.
+            Ok::<_, CanonicalizationError>(ref_merge::through_targets(parsed, context))
         };
         let context = self.selecting(selected_from);
         let seed = self.seed();
@@ -432,7 +432,7 @@ impl PreparedDocument<'_> {
             let Some(reread) = reread else {
                 return Ok(unmodeled(&as_draft4));
             };
-            let reread = folded(reread, &as_draft4)?;
+            let reread = simplified(reread, &as_draft4)?;
             if iter::once(&reread.root)
                 .chain(reread.definitions.values())
                 .any(draft4::tells_integers_apart_anywhere)
@@ -440,10 +440,10 @@ impl PreparedDocument<'_> {
                 integers = IntegerRule::WrittenWithoutFraction;
                 reread
             } else {
-                folded(parsed, &context)?
+                simplified(parsed, &context)?
             }
         } else {
-            folded(parsed, &context)?
+            simplified(parsed, &context)?
         };
         let (inner, definitions, local) = (
             parsed.root,
@@ -639,43 +639,43 @@ enum Emptiness<'p> {
     ReferenceBody,
 }
 
-/// Walk `value`, settling every node the parse left holding a reference and naming why the ones
-/// that fold to nothing accept no value.
-fn settle_nodes(
+/// Walk `value`, resolving every node the parse left holding a reference and naming why the ones
+/// that simplify to `false` accept no value.
+fn resolve_nodes(
     value: &Value,
-    unsettled: &AHashMap<usize, &Schema>,
-    settled: &refold::Settled,
+    unresolved: &AHashMap<usize, &Schema>,
+    resolved: &ref_merge::MergedDocument,
     kept: &parse::Kept<'_>,
     out: &mut AHashMap<usize, parse::RecordedReason>,
 ) {
     let address = std::ptr::from_ref(value) as usize;
-    if let (Some(schema), Value::Object(map)) = (unsettled.get(&address), value) {
-        let folds_to_nothing = settled
-            .settle(schema)
-            .is_some_and(|folded| matches!(folded.kind(), SchemaKind::False));
-        if folds_to_nothing {
+    if let (Some(schema), Value::Object(map)) = (unresolved.get(&address), value) {
+        let simplifies_to_false = resolved
+            .merge(schema)
+            .is_some_and(|simplified| matches!(simplified.kind(), SchemaKind::False));
+        if simplifies_to_false {
             let sides: Vec<(parse::PartKind, Schema)> = kept
                 .parts
                 .get(&address)
-                .expect("an unsettled node kept its sides")
+                .expect("an unresolved node kept its sides")
                 .iter()
-                .map(|(kind, side)| (*kind, settled.settle(side).unwrap_or_else(|| side.clone())))
+                .map(|(kind, side)| (*kind, resolved.merge(side).unwrap_or_else(|| side.clone())))
                 .collect();
             out.insert(
                 address,
-                parse::attribute(address, map, &sides, settled.context(), kept),
+                parse::attribute(address, map, &sides, resolved.context(), kept),
             );
         }
     }
     match value {
         Value::Object(map) => {
             for child in map.values() {
-                settle_nodes(child, unsettled, settled, kept, out);
+                resolve_nodes(child, unresolved, resolved, kept, out);
             }
         }
         Value::Array(items) => {
             for child in items {
-                settle_nodes(child, unsettled, settled, kept, out);
+                resolve_nodes(child, unresolved, resolved, kept, out);
             }
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
@@ -688,7 +688,7 @@ fn locate_unsatisfiable<'v>(
     value: &'v Value,
     pointer: &mut String,
     parsed: &'v parse::ParseOutput,
-    settled: &'v AHashMap<usize, parse::RecordedReason>,
+    resolved: &'v AHashMap<usize, parse::RecordedReason>,
     named: &AHashSet<usize>,
     empties: &mut Vec<(String, &'v Value, Emptiness<'v>)>,
     located: &mut AHashMap<usize, (String, &'v Value)>,
@@ -697,7 +697,7 @@ fn locate_unsatisfiable<'v>(
     if named.contains(&address) {
         located.insert(address, (pointer.clone(), value));
     }
-    if let Some(reason) = settled.get(&address) {
+    if let Some(reason) = resolved.get(&address) {
         empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
     } else {
         match parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
@@ -716,7 +716,7 @@ fn locate_unsatisfiable<'v>(
             for (key, child) in map {
                 pointer.push('/');
                 referencing::write_escaped_str(pointer, key);
-                locate_unsatisfiable(child, pointer, parsed, settled, named, empties, located);
+                locate_unsatisfiable(child, pointer, parsed, resolved, named, empties, located);
                 pointer.truncate(restore);
             }
         }
@@ -725,7 +725,7 @@ fn locate_unsatisfiable<'v>(
             for (index, child) in items.iter().enumerate() {
                 pointer.push('/');
                 pointer.push_str(index_buffer.format(index));
-                locate_unsatisfiable(child, pointer, parsed, settled, named, empties, located);
+                locate_unsatisfiable(child, pointer, parsed, resolved, named, empties, located);
                 pointer.truncate(restore);
             }
         }
@@ -848,7 +848,7 @@ mod tests {
     // product that would outrun the allowance is refused before any of it is taken, so the longer
     // row gives up having spent what the shorter one did, rather than the whole allowance.
     #[test]
-    fn a_product_too_wide_to_carry_gives_up_early() {
+    fn a_product_too_wide_to_fit_gives_up_early() {
         let (modeled, fitting) = parse_cost_within(&all_of_two_way_unions(12), Some(20_000));
         assert!(modeled);
         let (modeled, spent) = parse_cost_within(&all_of_two_way_unions(13), Some(20_000));
@@ -957,7 +957,7 @@ mod tests {
                 },
                 "properties": {"a": {"$ref": "#/$defs/Outer"}}
             }),
-            // A cycle, which takes rounds over the definitions to settle.
+            // A cycle, which takes rounds over the definitions to resolve.
             json!({
                 "$defs": {"Node": {
                     "type": "object",
@@ -965,7 +965,7 @@ mod tests {
                 }},
                 "$ref": "#/$defs/Node"
             }),
-            // A subresource carrying its own `$id`, so keys are generated against another base.
+            // A subresource with its own `$id`, so keys are generated against another base.
             json!({
                 "$defs": {"Sub": {
                     "$id": "https://example.com/sub",
@@ -983,7 +983,7 @@ mod tests {
                 }},
                 "properties": {"a": {"$ref": "#/$defs/Items"}}
             }),
-            // A definition the document's own root stops referencing once it folds.
+            // A definition the document's own root stops referencing once it is simplified.
             json!({
                 "$defs": {"Dead": {"allOf": [{"type": "string"}, {"type": "integer"}]}},
                 "properties": {"a": {"$ref": "#/$defs/Dead"}}

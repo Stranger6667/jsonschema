@@ -413,7 +413,7 @@ pub(crate) fn capture_evaluation_path(
 /// Capture evaluation path state on the first call, for validators that need it only once they
 /// find an error.
 #[inline]
-pub(crate) fn evaluation_path_on_demand<'a, 'b>(
+pub(crate) fn lazy_evaluation_path<'a, 'b>(
     tracker: Option<&'a RefTracker<'b>>,
     location: &'a Location,
 ) -> impl FnMut() -> LazyEvaluationPath + use<'a, 'b> {

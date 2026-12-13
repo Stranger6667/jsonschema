@@ -21,7 +21,7 @@ use crate::{
         error::OperandMismatch,
         ir::{
             ArrayLeaf, BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
-            UncheckableFacet, Verdict,
+            UncheckableKeyword, Verdict,
         },
         negate, parse, rename, CanonicalizationError, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
@@ -34,16 +34,17 @@ pub(crate) type DefinitionMap = BTreeMap<Arc<str>, Schema>;
 /// Whether one schema accepts every value another does, as [`CanonicalSchema::covers`] reports it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Containment {
-    /// Every value the argument accepts, the receiver accepts too.
+    /// For `a.covers(&b)`: `a` accepts every value `b` accepts.
     Yes,
-    /// Some value the argument accepts, the receiver rejects.
+    /// For `a.covers(&b)`: `a` rejects some value `b` accepts.
     No,
-    /// Neither was established, for the reason it carries.
+    /// Neither was established, for the reason given.
     Unknown(UnknownContainmentReason),
 }
 
 impl Containment {
-    /// Stable `snake_case` label of this answer (e.g. `"yes"`); `"unknown"` whatever the reason.
+    /// `snake_case` label of this result (e.g. `"yes"`), fixed per result and suitable for
+    /// matching; `"unknown"` whatever the reason.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -56,8 +57,8 @@ impl Containment {
 
 /// Why [`CanonicalSchema::covers`] left a question undecided.
 ///
-/// Exhaustive on purpose: a new reason must break every consumer that reads it, the bindings
-/// included, rather than reaching a runtime fallback.
+/// Not `#[non_exhaustive]` on purpose: adding a reason must fail to compile in every crate that
+/// matches on it, the bindings included, so none of them falls back silently at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "snake_case")]
 pub enum UnknownContainmentReason {
@@ -68,36 +69,39 @@ pub enum UnknownContainmentReason {
     /// Two keywords combine into a restriction with no exact form, or a pattern match did not
     /// finish.
     InexactKeywordCombination,
-    /// The values the argument accepts and the receiver rejects take more work to describe than a
-    /// comparison spends.
+    /// For `a.covers(&b)`: the values `b` accepts and `a` rejects take more work to describe than
+    /// a comparison spends.
     DifferenceTooLarge,
-    /// The values the argument accepts and the receiver rejects cannot be written as a schema.
+    /// For `a.covers(&b)`: the values `b` accepts and `a` rejects cannot be written as a schema.
     DifferenceNotExpressible,
-    /// No value the argument accepts and the receiver rejects was found, and none was ruled out.
+    /// For `a.covers(&b)`: no value that `b` accepts and `a` rejects was found, and none was ruled
+    /// out.
     CounterexampleNotFound,
 }
 
 impl UnknownContainmentReason {
-    /// Stable `snake_case` label of this reason (e.g. `"counterexample_not_found"`).
+    /// `snake_case` label of this reason (e.g. `"counterexample_not_found"`), fixed per reason and
+    /// suitable for matching.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
     }
 }
 
-/// Whether any value satisfies a schema, as [`CanonicalSchema::satisfiability`] answers it.
+/// Whether any value satisfies a schema, as [`CanonicalSchema::satisfiability`] returns it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Satisfiability {
     /// Some value satisfies the schema.
     Yes,
     /// No value does.
     No,
-    /// Neither was established, for the reason it carries.
+    /// Neither was established, for the reason given.
     Unknown(UnknownSatisfiabilityReason),
 }
 
 impl Satisfiability {
-    /// Stable `snake_case` label of this answer (e.g. `"yes"`); `"unknown"` whatever the reason.
+    /// `snake_case` label of this result (e.g. `"yes"`), fixed per result and suitable for
+    /// matching; `"unknown"` whatever the reason.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -110,8 +114,8 @@ impl Satisfiability {
 
 /// Why [`CanonicalSchema::satisfiability`] left a question undecided.
 ///
-/// Exhaustive on purpose: a new reason must break every consumer that reads it, the bindings
-/// included, rather than reaching a runtime fallback.
+/// Not `#[non_exhaustive]` on purpose: adding a reason must fail to compile in every crate that
+/// matches on it, the bindings included, so none of them falls back silently at run time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
 #[strum(serialize_all = "snake_case")]
 pub enum UnknownSatisfiabilityReason {
@@ -124,7 +128,8 @@ pub enum UnknownSatisfiabilityReason {
 }
 
 impl UnknownSatisfiabilityReason {
-    /// Stable `snake_case` label of this reason (e.g. `"example_not_found"`).
+    /// `snake_case` label of this reason (e.g. `"example_not_found"`), fixed per reason and
+    /// suitable for matching.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -135,7 +140,7 @@ impl UnknownSatisfiabilityReason {
 /// document root, which is not a key of the map, so it appears only when a node refers to it.
 fn pointers_read(schema: &Schema, definitions: &DefinitionMap) -> BTreeSet<Arc<str>> {
     // The root is not followed: whether `#` is read is the question the callers ask, and a walk
-    // reading through it would answer that the same way for every node of a recursive document.
+    // reading through it would decide that the same way for every node of a recursive document.
     let reached = emptiness::reachable_definition_keys(schema, None, definitions);
     let mut pointers: BTreeSet<Arc<str>> = reached.iter().map(Arc::clone).collect();
     // `#` is no entry of the map, and neither is a pointer naming no body, so the reachability
@@ -178,7 +183,7 @@ fn pointers_read_by(
 }
 
 /// Intersections `covers` may spend on its difference, the last resort after the containment check
-/// and a value scan; a caller comparing two wide documents still gets an answer.
+/// and a value scan; a caller comparing two wide documents still gets a result.
 const COVERS_DIFFERENCE_BUDGET: u64 = 20_000;
 /// Intersections `covers` may spend on the difference with one restriction of the covering schema.
 const COVERS_RESTRICTION_BUDGET: u64 = 2_000;
@@ -294,7 +299,7 @@ fn restrictions_where_differing(
         {
             restrictions.push(covering.clone());
             let pairs = || these.as_slice().iter().zip(others.as_slice());
-            // What both sides demand alike stays beside each restriction, unless it names a
+            // What both sides require alike stays beside each restriction, unless it names a
             // target: negating a whole target costs more than the restriction saves.
             let shared: Vec<&Schema> = pairs()
                 .filter(|(conjunct, counterpart)| {
@@ -333,7 +338,7 @@ fn restrictions_where_differing(
                         differing = true;
                         return nested;
                     }
-                    // A branch the other side shares keeps what it demands without naming a
+                    // A branch the other side shares keeps what it requires without naming a
                     // target.
                     let SchemaKind::AllOf(conjuncts) = branch.kind() else {
                         return branch.clone();
@@ -639,18 +644,18 @@ impl CanonicalSchema {
                 return Satisfiability::Yes;
             }
         }
-        let demanded = Cell::new(candidates::NODES);
-        if self.exhibited(node, &context, &demanded) {
+        let required_only = Cell::new(candidates::NODES);
+        if self.exhibited(node, &context, &required_only) {
             return Satisfiability::Yes;
         }
-        // A key a schema declares without demanding it is what tells two objects apart where only
+        // A key a schema declares without requiring it is what tells two objects apart where only
         // one of them allows it. Objects holding one are tried last.
         let optional = Cell::new(candidates::NODES);
         if self.accepts_candidate(node, candidates::Keys::WithOptional, &context, &optional) {
             return Satisfiability::Yes;
         }
         let stopped_early = context.outgrew_distribution()
-            || [&required, &demanded, &optional]
+            || [&required, &required_only, &optional]
                 .iter()
                 .any(|left| left.get() == 0);
         Satisfiability::Unknown(if matches!(node.kind(), SchemaKind::Raw(_)) {
@@ -670,7 +675,7 @@ impl CanonicalSchema {
         mut node: &'a Schema,
         walked: &mut Vec<&'a Arc<str>>,
     ) -> Option<&'a Schema> {
-        // A pointer and the schema it names accept the same values, so the answer is the target's.
+        // A pointer and the schema it names accept the same values, so the result is the target's.
         while let SchemaKind::Reference(uri) = node.kind() {
             if walked.contains(&uri) {
                 return None;
@@ -683,18 +688,18 @@ impl CanonicalSchema {
 
     /// What the form of `node` says on its own, without building a value.
     fn held_outright(node: &Schema) -> Option<bool> {
-        // Canonicalization reduces what it proves empty to `False`. Every other answer here names a
+        // Canonicalization reduces what it proves empty to `False`. Every other result here names a
         // value the schema takes: a member it lists, or the shortest value of its type.
         match node.kind() {
             SchemaKind::False => Some(false),
-            // `Enum` carries at least two members by construction, so it names one outright, and a
+            // `Enum` has at least two members by construction, so it names one outright, and a
             // type set constrains nothing beyond the type, which has values of its own.
             SchemaKind::True
             | SchemaKind::Const(_)
             | SchemaKind::Enum(_)
             | SchemaKind::MultiType(_) => Some(true),
-            // A group carries the value set its constructor packed, whose members are all of the
-            // group's type; one that kept none of them folded to `false` instead.
+            // A group holds the value set its constructor packed, whose members are all of the
+            // group's type; one that kept none of them simplified to `false` instead.
             SchemaKind::TypedGroup { ty, body } => {
                 debug_assert!(
                     body.kind()
@@ -720,7 +725,7 @@ impl CanonicalSchema {
             }
 
             // The empty array and the empty object are the instances to reach for, where the leaf
-            // accepts a value that short and demands nothing of what it would have to hold.
+            // accepts a value that short and requires nothing of what it would have to hold.
             SchemaKind::Array(leaf) => {
                 let leaf = leaf.get();
                 holds_a_value(
@@ -743,7 +748,7 @@ impl CanonicalSchema {
             }
             // A numeric window is over the reals, where non-empty does not mean a value can be
             // written down: nothing lies between `1` and its `f64` successor. These and the
-            // composite forms are answered by the candidate walk below, which exhibits one.
+            // composite forms are decided by the candidate walk below, which exhibits one.
             SchemaKind::Integer(_)
             | SchemaKind::Number(_)
             | SchemaKind::Not(_)
@@ -756,7 +761,7 @@ impl CanonicalSchema {
     }
 
     /// Whether the object holding exactly the required keys of `leaf` is accepted: each key needs
-    /// a value of its own schema, and nothing else may constrain which keys an object carries.
+    /// a value of its own schema, and nothing else may constrain which keys an object has.
     fn holds_required<'a>(
         &'a self,
         leaf: &'a ObjectLeaf,
@@ -790,7 +795,7 @@ impl CanonicalSchema {
 
     /// Whether an array of any length in the window of `leaf` is accepted: each index needs a
     /// value of its own schema, repeated past the prefix, and nothing else may constrain which
-    /// elements an array carries.
+    /// elements an array has.
     fn holds_elements<'a>(
         &'a self,
         leaf: &'a ArrayLeaf,
@@ -852,7 +857,7 @@ impl CanonicalSchema {
         context: &CanonicalizationContext,
         budget: &Cell<u32>,
     ) -> bool {
-        if self.accepts_candidate(node, candidates::Keys::Demanded, context, budget) {
+        if self.accepts_candidate(node, candidates::Keys::Required, context, budget) {
             return true;
         }
         // A key checked against a name schema holding a pointer decides nothing. The node with each
@@ -863,7 +868,7 @@ impl CanonicalSchema {
             });
             return read.is_some_and(|read| {
                 read != *node
-                    && self.accepts_candidate(&read, candidates::Keys::Demanded, context, budget)
+                    && self.accepts_candidate(&read, candidates::Keys::Required, context, budget)
             });
         }
         false
@@ -891,7 +896,7 @@ impl CanonicalSchema {
                     algebra::accepts_written_value(
                         node,
                         &candidate,
-                        UncheckableFacet::Undecided,
+                        UncheckableKeyword::Undecided,
                         context,
                     )
                 });
@@ -907,7 +912,7 @@ impl CanonicalSchema {
 
     /// Whether this node contains no `$ref` at all, so nothing of its document can be seen through
     /// it.
-    /// The common case, and answered by a scan of the node rather than a walk of the map.
+    /// The common case, and decided by a scan of the node rather than a walk of the map.
     fn reads_no_document(&self) -> bool {
         !algebra::contains_reference(&self.inner)
     }
@@ -972,8 +977,8 @@ impl CanonicalSchema {
 
     /// The reference target registered under `uri`, or the document itself under `#`.
     ///
-    /// The target keeps the document it was written in, so a `#` inside it names that document and
-    /// not the target standing in for it.
+    /// A `#` inside the target refers to the document the target was written in, not to the
+    /// target itself.
     #[must_use]
     pub fn definition(&self, uri: &str) -> Option<CanonicalSchema> {
         if uri == ROOT_DEFINITION_KEY {
@@ -1004,8 +1009,8 @@ impl CanonicalSchema {
     /// intersection exactly.
     pub fn intersect(&self, other: &Self) -> Result<Self, CanonicalizationError> {
         self.combine(other, |left, right, ctx, _| {
-            // The identities, answered on the operands as handed in: both are canonical already, so
-            // reading their pointers through would fold them further and `a & a == a` would fail.
+            // The identities, checked on the operands as handed in: both are canonical already, so
+            // reading their pointers through would simplify them more and `a & a == a` would fail.
             match (left.kind(), right.kind()) {
                 _ if left == right => return Some(left.clone()),
                 (SchemaKind::True, _) | (_, SchemaKind::False) => return Some(right.clone()),
@@ -1040,10 +1045,10 @@ impl CanonicalSchema {
     /// Every value this schema accepts and `other` rejects (`self \ other`).
     ///
     /// `old.subtract(&new)` accepts the values `old` accepts and `new` rejects, so it accepts
-    /// nothing iff `new` accepts everything `old` does.
+    /// nothing exactly when `new` accepts everything `old` does.
     ///
-    /// Schemas of different drafts are read each under its own, and the result is written under the
-    /// earlier of the two.
+    /// Schemas of different drafts are each read under their own draft, and the result is written
+    /// under the earlier of the two drafts.
     ///
     /// # Errors
     ///
@@ -1132,16 +1137,16 @@ impl CanonicalSchema {
             return Some(taken.clone());
         }
         // `removed` accepts everything `taken` accepts, so the difference is empty. The containment
-        // check refuses an equality resting on a facet no checker covers, and reads through the
+        // check refuses an equality resting on a keyword no checker covers, and reads through the
         // targets the pointers name.
         if containment::covers(removed, taken, ctx) == Verdict::Accepts {
             return Some(Schema::falsy());
         }
-        // Negating a facet no checker covers rejects, for the algebra, only the values it reads as
-        // satisfying the facet, while the validator rejects every value; the two agree only where
-        // `taken` demands the same facets.
-        if !algebra::uncheckable_string_facets(removed, ctx)
-            .is_subset(&algebra::uncheckable_string_facets(taken, ctx))
+        // Negating a keyword no checker covers rejects, for the algebra, only the values it reads
+        // as satisfying the keyword, while the validator rejects every value; the two agree only
+        // where `taken` requires the same keywords.
+        if !algebra::uncheckable_string_keywords(removed, ctx)
+            .is_subset(&algebra::uncheckable_string_keywords(taken, ctx))
         {
             return None;
         }
@@ -1151,7 +1156,7 @@ impl CanonicalSchema {
         let (negation, inexact) = ctx.probe(|| negate::negate_in_place(removed, definitions, ctx));
         let negation = negation?;
         // Across documents, a negation naming `#` would name the wrong root on the side that did
-        // not supply it.
+        // not provide it.
         if !same_document && reads_document_root(&negation, definitions) {
             return None;
         }
@@ -1240,8 +1245,8 @@ impl CanonicalSchema {
 
     /// Whether this schema accepts every value `other` accepts.
     ///
-    /// Only `Yes` proves containment; `Unknown` means undecided, not disproved, and carries why.
-    /// Test for `Yes`, and treat `Unknown` like `No`.
+    /// Only `Yes` proves containment; `Unknown` means undecided, not disproved, and holds the
+    /// reason. Test for `Yes`, and treat `Unknown` like `No`.
     ///
     /// Schemas of different drafts are compared by the values each accepts under its own draft, so
     /// a Draft 4 `integer`, which rejects `1.0`, does not cover a later draft's.
@@ -1256,7 +1261,7 @@ impl CanonicalSchema {
             return this.covers(&other);
         }
         self.check_operands(other)?;
-        // The answer names no target, so where both sides read a root of their own, each reads
+        // The result names no target, so where both sides read a root of their own, each reads
         // its root under a key instead: a containment proof assumes keys, and `#` is none.
         if self.document != other.document
             && reads_document_root(&self.inner, &self.document.definitions)
@@ -1278,7 +1283,7 @@ impl CanonicalSchema {
         let proven = contained == Verdict::Accepts
             && !context.saw_inexact_intersection()
             && !context.outgrew_distribution();
-        // Told apart by name, two names for one target read as two schemas. The answer names no
+        // Told apart by name, two names for one target read as two schemas. The result names no
         // target, so where the names as written prove nothing, both sides are read again with
         // every group of equal targets under one name.
         let shared = if proven {
@@ -1300,7 +1305,7 @@ impl CanonicalSchema {
         }
         let definitions = &merged.definitions;
         // A walk that approximated, or that ran out of intersections and left whatever it had
-        // reached, carries no verdict - each answer below is read only where its own walk finished.
+        // reached, gives no verdict - each result below is read only where its own walk finished.
         let decided = |verdict: Verdict, decided: Containment| {
             if context.outgrew_distribution() {
                 return Some(Containment::Unknown(
@@ -1314,8 +1319,8 @@ impl CanonicalSchema {
             }
             (verdict == Verdict::Accepts).then_some(decided)
         };
-        if let Some(answer) = decided(contained, Containment::Yes) {
-            return Ok(answer);
+        if let Some(result) = decided(contained, Containment::Yes) {
+            return Ok(result);
         }
         // Only a value `other` accepts and this schema rejects refutes the coverage, so the
         // refutation rests on such a value rather than on the proof above having failed. A form
@@ -1325,7 +1330,7 @@ impl CanonicalSchema {
             // A member counts against coverage only when this schema accepts no value equal to
             // it (neither `1` nor `1.0`): under Draft 4 the intersection narrows `1` to the
             // integer type, which still accepts `1`.
-            // Probed, so what the scan approximated does not decide the answers after it.
+            // Probed, so what the scan approximated does not decide the results after it.
             let (refuted, inexact) =
                 context.probe(|| {
                     Verdict::from_bool(values.iter().any(|value| {
@@ -1333,8 +1338,8 @@ impl CanonicalSchema {
                     }))
                 });
             let refuted = if inexact { Verdict::Unknown } else { refuted };
-            if let Some(answer) = decided(refuted, Containment::No) {
-                return Ok(answer);
+            if let Some(result) = decided(refuted, Containment::No) {
+                return Ok(result);
             }
         }
         // `other \ self` on the frame already built here: `subtract` would merge the maps and
@@ -1349,8 +1354,8 @@ impl CanonicalSchema {
             root_as_pointer: merged.root_as_pointer,
         };
         // Bounded: the difference is a side question, and one over two wide schemas costs more than
-        // the answer is worth. Out of allowance it says `Unknown`, where the long walk almost always
-        // lands anyway.
+        // the result is worth. Out of allowance it says `Unknown`, where the long walk almost
+        // always lands anyway.
         // Why the whole difference said `Unknown`: the walks over single restrictions that follow
         // it are a second attempt, and what ends them says nothing about the first.
         let reason = Cell::new(UnknownContainmentReason::CounterexampleNotFound);
@@ -1479,7 +1484,7 @@ impl CanonicalSchema {
         }
         // `negate_with_definitions` declines a negation naming the root, so this one is a root of
         // its own.
-        // A resolved negation may name fewer targets than the source; carrying the dead ones
+        // A resolved negation may name fewer targets than the source; keeping the dead ones
         // would emit unreferenced definitions and block combination with other documents.
         let mut definitions = (*self.document.definitions).clone();
         parse::prune_unreachable_definitions(&inner, &mut definitions);
@@ -1503,9 +1508,9 @@ impl CanonicalSchema {
         inner: &Schema,
         definitions: &Arc<DefinitionMap>,
     ) -> Document {
-        // Both maps, pruned to what the result still names - or `definitions()` would answer about
-        // targets nothing emits. The root is read off the *result*: one that folded its pointer
-        // away names none, and keeping one would carry definitions the result cannot reach.
+        // Both maps, pruned to what the result still names; otherwise `definitions()` would list
+        // targets nothing emits. The root is read off the *result*: one that simplified its pointer
+        // away names none, and keeping one would keep definitions the result cannot reach.
         let root = if !reads_document_root(inner, definitions) {
             inner.clone()
         } else if reads_document_root(&other.left, definitions) {
@@ -1847,7 +1852,7 @@ impl Combined {
             local: Arc::clone(&self.local),
             root_as_pointer: self.root_as_pointer,
         };
-        // A key on a cycle shares its name only with keys on cycles that unfold alike, so the
+        // A key on a cycle shares its name only with keys on cycles that expand alike, so the
         // names of the keys on cycles are the keys on cycles under the shared names.
         let cyclic = cyclic
             .iter()

@@ -6,7 +6,7 @@ DRAFT202012 = "https://json-schema.org/draft/2020-12/schema"
 # Canonicalization keeps `dependencies` beside `unevaluatedProperties` raw, so this stands in for an
 # unsupported schema.
 UNSUPPORTED = { "dependencies" => {}, "unevaluatedProperties" => false }.freeze
-# A cycle keeps a reference symbolic: such a document is not folded through its targets.
+# A cycle keeps a reference symbolic: such a document is not simplified through its targets.
 RECURSIVE_DEFS = {
   "node" => { "type" => "object", "properties" => { "child" => { "$ref" => "#/$defs/node" } } }
 }.freeze
@@ -96,7 +96,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
-  it "view returns StringView carrying an asserted format" do
+  it "view returns StringView with an asserted format" do
     case JSONSchema.canonicalize({ "type" => "string", "format" => "email" }, validate_formats: true).view
     in JSONSchema::Canonical::StringView[patterns:, formats:]
       expect(patterns).to eq([])
@@ -104,7 +104,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
-  it "view returns StringView carrying an independent media type and encoding" do
+  it "view returns StringView with an independent media type and encoding" do
     # In one object, `contentMediaType` checks the decoded string, so the schema stays raw; in separate
     # `allOf` branches each keyword is modeled and the view exposes both.
     schema = { "allOf" => [{ "type" => "string", "contentEncoding" => "base64" },
@@ -176,30 +176,30 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
-  it "view returns ArrayView with its contains demands" do
+  it "view returns ArrayView with its contains entries" do
     schema = {
       "type" => "array", "contains" => { "type" => "string" },
       "minContains" => 0, "maxContains" => 2
     }
     case JSONSchema.canonicalize(schema).view
-    in JSONSchema::Canonical::ArrayView[contains: [facet]]
-      expect(facet.schema.to_json_schema).to eq(
+    in JSONSchema::Canonical::ArrayView[contains: [entry]]
+      expect(entry.schema.to_json_schema).to eq(
         { "$schema" => "https://json-schema.org/draft/2020-12/schema", "type" => "string" }
       )
-      expect(facet.min_contains).to eq(0)
-      expect(facet.max_contains).to eq(2)
+      expect(entry.min_contains).to eq(0)
+      expect(entry.max_contains).to eq(2)
     end
   end
 
   it "view reports an absent contains count window as nil" do
     schema = { "type" => "array", "contains" => { "type" => "null" } }
     case JSONSchema.canonicalize(schema).view
-    in JSONSchema::Canonical::ArrayView[contains: [facet]]
-      expect(facet.schema.to_json_schema).to eq(
+    in JSONSchema::Canonical::ArrayView[contains: [entry]]
+      expect(entry.schema.to_json_schema).to eq(
         { "$schema" => "https://json-schema.org/draft/2020-12/schema", "type" => "null" }
       )
-      expect(facet.min_contains).to be_nil
-      expect(facet.max_contains).to be_nil
+      expect(entry.min_contains).to be_nil
+      expect(entry.max_contains).to be_nil
     end
   end
 
@@ -306,7 +306,7 @@ RSpec.describe "JSONSchema.canonicalize" do
   end
 
   it "view returns AllOfView with a symbolic reference" do
-    # A cycle keeps the `allOf` symbolic: such a document is not folded through its targets.
+    # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
     schema = {
       "allOf" => [{ "$ref" => "#/$defs/value" }, { "type" => "string" }],
       "$defs" => { "value" => { "type" => "object", "properties" => { "self" => { "$ref" => "#/$defs/value" } } } }
@@ -407,10 +407,10 @@ RSpec.describe "JSONSchema.canonicalize" do
   it "view returns a ContainsView that matches by pattern" do
     schema = { "type" => "array", "contains" => { "type" => "string" }, "minContains" => 2, "maxContains" => 3 }
     case JSONSchema.canonicalize(schema).view.contains
-    in [JSONSchema::Canonical::ContainsView[schema: inner, min_contains:, max_contains:] => facet]
+    in [JSONSchema::Canonical::ContainsView[schema: inner, min_contains:, max_contains:] => entry]
       expect(inner.to_json_schema).to eq({ "$schema" => DRAFT202012, "type" => "string" })
       expect([min_contains, max_contains]).to eq([2, 3])
-      expect(facet.inspect).to eq(
+      expect(entry.inspect).to eq(
         "#<JSONSchema::Canonical::ContainsView schema=#{inner.inspect} min_contains=2 max_contains=3>"
       )
     end
@@ -448,7 +448,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
-  it "inspect renders the schema a NameFails violation carries" do
+  it "inspect renders the schema a NameFails violation holds" do
     schema = { "type" => "object", "not" => { "propertyNames" => { "maxLength" => 2 } } }
     violation = JSONSchema.canonicalize(schema).view.violations.first
     expect(violation.inspect).to eq("#<JSONSchema::Canonical::NameFailsView schema=#{violation.schema.inspect}>")
@@ -613,10 +613,10 @@ RSpec.describe "JSONSchema.canonicalize" do
     )
   end
 
-  it "carries exactly the targets the result still names" do
+  it "keeps exactly the targets the result still names" do
     left = JSONSchema.canonicalize({ "$defs" => { "a" => { "type" => "string" } }, "$ref" => "#/$defs/a" })
     right = JSONSchema.canonicalize({ "$defs" => { "b" => { "minLength" => 4 } }, "$ref" => "#/$defs/b" })
-    # Both pointers are read through and the intersection folds into one leaf, naming neither.
+    # Both pointers are read through and the intersection merges into one leaf, naming neither.
     result = left.intersect(right)
     expect(result.definitions).to be_empty
     expect(result.to_json_schema).to eq(
@@ -791,7 +791,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     )
   end
 
-  it "answers coverage and satisfiability with those constants" do
+  it "returns those constants from coverage and satisfiability" do
     integer = JSONSchema.canonicalize({ "type" => "integer" })
     expect(integer.covers(integer)).to be(JSONSchema::Canonical::Containment::YES)
     expect(JSONSchema.canonicalize(false).satisfiability)
@@ -803,7 +803,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     expect(JSONSchema.canonicalize(UNSUPPORTED).kind).to be(JSONSchema::Canonical::Kind::RAW)
   end
 
-  it "answers coverage with the reason where it is undecided" do
+  it "returns the reason from coverage where it is undecided" do
     any_duration = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$" })
     seconds_or_minutes = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+)(s|m)$" })
     expect(any_duration.covers(seconds_or_minutes))
@@ -830,7 +830,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     { "type" => "string", "pattern" => "a{100}" } => :example_not_found,
     UNSUPPORTED => :unsupported_schema
   }.each do |schema, expected|
-    it "answers satisfiability #{expected} for #{schema.inspect}" do
+    it "returns satisfiability #{expected} for #{schema.inspect}" do
       expect(JSONSchema.canonicalize(schema).satisfiability).to be(expected)
     end
   end
@@ -860,7 +860,7 @@ RSpec.describe "JSONSchema.canonicalize" do
   end
 
   describe "pattern_options" do
-    # A pattern whose compiled size exceeds the default regex limit; real AWS schemas carry these.
+    # A pattern whose compiled size exceeds the default regex limit; real AWS schemas include these.
     large_pattern = { "type" => "string", "pattern" => "^x?.{0,100000}$" }
 
     it "rejects an oversized pattern by default" do
@@ -904,7 +904,7 @@ RSpec.describe "JSONSchema.canonicalize" do
       expect(JSONSchema.valid?(result.to_json_schema, 1)).to be false
     end
 
-    it "reuses the retriever the registry carries" do
+    it "reuses the retriever the registry holds" do
       retriever = ->(uri) { { "type" => "string" } if uri == "https://example.com/remote" }
       registry = JSONSchema::Registry.new([], retriever: retriever)
       result = JSONSchema.canonicalize({ "$ref" => "https://example.com/remote" }, registry: registry)

@@ -1,6 +1,6 @@
 [
   {
-    "description": "ir: additionalProperties:false with named keys folds into propertyNames",
+    "description": "ir: additionalProperties:false with named keys merges into propertyNames",
     "schemas": [
       {
         "type": "object",
@@ -74,7 +74,7 @@
     ]
   },
   {
-    "description": "ir: additionalProperties:false with a pattern folds into propertyNames",
+    "description": "ir: additionalProperties:false with a pattern merges into propertyNames",
     "schemas": [
       {
         "type": "object",
@@ -1156,7 +1156,7 @@
     ]
   },
   {
-    "description": "ir: a vacuous patternProperties entry exempts matching keys from an additionalProperties schema",
+    "description": "ir: an always-true patternProperties entry exempts matching keys from an additionalProperties schema",
     "schema": {
       "patternProperties": {
         "^x": {}

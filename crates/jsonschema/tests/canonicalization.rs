@@ -53,7 +53,7 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
     &json!({"$schema": "https://example.com/not-a-dialect", "type": "string"}),
     RawReason::UnknownDialect,
     None;
-    "a $schema no dialect answers to"
+    "a $schema no dialect matches"
 )]
 #[test_case(
     &json!({"dependencies": {}, "unevaluatedProperties": false}),
@@ -152,7 +152,7 @@ fn a_product_past_the_intersection_allowance_reports_it() {
 // commits to neither outcome and keeps the document as written.
 #[test_case(&json!({"const": "abc", "pattern": "(?<=ab)c"}), &json!("abc"); "const under a pattern")]
 #[test_case(&json!({"enum": ["abc", 1], "pattern": "(?<=ab)c"}), &json!("abc"); "enum under a pattern")]
-#[test_case(&json!({"const": "abc", "not": {"pattern": "(?<=ab)c"}}), &json!("abc"); "const under a barred pattern")]
+#[test_case(&json!({"const": "abc", "not": {"pattern": "(?<=ab)c"}}), &json!("abc"); "const under an excluded pattern")]
 #[test_case(
     &json!({"required": ["abc"], "patternProperties": {"(?<=ab)c": {}}, "additionalProperties": false}),
     &json!({"abc": 1});
@@ -205,9 +205,9 @@ fn pet_document() -> Value {
     serde_json::from_str(PET_DOCUMENT).expect("valid JSON")
 }
 
-// Preparing once and selecting many times must answer exactly as the one-shot entry points do.
+// Preparing once and selecting many times must give the same results as the one-shot entry points.
 #[test]
-fn prepared_document_answers_as_the_one_shot_entry_points() {
+fn prepared_document_returns_what_the_one_shot_entry_points_return() {
     let document = pet_document();
     let prepared = options().prepare(&document).expect("prepares");
 
@@ -490,7 +490,7 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         ])),
         ("/properties/b", UnsatisfiableReason::Literal),
     ];
-    "a required key demanding a key that accepts nothing"
+    "a required key requiring a key that accepts nothing"
 )]
 #[test_case(
     &json!({"type": "object", "required": ["a"], "dependentSchemas": {"a": false}}),
@@ -941,7 +941,7 @@ fn external_registry_reference_emits_a_self_contained_definition() {
     assert!(!validator.is_valid(&json!(1)));
 }
 
-// The root carries no dynamic reference, so only the registered resource forces the dynamic scope.
+// The root has no dynamic reference, so only the registered resource forces the dynamic scope.
 #[test]
 fn dynamic_reference_only_in_an_external_resource_is_modeled() {
     let external = json!({
@@ -1412,7 +1412,7 @@ fn unsupported_reference_target_keeps_the_whole_document_raw() {
 
 #[test]
 fn symbolic_reference_operations_have_distinct_views() {
-    // A cycle keeps the `allOf` symbolic: such a document is not folded through its targets.
+    // A cycle keeps the `allOf` symbolic: such a document is not merged through its targets.
     let intersection = canonicalize(&json!({
         "allOf": [
             {"$ref": "#/$defs/left"},
@@ -1444,7 +1444,7 @@ fn symbolic_reference_operations_have_distinct_views() {
 }
 
 #[test]
-fn string_view_exposes_facets() {
+fn string_view_exposes_keywords() {
     let CanonicalView::String(view) =
         canonicalize(&json!({"type": "string", "minLength": 2, "pattern": "^a"}))
             .unwrap()
@@ -1486,7 +1486,7 @@ fn array_view_exposes_bounds() {
 }
 
 #[test]
-fn array_view_exposes_a_repeat_demand() {
+fn array_view_exposes_a_repeat_requirement() {
     let CanonicalView::Array(view) = canonicalize(
         &json!({"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}),
     )
@@ -1537,7 +1537,7 @@ fn object_view_exposes_bounds() {
     .view() else {
         panic!("expected an Object view");
     };
-    // A required key already demands the one property `minProperties` asked for.
+    // A required key already provides the one property `minProperties` asked for.
     assert_eq!(view.min_properties, None);
     assert_eq!(view.max_properties, Some(Number::from(3u64)));
     assert_eq!(view.required, vec!["a".to_string()]);
@@ -1636,7 +1636,7 @@ fn object_view_exposes_undeclared_value_fails_violation() {
 }
 
 // A format the canonicalizer cannot check may still be checked at validation, so a union must not
-// drop a value as covered by a leaf carrying one.
+// drop a value as covered by a leaf that has such a format.
 #[test_case(&json!({"type": "object", "propertyNames": {"format": "only-ok"}}), &json!({"nope": 1}); "key constraint")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "string", "format": "only-ok"}}}), &json!({"a": "nope"}); "property schema")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"format": "only-ok"}}}), &json!({"a": "nope"}); "untyped property schema")]
@@ -1645,7 +1645,7 @@ fn object_view_exposes_undeclared_value_fails_violation() {
 #[test_case(&json!({"type": "array", "contains": {"type": "string", "format": "only-ok"}}), &json!(["nope"]); "contains schema")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "array", "contains": {"type": "string", "format": "only-ok"}}}}), &json!({"a": ["nope"]}); "contains under a property")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "object", "additionalProperties": {"format": "only-ok"}}}}), &json!({"a": {"b": "nope"}}); "additional properties schema")]
-#[test_case(&json!({"type": "object", "properties": {"a": {"type": "array", "contains": {"not": {"format": "only-ok"}}, "minContains": 0, "maxContains": 1}}}), &json!({"a": ["nope", "other"]}); "barred format under a contains ceiling")]
+#[test_case(&json!({"type": "object", "properties": {"a": {"type": "array", "contains": {"not": {"format": "only-ok"}}, "minContains": 0, "maxContains": 1}}}), &json!({"a": ["nope", "other"]}); "excluded format under maxContains")]
 fn uncheckable_format_keeps_the_value_beside_the_leaf(leaf: &Value, instance: &Value) {
     let schema = json!({"anyOf": [{"const": instance}, leaf]});
     let canonical = options()
@@ -1837,7 +1837,7 @@ fn huge_count_bound_stays_raw(ty: &str, keyword: &str) {
 
 // Default build: the integers past `i64` that such a bound includes have no modeled form. They
 // still satisfy the schema, so the document stays raw rather than collapsing to "nothing matches".
-// A `number` interval carries the same bound, and an `allOf` may put it against `integer` later.
+// A `number` interval has the same bound, and an `allOf` may put it against `integer` later.
 #[cfg(not(feature = "arbitrary-precision"))]
 #[test_case(r#"{"type": "integer", "minimum": 99999999999999999999999}"#; "integer minimum")]
 #[test_case(r#"{"type": "integer", "maximum": 99999999999999999999999}"#; "integer maximum")]
@@ -2039,10 +2039,10 @@ fn draft4_integer_values_are_a_typed_group(schema: &Value) {
     assert_eq!(group.body.kind(), CanonicalKind::Enum);
 }
 
-// Draft 4 gives `1` and `1.0` different types, so an element demand taking only the first leaves
-// the part of the member it takes rather than the whole member or nothing.
+// Draft 4 gives `1` and `1.0` different types, so an element requirement taking only the first
+// leaves the part of the member it takes rather than the whole member or nothing.
 #[test]
-fn draft4_an_element_demand_keeps_the_member_form_it_takes() {
+fn draft4_an_element_requirement_keeps_the_member_form_it_takes() {
     let draft4 = || options().with_draft(Draft::Draft4);
     let member = draft4()
         .canonicalize(&json!({"enum": [[1]]}))
@@ -2063,7 +2063,7 @@ fn draft4_an_element_demand_keeps_the_member_form_it_takes() {
         .expect("compiles");
     assert!(validator.is_valid(&json!([1])));
     assert!(!validator.is_valid(&json!([1.0])));
-    // Only `Yes` claims containment, and the member holds a value the element demand refuses.
+    // Only `Yes` reports containment, and the member holds a value the element requirement refuses.
     assert_ne!(
         elements.covers(&member).expect("compares"),
         Containment::Yes
@@ -2195,10 +2195,10 @@ fn const_identity_is_value_identity() {
     );
 }
 
-// An integer-valued float folds to its integer form on both sides of zero.
+// An integer-valued float becomes its integer form on both sides of zero.
 #[test_case(&json!(5.0), &json!(5); "positive")]
 #[test_case(&json!(-5.0), &json!(-5); "negative")]
-fn integer_valued_float_const_folds_to_integer(float: &Value, integer: &Value) {
+fn integer_valued_float_const_becomes_integer(float: &Value, integer: &Value) {
     let from_float = canonicalize(&json!({ "const": float })).unwrap();
     let from_integer = canonicalize(&json!({ "const": integer })).unwrap();
     assert_eq!(from_float, from_integer);
@@ -2395,7 +2395,7 @@ fn divisor_oracle_matches_the_validator(divisor: &str) {
     }
 }
 
-// A divisor no `f64` writes still constrains, so the leaf carries it instead of the document staying
+// A divisor no `f64` writes still constrains, so the leaf keeps it instead of the document staying
 // raw; only the arithmetic that would need its exact value is skipped.
 #[cfg(not(feature = "arbitrary-precision"))]
 #[test]
@@ -2470,7 +2470,7 @@ fn identity_divisor_drops_beside_a_whole_one() {
 }
 
 // Arbitrary precision decides every divisor exactly, so divisors the default build reads with
-// different arithmetic still fold there.
+// different arithmetic still merge there.
 #[cfg(feature = "arbitrary-precision")]
 #[test_case(
     r#"{"allOf":[{"type":"number","multipleOf":3},{"type":"number","multipleOf":1.5}]}"#,
@@ -2480,9 +2480,9 @@ fn identity_divisor_drops_beside_a_whole_one() {
 #[test_case(
     r#"{"allOf":[{"type":"number","multipleOf":2},{"type":"number","multipleOf":2.5}]}"#,
     &json!({"type": "integer", "multipleOf": 10});
-    "unlike divisors fold to their common multiple"
+    "unlike divisors merge into their common multiple"
 )]
-fn unlike_divisors_fold_under_arbitrary_precision(text: &str, expected: &Value) {
+fn unlike_divisors_merge_under_arbitrary_precision(text: &str, expected: &Value) {
     let schema: Value = serde_json::from_str(text).expect("valid schema JSON");
     let mut form = canonicalize(&schema)
         .expect("canonicalizes")
@@ -3495,7 +3495,7 @@ fn a_format_only_the_referenced_draft_has_keeps_the_document_raw() {
 
 // The suite pins the error variant; these pin what a caller reads off it.
 #[test]
-fn a_resolution_error_carries_its_cause() {
+fn a_resolution_error_keeps_its_cause() {
     let error = canonicalize(&json!({"$ref": "#/$defs/%FF", "$defs": {"a": true}}))
         .expect_err("the pointer does not decode");
 
@@ -3574,10 +3574,10 @@ fn definition_binds_a_target_naming_the_document_root(schema: &Value, uri: &str)
     assert_eq!(document.to_json_schema(), canonical.to_json_schema());
 }
 
-// A target emitted on its own carries the document it named, so `#` still points at that document
+// A target emitted on its own keeps the document it named, so `#` still points at that document
 // and not at the target standing in for it.
 #[test]
-fn emitting_a_target_carries_the_document_it_named() {
+fn emitting_a_target_keeps_the_document_it_named() {
     let canonical = canonicalize(&json!({
         "type": "object",
         "properties": {"allOf": {"$ref": "#/$defs/schemaArray"}},
@@ -3636,7 +3636,7 @@ fn emitting_a_target_names_the_document_around_a_taken_name() {
 }
 
 // A key naming the document root is a pointer only where a schema sits; under `properties` it is a
-// property name, and the schema it holds carries pointers of its own.
+// property name, and the schema it holds has pointers of its own.
 #[test]
 fn emitting_a_target_reaches_a_property_named_after_a_value_keyword() {
     let canonical = canonicalize(&json!({
@@ -3688,7 +3688,7 @@ fn emitting_a_target_leaves_a_value_written_like_a_pointer() {
     );
 }
 
-// The emitted document accepts what the target accepts, which the pointer it carries decides.
+// The emitted document accepts what the target accepts, which the pointer it holds decides.
 #[test]
 fn an_emitted_target_accepts_what_the_target_accepts() {
     let canonical = canonicalize(&json!({
@@ -3760,12 +3760,12 @@ fn hash_ignores_the_definition_map() {
     assert_eq!(digest(&string_target), digest(&integer_target));
 }
 
-#[test_case(&json!({"type": "string"}), &json!({"minLength": 4}), &json!({"type": "string", "minLength": 4}); "bound folds into the string leaf")]
+#[test_case(&json!({"type": "string"}), &json!({"minLength": 4}), &json!({"type": "string", "minLength": 4}); "bound merges into the string leaf")]
 #[test_case(&json!({"const": "A"}), &json!({"pattern": "^A$"}), &json!({"const": "A"}); "matching pattern keeps the constant")]
-#[test_case(&json!({"const": "A"}), &json!({"const": "B"}), &json!({"not": {}}); "disjoint constants fold to false")]
-#[test_case(&json!({"type": "string", "maxLength": 3}), &json!({"type": "string", "pattern": "^VC-[0-9]{4}$"}), &json!({"not": {}}); "pattern longer than maxLength folds to false")]
+#[test_case(&json!({"const": "A"}), &json!({"const": "B"}), &json!({"not": {}}); "disjoint constants simplify to false")]
+#[test_case(&json!({"type": "string", "maxLength": 3}), &json!({"type": "string", "pattern": "^VC-[0-9]{4}$"}), &json!({"not": {}}); "pattern longer than maxLength simplifies to false")]
 #[test_case(&json!({"type": "string", "minLength": 1, "maxLength": 8}), &json!({"type": "string", "pattern": "^BK-"}), &json!({"type": "string", "minLength": 1, "maxLength": 8, "pattern": "^BK-"}); "pattern fitting the lengths stays")]
-fn intersect_folds(left: &Value, right: &Value, expected: &Value) {
+fn intersect_simplifies(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");
     let mut expected = expected.as_object().expect("object").clone();
@@ -3821,7 +3821,7 @@ fn intersect_rejects_a_raw_root() {
 }
 
 // An unsupported `$ref` target takes the whole document raw rather than leaving a raw entry beside a
-// modeled root, so the handle a consumer resolves from carries no definitions at all.
+// modeled root, so the handle a consumer resolves from has no definitions at all.
 #[test]
 fn intersect_rejects_a_raw_reference_target() {
     let document = json!({
@@ -3838,10 +3838,10 @@ fn intersect_rejects_a_raw_reference_target() {
     ));
 }
 
-// A result carries the targets it still names and no others, whether or not the operands shared a
-// document: `definitions()` answers about the same schema `to_json_schema()` emits.
+// A result keeps the targets it still names and no others, whether or not the operands shared a
+// document: `definitions()` describes the same schema `to_json_schema()` emits.
 #[test]
-fn a_result_carries_exactly_the_targets_it_still_names() {
+fn a_result_keeps_exactly_the_targets_it_still_names() {
     let root = canonicalize(&json!({
         "type": "object",
         "$defs": {"A": {"type": "string"}, "B": {"minLength": 2}},
@@ -3854,7 +3854,7 @@ fn a_result_carries_exactly_the_targets_it_still_names() {
     let left = view.properties.get("a").expect("property a").clone();
     let right = view.properties.get("b").expect("property b").clone();
 
-    // Both pointers are read through and the intersection folds into one leaf, naming neither.
+    // Both pointers are read through and the intersection merges into one leaf, naming neither.
     let merged = left.intersect(&right).expect("intersects");
     assert_eq!(merged.definitions().len(), 0);
     assert_eq!(merged.definition("#/$defs/A"), None);
@@ -3863,7 +3863,7 @@ fn a_result_carries_exactly_the_targets_it_still_names() {
     validator_for(&emitted).expect("the result resolves its own pointers");
 }
 
-// The cycle keeps the document's own fold from reading `#/$defs/r`; the intersection reads it,
+// The cycle keeps the document's own merge from reading `#/$defs/r`; the intersection reads it,
 // proves the `null` alternative covered by the first branch, and rebuilding the narrowed branch
 // distributes over the union `r` holds.
 #[test]
@@ -4031,7 +4031,7 @@ fn under_a_property(mut envelope: Value) -> Value {
     json!({"type": "object", "properties": {"envelope": envelope}, "$defs": definitions})
 }
 
-// One `if`/`then` per tag is one alternative per tag: both spellings reduce to one form.
+// One `if`/`then` per tag is one alternative per tag: both written forms reduce to one form.
 #[test_case(|tag| json!({"required": ["t"], "properties": {"t": {"const": tag}}}), |envelope| envelope; "conditions requiring the tag")]
 #[test_case(|tag| json!({"properties": {"t": {"const": tag}}}), |envelope| envelope; "conditions on the tag alone")]
 #[test_case(|tag| json!({"required": ["t"], "properties": {"t": {"const": tag}}}), under_a_property; "conditions requiring the tag under a property")]
@@ -4060,7 +4060,7 @@ fn covers_refutes_where_narrowing_a_branch_spends_the_allowance() {
         definitions[format!("null{index}")] = json!({"type": "null"});
         alternatives.push(json!({"$ref": format!("#/$defs/null{index}")}));
     }
-    let mut demands = vec![
+    let mut branches = vec![
         json!({"type": "object", "properties": {"a": {"anyOf": alternatives}}}),
         json!({"$ref": "#/$defs/r"}),
     ];
@@ -4069,12 +4069,12 @@ fn covers_refutes_where_narrowing_a_branch_spends_the_allowance() {
             "type": "object",
             "properties": {"next": {"$ref": format!("#/$defs/cycle{index}")}}
         });
-        demands.push(json!({"$ref": format!("#/$defs/cycle{index}")}));
+        branches.push(json!({"$ref": format!("#/$defs/cycle{index}")}));
     }
     let wide = canonicalize(&json!({
         "anyOf": [
             {"type": "object", "properties": {"a": {"type": "null"}}},
-            {"allOf": demands}
+            {"allOf": branches}
         ],
         "$defs": definitions
     }))
@@ -4276,9 +4276,9 @@ fn an_approximated_intersection_read_twice_keeps_the_document_unsupported() {
 }
 
 // `additionalProperties` leaves the keys a pattern map matches to it, so closing a map around such
-// a key keeps the pattern's demand rather than `additionalProperties`.
+// a key keeps the pattern's schema rather than `additionalProperties`.
 #[test]
-fn a_closed_map_keeps_the_pattern_demand_of_an_accepted_key() {
+fn a_closed_map_keeps_the_pattern_schema_of_an_accepted_key() {
     let closed = json!({"type": "object", "additionalProperties": false, "properties": {"a": {}}});
     let patterned = json!({
         "type": "object",
@@ -4336,7 +4336,7 @@ fn a_union_keeps_the_names_its_branches_arrived_under() {
     assert!(!validator.is_valid(&json!(1)));
 }
 
-// The names travel with the branches, and the identities are answered on the operands the caller
+// The names travel with the branches, and the identities are checked on the operands the caller
 // holds, so `a | a` is still `a`.
 #[test]
 fn a_union_of_pointers_is_one_form_whichever_way_round() {
@@ -4451,7 +4451,7 @@ fn a_recursive_definition_leaves_the_other_pointers_readable() {
     );
 }
 
-// A pointer that leads back to a body already on the path never settles, so a cyclic map is left
+// A pointer that leads back to a body already on the path never resolves, so a cyclic map is left
 // unread and the operands are combined as pointers.
 #[test]
 fn a_cyclic_map_is_not_read_through() {
@@ -4496,7 +4496,7 @@ fn intersect_reads_through_two_definitions_of_one_name() {
 // The side that gives way renames its `$defs` keys, and the root it reads through `#` names those
 // too - one left behind reads the other document's bodies under the old names.
 #[test]
-fn a_renamed_side_carries_its_own_document_root() {
+fn a_renamed_side_keeps_its_own_document_root() {
     let recursive = canonicalize(&json!({
         "type": "object",
         "properties": {"k": {"$ref": "#/$defs/K"}, "self": {"$ref": "#"}},
@@ -4555,7 +4555,7 @@ fn a_renamed_choice_keeps_its_branches_sorted() {
 
 // Two documents whose `#` reads a different body cannot merge: the entry they disagree on renames
 // apart, but that renaming is exactly what leaves their roots naming different bodies. Left with
-// the receiver's root un-renamed the two compare equal, the guard passes, and the operation answers
+// the receiver's root un-renamed the two compare equal, the guard passes, and the operation returns
 // with one document's pointers over the other's bodies - accepting a value both operands reject.
 #[test]
 fn two_recursive_documents_disagreeing_on_an_entry_decline() {
@@ -4573,13 +4573,13 @@ fn two_recursive_documents_disagreeing_on_an_entry_decline() {
     assert!(!validator_for(&right).expect("builds").is_valid(&instance));
     let left = canonicalize(&left).expect("canonicalizes");
     let right = canonicalize(&right).expect("canonicalizes");
-    for answer in [
+    for result in [
         left.union(&right),
         left.subtract(&right),
         left.intersect(&right),
     ] {
         assert!(matches!(
-            answer,
+            result,
             Err(CanonicalizationError::IncompatibleOperands(
                 OperandMismatch::DocumentRoots
             ))
@@ -4605,7 +4605,7 @@ fn covers_reads_the_argument_against_its_own_document() {
         canonicalize(&json!(false))
             .expect("canonicalizes")
             .covers(&target)
-            .expect("answers"),
+            .expect("compares"),
         Containment::Yes
     );
 }
@@ -4860,10 +4860,10 @@ fn a_member_accepted_through_a_pointer_survives_the_intersection() {
         .is_valid(&json!(["x"])));
 }
 
-// A schema wide at every level multiplies width by depth, so the walk that looks for a witness has
-// to give up rather than build the number of values the keywords ask for.
+// A schema wide at every level multiplies width by depth, so the walk that looks for an example
+// value has to give up rather than build the number of values the keywords ask for.
 #[test]
-fn a_deep_and_wide_schema_gives_up_rather_than_building_every_witness() {
+fn a_deep_and_wide_schema_gives_up_rather_than_building_every_example() {
     let mut schema = json!({"type": "string"});
     for _ in 0..6 {
         schema = json!({"type": "array", "minItems": 64, "uniqueItems": true, "items": schema});
@@ -4881,7 +4881,7 @@ fn a_deep_and_wide_schema_gives_up_rather_than_building_every_witness() {
 // its branches as they were, and the walk hands the node back untouched.
 #[test]
 fn intersect_renames_around_a_choice_it_leaves_alone() {
-    // Held by a property entry, where a pointer stands rather than folding into the node.
+    // Held by a property entry, where a pointer stands rather than merging into the node.
     let document = |bound: Value| {
         json!({
             "$defs": {
@@ -4940,7 +4940,7 @@ fn between_adjacent_floats() -> Value {
 #[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose schema shows no value")]
 #[test_case(8, &json!({"type": "object", "required": ["a"], "additionalProperties": between_adjacent_floats()}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key whose additionalProperties schema shows no value")]
 #[test_case(8, &json!({"type": "object", "required": ["a"], "patternProperties": {"^a": between_adjacent_floats()}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required key a pattern describes")]
-#[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "more keys demanded than required")]
+#[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "additionalProperties": between_adjacent_floats(), "minProperties": 2}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "more keys asked for than required")]
 #[test_case(8, &json!({"type": "object", "required": ["a"], "properties": {"a": multiple_of_three()}, "not": {"additionalProperties": {"type": "integer"}}}), Satisfiability::Yes; "a rule a key beyond the required ones breaks")]
 #[test_case(69, &multiple_of_three(), Satisfiability::Yes; "a leaf within the depth")]
 #[test_case(70, &multiple_of_three(), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a leaf past the depth")]
@@ -4971,7 +4971,7 @@ fn satisfiability_reads_a_value_against_a_recursive_definition(schema: &Value) {
 }
 
 // Both definitions of a level point at both of the next one, so the paths from the first level to
-// the last double per level while the targets a value meets stay two per level.
+// the last double per level while the targets a value reaches stay two per level.
 #[test]
 fn satisfiability_reads_a_value_against_definitions_every_level_shares() {
     let mut definitions = Map::new();
@@ -5175,7 +5175,7 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
     &json!({"type": "array"}),
     UnknownContainmentReason::DifferenceNotExpressible;
-    "a contains demand to negate"
+    "a contains requirement to negate"
 )]
 #[test_case(
     &expression_tree_of_many_kinds(128, &["expr"]),
@@ -5512,7 +5512,7 @@ fn an_unchecked_format_decides_neither_coverage_nor_difference() {
         formatted.covers(&members).expect("compares"),
         Containment::Yes
     );
-    // Declining is sound; answering that the members are all kept is not.
+    // Declining is sound; reporting that all members are kept is not.
     assert!(
         members
             .subtract(&formatted)
@@ -5521,10 +5521,10 @@ fn an_unchecked_format_decides_neither_coverage_nor_difference() {
     );
 }
 
-// The same unchecked facet on both sides: every value either side accepts carries it already, so
-// the fold rests on nothing undecided.
+// The same unchecked keyword on both sides: every value either side accepts satisfies it already,
+// so the merge rests on nothing undecided.
 #[test]
-fn one_unchecked_facet_on_both_sides_does_not_block_the_intersection() {
+fn one_unchecked_keyword_on_both_sides_does_not_block_the_intersection() {
     let additional = canonicalize(&json!({
         "type": "object",
         "properties": {"a": {"type": "string", "minLength": 5, "contentMediaType": "application/x-nope"}},
@@ -5584,7 +5584,7 @@ fn an_empty_pattern_leaves_neither_a_key_constraint_nor_an_additional_schema() {
 }
 
 // Schemas accepting the same values have one canonical form, whichever entry point builds it:
-// without the fold an `allOf` over a pointer would stay symbolic here while an operation folds it.
+// without the merge an `allOf` over a pointer stays symbolic here while an operation merges it.
 #[test]
 fn a_document_and_an_operation_over_its_parts_reach_the_same_form() {
     // A result of an operation reads back as itself.
@@ -5602,7 +5602,7 @@ fn a_document_and_an_operation_over_its_parts_reach_the_same_form() {
         intersection
     );
 
-    // And a document folds the way an operation over the same values does.
+    // And a document merges the way an operation over the same values does.
     let together = canonicalize(&json!({
         "$defs": {"x": {"type": "string"}},
         "allOf": [{"$ref": "#/$defs/x"}, {"type": "string", "minLength": 4}]
@@ -5663,7 +5663,7 @@ fn latest(mut schema: Map<String, Value>) -> Value {
 #[test_case(&json!({"type": "string"}), &json!({"type": "integer"}), &json!({"type": ["integer", "string"]}); "disjoint types merge into one type set")]
 #[test_case(&json!({"const": "a"}), &json!({"enum": ["a", "b"]}), &json!({"enum": ["a", "b"]}); "a value the other branch already holds adds nothing")]
 #[test_case(&json!({"type": "string", "minLength": 4}), &json!({"type": "string"}), &json!({"type": "string"}); "a narrower branch is covered by the wider one")]
-fn union_folds(left: &Value, right: &Value, expected: &Value) {
+fn union_simplifies(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");
     assert_eq!(
@@ -5676,7 +5676,7 @@ fn union_folds(left: &Value, right: &Value, expected: &Value) {
 #[test_case(&json!({"enum": ["a", "b"]}), &json!({"enum": ["a"]}), &json!({"const": "b"}); "a shrunken value set leaves the value it dropped")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "string"}}}), &json!({"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}}), &json!({"type": "object", "properties": {"a": false}}); "a new requirement leaves the objects that omit the key")]
 #[test_case(&json!({"type": "integer"}), &json!({"type": ["integer", "string"]}), &json!({"not": {}}); "a widened type leaves nothing behind")]
-fn subtract_folds(left: &Value, right: &Value, expected: &Value) {
+fn subtract_simplifies(left: &Value, right: &Value, expected: &Value) {
     let left = canonicalize(left).expect("canonicalizes");
     let right = canonicalize(right).expect("canonicalizes");
     assert_eq!(
@@ -5685,11 +5685,11 @@ fn subtract_folds(left: &Value, right: &Value, expected: &Value) {
     );
 }
 
-// The emitted result must accept exactly the values set arithmetic says it does. Each case carries
+// The emitted result must accept exactly the values set arithmetic says it does. Each case lists
 // the instances that tell its own three regions apart - left-only, right-only, and shared - since a
 // list none of them reach passes whatever the operations return.
 #[test_case(&json!({"type": "integer", "minimum": 10}), &json!({"type": "integer", "minimum": 15}), &[json!(12), json!(20), json!(5)]; "overlapping numeric windows")]
-#[test_case(&json!({"type": "string"}), &json!({"type": "string", "maxLength": 2}), &[json!("abc"), json!("ab"), json!(7)]; "a length ceiling over an open string")]
+#[test_case(&json!({"type": "string"}), &json!({"type": "string", "maxLength": 2}), &[json!("abc"), json!("ab"), json!(7)]; "a maxLength over an open string")]
 #[test_case(&json!({"enum": ["a", "b", 1]}), &json!({"enum": ["a", 2]}), &[json!("b"), json!(1), json!(2), json!("a"), json!("z")]; "partly overlapping value sets")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"type": "string"}}}), &json!({"type": "object", "required": ["a"]}), &[json!({}), json!({"a": "x"}), json!({"b": 1}), json!("x")]; "an object gaining a requirement")]
 #[test_case(&json!({"type": ["integer", "string"]}), &json!({"type": "boolean"}), &[json!(1), json!("a"), json!(true), json!(null)]; "disjoint type sets")]
@@ -5732,8 +5732,8 @@ fn union_and_difference_keep_validation_parity(
         })
     };
     assert!(
-        // One value in the difference, so it is not vacuously empty; one `right` accepts, so the
-        // union and the difference part ways; one neither accepts, so the union is not vacuously
+        // One value in the difference, so it is not trivially empty; one `right` accepts, so the
+        // union and the difference part ways; one neither accepts, so the union is not trivially
         // true. A nested pair has no right-only region, which is why `right` alone is the second
         // requirement.
         regions(|left, right| left && !right)
@@ -5948,7 +5948,7 @@ fn operands_naming_different_roots_do_not_cancel() {
 }
 
 // The pattern engine decides what a schema accepts, so two read under different engines are two
-// schemas - the same answer the operations give when they refuse to combine them.
+// schemas - the same result the operations give when they refuse to combine them.
 #[test]
 fn schemas_read_under_different_pattern_engines_are_not_equal() {
     let schema = json!({"type": "string", "pattern": "^a"});
@@ -6031,7 +6031,7 @@ fn a_negation_keeps_the_root_its_pointer_names() {
         Err(CanonicalizationError::UnsupportedResult)
     ));
 
-    // The pointer still resolves through every operation that does answer, and the result keeps the
+    // The pointer still resolves through every operation that succeeds, and the result keeps the
     // root it names rather than repointing `#` at itself.
     let objects = canonicalize(&json!({"type": "object"})).expect("canonicalizes");
     let intersection = recursive.intersect(&objects).expect("intersects");
@@ -6139,7 +6139,7 @@ fn combining_across_documents_never_rebinds_a_root_reference(left: &Value, right
     {
         let combined = match result {
             Ok(combined) => combined,
-            // Declining is the other sound answer.
+            // Declining is the other sound result.
             Err(error) => {
                 assert!(matches!(error, CanonicalizationError::UnsupportedResult));
                 continue;
@@ -6232,7 +6232,7 @@ fn subtracting_the_trivial_bounds_needs_no_negation() {
     assert_eq!(string.subtract(&empty).expect("subtracts"), string);
 }
 
-// A combination can narrow a target out of the result. Carrying the dead entry would emit an
+// A combination can narrow a target out of the result. Keeping the dead entry would emit an
 // unreferenced definition and leave the result uncombinable with a third document.
 #[test]
 fn combining_prunes_definitions_the_result_no_longer_names() {
@@ -6315,7 +6315,7 @@ fn a_union_survives_an_unsupported_intersection() {
 #[test_case(UnknownSatisfiabilityReason::UnsupportedSchema.as_str(), "unsupported_schema")]
 #[test_case(UnknownSatisfiabilityReason::ExampleSearchTooLarge.as_str(), "example_search_too_large")]
 #[test_case(UnknownSatisfiabilityReason::ExampleNotFound.as_str(), "example_not_found")]
-fn answers_and_reasons_carry_stable_labels(label: &str, expected: &str) {
+fn unknown_reasons_have_stable_labels(label: &str, expected: &str) {
     assert_eq!(label, expected);
 }
 
@@ -6341,7 +6341,7 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
 }
 
 #[test_case(&json!(true), Satisfiability::Yes; "everything names its own members")]
-#[test_case(&json!({"const": 5}), Satisfiability::Yes; "a constant carries the value that proves it")]
+#[test_case(&json!({"const": 5}), Satisfiability::Yes; "a constant holds the value that proves it")]
 #[test_case(&json!({"enum": [1, 2]}), Satisfiability::Yes; "a value set names its members")]
 #[test_case(&json!(false), Satisfiability::No; "nothing accepts no value")]
 #[test_case(&json!({"type": "string"}), Satisfiability::Yes; "a type has values of its own")]
@@ -6361,11 +6361,11 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
 #[test_case(&json!({"type": "string", "pattern": "a{100}"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a pattern with more repetitions than are written out is left undecided")]
 #[test_case(&json!({"dependencies": {}, "unevaluatedProperties": false}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a schema kept as written is left undecided")]
 #[test_case(&json!({"type": "string", "not": {"pattern": "^(|en|zh.*)$"}}), Satisfiability::Yes; "a string is found outside a pattern matching the empty string")]
-#[test_case(&json!({"type": "string", "pattern": "^a[^-]*$", "not": {"pattern": "^[^\\s]+$"}}), Satisfiability::Yes; "a string is found matching one pattern and holding what another bars")]
+#[test_case(&json!({"type": "string", "pattern": "^a[^-]*$", "not": {"pattern": "^[^\\s]+$"}}), Satisfiability::Yes; "a string is found matching one pattern and holding what another excludes")]
 #[test_case(&json!({"type": "string", "pattern": "^(?:stable|beta)(?:-\\D[^-]*)?$", "not": {"pattern": "^[^\\s:']+$"}}), Satisfiability::Yes; "a string is found through an optional part of its pattern")]
 #[test_case(&json!({"type": "object", "required": ["language"], "properties": {"language": {"type": "string", "not": {"pattern": "^(|en|zh.*)$"}}}}), Satisfiability::Yes; "a required key holds a string outside a pattern")]
 #[test_case(&json!({"type": "integer", "multipleOf": 3}), Satisfiability::Yes; "zero is a multiple of every divisor")]
-#[test_case(&json!({"type": "object", "required": ["a"]}), Satisfiability::Yes; "an object carrying the key it requires")]
+#[test_case(&json!({"type": "object", "required": ["a"]}), Satisfiability::Yes; "an object with the key it requires")]
 #[test_case(&json!({"type": "array", "minItems": 2, "items": {"type": "integer"}}), Satisfiability::Yes; "an array as long as it must be")]
 #[test_case(&json!({"type": "array", "minItems": 65}), Satisfiability::Yes; "a long array of any elements")]
 #[test_case(&json!({"type": "array", "minItems": 101, "items": {"type": "string", "pattern": "^a"}}), Satisfiability::Yes; "a long array of one repeated element")]
@@ -6385,7 +6385,7 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
     Satisfiability::No;
     "a window narrower than its own step"
 )]
-fn satisfiability_answers(schema: &Value, expected: Satisfiability) {
+fn satisfiability_results(schema: &Value, expected: Satisfiability) {
     assert_eq!(
         canonicalize(schema)
             .expect("canonicalizes")
@@ -6494,7 +6494,7 @@ fn intersect_additional_and_patterns_keeps_validation_parity(left: &Value, right
 }
 
 #[test]
-fn intersect_folds_additional_into_the_pattern_entries_it_applies_to() {
+fn intersect_merges_additional_into_the_pattern_entries_it_applies_to() {
     let patterns = canonicalize(&json!({"patternProperties": {"^a": {"type": "integer"}}}))
         .expect("canonicalizes");
     let additional =
@@ -6519,8 +6519,8 @@ fn intersect_folds_additional_into_the_pattern_entries_it_applies_to() {
     );
 }
 
-// A key only one pattern map matches answers to the other map's `additionalProperties`, and a key
-// both match answers to neither, so placing them needs to know which keys the two patterns share.
+// A key only one pattern map matches must match the other map's `additionalProperties`, and a key
+// both match must match neither, so placing them needs to know which keys the two patterns share.
 #[test]
 fn intersect_declines_pattern_maps_on_both_sides_of_an_additional_schema() {
     let additional =
@@ -6543,7 +6543,7 @@ fn intersect_declines_pattern_maps_on_both_sides_of_an_additional_schema() {
 }
 
 // `a1` is outside the `additionalProperties` of the side that names it, so intersecting it into the `^a` entry would
-// demand of `a1` something neither side does.
+// require of `a1` something neither side does.
 #[test]
 fn intersect_declines_an_additional_schema_naming_a_key_its_own_entry_leaves_the_pattern() {
     let patterns = canonicalize(&json!({"patternProperties": {"^a": {"type": "integer"}}}))
@@ -6560,7 +6560,7 @@ fn intersect_declines_an_additional_schema_naming_a_key_its_own_entry_leaves_the
 }
 
 // Containment is proved by intersecting the two sides, so an intersection `intersect` itself
-// declines cannot carry a verdict either: it may be wider than the real one.
+// declines cannot give a verdict either: it may be wider than the real one.
 #[test]
 fn covers_declines_what_only_an_unsupported_intersection_would_prove() {
     let additional =
@@ -6589,7 +6589,7 @@ fn covers_declines_what_only_an_unsupported_intersection_would_prove() {
 // Matching pattern maps leave no key one side matches and the other does not, so neither
 // `additionalProperties` reaches past the entries and the intersection needs no pattern-overlap reasoning.
 #[test]
-fn intersect_folds_pattern_maps_naming_the_same_patterns_beside_additional_schemas() {
+fn intersect_merges_pattern_maps_naming_the_same_patterns_beside_additional_schemas() {
     let additional =
         canonicalize(&json!({"additionalProperties": {"minLength": 2}})).expect("canonicalizes");
     let left = canonicalize(&json!({"patternProperties": {"^a": {"type": "string"}}}))
@@ -6692,11 +6692,11 @@ fn draft4_closed_key_pattern(pattern: &str) -> Value {
     }))
 }
 
-// The intersection's key constraint takes a closed map per pattern to write, so the demand for a key
-// breaking it carries them all - the alternative is a `propertyNames` a Draft 4 validator ignores,
-// leaving a demand no object can break.
+// The intersection's key constraint takes a closed map per pattern to write, so the requirement for
+// a key breaking it holds them all - the alternative is a `propertyNames` a Draft 4 validator
+// ignores, leaving a requirement no object can break.
 #[test]
-fn negate_intersected_draft4_closed_pattern_maps_bars_every_closed_map() {
+fn negate_intersected_draft4_closed_pattern_maps_excludes_every_closed_map() {
     let negation = canonicalize(&draft4_closed_key_pattern("^a"))
         .expect("canonicalizes")
         .intersect(&canonicalize(&draft4_closed_key_pattern("b$")).expect("canonicalizes"))
@@ -6873,7 +6873,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(&json!({"type": "integer", "minimum": 5}), &json!({"type": "integer"}), Containment::No; "the values below the bound refute it")]
 #[test_case(&json!({"type": "integer", "minimum": 0}), &json!({"type": "integer", "maximum": 100}), Containment::No; "the values outside the window refute it")]
 // A string the pattern rejects is a value the argument accepts and the receiver rejects.
-#[test_case(&json!({"type": "string", "pattern": "^a"}), &json!({"type": "string"}), Containment::No; "a pattern the argument does not carry refutes")]
+#[test_case(&json!({"type": "string", "pattern": "^a"}), &json!({"type": "string"}), Containment::No; "a pattern the argument does not have refutes")]
 // `{"z": true}`: the argument's target leaves `z` to `additionalProperties`, the receiver's requires an integer.
 #[test_case(
     &json!({
@@ -7045,7 +7045,7 @@ fn covers_refutes_through_one_restriction_of_a_property_holding_an_undecided_cho
     assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
 }
 
-// No single restriction is broken, so the undecided choice keeps the answer open.
+// No single restriction is broken, so the undecided choice leaves `covers` undecided.
 #[test_case(&json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}}}); "the same restrictions")]
 #[test_case(&json!({"type": "object", "required": ["choice", "size"], "properties": {"size": {"const": 1}}}); "narrower restrictions")]
 fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
@@ -7080,7 +7080,7 @@ fn covers_stays_unknown_across_an_in_place_cycle() {
 
 #[test_case(true; "the wider side asks first")]
 #[test_case(false; "the narrower side asks first")]
-fn covers_answers_a_recursive_pair_alike_in_either_order(wider_first: bool) {
+fn covers_decides_a_recursive_pair_alike_in_either_order(wider_first: bool) {
     let list = |leaf: Value| {
         json!({"$ref": "#/$defs/T", "$defs": {"T": {
             "type": "object",
@@ -7090,16 +7090,16 @@ fn covers_answers_a_recursive_pair_alike_in_either_order(wider_first: bool) {
     let wide = canonicalize(&list(json!({"type": "integer"}))).expect("canonicalizes");
     let narrow =
         canonicalize(&list(json!({"type": "integer", "minimum": 0}))).expect("canonicalizes");
-    let answers = if wider_first {
+    let results = if wider_first {
         let wide_covers = wide.covers(&narrow).expect("compares");
         (wide_covers, narrow.covers(&wide).expect("compares"))
     } else {
         let narrow_covers = narrow.covers(&wide).expect("compares");
         (wide.covers(&narrow).expect("compares"), narrow_covers)
     };
-    assert_eq!(answers.0, Containment::Yes);
+    assert_eq!(results.0, Containment::Yes);
     // `{"v": -1}` is a value the narrow side refuses.
-    assert_ne!(answers.1, Containment::Yes);
+    assert_ne!(results.1, Containment::Yes);
 }
 
 // Every target may hold any of the others, so the union of pointers compares every pair of targets
@@ -8047,7 +8047,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&one_of_tagged_objects(19, false, false), &one_of_tagged_objects(18, false, false), Containment::Yes, Containment::No; "an alternative removed from a wide oneOf without type")]
 #[test_case(&one_of_references_to_form_inputs(&[]), &one_of_references_to_form_inputs(&["time"]), Containment::Yes, Containment::Yes; "type added to one referenced alternative of a oneOf")]
 #[test_case(&document_of_nested_documents(20, &["kind", "object", "field"]), &document_of_nested_documents(20, &["kind", "object", "field", "span"]), Containment::Yes, Containment::No; "a required property added to a node of a document that many nodes hold again")]
-fn covers_answers_in_both_directions(
+fn covers_results_in_both_directions(
     first: &Value,
     second: &Value,
     first_covers_second: Containment,
@@ -8429,7 +8429,7 @@ fn covers_reads_through_two_definitions_of_one_name() {
         "oneOf": [{"$ref": "#/$defs/a"}, {"type": "string", "maxLength": 5}]
     }),
     // Every string satisfies `minLength: 3` or `maxLength: 5`, so the negation is every non-string
-    // beside the strings meeting both - folded into one window, leaving the definition dead.
+    // beside the strings satisfying both - merged into one window, leaving the definition dead.
     &json!({
         "anyOf": [
             {"type": ["null", "boolean", "number", "array", "object"]},
@@ -8645,15 +8645,15 @@ fn negate_produces_the_draft_4_negation(schema: &Value, expected: &Value) {
 #[test_case(&json!({"const": "a"}); "string constant")]
 #[test_case(&json!({"enum": ["a", "b"]}); "string value set")]
 #[test_case(&json!({"type": "string", "minLength": 2}); "excluded value under a window")]
-#[test_case(&json!({"type": "array", "contains": {"type": "string"}}); "array existential demand")]
-#[test_case(&json!({"type": "array", "contains": {"const": "a"}}); "array existential demand on a value")]
+#[test_case(&json!({"type": "array", "contains": {"type": "string"}}); "array contains requirement")]
+#[test_case(&json!({"type": "array", "contains": {"const": "a"}}); "array contains requirement on a value")]
 #[test_case(
     &json!({"type": "array", "minItems": 1, "contains": {"type": "string"}});
-    "array existential demand beside a size bound"
+    "array contains requirement beside a size bound"
 )]
 #[test_case(
     &json!({"type": "array", "items": {"type": "string"}, "contains": {"const": "a"}});
-    "array existential demand beside an element schema"
+    "array contains requirement beside an element schema"
 )]
 #[test_case(
     &json!({"$schema": "http://json-schema.org/draft-04/schema#", "type": "array", "items": {"type": "string"}});
@@ -8668,14 +8668,14 @@ fn negate_produces_the_draft_4_negation(schema: &Value, expected: &Value) {
         "items": {"type": "string"}, "minItems": 1, "maxItems": 4});
     "draft 4 array element schema in a length window"
 )]
-#[test_case(&json!({"type": "array", "uniqueItems": true}); "array distinctness demand")]
+#[test_case(&json!({"type": "array", "uniqueItems": true}); "array distinctness requirement")]
 #[test_case(
     &json!({"type": "array", "uniqueItems": true, "minItems": 3});
-    "array distinctness demand above a size floor"
+    "array distinctness requirement above minItems"
 )]
 #[test_case(
     &json!({"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]});
-    "array repeat demand"
+    "array repeat requirement"
 )]
 #[test_case(&json!({"type": "array", "prefixItems": [{"type": "string"}]}); "array tuple")]
 #[test_case(
@@ -8762,7 +8762,7 @@ fn negate_produces_the_draft_4_negation(schema: &Value, expected: &Value) {
 #[test_case(
     &json!({"type": "array", "minItems": 2, "maxItems": 2,
         "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": {"type": "boolean"}});
-    "array tuple with a tail beyond its ceiling"
+    "array tuple with a tail beyond its maxItems"
 )]
 fn negate_accepts_exactly_what_the_source_rejects(schema: &Value) {
     let negation = canonicalize(schema)
@@ -8835,7 +8835,7 @@ fn negate_rejects_an_unsupported_schema() {
 )]
 #[test_case(
     &json!({"type": "object", "properties": {"a": {"not": {"$ref": "#"}}}});
-    "barred root self-reference"
+    "negated root self-reference"
 )]
 #[test_case(
     &json!({
@@ -8859,10 +8859,10 @@ fn negate_declines(schema: &Value) {
     ));
 }
 
-// A definition whose `if` reads it back is the validator's answer, not the algebra's, so negation
-// bars the pointer whole - as it does for a choice reading its own target.
+// A definition whose `if` reads it back is for the validator to decide, not the algebra, so
+// negation excludes the pointer whole - as it does for a choice reading its own target.
 #[test]
-fn a_condition_reading_its_own_definition_is_barred_whole() {
+fn a_condition_reading_its_own_definition_is_excluded_whole() {
     let ill_founded = canonicalize(&json!({
         "$defs": {"t": {
             "if": {"$ref": "#/$defs/t"},
@@ -8872,17 +8872,17 @@ fn a_condition_reading_its_own_definition_is_barred_whole() {
         "$ref": "#/$defs/t"
     }))
     .expect("canonicalizes");
-    let barred = ill_founded.negate().expect("negates");
+    let negated = ill_founded.negate().expect("negates");
     let (whole, negation) = (
         validator_for(&ill_founded.to_json_schema()).expect("builds"),
-        validator_for(&barred.to_json_schema()).expect("builds"),
+        validator_for(&negated.to_json_schema()).expect("builds"),
     );
     for instance in [json!(null), json!([1]), json!({}), json!("x"), json!(1)] {
         assert_eq!(
             !whole.is_valid(&instance),
             negation.is_valid(&instance),
             "the negation disagrees on {instance}\n  negation = {}",
-            barred.to_json_schema()
+            negated.to_json_schema()
         );
     }
 }
@@ -8938,7 +8938,7 @@ fn negate_declines_past_the_overlap_budget() {
     ));
 }
 
-// A fully resolved negation names no definitions, so it carries none - and a handle with an
+// A fully resolved negation names no definitions, so it holds none - and a handle with an
 // empty map stays combinable with documents holding their own.
 #[test]
 fn negating_a_negation_drops_dead_definitions_and_intersects() {
@@ -8988,7 +8988,7 @@ fn negate_resolves_a_reference() {
 // A pointer whose target is still being parsed stays symbolic, and the surrounding cycle leaves
 // its negation inexpressible at every later attempt too.
 #[test]
-fn a_barred_pointer_reaching_a_cycle_stays_symbolic() {
+fn a_negated_pointer_reaching_a_cycle_stays_symbolic() {
     let schema = canonicalize(&json!({
         "$defs": {
             "K": {"type": "object", "properties": {"m": {"$ref": "#/$defs/M"}}},
@@ -8998,17 +8998,17 @@ fn a_barred_pointer_reaching_a_cycle_stays_symbolic() {
     }))
     .expect("canonicalizes");
     let named = schema.definition("#/$defs/M").expect("named");
-    let CanonicalView::Not(barred) = named.view() else {
-        panic!("the barred pointer stays symbolic, got {:?}", named.kind());
+    let CanonicalView::Not(inner) = named.view() else {
+        panic!("the negated pointer stays symbolic, got {:?}", named.kind());
     };
-    assert_eq!(barred.kind(), CanonicalKind::Reference);
+    assert_eq!(inner.kind(), CanonicalKind::Reference);
     assert!(matches!(
-        barred.negate(),
+        inner.negate(),
         Err(CanonicalizationError::UnsupportedResult)
     ));
 }
 
-// A negated pointer inside a property resolves too: the fold runs wherever `not` is parsed, not
+// A negated pointer inside a property resolves too: the merge runs wherever `not` is parsed, not
 // only at the document root.
 #[test]
 fn negated_pointer_inside_a_property_resolves() {
@@ -9078,7 +9078,7 @@ fn negate_resolves_a_reference_chain() {
 #[test]
 fn negated_key_constraint_keeps_the_definition() {
     // The reference reaches "#/$defs/K" only through the raw `not`, so parsing must walk the
-    // demand the `not` produces to keep the definition from being pruned as unreachable.
+    // requirement the `not` produces to keep the definition from being pruned as unreachable.
     let canonical = canonicalize(&json!({
         "$defs": {"K": {"enum": ["a", "b"]}},
         "not": {"type": "object", "propertyNames": {"$ref": "#/$defs/K"}}
@@ -9091,7 +9091,7 @@ fn negated_key_constraint_keeps_the_definition() {
 #[test]
 fn negated_additional_schema_keeps_the_definition() {
     // The reference reaches "#/$defs/V" only through the raw `not`, so parsing must walk the
-    // demand the `not` produces to keep the definition from being pruned as unreachable.
+    // requirement the `not` produces to keep the definition from being pruned as unreachable.
     let canonical = canonicalize(&json!({
         "$defs": {"V": {"type": "string"}},
         "not": {"type": "object", "additionalProperties": {"$ref": "#/$defs/V"}}
@@ -9129,10 +9129,10 @@ fn negate_is_an_involution(schema: &Value) {
     assert_eq!(doubled, canonical);
 }
 
-// "abc" has length 3, so it always fails `maxLength: 2`: the demand is implied by the required
+// "abc" has length 3, so it always fails `maxLength: 2`: the requirement is implied by the required
 // key, and the form without it accepts the same values as the directly written one.
 #[test]
-fn required_key_violation_folds_when_it_always_fails_property_names() {
+fn required_key_violation_merges_when_it_always_fails_property_names() {
     let composed = canonicalize(&json!({"allOf": [
         {"not": {"type": "object", "propertyNames": {"maxLength": 2}}},
         {"type": "object", "required": ["abc"]}
@@ -9144,7 +9144,7 @@ fn required_key_violation_folds_when_it_always_fails_property_names() {
 }
 
 // "ab" has length 2, which `maxLength: 2` accepts, so the required key alone cannot satisfy the
-// demand: it must survive.
+// requirement: it must survive.
 #[test]
 fn required_key_violation_stays_when_it_can_satisfy_property_names() {
     let composed = canonicalize(&json!({"allOf": [
@@ -9162,14 +9162,14 @@ fn required_key_violation_stays_when_it_can_satisfy_property_names() {
     ));
 }
 
-// A required key the demand accepts cannot itself carry the violation, and the size ceiling
-// gives it no room for a second key to carry it instead: no object can validate.
+// A required key the requirement accepts cannot itself hold the violation, and `maxProperties`
+// gives it no room for a second key to hold it instead: no object can validate.
 #[test_case(
     &json!({"type": "object", "maxProperties": 1, "minProperties": 1, "required": ["a"],
             "properties": {"a": {"type": "string"}},
             "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}),
     Satisfiability::No;
-    "no room for the name-fails demand beyond the required key"
+    "no room for the name-fails requirement beyond the required key"
 )]
 #[test_case(
     &json!({"type": "object", "maxProperties": 2, "minProperties": 1, "required": ["a"],
@@ -9179,12 +9179,12 @@ fn required_key_violation_stays_when_it_can_satisfy_property_names() {
     "a second slot accepts the violating key"
 )]
 #[test_case(
-    // `{"c": null}`: one property, the required key present, and outside `{a, b}` as demanded.
+    // `{"c": null}`: one property, the required key present, and outside `{a, b}` as required.
     &json!({"type": "object", "maxProperties": 1, "minProperties": 1, "required": ["c"],
             "properties": {"a": {"type": "string"}},
             "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}),
     Satisfiability::Yes;
-    "the required key itself already carries the violation"
+    "the required key itself already holds the violation"
 )]
 #[test_case(
     &json!({"type": "object", "maxProperties": 1, "required": ["a"],
@@ -9192,9 +9192,9 @@ fn required_key_violation_stays_when_it_can_satisfy_property_names() {
             "not": {"type": "object", "properties": {"a": {"type": "integer"}},
                     "additionalProperties": {"type": "string"}}}),
     Satisfiability::No;
-    "no room for the undeclared-value-fails demand beyond the required key"
+    "no room for the undeclared-value-fails requirement beyond the required key"
 )]
-fn a_required_key_the_demand_accepts_needs_room_for_another(
+fn a_required_key_the_requirement_accepts_needs_room_for_another(
     schema: &Value,
     expected: Satisfiability,
 ) {
@@ -9212,10 +9212,10 @@ fn the_extra_slot_accepts_a_validating_instance() {
     assert!(validator.is_valid(&json!({"a": "x", "c": 1})));
 }
 
-// The required key "c" already breaks the schema the demand names on its own, so the fold above
-// removes the demand entirely and the leaf is satisfiable with just that one key.
+// The required key "c" already breaks the schema the requirement names on its own, so the merge
+// above removes the requirement entirely and the leaf is satisfiable with just that one key.
 #[test]
-fn the_folded_required_key_accepts_a_validating_instance() {
+fn the_merged_required_key_accepts_a_validating_instance() {
     let schema = json!({"type": "object", "maxProperties": 1, "minProperties": 1, "required": ["c"],
         "properties": {"a": {"type": "string"}},
         "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}});
@@ -9223,11 +9223,11 @@ fn the_folded_required_key_accepts_a_validating_instance() {
     assert!(validator.is_valid(&json!({"c": 1})));
 }
 
-// "a" definitely satisfies the demand, but "z" only might: whether the custom format rejects it
-// is unknown to the checker, so the demand still needs a candidate and must survive. A caller
-// registering a checker that fails "z" makes it the violator, so the leaf stays satisfiable.
+// "a" definitely satisfies the requirement, but "z" only might: whether the custom format rejects
+// it is unknown to the checker, so the requirement still needs a candidate and must survive. A
+// caller registering a checker that fails "z" makes it the violator, so the leaf stays satisfiable.
 #[test]
-fn a_required_key_left_undecided_keeps_the_demand_from_folding() {
+fn a_required_key_left_undecided_keeps_the_requirement_from_merging() {
     let schema = json!({"type": "object", "maxProperties": 2, "required": ["a", "z"],
     "properties": {"a": {}, "z": {}},
     "not": {"type": "object", "propertyNames": {"anyOf": [
@@ -9246,10 +9246,11 @@ fn a_required_key_left_undecided_keeps_the_demand_from_folding() {
     assert!(validator.is_valid(&json!({"a": 1, "z": 2})));
 }
 
-// "a" is name-covered by the demand's scope, so it cannot carry the value-side violation, but "z"
-// is outside that scope and matches no pattern - it can carry it, so the demand must survive.
+// "a" is name-covered by the requirement's scope, so it cannot hold the value-side violation, but
+// "z" is outside that scope and matches no pattern - it can hold it, so the requirement must
+// survive.
 #[test]
-fn a_required_key_outside_the_demand_names_keeps_it_from_folding() {
+fn a_required_key_outside_the_requirement_names_keeps_it_from_merging() {
     let schema = json!({"type": "object", "maxProperties": 2, "required": ["a", "z"],
         "properties": {"a": {}, "z": {"type": "integer"}},
         "not": {"type": "object", "properties": {"a": {}},
@@ -9281,7 +9282,7 @@ fn negation_intersects_to_nothing(schema: &Value) {
     assert_eq!(intersection.satisfiability(), Satisfiability::No);
 }
 
-// A fanning-out $ref graph must complete quickly (bailing to Raw via the fold budget), not hang.
+// A fanning-out $ref graph must complete quickly (bailing to Raw via the merge budget), not hang.
 #[test]
 fn unevaluated_properties_beside_a_fanout_reference_graph_does_not_blow_up() {
     let depth = 24;
@@ -9496,8 +9497,8 @@ fn an_emitted_definition_stands_on_its_own(pointer: &str) {
 // A member the receiver accepts as `1` but not as `1.0` is no refutation: under Draft 4 the
 // intersection pins a whole number to its integer form, which the member outlives by matching
 // the decimal one too - and the member itself is accepted all the same.
-#[test_case(&json!({"not": {"type": "integer", "minimum": -2}}), &json!({"enum": [-3]}), Containment::Yes; "a member below a negated floor")]
-#[test_case(&json!({"not": {"type": "integer", "maximum": 2}}), &json!({"enum": [5]}), Containment::Yes; "a member above a negated ceiling")]
+#[test_case(&json!({"not": {"type": "integer", "minimum": -2}}), &json!({"enum": [-3]}), Containment::Yes; "a member below a negated minimum")]
+#[test_case(&json!({"not": {"type": "integer", "maximum": 2}}), &json!({"enum": [5]}), Containment::Yes; "a member above a negated maximum")]
 #[test_case(&json!({"not": {"type": "integer", "minimum": 3}}), &json!({"enum": [5]}), Containment::No; "a member the receiver turns away")]
 fn draft_4_covers_a_member_of_a_negated_integer_window(
     left: &Value,
@@ -9571,7 +9572,7 @@ fn operands_reading_different_document_roots_are_refused() {
 
 // Parsing drops what a document never names, so an entry neither version keeps cannot collide.
 #[test]
-fn a_definition_the_document_never_names_is_not_carried() {
+fn a_definition_the_document_never_names_is_not_kept() {
     let with_spare = |spare: Value| {
         canonicalize(&json!({
             "$defs": {"Used": {"type": "string"}, "Spare": spare},
@@ -9592,7 +9593,7 @@ fn a_definition_the_document_never_names_is_not_carried() {
 // A key renamed apart takes every key that refers to it along, or those would collide in turn -
 // here neither node names the edited entry, and both reach it through the root.
 #[test]
-fn a_rename_carries_the_keys_that_refer_to_it() {
+fn a_rename_updates_the_keys_that_refer_to_it() {
     let version = |ty: &str| {
         canonicalize(&json!({
             "$defs": {"alias": {"$ref": "#/$defs/x"}, "x": {"type": ty}},
@@ -9622,10 +9623,10 @@ fn a_rename_carries_the_keys_that_refer_to_it() {
 }
 
 // A `$defs` key is a name private to its document, so two versions may bind it differently: the
-// clashing key is renamed apart and the operation answers, which is what editing a shared component
+// clashing key is renamed apart and the operation returns, which is what editing a shared component
 // looks like.
 #[test]
-fn an_edited_definition_both_versions_carry_is_renamed_apart() {
+fn an_edited_definition_both_versions_have_is_renamed_apart() {
     let old = json!({"$defs": {"Name": {"type": "string"}}, "$ref": "#/$defs/Name"});
     let new = json!({
         "$defs": {"Name": {"type": "string", "maxLength": 50}}, "$ref": "#/$defs/Name"
@@ -9650,7 +9651,7 @@ fn an_edited_definition_both_versions_carry_is_renamed_apart() {
     );
     assert_eq!(before.covers(&after).expect("covers"), Containment::Yes);
     assert_eq!(after.covers(&before).expect("covers"), Containment::No);
-    // Renaming is decided by the two bodies, so neither operand's position changes the answer.
+    // Renaming is decided by the two bodies, so neither operand's position changes the result.
     assert_eq!(
         before.union(&after).expect("unions"),
         after.union(&before).expect("unions")
@@ -9684,7 +9685,7 @@ fn a_difference_needing_no_negation_is_written_outright(
     );
 }
 
-// A pointer and the schema it references accept the same values, so both give the same answer.
+// A pointer and the schema it references accept the same values, so both give the same result.
 #[test]
 fn satisfiability_reads_through_a_reference() {
     let pointer = canonicalize(&json!({
@@ -9702,10 +9703,10 @@ fn satisfiability_reads_through_a_reference() {
     assert_eq!(recursive.satisfiability(), Satisfiability::Yes);
 }
 
-// A `true`/`false` answer is returned directly: hiding it behind a `$ref`
+// A `true`/`false` result is returned directly: hiding it behind a `$ref`
 // reads as undecided to every emptiness check above it.
 #[test]
-fn an_intersection_a_pointer_decides_keeps_its_answer_readable() {
+fn an_intersection_a_pointer_decides_keeps_its_result_readable() {
     let everything = canonicalize(&json!(true)).expect("canonicalizes");
     let pointer =
         canonicalize(&json!({"$defs": {"X": true}, "$ref": "#/$defs/X"})).expect("canonicalizes");
@@ -9724,7 +9725,7 @@ fn an_intersection_a_pointer_decides_keeps_its_answer_readable() {
 // Cycle membership is a property of the graph, so renaming the keys cannot change which targets a
 // walk reads through - and with it, what the canonical form of the document is.
 #[test]
-fn a_cycle_carrying_a_chord_is_found_whatever_its_keys_are_called() {
+fn a_cycle_with_a_chord_is_found_whatever_its_keys_are_called() {
     let document = |a: &str, b: &str, c: &str| {
         json!({
             "$defs": {
@@ -9745,8 +9746,8 @@ fn a_cycle_carrying_a_chord_is_found_whatever_its_keys_are_called() {
     );
 }
 
-// A walk that could only approximate an intersection carries no verdict: `covers` reads each of its
-// three answers only where that answer's own walk finished exactly.
+// A walk that could only approximate an intersection gives no verdict: `covers` reads each of its
+// three results only where that result's own walk finished exactly.
 #[test]
 fn coverage_over_an_intersection_the_form_cannot_express_rests_on_a_value() {
     let additional = canonicalize(&json!({
@@ -9768,7 +9769,7 @@ fn coverage_over_an_intersection_the_form_cannot_express_rests_on_a_value() {
     ));
     // Each way is refused on a value the argument takes and the receiver does not: `{"b": 1}`,
     // which `additionalProperties` turns away for not being a string, and `{"a": "aaaaaaaaaa"}`, a
-    // key matching the pattern with a value past its ceiling.
+    // key matching the pattern with a value past its `maxLength`.
     assert_eq!(
         additional.covers(&patterns).expect("covers"),
         Containment::No
@@ -9777,8 +9778,8 @@ fn coverage_over_an_intersection_the_form_cannot_express_rests_on_a_value() {
         patterns.covers(&additional).expect("covers"),
         Containment::No
     );
-    // The negation keeps the pattern facet under `not`, so the difference exists: a key matching
-    // the pattern with a value past its ceiling, and nothing the pattern map accepts.
+    // The negation keeps the pattern keyword under `not`, so the difference exists: a key matching
+    // the pattern with a value past its `maxLength`, and nothing the pattern map accepts.
     let difference = additional.subtract(&patterns).expect("subtracts");
     let validator = jsonschema::validator_for(&difference.to_json_schema()).expect("builds");
     assert!(validator.is_valid(&json!({"ab": "0123456789x"})));
@@ -9887,7 +9888,8 @@ fn an_additional_schema_no_key_reaches_says_nothing() {
         partly_patterned.to_json_schema()
     );
 
-    // The intersection with an `additionalProperties` of its own answers about the values both sides take.
+    // The intersection with an `additionalProperties` of its own describes the values both sides
+    // take.
     let integers = canonicalize(&json!({
         "type": "object", "additionalProperties": {"type": "integer"}, "minProperties": 1
     }))
@@ -9914,19 +9916,19 @@ fn an_additional_schema_no_key_reaches_says_nothing() {
     }
 }
 
-// What a purely in-place reference cycle accepts is left to the validator, not the algebra, so
-// the choice is barred whole rather than taken apart - the way its `anyOf` and `allOf` siblings are.
+// What a purely in-place reference cycle accepts is left to the validator, not the algebra, so the
+// choice is excluded whole rather than taken apart - the way its `anyOf` and `allOf` siblings are.
 #[test]
-fn a_choice_reading_its_own_target_is_barred_whole() {
+fn a_choice_reading_its_own_target_is_excluded_whole() {
     let ill_founded = canonicalize(&json!({
         "$defs": {"x": {"oneOf": [{"$ref": "#/$defs/x"}, {"type": "object", "required": ["a"]}]}},
         "$ref": "#/$defs/x"
     }))
     .expect("canonicalizes");
-    let barred = ill_founded.negate().expect("negates");
+    let negated = ill_founded.negate().expect("negates");
     let (whole, negation) = (
         validator_for(&ill_founded.to_json_schema()).expect("builds"),
-        validator_for(&barred.to_json_schema()).expect("builds"),
+        validator_for(&negated.to_json_schema()).expect("builds"),
     );
     for instance in [
         json!({"a": 1}),
@@ -9939,7 +9941,7 @@ fn a_choice_reading_its_own_target_is_barred_whole() {
             !whole.is_valid(&instance),
             negation.is_valid(&instance),
             "the negation disagrees on {instance}\n  negation = {}",
-            barred.to_json_schema()
+            negated.to_json_schema()
         );
     }
     // A difference does not replace the root, so its negation may stay symbolic under `not` -
@@ -10089,7 +10091,7 @@ fn extracting_a_subschema_changes_no_value(extracted: &Value) {
 
 // An extraction that edited the schema on the way is never reported as no change. The
 // engine may decline to decide - a negation it cannot express leaves the difference `Unknown` - but
-// it must not answer that nothing moved.
+// it must not report that nothing moved.
 #[test_case(
     &json!({"type": "object", "properties": {"id": {"type": "integer"}}}),
     &[json!({"user": {}, "admin": {}})];
@@ -10138,7 +10140,7 @@ fn an_extraction_that_edited_the_schema_is_never_reported_as_no_change(
         ),
         (Containment::Yes, Containment::Yes)
     );
-    // An empty difference is a claim that the change turned nothing away, so every moved value has
+    // An empty difference states that the change turned nothing away, so every moved value has
     // to be one the difference itself keeps.
     for difference in [inline.subtract(&extracted), extracted.subtract(&inline)]
         .into_iter()
@@ -10170,8 +10172,8 @@ fn a_bound_a_difference_computed_decides_nothing() {
 }
 
 // `A op A` is `A` however `A` is written, and the constants leave their operand alone. The
-// identities are answered on the operands the caller holds, so reading a pointer through cannot
-// fold the answer further than the node handed in.
+// identities are checked on the operands the caller holds, so reading a pointer through cannot
+// simplify the result further than the node handed in.
 #[test_case(
     &json!({"type": "object", "properties": {"q": {"anyOf": [{"type": "object", "required": ["a"]},
                                                              {"$ref": "#/$defs/t"}]}},
@@ -10215,7 +10217,7 @@ fn the_set_identities_keep_the_form_the_caller_holds(schema: &Value) {
     );
 }
 
-// Two pointers at one body accept the same values, so the difference answers the same way round
+// Two pointers at one body accept the same values, so the difference returns the same result
 // either way - the intersection keeps whichever form is canonical, which need not be the operand's
 // own.
 #[test]
@@ -10240,7 +10242,7 @@ fn a_difference_between_two_names_for_one_body_is_empty_either_way() {
 // A pattern entry declares the keys it matches, so an `additionalProperties: false` does not close the map down to
 // the named keys alone - those matches would be excluded with it.
 #[test]
-fn a_barring_additional_schema_beside_a_pattern_map_keeps_the_keys_the_patterns_match() {
+fn an_excluding_additional_schema_beside_a_pattern_map_keeps_the_keys_the_patterns_match() {
     let additional = json!({"type": "object", "additionalProperties": {"type": "integer"}});
     let patterned = json!({
         "type": "object",
@@ -10272,12 +10274,13 @@ fn a_barring_additional_schema_beside_a_pattern_map_keeps_the_keys_the_patterns_
     }
 }
 
-// A demand needs a key present to break its rule, and a leaf whose every accepted key is barred
-// leaves no slot for one - so it accepts nothing rather than the empty object. The two only overlap
-// where the ceiling drops below what the slot check saw when it read it, which is what this pair
-// reaches: the difference carries a demand from the negation onto a leaf a pattern entry closed.
+// A requirement needs a key present to break its rule, and a leaf whose every accepted key is
+// excluded leaves no slot for one - so it accepts nothing rather than the empty object. The two
+// only overlap where `maxProperties` drops below what the slot check saw when it read it, which is
+// what this pair reaches: the difference moves a requirement from the negation onto a leaf a
+// pattern entry closed.
 #[test]
-fn a_difference_carrying_a_demand_onto_a_closed_leaf_agrees_with_the_validators() {
+fn a_difference_moving_a_requirement_onto_a_closed_leaf_agrees_with_the_validators() {
     let named_b = json!({"type": "object", "propertyNames": {"enum": ["b"]}});
     let closed = json!({
         "anyOf": [
@@ -10313,13 +10316,13 @@ fn a_difference_carrying_a_demand_onto_a_closed_leaf_agrees_with_the_validators(
     }
 }
 
-// Under Draft 4 a member equals a value the `integer` type turns away:
-// `{"a": 1}` and `{"a": 1.0}` are one member, and a schema requiring an integer takes only the
-// first. A demand that the value fail such a schema is satisfied by one of the two, so the member is
-// accepted in part - reading it as satisfied outright would hand back a difference holding a value
-// both operands accept.
+// Under Draft 4 a member equals a value the `integer` type turns away: `{"a": 1}` and `{"a": 1.0}`
+// are one member, and a schema requiring an integer takes only the first. A requirement that the
+// value fail such a schema is satisfied by one of the two, so the member is accepted in part -
+// reading it as satisfied outright would hand back a difference holding a value both operands
+// accept.
 #[test]
-fn a_draft_4_member_half_a_demand_accepts_is_not_accepted_whole() {
+fn a_draft_4_member_half_a_requirement_accepts_is_not_accepted_whole() {
     let taken = json!({"$defs": {"t": {"minimum": -2, "type": "integer"}}, "enum": [{"a": 1}]});
     let removed = json!({
         "$defs": {"t": {"minimum": -2, "type": "integer"}},
@@ -10362,7 +10365,7 @@ fn a_draft_4_member_half_a_demand_accepts_is_not_accepted_whole() {
     }
 }
 
-// Renaming rewrites whatever holds the reference, so the answer is the same wherever in a document
+// Renaming rewrites whatever holds the reference, so the result is the same wherever in a document
 // the edited entry is reached from.
 #[test_case(
     &json!({"$defs": {"held": {"not": {"$ref": "#/$defs/x"}}, "x": {"type": "TYPE"}},
@@ -10386,13 +10389,13 @@ fn a_draft_4_member_half_a_demand_accepts_is_not_accepted_whole() {
                                        "additionalProperties": {"$ref": "#/$defs/x"}}},
                       "x": {"type": "TYPE"}},
             "$ref": "#/$defs/held"});
-    "reached through a demand a negation left"
+    "reached through a requirement a negation left"
 )]
 #[test_case(
     &json!({"$defs": {"held": {"type": "array", "contains": {"$ref": "#/$defs/x"}},
                       "x": {"type": "TYPE"}},
             "$ref": "#/$defs/held"});
-    "reached through an array demand"
+    "reached through an array requirement"
 )]
 #[test_case(
     &json!({"$defs": {"held": {"anyOf": [{"$ref": "#/$defs/x"}, {"type": "null"}]},
@@ -10412,7 +10415,7 @@ fn an_edited_entry_is_renamed_apart_wherever_it_is_reached_from(shape: &Value) {
     let (old, taken) = version("integer");
     let (new, removed) = version("string");
 
-    // Both maps bind `#/$defs/x`, and `#/$defs/held` reaches it: renaming one carries the other.
+    // Both maps bind `#/$defs/x`, and `#/$defs/held` reaches it: renaming one renames the other.
     let difference = old.subtract(&new).expect("subtracts");
     let left_over = validator_for(&difference.to_json_schema()).expect("builds");
     for instance in [
@@ -10571,10 +10574,10 @@ fn a_rename_reaches_every_holder_once() {
     }
 }
 
-// A demand a negation leaves behind carries a reference of its own, which the rename rewrites
+// A requirement a negation leaves behind holds a reference of its own, which the rename rewrites
 // like any other.
 #[test]
-fn a_rename_rewrites_the_demands_a_negation_left() {
+fn a_rename_rewrites_the_requirements_a_negation_left() {
     let version = |ty: &str| {
         let source = json!({
             "$defs": {"keys": {"type": "string", "pattern": ty},
@@ -10611,10 +10614,10 @@ fn a_rename_leaves_the_entries_it_does_not_reach_alone() {
                 "held": {"type": "object", "properties": {"p": {"$ref": "#/$defs/x"}}},
                 "other": {"type": "object", "required": ["z"]},
                 // Neither reaches `x`, so neither is renamed - one symbolic, one a choice.
-                "barred": {"not": {"$ref": "#/$defs/other"}},
+                "negated": {"not": {"$ref": "#/$defs/other"}},
                 "chosen": {"oneOf": [{"$ref": "#/$defs/other"}, {"type": "integer"}]}
             },
-            "anyOf": [{"$ref": "#/$defs/held"}, {"$ref": "#/$defs/barred"}, {"$ref": "#/$defs/chosen"}]
+            "anyOf": [{"$ref": "#/$defs/held"}, {"$ref": "#/$defs/negated"}, {"$ref": "#/$defs/chosen"}]
         });
         (
             canonicalize(&source).expect("canonicalizes"),

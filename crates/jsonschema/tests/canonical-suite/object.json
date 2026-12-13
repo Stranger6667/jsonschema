@@ -332,7 +332,7 @@
     ]
   },
   {
-    "description": "a key's absence beside its required presence folds into one conditional entry",
+    "description": "a key's absence beside its required presence merges into one conditional entry",
     "schemas": [
       {
         "anyOf": [
@@ -513,7 +513,7 @@
     ]
   },
   {
-    "description": "a conditional entry beside the key's bare demand accepts every object",
+    "description": "a conditional entry beside the key's bare requirement accepts every object",
     "schemas": [
       {
         "anyOf": [
@@ -565,7 +565,7 @@
     ]
   },
   {
-    "description": "a fold spanning the object domain merges into the sibling type branch",
+    "description": "a merge spanning the object domain joins the sibling type branch",
     "schema": {
       "anyOf": [
         {
@@ -712,7 +712,7 @@
     ]
   },
   {
-    "description": "a required key stays when the sibling demands another key",
+    "description": "a required key stays when the sibling requires another key",
     "schema": {
       "anyOf": [
         {
@@ -788,7 +788,7 @@
     ]
   },
   {
-    "description": "an entry outside the required keys filling the size ceiling says nothing",
+    "description": "an entry outside the required keys filling maxProperties says nothing",
     "schema": {
       "type": "object",
       "maxProperties": 1,
@@ -883,7 +883,7 @@
     ]
   },
   {
-    "description": "jointly covered larger objects remove a two-property ceiling",
+    "description": "jointly covered larger objects remove a two-property maximum",
     "schema": {
       "anyOf": [
         {
@@ -1058,7 +1058,7 @@
     ]
   },
   {
-    "description": "a size ceiling at the counter ceiling has no window above it, so the branch keeps its bound",
+    "description": "a maxProperties of the largest u64 has no window above it, so the branch keeps its bound",
     "schema": {
       "anyOf": [
         {

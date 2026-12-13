@@ -989,7 +989,7 @@
     ]
   },
   {
-    "description": "ir: draft 6 folds the same type list into a plain value set, where 2.0 is an integer",
+    "description": "ir: draft 6 merges the same type list into a plain value set, where 2.0 is an integer",
     "draft": "draft6",
     "schema": {"type": ["integer", "string"], "enum": [2, 2.0, "x"]},
     "expected": {"$schema": "http://json-schema.org/draft-06/schema#", "enum": [2, "x"]},
