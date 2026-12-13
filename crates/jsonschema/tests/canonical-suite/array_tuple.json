@@ -110,7 +110,7 @@
     ]
   },
   {
-    "description": "ir: a trailing prefix schema equal to the tail folds into it",
+    "description": "ir: a trailing prefix schema equal to the tail merges into it",
     "schemas": [
       {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "string"}], "items": {"type": "string"}},
       {"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}}
@@ -131,7 +131,7 @@
     ]
   },
   {
-    "description": "ir: a trailing true prefix schema folds when there is no tail",
+    "description": "ir: a trailing true prefix schema merges when there is no tail",
     "schemas": [
       {"type": "array", "prefixItems": [{"type": "integer"}, true]},
       {"type": "array", "prefixItems": [{"type": "integer"}]}
@@ -389,7 +389,7 @@
     ]
   },
   {
-    "description": "ir: a union branch extending another's prefix with no tail folds into it",
+    "description": "ir: a union branch extending another's prefix with no tail merges into it",
     "schema": {
       "anyOf": [
         {"type": "array", "prefixItems": [{"type": "integer"}]},
@@ -410,7 +410,7 @@
     ]
   },
   {
-    "description": "ir: a union branch adding a tail to another's prefix folds into it",
+    "description": "ir: a union branch adding a tail to another's prefix merges into it",
     "schema": {
       "anyOf": [
         {"type": "array", "prefixItems": [{"type": "integer"}]},
@@ -601,7 +601,7 @@
     }
   },
   {
-    "description": "ir: a tail no length within the ceiling reaches drops out",
+    "description": "ir: a tail no length within maxItems reaches drops out",
     "schemas": [
       {"type": "array", "minItems": 4, "maxItems": 4,
        "prefixItems": [{"type": "number"}, {"type": "number"}, {"type": "number"}, {"type": "number"}],
@@ -623,7 +623,7 @@
     ]
   },
   {
-    "description": "ir: a tail beside a ceiling at the prefix length drops out",
+    "description": "ir: a tail beside a maxItems at the prefix length drops out",
     "schema": {"type": "array", "maxItems": 2, "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": {"type": "boolean"}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -640,7 +640,7 @@
     ]
   },
   {
-    "description": "ir: a Draft 7 additionalItems schema beside a ceiling at the tuple length drops out",
+    "description": "ir: a Draft 7 additionalItems schema beside a maxItems at the tuple length drops out",
     "draft": "draft7",
     "schema": {"type": "array", "maxItems": 2, "items": [{"type": "string"}, {"type": "integer"}], "additionalItems": {"type": "boolean"}},
     "expected": {
@@ -655,7 +655,7 @@
     ]
   },
   {
-    "description": "ir: a tail a length within the ceiling reaches stays",
+    "description": "ir: a tail a length within maxItems reaches stays",
     "schema": {"type": "array", "maxItems": 3, "prefixItems": [{"type": "string"}, {"type": "integer"}], "items": {"type": "boolean"}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",

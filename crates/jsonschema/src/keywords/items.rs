@@ -1317,7 +1317,7 @@ mod tests {
         );
     }
 
-    /// Drops the output units of `uniqueItems`, which the unfused schema carries only to block
+    /// Drops the output units of `uniqueItems`, which the unfused schema keeps only to block
     /// the fusion.
     fn without_unique_items(output: &mut Value) {
         match output {

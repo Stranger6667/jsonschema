@@ -17,7 +17,8 @@ use crate::{
 pub use crate::canonical::ir::{CanonicalKind, Distinctness, RawReason};
 
 impl CanonicalKind {
-    /// Stable `snake_case` label of this kind (e.g. `"multi_type"`, `"raw"`).
+    /// `snake_case` label of this kind (e.g. `"multi_type"`, `"raw"`), fixed per kind and suitable
+    /// for matching.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -25,7 +26,8 @@ impl CanonicalKind {
 }
 
 impl Distinctness {
-    /// Stable `snake_case` label of this state (e.g. `"all_distinct"`).
+    /// `snake_case` label of this state (e.g. `"all_distinct"`), fixed per state and suitable for
+    /// matching.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
@@ -33,22 +35,23 @@ impl Distinctness {
 }
 
 impl RawReason {
-    /// Stable `snake_case` label of this reason (e.g. `"unknown_dialect"`).
+    /// `snake_case` label of this reason (e.g. `"unknown_dialect"`), fixed per reason and suitable
+    /// for matching.
     #[must_use]
     pub fn as_str(self) -> &'static str {
         self.into()
     }
 }
 
-/// A canonical node: one arm per IR variant.
+/// A canonical schema node, with one variant for each kind of node.
 ///
-/// Exhaustive on purpose: a new variant must break every consumer that maps views, the bindings
-/// included, rather than reaching a runtime fallback.
+/// Not `#[non_exhaustive]` on purpose: adding a variant must fail to compile in every crate that
+/// matches on it, the bindings included, so none of them falls back silently at run time.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CanonicalView {
-    /// A value matches iff its JSON type is in the set.
+    /// A value matches when its JSON type is in the set.
     MultiType(JsonTypeSet),
-    /// A value matches iff its JSON type is `ty` *and* it satisfies `body`; other types do not match.
+    /// A value matches when its JSON type is `ty` *and* it satisfies `body`; other types do not match.
     TypedGroup(TypedGroupView),
     /// A string value within the constraints of [`StringView`].
     String(StringView),
@@ -64,11 +67,11 @@ pub enum CanonicalView {
     Enum(Vec<Value>),
     /// Accepts the values the inner schema rejects, keeping the references it names symbolic.
     Not(Box<CanonicalSchema>),
-    /// A value matches iff every branch matches.
+    /// A value matches when every branch matches.
     AllOf(Vec<CanonicalSchema>),
-    /// A value matches iff at least one branch matches.
+    /// A value matches when at least one branch matches.
     AnyOf(Vec<CanonicalSchema>),
-    /// A value matches iff exactly one branch matches.
+    /// A value matches when exactly one branch matches.
     OneOf(Vec<CanonicalSchema>),
     Reference(String),
     True,
@@ -94,7 +97,7 @@ pub struct TypedGroupView {
 }
 
 /// Payload of [`CanonicalView::String`]: the `minLength`/`maxLength` bounds and the required and
-/// barred facets on a string value.
+/// excluded patterns and formats, and the excluded values of a string.
 #[derive(Debug, Clone, PartialEq)]
 pub struct StringView {
     pub min_length: Option<Number>,
@@ -128,7 +131,7 @@ pub struct NumberView {
 }
 
 /// Payload of [`CanonicalView::Array`]: the constraints on an array value.
-// The fields carry the keywords they came from, whose names share the suffix.
+// The field names are the keywords they came from, which share the suffix.
 #[allow(clippy::struct_field_names)]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArrayView {
@@ -158,11 +161,11 @@ pub struct ObjectView {
     pub min_properties: Option<Number>,
     pub max_properties: Option<Number>,
     pub required: Vec<String>,
-    /// The schema every key satisfies, narrowed to the string domain.
+    /// The schema every key satisfies. It only constrains strings, since keys are strings.
     pub property_names: Option<CanonicalSchema>,
-    /// The schema each named key satisfies when the object carries it.
+    /// The schema each named key satisfies when the object has it.
     pub properties: BTreeMap<String, CanonicalSchema>,
-    /// The schema every key matching the pattern satisfies when the object carries it.
+    /// The schema every key matching the pattern satisfies when the object has it.
     pub pattern_properties: BTreeMap<String, CanonicalSchema>,
     /// The schema every key satisfies that `properties` does not name and no `pattern_properties`
     /// pattern matches.
@@ -172,7 +175,7 @@ pub struct ObjectView {
     pub violations: Vec<ObjectViolationView>,
 }
 
-/// One demand produced by negation: the object must hold at least one entry that breaks the
+/// One requirement produced by negation: the object must hold at least one entry that breaks the
 /// stored rule.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ObjectViolationView {
@@ -191,7 +194,7 @@ pub enum ObjectViolationView {
     },
 }
 
-/// Payload of [`CanonicalView::Integer`]: the interval bounds and divisor on an integer value.
+/// Payload of [`CanonicalView::Integer`]: the interval bounds and divisors on an integer value.
 #[derive(Debug, Clone, PartialEq)]
 pub struct IntegerView {
     pub minimum: Option<Number>,
@@ -228,10 +231,10 @@ impl CanonicalSchema {
                 leaf.get()
                     .contains
                     .iter()
-                    .map(|facet| ContainsView {
-                        schema: self.wrap_child(&facet.schema),
-                        min_contains: facet.minimum.as_ref().map(BoundCardinality::to_number),
-                        max_contains: facet.maximum.as_ref().map(BoundCardinality::to_number),
+                    .map(|contains| ContainsView {
+                        schema: self.wrap_child(&contains.schema),
+                        min_contains: contains.minimum.as_ref().map(BoundCardinality::to_number),
+                        max_contains: contains.maximum.as_ref().map(BoundCardinality::to_number),
                     })
                     .collect(),
             )),
@@ -348,8 +351,8 @@ fn integer_view(leaf: &IntegerLeaf) -> IntegerView {
     }
 }
 
-fn excluded_divisor_numbers(barred: &ExcludedDivisors) -> Vec<Number> {
-    barred
+fn excluded_divisor_numbers(divisors: &ExcludedDivisors) -> Vec<Number> {
+    divisors
         .as_slice()
         .iter()
         .map(BoundRational::to_number)

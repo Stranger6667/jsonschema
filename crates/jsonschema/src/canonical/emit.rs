@@ -10,9 +10,9 @@ use crate::{
         context::IntegerRule,
         draft4, emptiness,
         ir::{
-            ArrayLeaf, BoundCardinality, BoundRational, CanonicalJson, ContainsFacet, Distinctness,
-            Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf, ObjectViolation,
-            Schema, SchemaKind, StringFormat, StringLeaf,
+            ArrayLeaf, BoundCardinality, BoundRational, CanonicalJson, ContainsConstraint,
+            Distinctness, Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf,
+            ObjectViolation, Schema, SchemaKind, StringFormat, StringLeaf,
         },
         DefinitionMap, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
     },
@@ -33,7 +33,7 @@ fn keyed(key: &str, value: Value) -> Value {
 /// The definitions `node` can reach, out of everything the document holds.
 ///
 /// Parsing already drops what the document root never names, so this narrows things only for a node
-/// below that root: a definition read on its own would otherwise carry the whole document's map.
+/// below that root: a definition read on its own would otherwise keep the whole document's map.
 pub(crate) fn reachable_definitions<'a>(
     node: &Schema,
     document_root: &Schema,
@@ -73,12 +73,12 @@ pub(crate) fn has_keywords_for(schema: &Schema, draft: Draft) -> bool {
             let counts_matches = !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7);
             leaf.contains
                 .iter()
-                .all(|facet| counts_matches || (facet.minimum.is_none() && facet.maximum.is_none()))
+                .all(|entry| counts_matches || (entry.minimum.is_none() && entry.maximum.is_none()))
                 && leaf
                     .prefix
                     .iter()
                     .chain(&leaf.items)
-                    .chain(leaf.contains.iter().map(|facet| &facet.schema))
+                    .chain(leaf.contains.iter().map(|entry| &entry.schema))
                     .all(holds)
         }
         SchemaKind::Object(leaf) => {
@@ -396,7 +396,7 @@ pub(crate) fn list_subschemas<'a>(kind: &'a SchemaKind, listed: &mut Vec<&'a Sch
             let leaf = leaf.get();
             listed.extend(&leaf.prefix);
             listed.extend(&leaf.items);
-            listed.extend(leaf.contains.iter().map(|facet| &facet.schema));
+            listed.extend(leaf.contains.iter().map(|entry| &entry.schema));
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
@@ -551,7 +551,7 @@ const VALUE_KEYWORDS: [&str; 2] = ["const", "enum"];
 /// Keyword values holding a name-to-schema map rather than a schema.
 const SCHEMA_MAP_KEYWORDS: [&str; 4] = ["properties", "patternProperties", "$defs", "definitions"];
 
-/// Give the document root a name of its own inside `value`, so the pointers a node carries keep
+/// Give the document root a name of its own inside `value`, so the pointers a node holds keep
 /// naming that root once the node is read as a document. A node naming no root stands alone
 /// already and takes no copy of one.
 pub(crate) fn rebind_document_root(
@@ -649,21 +649,21 @@ const fn definition_keyword(draft: Draft) -> &'static str {
     }
 }
 
-/// Emit a string leaf as `{"type":"string"}` plus its length bounds and facets. A single pattern or
-/// format is inline; the rest become `allOf` branches, since one leaf holds only one `pattern`, one
-/// `format`, and one `not`.
+/// Emit a string leaf as `{"type":"string"}` plus its length bounds and keywords. A single pattern
+/// or format is inline; the rest become `allOf` branches, since one leaf holds only one `pattern`,
+/// one `format`, and one `not`.
 fn emit_string(leaf: &StringLeaf) -> Value {
     debug_assert!(
         leaf.excluded_formats
             .iter()
             .all(|format| !leaf.formats.contains(format)),
-        "a format both demanded and barred leaves no string, which is `False`"
+        "a format both required and excluded leaves no string, which is `False`"
     );
     debug_assert!(
         leaf.excluded_patterns
             .iter()
             .all(|pattern| !leaf.patterns.contains(pattern)),
-        "a pattern both demanded and barred leaves no string, which is `False`"
+        "a pattern both required and excluded leaves no string, which is `False`"
     );
     let mut map = Map::new();
     map.insert("type".into(), Value::String("string".into()));
@@ -696,7 +696,7 @@ fn emit_string(leaf: &StringLeaf) -> Value {
                 .map(|format| keyed("format", Value::String(format.as_str().to_owned()))),
         ),
     }
-    // Every barred facet goes into its own `allOf` branch: the main object already says what a
+    // Every excluded keyword goes into its own `allOf` branch: the main object already says what a
     // string must satisfy, and one `not` slot cannot hold several of them.
     all_of.extend(leaf.excluded_formats.iter().map(|format| {
         let mut inner = Map::new();
@@ -709,13 +709,13 @@ fn emit_string(leaf: &StringLeaf) -> Value {
         keyed("not", Value::Object(inner))
     }));
     // Beside `contentEncoding`, `contentMediaType` checks the decoded string (`compile_media_type`
-    // reads its sibling), which the leaf's independent facets do not mean, so when both are
+    // reads its sibling), which the leaf's independent keywords do not mean, so when both are
     // present each value goes into its own `allOf` branch instead of beside `type`.
-    let both_content_facets_present =
+    let both_content_keywords_present =
         !leaf.content_media_types.is_empty() && !leaf.content_encodings.is_empty();
     match leaf.content_media_types.as_slice() {
         [] => {}
-        [media_type] if !both_content_facets_present => {
+        [media_type] if !both_content_keywords_present => {
             map.insert(
                 "contentMediaType".into(),
                 Value::String(media_type.as_ref().to_owned()),
@@ -730,7 +730,7 @@ fn emit_string(leaf: &StringLeaf) -> Value {
     }
     match leaf.content_encodings.as_slice() {
         [] => {}
-        [encoding] if !both_content_facets_present => {
+        [encoding] if !both_content_keywords_present => {
             map.insert(
                 "contentEncoding".into(),
                 Value::String(encoding.as_ref().to_owned()),
@@ -830,22 +830,23 @@ fn emit_array(leaf: &ArrayLeaf, draft: Draft, subschemas: &mut Subschemas<'_, '_
         leaf.contains
             .windows(2)
             .all(|pair| pair[0].schema < pair[1].schema),
-        "contains demands are sorted and schema-deduplicated"
+        "contains entries are sorted and schema-deduplicated"
     );
     debug_assert!(
         !leaf
             .contains
             .iter()
-            .any(|facet| facet.minimum.as_ref() == Some(&BoundCardinality::from(1))),
+            .any(|entry| entry.minimum.as_ref() == Some(&BoundCardinality::from(1))),
         "a default contains minimum is written as absent"
     );
-    let mut facets = leaf.contains.iter();
-    if let Some(facet) = facets.next() {
-        // A demand's keyword is single-valued, so one sits inline and the rest take clauses.
-        insert_contains(&mut map, facet, draft, subschemas);
-        surplus.extend(facets.map(|facet| {
+    let mut entries = leaf.contains.iter();
+    if let Some(first) = entries.next() {
+        // `contains` holds one schema, so the first entry sits inline and the rest become `allOf`
+        // branches.
+        insert_contains(&mut map, first, draft, subschemas);
+        surplus.extend(entries.map(|other| {
             let mut entry = Map::new();
-            insert_contains(&mut entry, facet, draft, subschemas);
+            insert_contains(&mut entry, other, draft, subschemas);
             Value::Object(entry)
         }));
     }
@@ -854,7 +855,7 @@ fn emit_array(leaf: &ArrayLeaf, draft: Draft, subschemas: &mut Subschemas<'_, '_
         Distinctness::AllDistinct => {
             map.insert("uniqueItems".into(), Value::Bool(true));
         }
-        // A bare `uniqueItems` holds on every non-array, so the barred clause needs the type
+        // A bare `uniqueItems` holds on every non-array, so the negated clause needs the type
         // beside it or it would reject every value that is not an array.
         Distinctness::SomeRepeated => {
             surplus.push(json!({"not": {"type": "array", "uniqueItems": true}}));
@@ -869,8 +870,8 @@ fn emit_array(leaf: &ArrayLeaf, draft: Draft, subschemas: &mut Subschemas<'_, '_
     if !surplus.is_empty() {
         map.insert("allOf".into(), Value::Array(surplus));
     }
-    // An element schema holds over a non-array, so barring one bars every non-array; the type is
-    // what keeps the demands to arrays.
+    // An element schema holds over a non-array, so negating one rejects every non-array; the type
+    // is what keeps the `contains` entries to arrays.
     debug_assert_eq!(
         map.get("type"),
         Some(&Value::String("array".to_owned())),
@@ -879,39 +880,39 @@ fn emit_array(leaf: &ArrayLeaf, draft: Draft, subschemas: &mut Subschemas<'_, '_
     Value::Object(map)
 }
 
-/// Emit one existential demand into `map`, written as the draft carries it; the count window keys
-/// appear only where a draft put them.
+/// Emit one `contains` entry into `map`, written as the draft has it; the count window keys appear
+/// only where a draft put them.
 ///
 /// ```text
-/// e.g.  a demand for a string, under Draft 4
+/// e.g.  `contains: {"type": "string"}` under Draft 4
 ///       =>  {"not": {"items": {"not": {"type": "string"}}}}
 /// ```
 fn insert_contains(
     map: &mut Map<String, Value>,
-    facet: &ContainsFacet,
+    entry: &ContainsConstraint,
     draft: Draft,
     subschemas: &mut Subschemas<'_, '_>,
 ) {
-    let demand = subschemas.take(&facet.schema);
+    let schema = subschemas.take(&entry.schema);
     if matches!(draft, Draft::Draft4) {
         // Draft 4 has no `contains`: an array holds a matching element exactly when its elements
-        // do not all fail the demand, which `not` and `items` express between them.
+        // do not all fail the `contains` schema, which `not` and `items` express between them.
         debug_assert!(
-            facet.minimum.is_none(),
-            "a Draft 4 demand carries no count floor"
+            entry.minimum.is_none(),
+            "a Draft 4 `contains` has no `minContains`"
         );
         debug_assert!(
-            facet.maximum.is_none(),
-            "a Draft 4 demand carries no count ceiling"
+            entry.maximum.is_none(),
+            "a Draft 4 `contains` has no `maxContains`"
         );
-        map.insert("not".into(), keyed("items", keyed("not", demand)));
+        map.insert("not".into(), keyed("items", keyed("not", schema)));
         return;
     }
-    map.insert("contains".into(), demand);
-    if let Some(minimum) = &facet.minimum {
+    map.insert("contains".into(), schema);
+    if let Some(minimum) = &entry.minimum {
         map.insert("minContains".into(), Value::Number(minimum.to_number()));
     }
-    if let Some(maximum) = &facet.maximum {
+    if let Some(maximum) = &entry.maximum {
         map.insert("maxContains".into(), Value::Number(maximum.to_number()));
     }
 }
@@ -942,7 +943,7 @@ fn emit_object(leaf: &ObjectLeaf, draft: Draft, subschemas: &mut Subschemas<'_, 
         // One closed map names every accepted key, so the entries sit inside it.
         Some(Draft4Keys::Fused(clause)) => insert_fused_map(&mut map, clause, leaf, subschemas),
         // No single closed map names them, so the constraint gets maps of its own and the entries
-        // stay beside them, saying what values the keys carry without closing anything.
+        // stay beside them, saying what values the keys hold without closing anything.
         Some(Draft4Keys::Split(clauses)) => {
             insert_entries(&mut map, leaf, subschemas);
             map.insert(
@@ -1026,7 +1027,7 @@ fn emit_object(leaf: &ObjectLeaf, draft: Draft, subschemas: &mut Subschemas<'_, 
         };
         map.extend(wrapper);
     } else if !violated.is_empty() {
-        // A demand can ride beside the split form of a Draft 4 key constraint, which carries an
+        // A violation can sit beside the split form of a Draft 4 key constraint, which has an
         // `allOf` of its own. Both are `allOf` branches of one leaf, so the lists merge rather than
         // one replacing the other.
         let all_of = match map.remove("allOf") {
@@ -1040,7 +1041,7 @@ fn emit_object(leaf: &ObjectLeaf, draft: Draft, subschemas: &mut Subschemas<'_, 
 }
 
 /// Emit the entries closed over `clause`, with one restored for each key or pattern the clause
-/// names that carries no entry of its own.
+/// names that has no entry of its own.
 fn insert_fused_map(
     map: &mut Map<String, Value>,
     clause: &KeyClause,
@@ -1076,7 +1077,7 @@ fn insert_fused_map(
     map.insert("additionalProperties".into(), Value::Bool(false));
 }
 
-/// Emit the entries that say what a key carries without saying which keys may be present.
+/// Emit the entries that say what a key holds without saying which keys may be present.
 fn insert_entries(
     map: &mut Map<String, Value>,
     leaf: &ObjectLeaf,
@@ -1103,7 +1104,7 @@ fn insert_entries(
     }
 }
 
-/// A closed map over the clause's keys and patterns, saying nothing about the values they carry.
+/// A closed map over the clause's keys and patterns, saying nothing about the values they hold.
 fn emit_closed_clause(clause: &KeyClause) -> Value {
     let mut map = Map::new();
     if !clause.keys.is_empty() {
@@ -1126,7 +1127,7 @@ fn emit_closed_clause(clause: &KeyClause) -> Value {
     Value::Object(map)
 }
 
-/// The schema accepting an object exactly when every key it carries satisfies `names`.
+/// The schema accepting an object exactly when every key it has satisfies `names`.
 ///
 /// ```text
 /// e.g.  {"const": "a"}  under Draft 4
@@ -1143,8 +1144,8 @@ fn emit_every_key_holds(
         .then(|| draft4_key_clauses(names))
         .flatten();
     let Some(clauses) = clauses else {
-        // Draft 4 ignores `propertyNames`, so reaching it there would leave a demand no object can
-        // break; every key constraint Draft 4 can hold has a closed-map form.
+        // Draft 4 ignores `propertyNames`, so reaching it there would leave a requirement no object
+        // can break; every key constraint Draft 4 can hold has a closed-map form.
         debug_assert!(
             !matches!(draft, Draft::Draft4),
             "a Draft 4 key constraint reached emit without a closed-map form"
@@ -1240,7 +1241,7 @@ fn draft4_key_clauses(names: &Schema) -> Option<Vec<KeyClause>> {
                 patterns: Vec::new(),
             }])
         }
-        // A key matches every pattern the leaf carries, so each pattern closes the map on its own.
+        // A key matches every pattern the leaf has, so each pattern closes the map on its own.
         SchemaKind::String(leaf) => {
             let leaf = leaf.get();
             let only_patterns = StringLeaf {
@@ -1318,12 +1319,12 @@ fn emit_integer(leaf: &IntegerLeaf) -> Value {
     Value::Object(map)
 }
 
-/// A lone divisor sits beside the other facets, and a lone barred constraint under `not`; several
-/// of either are written as an `allOf`, since one keyword slot cannot carry them.
+/// A lone divisor sits beside the other keywords, and a lone excluded constraint under `not`;
+/// several of either are written as an `allOf`, since one keyword slot cannot hold them.
 fn emit_divisors(
     map: &mut Map<String, Value>,
     divisors: &Divisors,
-    barred: &ExcludedDivisors,
+    excluded: &ExcludedDivisors,
     excludes_integers: bool,
 ) {
     let step_object = |step: &BoundRational| {
@@ -1343,7 +1344,7 @@ fn emit_divisors(
     if excludes_integers {
         negated.push(keyed("type", Value::String("integer".into())));
     }
-    negated.extend(barred.as_slice().iter().map(step_object));
+    negated.extend(excluded.as_slice().iter().map(step_object));
     match <[Value; 1]>::try_from(negated) {
         Ok([sole]) => {
             map.insert("not".into(), sole);

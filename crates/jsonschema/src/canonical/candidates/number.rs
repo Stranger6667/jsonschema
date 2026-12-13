@@ -61,8 +61,8 @@ pub(super) fn number(leaf: &NumberLeaf, visit: &mut Visit<'_>) -> ControlFlow<()
         .try_for_each(visit)
 }
 
-/// Multiples of each demanded divisor. With no divisor demanded, the integers just above the
-/// minimum, or above zero without one, dodge a barred divisor.
+/// Multiples of each required divisor. With no divisor required, the integers just above the
+/// minimum, or above zero without one, avoid an excluded divisor.
 fn on_integer_grid(leaf: &IntegerLeaf) -> Vec<Number> {
     let mut found = Vec::new();
     let minimum = leaf
@@ -91,10 +91,11 @@ fn on_integer_grid(leaf: &IntegerLeaf) -> Vec<Number> {
     found
 }
 
-/// Values off the integers and off each barred divisor's grid, and multiples of each demanded one.
+/// Values off the integers and each excluded divisor's grid, plus multiples of each required one.
 fn off_number_grid(leaf: &NumberLeaf) -> Vec<Number> {
     let mut found = Vec::new();
-    // Draft 4 bars its integers with no divisor to halve, so a value halfway between two stands in.
+    // A Draft 4 leaf can exclude integers, which have no divisor to halve, so a value halfway
+    // between two integers stands in.
     if leaf.excludes_integers {
         found.extend(Number::from_f64(0.5));
         found.extend(

@@ -416,7 +416,7 @@ impl<'a> Registry<'a> {
 
     #[inline]
     /// The `$schema` above `contents` its vocabularies come from, when its resource root does not
-    /// settle them.
+    /// decide them.
     pub(crate) fn nested_dialect(&self, contents: &Value) -> Option<&str> {
         if !self.index.nested_dialects.is_empty() {
             if let Some(dialect) = self.index.nested_dialects.get(&build::schema_ptr(contents)) {

@@ -376,7 +376,7 @@ module JSONSchema
     # The subschemas that accept no value, keyed by JSON Pointer, with the reason for each.
     #
     # A pointer left out is not proven satisfiable: a document the canonical form does not model
-    # reports nothing, as `satisfiability` answers `:unsupported_schema`.
+    # reports nothing, as `satisfiability` returns `:unsupported_schema`.
     def self.find_unsatisfiable: (
       untyped schema,
       ?draft: JSONSchema::draft?,

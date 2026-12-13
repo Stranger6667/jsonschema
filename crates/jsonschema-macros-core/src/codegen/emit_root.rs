@@ -630,7 +630,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     let run_is_valid_body = if regex_used {
         quote! {
             let valid = is_valid(instance);
-            if !__unfinished::met() {
+            if !__unfinished::reached_unfinished_match() {
                 return valid;
             }
             __unfinished::is_valid(is_valid, instance)
@@ -647,7 +647,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         let body = if regex_used {
             quote! {
                 let error = { #first };
-                if !__unfinished::met() {
+                if !__unfinished::reached_unfinished_match() {
                     return error;
                 }
                 __unfinished::validate(
@@ -675,7 +675,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         let body = if regex_used {
             quote! {
                 let found = { #all };
-                if !__unfinished::met() {
+                if !__unfinished::reached_unfinished_match() {
                     return found;
                 }
                 __unfinished::collect_errors(

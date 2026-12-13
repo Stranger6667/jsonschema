@@ -50,7 +50,8 @@ use crate::types::JsonType;
 pub enum LazyInstance<'a> {
     Ready(Cow<'a, Value>),
     /// Built on first read. A `fn` pointer rather than a boxed closure: dropck cannot see through
-    /// a `dyn` bounded by `'a` and would demand borrows outlive the error's drop, not just its use.
+    /// a `dyn` bounded by `'a` and would require borrows to outlive the error's drop as well as its
+    /// use.
     Deferred {
         bytes: &'a [u8],
         tag: u32,
@@ -192,7 +193,7 @@ pub trait JsonNumber {
     /// part. Draft 4 decides `type: integer` this way, so `1.0` and `1e2` are not integers there.
     ///
     /// The default reads the literal from [`JsonNumber::as_str`]. A representation holding native
-    /// numbers has none, and must override this to answer from its own types.
+    /// numbers has none, and must override this to read its own types.
     fn is_written_as_integer(&self) -> bool {
         self.as_u64().is_some()
             || self.as_i64().is_some()

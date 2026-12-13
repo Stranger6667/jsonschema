@@ -1,4 +1,4 @@
-//! Instances worth trying against a node, for the questions a form alone cannot answer.
+//! Instances worth trying against a node, for the questions a form alone cannot decide.
 use std::{
     cell::{Cell, RefCell},
     ops::ControlFlow,
@@ -28,7 +28,7 @@ pub(crate) const DEPTH: u32 = 6;
 /// level down into the candidate, so they are counted apart from [`DEPTH`].
 const IN_PLACE_STEPS: u32 = 8;
 
-/// The longest instance worth building; past it the answer is left undecided instead of
+/// The longest instance worth building; past it the result is left undecided instead of
 /// allocating what a keyword asks for.
 const CANDIDATE_LENGTH: u64 = 64;
 
@@ -37,8 +37,8 @@ const CANDIDATE_LENGTH: u64 = 64;
 /// out.
 pub(crate) const NODES: u32 = 4_096;
 
-/// The length a leaf demands, or `None` where no instance that long is worth building.
-fn demanded_length(minimum: Option<&BoundCardinality>) -> Option<usize> {
+/// The length a leaf requires, or `None` where no instance that long is worth building.
+fn required_length(minimum: Option<&BoundCardinality>) -> Option<usize> {
     let Some(minimum) = minimum else {
         return Some(0);
     };
@@ -86,9 +86,9 @@ type FirstInstances = RefCell<AHashMap<(*const Schema, u32), Option<Value>>>;
 /// Which keys a candidate object holds.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Keys {
-    /// The keys its schema demands.
-    Demanded,
-    /// Those, then one key the schema declares without demanding it, each in turn.
+    /// The keys its schema requires.
+    Required,
+    /// Those, then one key the schema declares without requiring it, each in turn.
     WithOptional,
 }
 
@@ -159,8 +159,8 @@ pub(super) struct Walk<'a, 'c> {
 }
 
 impl<'a> Walk<'a, '_> {
-    /// Offer the instances worth trying against `schema`, which the value this walk is at answers
-    /// to as a whole.
+    /// Offer the instances worth trying against `schema`, which applies to the value this walk is
+    /// at as a whole.
     fn same_value(&self, schema: &'a Schema, visit: &mut Visit<'_>) -> ControlFlow<()> {
         let Some(in_place) = self.in_place.checked_sub(1) else {
             return ControlFlow::Continue(());
@@ -178,8 +178,8 @@ impl<'a> Walk<'a, '_> {
         )
     }
 
-    /// Offer the instances worth trying against each of `alternatives`, which the value this walk
-    /// is at answers to as a whole: the first one of every alternative, then the rest of each. An
+    /// Offer the instances worth trying against each of `alternatives`, which apply to the value
+    /// this walk is at as a whole: the first one of every alternative, then the rest of each. An
     /// alternative with many instances would otherwise spend the walk before a later one is read.
     fn each_alternative(
         &self,
@@ -268,10 +268,10 @@ impl<'a> Walk<'a, '_> {
 }
 
 /// Whether a check the walk makes to build a candidate holds. The walk only suggests values, so what
-/// such a check approximates must not mark the run it serves; an approximated answer is `false`.
+/// such a check approximates must not mark the run it serves; an approximated result is `false`.
 pub(super) fn holds(ctx: &CanonicalizationContext, check: impl FnOnce() -> bool) -> bool {
-    let (answer, inexact) = ctx.probe(check);
-    answer && !inexact
+    let (result, inexact) = ctx.probe(check);
+    result && !inexact
 }
 
 /// A visitor keeping the first candidate it is offered.

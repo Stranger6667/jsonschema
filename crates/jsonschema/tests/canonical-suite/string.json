@@ -175,7 +175,7 @@
     ]
   },
   {
-    "description": "ir: bare length facet constrains only strings",
+    "description": "ir: bare length keyword constrains only strings",
     "schema": {"minLength": 3},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -275,7 +275,7 @@
     ]
   },
   {
-    "description": "ir: a length facet skips non-string enum members",
+    "description": "ir: a length keyword skips non-string enum members",
     "schema": {"enum": [1, "abc"], "minLength": 2},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -306,7 +306,7 @@
     "error": "InvalidPattern"
   },
   {
-    "description": "ir: format is a string facet",
+    "description": "ir: format is a string keyword",
     "schema": {"type": "string", "format": "email"},
     "validate_formats": true,
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "email"},
@@ -410,7 +410,7 @@
     ]
   },
   {
-    "description": "ir: excluding the empty string is the length floor above it",
+    "description": "ir: excluding the empty string becomes minLength 1",
     "schemas": [
       {"type": "string", "not": {"enum": [""]}},
       {"type": "string", "minLength": 1}
@@ -423,7 +423,7 @@
     ]
   },
   {
-    "description": "ir: excluding the empty string under a ceiling keeps the ceiling",
+    "description": "ir: excluding the empty string under a maxLength keeps the maxLength",
     "schemas": [
       {"type": "string", "maxLength": 3, "not": {"enum": [""]}},
       {"type": "string", "minLength": 1, "maxLength": 3}
@@ -436,7 +436,7 @@
     ]
   },
   {
-    "description": "ir: an exclusion above the floor stays an exclusion",
+    "description": "ir: an exclusion above the minLength stays an exclusion",
     "schema": {"type": "string", "not": {"enum": ["a"]}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["a"]}},
     "tests": [
@@ -464,7 +464,7 @@
     ]
   },
   {
-    "description": "not a pattern bars it on the string branch and accepts every other type",
+    "description": "not a pattern excludes it on the string branch and accepts every other type",
     "schemas": [
       {"not": {"type": "string", "pattern": "^a"}}
     ],

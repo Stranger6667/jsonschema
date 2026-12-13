@@ -88,7 +88,7 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
     )
   end
 
-  it "renders each reason with what it carries" do
+  it "renders each reason with what it holds" do
     reasons = JSONSchema::Canonical.find_unsatisfiable(
       {
         "properties" => {

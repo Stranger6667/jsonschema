@@ -28,7 +28,7 @@ pub(crate) fn finite_float(tc: &TestCase) -> f64 {
 }
 
 // One value per family, written several ways: normalization must equate them (and, under
-// `arbitrary-precision` where serde keeps the raw token, integer-valued floats fold to integers).
+// `arbitrary-precision` where serde keeps the raw token, integer-valued floats become integers).
 pub(crate) const ALIAS_FAMILIES: &[&[&str]] = &[
     &["1.5", "1.50", "15e-1"],
     &["2", "2.0", "0.2e1", "2e0"],

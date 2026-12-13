@@ -203,7 +203,7 @@ mod __validator_impl {
     }
     pub(super) fn run_is_valid(instance: &__Value) -> bool {
         let valid = is_valid(instance);
-        if !__unfinished::met() {
+        if !__unfinished::reached_unfinished_match() {
             return valid;
         }
         __unfinished::is_valid(is_valid, instance)
@@ -214,7 +214,7 @@ mod __validator_impl {
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
             __errors.into_first()
         };
-        if !__unfinished::met() {
+        if !__unfinished::reached_unfinished_match() {
             return error;
         }
         __unfinished::validate(
@@ -229,7 +229,7 @@ mod __validator_impl {
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
             __errors.into_vec()
         };
-        if !__unfinished::met() {
+        if !__unfinished::reached_unfinished_match() {
             return found;
         }
         __unfinished::collect_errors(

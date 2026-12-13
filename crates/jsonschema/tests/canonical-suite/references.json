@@ -665,7 +665,7 @@
     ]
   },
   {
-    "description": "not of a reference the walk cannot open keeps the pointer barred",
+    "description": "not of a reference the walk cannot open keeps the pointer excluded",
     "schema": {
       "not": {"$ref": "#/$defs/node"},
       "$defs": {
@@ -1007,7 +1007,7 @@
     ]
   },
   {
-    "description": "reference assertion siblings fold through the body the pointer names",
+    "description": "reference assertion siblings merge through the body the pointer names",
     "schema": {
       "$ref": "#/$defs/value",
       "type": "string",
@@ -1531,7 +1531,7 @@
     ]
   },
   {
-    "description": "a reference to a definition that canonicalizes to false folds to false",
+    "description": "a reference to a definition that canonicalizes to false simplifies to false",
     "schema": {"$ref": "#/$defs/x", "$defs": {"x": false}},
     "kind": "false",
     "satisfiable": false,
@@ -1543,7 +1543,7 @@
     ]
   },
   {
-    "description": "a chain of references to an empty definition folds to false",
+    "description": "a chain of references to an empty definition simplifies to false",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": false}},
     "kind": "false",
     "satisfiable": false,
@@ -1654,7 +1654,7 @@
     ]
   },
   {
-    "description": "a recursive array demanding an element of its own type accepts nothing",
+    "description": "a recursive array requiring an element of its own type accepts nothing",
     "schema": {"type": "array", "minItems": 1, "items": {"$ref": "#"}},
     "kind": "false",
     "satisfiable": false,
@@ -1778,7 +1778,7 @@
     ]
   },
   {
-    "description": "a recursive definition folds under a root carrying $schema",
+    "description": "a recursive definition merges under a root with $schema",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
@@ -1815,7 +1815,7 @@
     ]
   },
   {
-    "description": "a definition outside every cycle is refolded before the components that reach it",
+    "description": "a definition outside every cycle is merged again before the components that reach it",
     "schema": {
       "$ref": "#/$defs/d0",
       "$defs": {
@@ -1912,7 +1912,7 @@
     ]
   },
   {
-    "description": "a $defs member literally named like a minted canonical URI does not fold the document root",
+    "description": "a $defs member literally named like a minted canonical URI does not merge the document root",
     "schema": {
       "anyOf": [
         {"$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523"},
@@ -1957,7 +1957,7 @@
     ]
   },
   {
-    "description": "a cycle exposed by an earlier round's fold is proven in the next round",
+    "description": "a cycle exposed by an earlier round's merge is proven in the next round",
     "schema": {
       "anyOf": [
         {"$ref": "#/$defs/d1"},
@@ -1979,7 +1979,7 @@
     ]
   },
   {
-    "description": "a required key reached through additionalProperties folds the cycle demanding it",
+    "description": "a required key reached through additionalProperties merges the cycle requiring it",
     "schema": {
       "$ref": "#/$defs/a",
       "$defs": {
@@ -1995,7 +1995,7 @@
     ]
   },
   {
-    "description": "a definition folded to false is substituted at every reference, whatever the parse order",
+    "description": "a definition simplified to false is substituted at every reference, whatever the parse order",
     "schema": {
       "anyOf": [{"$ref": "#/$defs/d"}, {"$ref": "#/$defs/c"}],
       "$defs": {
@@ -2036,7 +2036,7 @@
     ]
   },
   {
-    "description": "a demanded key reached only through additionalProperties folds its cycle",
+    "description": "a required key reached only through additionalProperties merges its cycle",
     "schema": {"type": "object", "minProperties": 1, "additionalProperties": {"$ref": "#"}},
     "kind": "false",
     "satisfiable": false,
@@ -2048,7 +2048,7 @@
     ]
   },
   {
-    "description": "a definition folded to false is substituted whichever branch order registers it",
+    "description": "a definition simplified to false is substituted whichever branch order registers it",
     "schema": {
       "anyOf": [
         {"$ref": "#/$defs/d1"},
@@ -2091,7 +2091,7 @@
     ]
   },
   {
-    "description": "a draft 4 integer enum guard on a demanded sibling leaves the cycle provable",
+    "description": "a draft 4 integer enum guard on a required sibling leaves the cycle provable",
     "draft": "draft4",
     "schema": {
       "type": "object",
@@ -2215,7 +2215,7 @@
     ]
   },
   {
-    "description": "a required key naming a self-referencing definition demands only the key",
+    "description": "a required key naming a self-referencing definition requires only the key",
     "schema": {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$ref": "#/$defs/x"}}},
     "satisfiable": true,
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["a"]},
@@ -2349,7 +2349,7 @@
     ]
   },
   {
-    "description": "a choice inside a reference cycle settles the same way on either pass",
+    "description": "a choice inside a reference cycle resolves the same way on either pass",
     "schema": {
       "$defs": {
         "d0": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"]},
@@ -2381,7 +2381,7 @@
     ]
   },
   {
-    "description": "a pattern value pointing at an accept-everything definition folds out of the named properties it matches",
+    "description": "a pattern value pointing at an accept-everything definition merges out of the named properties it matches",
     "draft": "draft4",
     "schema": {
       "$defs": {

@@ -1,7 +1,7 @@
 //! `$ref` targets one validation can reach more than once on one instance, from the subschemas
 //! the compiler records as it compiles them.
 use jsonschema_graph::{
-    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, FoldedEdges, Keyword, MemoNode, MemoNodes,
+    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, Keyword, MemoNode, MemoNodes, MergedEdges,
     Position, RepeatedEdges, SharedInstances,
 };
 
@@ -211,7 +211,7 @@ impl Recording {
             }
         }
         self.classify(&nodes);
-        let edges = FoldedEdges::new(count, &self.edges, RepeatedEdges::Merged);
+        let edges = MergedEdges::new(count, &self.edges, RepeatedEdges::Merged);
         let mut graph = RecordedGraph {
             nodes: &nodes,
             edges: &edges,
@@ -241,7 +241,7 @@ impl Recording {
 
 struct RecordedGraph<'g, 'r, F: Json> {
     nodes: &'g [Option<&'r SchemaNode<F>>],
-    edges: &'g FoldedEdges,
+    edges: &'g MergedEdges,
     /// See [`Recording::unevaluated`].
     unevaluated: bool,
 }

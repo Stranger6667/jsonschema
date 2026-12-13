@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `CanonicalSchema::satisfiability` answering `Unknown` for a `$ref` beside other `allOf` or `anyOf` branches.
+- `CanonicalSchema::satisfiability` returning `Unknown` for a `$ref` beside other `allOf` or `anyOf` branches.
 - **CLI**: `jsonschema-cli compare` listing parts as undecided for bundled schemas whose embedded resources changed their `$id`.
 
 ### Performance

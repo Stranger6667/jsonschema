@@ -5,7 +5,7 @@ use serde_json::{json, Number, Value};
 use super::{
     fraction::{excluded_divisors, Fraction},
     pool::arbitrary_instance,
-    size_ceiling, size_floor, MAX_SIZE,
+    size_maximum, size_minimum, MAX_SIZE,
 };
 
 /// Smallest `i64` at or above the bound, or `None` when every `i64` sits below it.
@@ -65,9 +65,12 @@ pub(crate) fn draw_integer(tc: &TestCase, view: &IntegerView) -> Option<Value> {
         let each = Fraction::divisor(divisor)?;
         stride = stride.lcm(Fraction::integer(each.numerator))?;
     }
-    let barred = excluded_divisors(not_multiple_of)?;
-    if barred.iter().any(|divisor| stride.is_multiple_of(*divisor)) {
-        // Every grid point is barred.
+    let excluded = excluded_divisors(not_multiple_of)?;
+    if excluded
+        .iter()
+        .any(|divisor| stride.is_multiple_of(*divisor))
+    {
+        // Every grid point is excluded.
         return None;
     }
     let stride = i64::try_from(stride.numerator).ok()?;
@@ -97,7 +100,7 @@ pub(crate) fn draw_integer(tc: &TestCase, view: &IntegerView) -> Option<Value> {
             .max_value(high_step),
     );
     let value = step.checked_mul(stride)?;
-    if barred
+    if excluded
         .iter()
         .any(|divisor| Fraction::integer(i128::from(value)).is_multiple_of(*divisor))
     {
@@ -132,7 +135,7 @@ pub(crate) fn draw_number(tc: &TestCase, view: &NumberView) -> Option<Value> {
             return None;
         }
     }
-    let barred = excluded_divisors(not_multiple_of)?;
+    let excluded = excluded_divisors(not_multiple_of)?;
     // The multiples of several divisors are exactly the multiples of their least common multiple.
     let mut combined: Option<Fraction> = None;
     for divisor in multiple_of {
@@ -143,7 +146,7 @@ pub(crate) fn draw_number(tc: &TestCase, view: &NumberView) -> Option<Value> {
         });
     }
     if let Some(grid) = combined {
-        if barred.iter().any(|divisor| grid.is_multiple_of(*divisor)) {
+        if excluded.iter().any(|divisor| grid.is_multiple_of(*divisor)) {
             return None;
         }
         let step_size = grid.to_f64();
@@ -193,15 +196,18 @@ pub(crate) fn draw_number(tc: &TestCase, view: &NumberView) -> Option<Value> {
         if excludes_integers && scaled.is_integer() {
             return None;
         }
-        if barred.iter().any(|divisor| scaled.is_multiple_of(*divisor)) {
+        if excluded
+            .iter()
+            .any(|divisor| scaled.is_multiple_of(*divisor))
+        {
             return None;
         }
         return Some(json!(step as f64 * step_size));
     }
     let mut low_value = low.unwrap_or_else(|| high.map_or(-8.0, |high| high - 16.0));
     let mut high_value = high.unwrap_or_else(|| (low_value + 16.0).max(8.0));
-    // Stepping one float inward settles an exclusive bound before the draw engine sees it; a
-    // window that is empty at float resolution declines here.
+    // Stepping one float inward makes an exclusive bound inclusive before the draw engine sees it;
+    // a window that is empty at float resolution declines here.
     if exclusive_minimum {
         low_value = low_value.next_up();
     }
@@ -223,11 +229,11 @@ pub(crate) fn draw_number(tc: &TestCase, view: &NumberView) -> Option<Value> {
         }
         value = shifted;
     }
-    if !barred.is_empty() {
+    if !excluded.is_empty() {
         let fraction = Number::from_f64(value)
             .as_ref()
             .and_then(Fraction::from_number)?;
-        if barred
+        if excluded
             .iter()
             .any(|divisor| fraction.is_multiple_of(*divisor))
         {
@@ -248,12 +254,12 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
         content_encodings,
         ..
     } = view;
-    let floor = size_floor(min_length.as_ref());
-    if floor > MAX_SIZE {
+    let minimum = size_minimum(min_length.as_ref());
+    if minimum > MAX_SIZE {
         return None;
     }
-    let ceiling = size_ceiling(max_length.as_ref());
-    if ceiling < floor {
+    let maximum = size_maximum(max_length.as_ref());
+    if maximum < minimum {
         return None;
     }
     let accepted = |value: String| -> Option<Value> {
@@ -269,8 +275,8 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
         {
             let mut decoded = tc.draw(arbitrary_instance());
             let mut serialized = serde_json::to_string(&decoded).expect("JSON serializes");
-            // Nesting grows the serialized text up to the length floor.
-            while (serialized.chars().count() as u64) < floor {
+            // Nesting grows the serialized text up to `minLength`.
+            while (serialized.chars().count() as u64) < minimum {
                 decoded = Value::Array(vec![decoded]);
                 serialized = serde_json::to_string(&decoded).expect("JSON serializes");
             }
@@ -279,8 +285,8 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
             // A media type with no checker behind it constrains nothing.
             tc.draw(
                 gs::text()
-                    .min_size(floor as usize)
-                    .max_size((floor + 6) as usize),
+                    .min_size(minimum as usize)
+                    .max_size((minimum + 6) as usize),
             )
         };
         if content_encodings
@@ -290,7 +296,7 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
             value = data_encoding::BASE64.encode(value.as_bytes());
         }
         let length = value.chars().count() as u64;
-        if length < floor || length > ceiling {
+        if length < minimum || length > maximum {
             return None;
         }
         return accepted(value);
@@ -384,8 +390,8 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
     }
     let length = tc.draw(
         gs::integers::<u64>()
-            .min_value(floor)
-            .max_value(ceiling.min(floor + 3)),
+            .min_value(minimum)
+            .max_value(maximum.min(minimum + 3)),
     );
     accepted(
         tc.draw(

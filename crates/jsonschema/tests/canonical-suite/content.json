@@ -68,7 +68,7 @@
     ]
   },
   {
-    "description": "draft 7 models a known contentMediaType as a string facet",
+    "description": "draft 7 models a known contentMediaType as a string keyword",
     "schema": {
       "type": "string",
       "contentMediaType": "application/json"
@@ -85,7 +85,7 @@
     ]
   },
   {
-    "description": "draft 7 models a known contentEncoding as a string facet",
+    "description": "draft 7 models a known contentEncoding as a string keyword",
     "schema": {
       "type": "string",
       "contentEncoding": "base64"
@@ -122,7 +122,7 @@
     ]
   },
   {
-    "description": "contentEncoding and contentMediaType together in the same schema decode-then-check, which the leaf's independent facets cannot express",
+    "description": "contentEncoding and contentMediaType together in the same schema decode-then-check, which the leaf's independent keywords cannot express",
     "schema": {
       "type": "string",
       "contentMediaType": "application/json",

@@ -1,6 +1,6 @@
 [
   {
-    "description": "ir: an array-form dependency demands its keys only when the trigger is present",
+    "description": "ir: an array-form dependency requires its keys only when the trigger is present",
     "schema": {"dependencies": {"a": ["b"]}},
     "draft": "draft7",
     "expected": {
@@ -55,7 +55,7 @@
     ]
   },
   {
-    "description": "ir: a dependency on its own key is vacuous",
+    "description": "ir: a dependency on its own key is always true",
     "schema": {"dependencies": {"a": ["a"]}},
     "draft": "draft7",
     "expected": {"$schema": "http://json-schema.org/draft-07/schema#"},
@@ -65,7 +65,7 @@
     ]
   },
   {
-    "description": "ir: an empty requirement list is vacuous",
+    "description": "ir: an empty requirement list is always true",
     "schema": {"dependencies": {"a": []}},
     "draft": "draft6",
     "expected": {"$schema": "http://json-schema.org/draft-06/schema#"},
@@ -74,7 +74,7 @@
     ]
   },
   {
-    "description": "ir: a schema dependency carrying only required converges with the array form",
+    "description": "ir: a schema dependency holding only required converges with the array form",
     "schemas": [
       {"dependencies": {"a": ["b"]}},
       {"dependencies": {"a": {"required": ["b"]}}}
@@ -137,7 +137,7 @@
     ]
   },
   {
-    "description": "ir: dependentRequired folds into its trigger's requirement",
+    "description": "ir: dependentRequired merges into its trigger's requirement",
     "schemas": [
       {"type": "object", "required": ["a"], "dependentRequired": {"a": ["b"]}},
       {"type": "object", "required": ["a", "b"]}
@@ -194,7 +194,7 @@
     ]
   },
   {
-    "description": "ir: a dependency beside a size window covering its exception folds to true",
+    "description": "ir: a dependency beside a size window covering its exception simplifies to true",
     "schema": {"anyOf": [{"type": "object", "minProperties": 2}, {"dependentSchemas": {"a": {"properties": {"b": {"type": "null"}}}}}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
     "tests": [
@@ -207,7 +207,7 @@
     ]
   },
   {
-    "description": "ir: a size floor covered by dependency branches widens away",
+    "description": "ir: a minProperties covered by dependency branches widens away",
     "schema": {"anyOf": [{"dependentSchemas": {"a": {"properties": {"b": {"type": "null"}}}}}, {"type": "object", "minProperties": 2, "maxProperties": 2}]},
     "draft": "draft2019-09",
     "expected": {

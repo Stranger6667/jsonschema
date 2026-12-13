@@ -15,8 +15,8 @@ use ahash::{AHashMap, AHashSet};
 use crate::canonical::{
     algebra, emptiness,
     ir::{
-        ArrayLeaf, AtLeastTwo, ContainsFacet, NonEmpty, ObjectLeaf, ObjectViolation, PropertyMap,
-        Schema, SchemaKind,
+        ArrayLeaf, AtLeastTwo, ContainsConstraint, NonEmpty, ObjectLeaf, ObjectViolation,
+        PropertyMap, Schema, SchemaKind,
     },
     schema::DefinitionMap,
     ROOT_DEFINITION_KEY,
@@ -44,7 +44,7 @@ pub(crate) fn rename_references(schema: &Schema, renames: &AHashMap<Arc<str>, Ar
     replace_references(schema, &Renamed(renames))
 }
 
-/// What takes the place of the references a walk meets.
+/// What takes the place of the references a walk reaches.
 pub(crate) trait Replacement {
     /// The schema taking the place of the reference to `uri`, or `None` where it stays.
     fn reference(&self, uri: &Arc<str>) -> Option<Schema>;
@@ -96,7 +96,8 @@ impl Replacement for Renamed<'_> {
     }
 }
 
-/// `schema` with every reference `replacement` answers for replaced by that answer.
+/// `schema` with each reference replaced by what `replacement` returns for it. A reference it
+/// returns `None` for stays as is.
 pub(crate) fn replace_references(schema: &Schema, replacement: &dyn Replacement) -> Schema {
     match schema.kind() {
         SchemaKind::Reference(uri) => replacement.reference(uri).unwrap_or_else(|| schema.clone()),
@@ -203,21 +204,21 @@ fn replace_in_array(schema: &Schema, leaf: &ArrayLeaf, replacement: &dyn Replace
             .items
             .as_ref()
             .map(|schema| replace_references(schema, replacement)),
-        // Demands are held sorted by their schema, and a replacement orders differently from the
-        // name it replaces. Two demands the replacements make equal stay two: the leaf
-        // accepts the same arrays, and folding them is left to the algebra.
+        // `contains` entries are kept sorted by their schema, and a replacement orders differently
+        // from the name it replaces. Two entries the replacements make equal stay two: the leaf
+        // accepts the same arrays, and merging them is left to the algebra.
         contains: {
-            let mut demands: Vec<ContainsFacet> = leaf
+            let mut entries: Vec<ContainsConstraint> = leaf
                 .contains
                 .iter()
-                .map(|facet| ContainsFacet {
-                    schema: replace_references(&facet.schema, replacement),
-                    minimum: facet.minimum.clone(),
-                    maximum: facet.maximum.clone(),
+                .map(|contains| ContainsConstraint {
+                    schema: replace_references(&contains.schema, replacement),
+                    minimum: contains.minimum.clone(),
+                    maximum: contains.maximum.clone(),
                 })
                 .collect();
-            demands.sort_by(|left, right| left.schema.cmp(&right.schema));
-            demands
+            entries.sort_by(|left, right| left.schema.cmp(&right.schema));
+            entries
         },
     };
     if replaced == *leaf {
@@ -294,7 +295,7 @@ pub(crate) fn object_node(leaf: ObjectLeaf) -> Schema {
 /// The renames each side takes so one map can bind every key.
 ///
 /// Which side gives way is decided by the two bodies, never by which operand came first: `a op b`
-/// and `b op a` must rename the same body or they would answer with different names.
+/// and `b op a` must rename the same body or they would return different names.
 pub(crate) struct Renames {
     pub(crate) left: AHashMap<Arc<str>, Arc<str>>,
     pub(crate) right: AHashMap<Arc<str>, Arc<str>>,
@@ -334,7 +335,7 @@ pub(crate) fn reconcile(
         pending.push((Arc::clone(uri), ours > theirs));
     }
     // Renaming one key changes every body that refers to it, so those keys now differ between the
-    // sides too and take fresh names of their own. Following the references back settles which.
+    // sides too and take fresh names of their own. Following the references back decides which.
     while let Some((uri, on_left)) = pending.pop() {
         // A name the document does not declare privately names a resource, which no side may
         // rename - the same reason a disagreement over one is refused above.
@@ -371,7 +372,7 @@ pub(crate) fn reconcile(
 ///
 /// Two targets are equal when their bodies are, each pointer read as the name of its group. A body
 /// that is one pointer is equal to that pointer's target. Keys on a cycle start as one group, split
-/// until its members agree under that reading, so two cycles share names only where they unfold
+/// until its members agree under that reading, so two cycles share names only where they expand
 /// alike. A body reading `#` keeps its name: what it accepts depends on the document it is read in.
 pub(crate) fn shared_names(
     definitions: &DefinitionMap,
@@ -396,11 +397,11 @@ pub(crate) fn shared_names(
             cyclic,
             renames: cycle_names,
             first: AHashMap::new(),
-            settled: AHashSet::new(),
+            named_keys: AHashSet::new(),
             pointers: AHashSet::new(),
         };
         for uri in within {
-            names.settle(uri);
+            names.name_key(uri);
         }
         // Keys are visited in order, so the first of a group is its smallest.
         let mut groups: AHashMap<Schema, &Arc<str>> = AHashMap::new();
@@ -432,7 +433,7 @@ struct SharedNames<'a> {
     renames: AHashMap<Arc<str>, Arc<str>>,
     /// Each body off the cycles, under the names found so far, with the first key holding it.
     first: AHashMap<Schema, Arc<str>>,
-    settled: AHashSet<Arc<str>>,
+    named_keys: AHashSet<Arc<str>>,
     /// Every key whose body is one pointer under the names found so far.
     pointers: AHashSet<Arc<str>>,
 }
@@ -440,8 +441,8 @@ struct SharedNames<'a> {
 impl SharedNames<'_> {
     /// Name `uri` after the targets its body reads are named, so two bodies differing only in such
     /// names agree. A key on a cycle is left to the caller, which ends the walk.
-    fn settle(&mut self, uri: &Arc<str>) {
-        if self.cyclic.contains(uri) || !self.settled.insert(Arc::clone(uri)) {
+    fn name_key(&mut self, uri: &Arc<str>) {
+        if self.cyclic.contains(uri) || !self.named_keys.insert(Arc::clone(uri)) {
             return;
         }
         let Some(body) = self.definitions.get(uri) else {
@@ -454,7 +455,7 @@ impl SharedNames<'_> {
             if named.as_ref() == ROOT_DEFINITION_KEY {
                 reads_root = true;
             } else {
-                self.settle(named);
+                self.name_key(named);
             }
         }
         if reads_root {

@@ -86,7 +86,7 @@ pub struct ValidationContext {
     /// creates and drops a context, and dropping an empty one is a single check.
     lazy: Lazy,
     /// Outcomes this run assumes for regex matches the engine could not finish; boxed and only
-    /// created once one is met, so validation without them carries a single null pointer.
+    /// created once one is reached, so validation without them holds a single null pointer.
     matches: Option<Box<MatchAssumptions>>,
 }
 
@@ -273,7 +273,7 @@ impl ValidationContext {
         }
     }
 
-    /// [`Self::is_match`] once a run met an unfinished match: a match a run could not finish
+    /// [`Self::is_match`] once a run reached an unfinished match: a match a run could not finish
     /// skips the engine, which would only fail again.
     #[cold]
     fn is_match_under_assumptions<R: RegexEngine>(
@@ -672,9 +672,9 @@ impl ValidationContext {
 
     /// Ends `visit`, whose guard entry is back on top, recording a walk that reported nothing.
     ///
-    /// Only for representations where no node is its own descendant: there a walk meets guard
+    /// Only for representations where no node is its own descendant: there a walk reaches guard
     /// entries only at its own instance, so one that entered no other target there neither
-    /// depended on the entries it was entered under nor meets any it is entered under later.
+    /// depended on the entries it was entered under nor reaches any it is entered under later.
     /// Every container result it took from `is_valid` stays cached, so walking it again reads
     /// the same ones.
     #[inline]
@@ -745,7 +745,7 @@ impl ValidationContext {
 
 /// A compiled validator: a predicate over an instance that also reports errors and output units.
 ///
-/// `is_valid` answers whether the instance is valid, `validate` returns the first error,
+/// `is_valid` returns whether the instance is valid, `validate` returns the first error,
 /// `collect_errors` every error, and `evaluate` the output units with their annotations.
 ///
 /// If you are implementing `Validate` it is often sufficient to implement `validate` and
@@ -826,8 +826,8 @@ pub(crate) trait Validate<F: Json = SerdeJson>: Send + Sync {
         None
     }
 
-    /// Whether `is_valid` answers for this keyword alone. `false` when it lets through instances a
-    /// sibling keyword always rejects, so it cannot stand in for `validate`.
+    /// Whether `is_valid` gives the result for this keyword alone. `false` when it lets through
+    /// instances a sibling keyword always rejects, so it cannot stand in for `validate`.
     fn is_valid_alone(&self) -> bool {
         true
     }
@@ -1060,7 +1060,7 @@ impl Validator<SerdeJson> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the supplied `schema` is invalid for the selected draft or references cannot be resolved.
+    /// Returns an error if the provided `schema` is invalid for the selected draft or references cannot be resolved.
     pub fn new(schema: &Value) -> Result<Validator, ValidationError<'static>> {
         Self::options().build(schema)
     }
@@ -1069,7 +1069,7 @@ impl Validator<SerdeJson> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the supplied `schema` is invalid for the selected draft or references cannot be resolved.
+    /// Returns an error if the provided `schema` is invalid for the selected draft or references cannot be resolved.
     pub async fn async_new(schema: &Value) -> Result<Validator, ValidationError<'static>> {
         Self::async_options().build(schema).await
     }

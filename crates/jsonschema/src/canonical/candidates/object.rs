@@ -3,12 +3,12 @@ use std::ops::ControlFlow;
 
 use serde_json::{Map, Value};
 
-use super::{demanded_length, holds, keep_accepted, shortest_instance, Keys, Visit, Walk};
+use super::{holds, keep_accepted, required_length, shortest_instance, Keys, Visit, Walk};
 use crate::{
     canonical::{
         algebra,
         context::CanonicalizationContext,
-        ir::{BoundCardinality, ObjectLeaf, ObjectViolation, Schema, UncheckableFacet, Verdict},
+        ir::{BoundCardinality, ObjectLeaf, ObjectViolation, Schema, UncheckableKeyword, Verdict},
         negate, DefinitionMap,
     },
     JsonTypeSet,
@@ -17,7 +17,7 @@ use crate::{
 /// The seed filler keys are built from, where an object needs more keys than it requires.
 const FILLER_KEY: &str = "a";
 
-/// Names tried per seed before the next one. A leaf wanting more is answered by later seeds, or
+/// Names tried per seed before the next one. A leaf wanting more is served by later seeds, or
 /// left undecided.
 const CANDIDATE_KEYS_PER_SEED: usize = 8;
 
@@ -29,20 +29,20 @@ const VIOLATION_KEYS: usize = 8;
 /// which the walk's node count already bounds.
 const FAILING_VALUE_ATTEMPTS: usize = usize::MAX;
 
-/// Instances worth trying against an object leaf: one object holding the keys it demands, then,
-/// where the leaf demands rules be broken, one that also holds an entry breaking each.
+/// Instances worth trying against an object leaf: one object holding the keys it requires, then,
+/// where the leaf requires some rules to be broken, one that also holds an entry breaking each.
 pub(super) fn object<'a>(
     leaf: &'a ObjectLeaf,
     walk: &Walk<'a, '_>,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    let Some(size) = demanded_length(leaf.sizes.minimum.as_ref()) else {
+    let Some(size) = required_length(leaf.sizes.minimum.as_ref()) else {
         return ControlFlow::Continue(());
     };
     let ctx = walk.ctx();
     let keys = candidate_keys(leaf, size, walk);
     // Each violating entry is a key of its own, so it counts toward `minProperties`: the violating
-    // object holds fewer demanded keys, which head the same sequence.
+    // object holds fewer required keys, which head the same sequence.
     let head: Vec<String> = if leaf.violations.is_empty() {
         Vec::new()
     } else {
@@ -52,7 +52,7 @@ pub(super) fn object<'a>(
             .min(keys.len());
         keys[..count].to_vec()
     };
-    let mut demanded = Map::new();
+    let mut required = Map::new();
     for key in &keys {
         // Where several entries apply to one key, the caller's check turns down a value that
         // satisfies only the one taken here.
@@ -61,10 +61,10 @@ pub(super) fn object<'a>(
         else {
             return ControlFlow::Continue(());
         };
-        demanded.insert(key.clone(), value);
+        required.insert(key.clone(), value);
     }
     if leaf.violations.is_empty() {
-        visit(Value::Object(demanded.clone()))?;
+        visit(Value::Object(required.clone()))?;
         // The first value of a key is one of several its schema offers, and the one the caller
         // wants may sit under another: each key takes its other values in turn.
         for key in &keys {
@@ -72,29 +72,29 @@ pub(super) fn object<'a>(
                 continue;
             };
             walk.each(schema, &mut |value| {
-                if demanded.get(key) == Some(&value) {
+                if required.get(key) == Some(&value) {
                     return ControlFlow::Continue(());
                 }
-                let mut varied = demanded.clone();
+                let mut varied = required.clone();
                 varied.insert(key.clone(), value);
                 visit(Value::Object(varied))
             })?;
         }
-        // A key the leaf declares without demanding it is what tells two objects apart where
-        // only one of them allows it: each joins the demanded keys in turn.
+        // A key the leaf declares without requiring it is what tells two objects apart where
+        // only one of them allows it: each joins the required keys in turn.
         let room =
             leaf.sizes.maximum.as_ref().is_none_or(|maximum| {
-                *maximum >= BoundCardinality::from(demanded.len() as u64 + 1)
+                *maximum >= BoundCardinality::from(required.len() as u64 + 1)
             });
         if room && walk.keys() == Keys::WithOptional {
             for (key, schema) in leaf.properties.as_slice() {
-                if demanded.contains_key(key.as_ref()) || !accepts_name(leaf, key, ctx) {
+                if required.contains_key(key.as_ref()) || !accepts_name(leaf, key, ctx) {
                     continue;
                 }
                 let Some(value) = walk.first(schema) else {
                     continue;
                 };
-                let mut extended = demanded.clone();
+                let mut extended = required.clone();
                 extended.insert(key.to_string(), value);
                 visit(Value::Object(extended))?;
             }
@@ -104,13 +104,14 @@ pub(super) fn object<'a>(
     let mut object: Map<String, Value> = head
         .into_iter()
         .map(|key| {
-            let value = demanded[key.as_str()].clone();
+            let value = required[key.as_str()].clone();
             (key, value)
         })
         .collect();
-    visit(Value::Object(demanded))?;
-    // The demanded object may break every rule through a value it already holds; the violating
-    // object adds a key per rule, so it is built only where `maxProperties` leaves room for them.
+    visit(Value::Object(required))?;
+    // The object of required keys may break every rule through a value it already holds; the
+    // violating object adds a key per rule, so it is built only where `maxProperties` leaves room
+    // for them.
     let count = BoundCardinality::from((object.len() + leaf.violations.len()) as u64);
     if leaf
         .sizes
@@ -133,7 +134,7 @@ pub(super) fn object<'a>(
     visit(Value::Object(object))
 }
 
-/// The schema a key's value answers to: the entry declaring it, then a pattern entry it matches,
+/// The schema a key's value must satisfy: the entry declaring it, then a pattern entry it matches,
 /// then `additionalProperties`.
 fn governing<'a>(
     leaf: &'a ObjectLeaf,
@@ -158,18 +159,18 @@ fn accepts_name(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> 
             algebra::accepts_value(
                 names,
                 &Value::String(key.to_string()),
-                UncheckableFacet::Undecided,
+                UncheckableKeyword::Undecided,
                 ctx,
             ) == Verdict::Accepts
         })
     })
 }
 
-/// Keys to build a candidate object out of: the ones the leaf demands, then names its constraints
+/// Keys to build a candidate object out of: the ones the leaf requires, then names its constraints
 /// accept, up to `minProperties`.
 ///
 /// `propertyNames` can turn down every name of the plain filler sequence, so the names it offers
-/// come first and each pattern seeds names of its own. A name already demanded is never offered
+/// come first and each pattern seeds names of its own. A name already required is never offered
 /// twice.
 fn candidate_keys<'a>(leaf: &'a ObjectLeaf, size: usize, walk: &Walk<'a, '_>) -> Vec<String> {
     let ctx = walk.ctx();
@@ -259,7 +260,7 @@ fn violating_entry<'a>(
         ObjectViolation::NameFails(_) | ObjectViolation::UndeclaredValueFails { .. } => None,
     }
     .filter(|_| builds_names);
-    let witness = pattern.and_then(|pattern| jsonschema_regex::pattern_witness(pattern));
+    let example = pattern.and_then(|pattern| jsonschema_regex::pattern_example(pattern));
     let seeded = pattern.into_iter().flat_map(|pattern| {
         let prefix = literal_prefix(pattern);
         (0..VIOLATION_KEYS).map(move |index| format!("{prefix}{index}"))
@@ -282,7 +283,7 @@ fn violating_entry<'a>(
         });
         found
     });
-    let key = witness
+    let key = example
         .into_iter()
         .chain(seeded)
         .chain(fillers)
@@ -355,8 +356,8 @@ fn failing_value<'a>(
     found
 }
 
-/// The literal head of a key pattern, which every key an anchored one matches carries. Empty where
-/// the pattern holds nothing a name can be built from.
+/// The literal head of a key pattern, which every key an anchored one matches starts with. Empty
+/// where the pattern holds nothing a name can be built from.
 fn literal_prefix(pattern: &str) -> String {
     pattern
         .strip_prefix('^')
@@ -380,9 +381,9 @@ mod tests {
         options::PatternEngineOptions,
     };
 
-    #[test_case(1, &[json!({"a": null})] ; "no room at the ceiling")]
+    #[test_case(1, &[json!({"a": null})] ; "no room at maxProperties")]
     #[test_case(2, &[json!({"a": null}), json!({"a": null, "aa": null})] ; "room below it")]
-    fn violating_entry_under_size_ceiling(maximum: u64, expected: &[Value]) {
+    fn violating_entry_under_max_properties(maximum: u64, expected: &[Value]) {
         let ctx = CanonicalizationContext::new(
             Draft::Draft202012,
             PatternEngineOptions::default(),
@@ -405,7 +406,7 @@ mod tests {
             target: &|_| None,
             depth: super::super::DEPTH,
             in_place: super::super::IN_PLACE_STEPS,
-            keys: super::super::Keys::Demanded,
+            keys: super::super::Keys::Required,
             budget: &budget,
             first: &first,
             ctx: &ctx,

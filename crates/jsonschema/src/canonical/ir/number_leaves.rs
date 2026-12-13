@@ -40,7 +40,7 @@ impl NumberLeaves {
                 && outer.multiple_of.divide_all(&inner.multiple_of)
                 && outer
                     .not_multiple_of
-                    .bars_no_more_than(&inner.not_multiple_of)
+                    .excludes_no_more_than(&inner.not_multiple_of)
                 && (!outer.excludes_integers || inner.excludes_integers)
         });
         self.canonical = true;
@@ -84,13 +84,13 @@ impl IntoIterator for NumberLeaves {
     }
 }
 
-/// Fold intervals that overlap or touch on an accepted point.
+/// Merge intervals that overlap or touch on an accepted point.
 /// e.g.  anyOf [
 ///         {"type": "number", "minimum": 0, "maximum": 2},
 ///         {"type": "number", "minimum": 2, "maximum": 4}
 ///       ]  =>  {"type": "number", "minimum": 0, "maximum": 4}
 ///
-/// A gap the progression steps across holds no accepted value either, so those intervals fold too.
+/// A gap the progression steps across holds no accepted value either, so those intervals merge too.
 /// e.g.  anyOf [
 ///         {"type": "number", "multipleOf": 1.5, "maximum": 3},
 ///         {"type": "number", "multipleOf": 1.5, "minimum": 4}
@@ -183,8 +183,8 @@ fn reaches(last: &NumberLeaf, next: &NumberLeaf) -> bool {
     touches || steps_over(&last.multiple_of, end, start)
 }
 
-/// Whether the progression carries no value into the gap the two ends leave. Only a lone divisor
-/// gives a progression to walk, and a multiple no decimal writes leaves the answer unknown, which
+/// Whether the progression has no value in the gap the two ends leave. Only a lone divisor gives a
+/// progression to walk, and a multiple no decimal writes leaves the result unknown, which
 /// keeps the intervals apart.
 fn steps_over(divisor: &Divisors, end: &BoundNumber, start: &BoundNumber) -> bool {
     let Some(step) = divisor.sole() else {
@@ -217,18 +217,18 @@ fn hull(last: NumberLeaf, next: NumberLeaf) -> NumberLeaf {
                 && !right.is_tighter_than(left, Side::Lower)),
         "the tighter minimum sorted first"
     );
-    // `merge` folds only leaves carrying the same divisors, so `last` speaks for both.
+    // `merge` combines only leaves with the same divisors, so `last` speaks for both.
     debug_assert_eq!(
         last.multiple_of, next.multiple_of,
-        "folding intervals under different divisors"
+        "merging intervals under different divisors"
     );
     debug_assert_eq!(
         last.not_multiple_of, next.not_multiple_of,
-        "folding intervals under different exclusions"
+        "merging intervals under different exclusions"
     );
     debug_assert_eq!(
         last.excludes_integers, next.excludes_integers,
-        "folding intervals under different integer exclusions"
+        "merging intervals under different integer exclusions"
     );
     NumberLeaf {
         multiple_of: last.multiple_of,

@@ -153,7 +153,7 @@
     ]
   },
   {
-    "description": "ir: a pattern schema folds into the property schema of a key it matches",
+    "description": "ir: a pattern schema merges into the property schema of a key it matches",
     "schemas": [
       {
         "type": "object",
@@ -384,7 +384,7 @@
     ]
   },
   {
-    "description": "union: a leaf without patterns swallows one carrying them",
+    "description": "union: a leaf without patterns covers one with them",
     "schema": {
       "anyOf": [
         {
@@ -414,7 +414,7 @@
     ]
   },
   {
-    "description": "union: leaves carrying different patterns stay apart",
+    "description": "union: leaves with different patterns stay apart",
     "schema": {
       "anyOf": [
         {
@@ -539,7 +539,7 @@
     ]
   },
   {
-    "description": "union: fewer patterns with the same schemas swallow the leaf carrying more",
+    "description": "union: fewer patterns with the same schemas cover the leaf with more",
     "schema": {
       "anyOf": [
         {
@@ -639,7 +639,7 @@
     "error": "InvalidPattern"
   },
   {
-    "description": "union: a pattern-carrying window is not a bare window",
+    "description": "union: a window with patterns is not a bare window",
     "schema": {
       "anyOf": [
         {"type": "object", "patternProperties": {"^a": {"type": "integer"}}, "maxProperties": 1},
@@ -661,7 +661,7 @@
     ]
   },
   {
-    "description": "union: a pattern-carrying window widens over a bare sibling it touches",
+    "description": "union: a window with patterns widens over a bare sibling it touches",
     "schemas": [
       {"anyOf": [{"type": "object", "maxProperties": 1}, {"type": "object", "patternProperties": {"^a": {"type": "string"}}, "minProperties": 2}]},
       {"anyOf": [{"type": "object", "maxProperties": 1}, {"type": "object", "patternProperties": {"^a": {"type": "string"}}}]}
@@ -681,7 +681,7 @@
     ]
   },
   {
-    "description": "ir: an anchored single-key pattern folds onto a vacuous named key",
+    "description": "ir: an anchored single-key pattern merges onto an always-true named key",
     "schemas": [
       {"type": "object", "properties": {"a": true}, "patternProperties": {"^a$": {"type": "integer"}}},
       {"type": "object", "patternProperties": {"^a$": {"type": "integer"}}}
@@ -698,7 +698,7 @@
     ]
   },
   {
-    "description": "ir: patterns fold onto every accepted key of a finite key constraint",
+    "description": "ir: patterns merge onto every accepted key of a finite key constraint",
     "schemas": [
       {"type": "object", "propertyNames": {"const": "a"}, "patternProperties": {"^a": {"type": "integer"}}},
       {"type": "object", "propertyNames": {"const": "a"}, "properties": {"a": {"type": "integer"}}}
@@ -716,7 +716,7 @@
     ]
   },
   {
-    "description": "union: a constant object folds into a branch whose pattern accepts it",
+    "description": "union: a constant object merges into a branch whose pattern accepts it",
     "schema": {
       "anyOf": [
         {"const": {"ab": 5}},
@@ -964,7 +964,7 @@
     }
   },
   {
-    "description": "ir: draft 4 folds a finite-key pattern into the coverage additionalProperties:false writes",
+    "description": "ir: draft 4 merges a finite-key pattern into the coverage additionalProperties:false writes",
     "draft": "draft4",
     "schemas": [
       {"type": "object", "patternProperties": {"^a$": {"type": "integer"}}, "additionalProperties": false},
@@ -1027,7 +1027,7 @@
     ]
   },
   {
-    "description": "an entry a matching pattern already narrows to the sibling's values does not widen vacuously; the sibling's entry widens instead",
+    "description": "an entry a matching pattern already narrows to the sibling's values does not widen trivially; the sibling's entry widens instead",
     "schema": {
       "anyOf": [
         {"type": "object", "additionalProperties": false, "required": ["a"],

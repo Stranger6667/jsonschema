@@ -307,7 +307,7 @@
     ]
   },
   {
-    "description": "ir: a length facet and a property-count facet split the untyped domain",
+    "description": "ir: a length keyword and a property-count keyword split the untyped domain",
     "schema": {"minItems": 1, "minProperties": 1},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -326,7 +326,7 @@
     ]
   },
   {
-    "description": "ir: a property-count facet constrains nothing on arrays",
+    "description": "ir: a property-count keyword constrains nothing on arrays",
     "schema": {
       "allOf": [
         {"type": "array"},
@@ -377,7 +377,7 @@
     ]
   },
   {
-    "description": "ir: a type list carries one window per container type",
+    "description": "ir: a type list has one window per container type",
     "schema": {"type": ["array", "object"], "minItems": 1, "maxProperties": 2},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -441,7 +441,7 @@
     ]
   },
   {
-    "description": "an array contains facet filters a mixed finite value set",
+    "description": "an array contains keyword filters a mixed finite value set",
     "schema": {
       "allOf": [
         {"enum": [0, [], [1], [1, 2], [2, 2]]},

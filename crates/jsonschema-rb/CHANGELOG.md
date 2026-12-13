@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- `CanonicalSchema#satisfiability` answering `:unknown` for a `$ref` beside other `allOf` or `anyOf` branches.
+- `CanonicalSchema#satisfiability` returning `:unknown` for a `$ref` beside other `allOf` or `anyOf` branches.
 
 ### Performance
 

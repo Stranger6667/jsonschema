@@ -1089,7 +1089,7 @@
     ]
   },
   {
-    "description": "duplicate integer branches bar the integers from the remaining branch",
+    "description": "duplicate integer branches exclude the integers from the remaining branch",
     "schema": {
       "oneOf": [
         {
@@ -1133,7 +1133,7 @@
     ]
   },
   {
-    "description": "oneOf over two overlapping patterns bars the other pattern on each branch",
+    "description": "oneOf over two overlapping patterns excludes the other pattern on each branch",
     "schemas": [
       {"oneOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "b$"}]}
     ],
@@ -1192,7 +1192,7 @@
     ]
   },
   {
-    "description": "oneOf over a barred pattern and a length window swaps each branch's exclusion",
+    "description": "oneOf over an excluded pattern and a length window swaps each branch's exclusion",
     "schemas": [
       {
         "oneOf": [
@@ -1374,7 +1374,7 @@
     ]
   },
   {
-    "description": "object targets sharing no value keep the choice, which their bodies alone would settle",
+    "description": "object targets sharing no value keep the choice, which their bodies alone would decide",
     "schema": {
       "oneOf": [{"$ref": "#/$defs/counted"}, {"$ref": "#/$defs/named"}],
       "$defs": {
@@ -1533,7 +1533,7 @@
     ]
   },
   {
-    "description": "object targets whose tag is optional keep the choice, since one carrying no tag satisfies both",
+    "description": "object targets whose tag is optional keep the choice, since one with no tag satisfies both",
     "schema": {
       "oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}],
       "$defs": {
@@ -1665,7 +1665,7 @@
     ]
   },
   {
-    "description": "a choice whose branches a fold all empties accepts nothing",
+    "description": "a choice whose target definitions all merge to nothing accepts nothing",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "not": {}
@@ -1714,7 +1714,7 @@
     ]
   },
   {
-    "description": "a choice a fold leaves overlapping keeps its branches",
+    "description": "a choice whose target definitions still overlap after merging keeps its branches",
     "expected": {
       "$defs": {
         "a": {
@@ -1784,7 +1784,7 @@
     ]
   },
   {
-    "description": "a choice drops the branch a fold empties",
+    "description": "a choice drops a branch whose target definition merges to nothing",
     "expected": {
       "$defs": {
         "a": {
@@ -1867,7 +1867,7 @@
     ]
   },
   {
-    "description": "a choice a fold leaves with one branch is that branch",
+    "description": "a choice left with one branch after merging its target definitions is that branch",
     "expected": {
       "$defs": {
         "c": {
@@ -1927,7 +1927,7 @@
     ]
   },
   {
-    "description": "a choice already settled beside a fold is left as it is",
+    "description": "a choice already resolved beside a merge is left as it is",
     "expected": {
       "$defs": {
         "a": {
@@ -2014,7 +2014,7 @@
     ]
   },
   {
-    "description": "a choice naming no body expands beside a fold",
+    "description": "a choice naming no body expands beside a merge",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "enum": [
@@ -2057,7 +2057,7 @@
     ]
   },
   {
-    "description": "a choice whose settled branches still name a body keeps them",
+    "description": "a choice whose resolved branches still name a body keeps them",
     "expected": {
       "$defs": {
         "inner": {
@@ -2146,7 +2146,7 @@
     ]
   },
   {
-    "description": "a choice drops the branch a fold empties and keeps the rest",
+    "description": "a choice drops a branch whose allOf merges to nothing and keeps the rest",
     "expected": {
       "$defs": {
         "inner": {
@@ -2240,7 +2240,7 @@
     ]
   },
   {
-    "description": "a choice a fold leaves one branch of is that branch",
+    "description": "a choice left with one branch after merging each allOf is that branch",
     "expected": {
       "$defs": {
         "inner": {
@@ -2321,7 +2321,7 @@
     ]
   },
   {
-    "description": "a choice a fold empties every branch of accepts nothing",
+    "description": "a choice whose every allOf branch merges to nothing accepts nothing",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "not": {}
@@ -2377,7 +2377,7 @@
     ]
   },
   {
-    "description": "a choice whose settled branches name no body expands",
+    "description": "a choice whose resolved branches name no body expands",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [

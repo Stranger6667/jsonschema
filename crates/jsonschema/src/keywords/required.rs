@@ -6,7 +6,7 @@ use crate::{
     compiler,
     error::ValidationError,
     keywords::{BoxedValidator, CompilationResult},
-    paths::{evaluation_path_on_demand, LazyLocation, Location, RefTracker},
+    paths::{lazy_evaluation_path, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName, HASHMAP_THRESHOLD},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -352,7 +352,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
+            let mut eval_path = lazy_evaluation_path(tracker, &self.location);
             let found = self.scanned(&object);
             if found.is_none() && self.has_all_ordered(&object) == Some(true) {
                 return;
@@ -508,7 +508,7 @@ impl<F: Json> Validate<F> for Required2Validator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
+            let mut eval_path = lazy_evaluation_path(tracker, &self.location);
             if object.get(&self.first_key).is_none() {
                 errors.push(ValidationError::required(
                     self.location.clone(),
@@ -647,7 +647,7 @@ impl<F: Json> Validate<F> for Required3Validator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         if let Some(object) = instance.as_object() {
-            let mut eval_path = evaluation_path_on_demand(tracker, &self.location);
+            let mut eval_path = lazy_evaluation_path(tracker, &self.location);
             let found = self.found(&object);
             if found & 0b001 == 0 {
                 errors.push(ValidationError::required(

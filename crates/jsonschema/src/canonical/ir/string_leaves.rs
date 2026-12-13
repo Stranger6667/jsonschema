@@ -74,8 +74,8 @@ impl IntoIterator for StringLeaves {
     }
 }
 
-/// The facets shared by a merge group; only the length window differs within one.
-struct Facets {
+/// The keywords shared by a merge group; only the length window differs within one.
+struct Group {
     patterns: Vec<Arc<str>>,
     excluded_patterns: Vec<Arc<str>>,
     formats: Vec<StringFormat>,
@@ -85,7 +85,7 @@ struct Facets {
     excluded: Vec<Arc<str>>,
 }
 
-/// Fold the length windows of leaves that agree on every other facet.
+/// Merge the length windows of leaves that agree on every other keyword.
 /// e.g.  anyOf [
 ///         {"type": "string", "minLength": 3, "maxLength": 5},
 ///         {"type": "string", "minLength": 6, "maxLength": 9}
@@ -122,9 +122,9 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
     });
     let mut merged: Vec<StringLeaf> = Vec::with_capacity(leaves.len());
     let mut windows: Vec<LengthBounds> = Vec::new();
-    let mut facets: Option<Facets> = None;
+    let mut current: Option<Group> = None;
     for leaf in leaves {
-        if facets.as_ref().is_none_or(|group| {
+        if current.as_ref().is_none_or(|group| {
             group.patterns != leaf.patterns
                 || group.excluded_patterns != leaf.excluded_patterns
                 || group.formats != leaf.formats
@@ -133,8 +133,8 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
                 || group.content_encodings != leaf.content_encodings
                 || group.excluded != leaf.excluded
         }) {
-            flush_group(&mut merged, facets.take(), &mut windows);
-            facets = Some(Facets {
+            flush_group(&mut merged, current.take(), &mut windows);
+            current = Some(Group {
                 patterns: leaf.patterns,
                 excluded_patterns: leaf.excluded_patterns,
                 formats: leaf.formats,
@@ -146,22 +146,22 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
         }
         windows.push(leaf.lengths);
     }
-    flush_group(&mut merged, facets, &mut windows);
+    flush_group(&mut merged, current, &mut windows);
     merged
 }
 
 /// Emit one leaf per merged window, cloning the patterns onto each and moving them into the last.
-/// A gap between two windows keeps them as separate branches, both still carrying the pattern.
+/// A gap between two windows keeps them as separate branches, both keeping the pattern.
 /// e.g.  anyOf [
 ///         {"type": "string", "maxLength": 2, "pattern": "^a"},
 ///         {"type": "string", "minLength": 5, "pattern": "^a"}
 ///       ]  =>  unchanged
 fn flush_group(
     merged: &mut Vec<StringLeaf>,
-    facets: Option<Facets>,
+    group: Option<Group>,
     windows: &mut Vec<LengthBounds>,
 ) {
-    let Some(Facets {
+    let Some(Group {
         patterns,
         excluded_patterns,
         formats,
@@ -169,7 +169,7 @@ fn flush_group(
         content_media_types,
         content_encodings,
         excluded,
-    }) = facets
+    }) = group
     else {
         return;
     };
@@ -245,7 +245,7 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>) {
                     .excluded
                     .iter()
                     .all(|value| leaf.excluded.contains(value));
-            let facets = |leaf: &StringLeaf| {
+            let keyword_count = |leaf: &StringLeaf| {
                 leaf.patterns.len()
                     + leaf.excluded_patterns.len()
                     + leaf.formats.len()
@@ -254,7 +254,7 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>) {
                     + leaf.content_encodings.len()
                     + leaf.excluded.len()
             };
-            if wider && (facets(other) < facets(leaf) || index > other_index) {
+            if wider && (keyword_count(other) < keyword_count(leaf) || index > other_index) {
                 keep[index] = false;
             }
         }

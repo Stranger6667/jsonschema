@@ -1268,7 +1268,7 @@
     ]
   },
   {
-    "description": "an unused $dynamicAnchor does not block the ref-to-false fold",
+    "description": "an unused $dynamicAnchor does not block the ref-to-false merge",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$dynamicAnchor": "node",

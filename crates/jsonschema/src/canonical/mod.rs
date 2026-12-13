@@ -7,9 +7,11 @@
 //! </div>
 //!
 //! Canonicalization rewrites a schema to a normal form that accepts the same values. Many
-//! equivalent schemas reduce to the same form (patterns compare by their text), and a schema proven
-//! to accept nothing reduces to `false`. A schema the canonical form cannot model comes back
-//! unchanged as [`CanonicalKind::Raw`]; see [Unsupported schemas](#unsupported-schemas).
+//! equivalent schemas reduce to the same form, and a schema proven to accept nothing reduces to
+//! `false`. Patterns are compared by their text, so two equivalent patterns written differently
+//! give different forms. Different forms therefore do not prove that the schemas differ. A schema
+//! the canonical form cannot model comes back unchanged as [`CanonicalKind::Raw`]; see
+//! [Unsupported schemas](#unsupported-schemas).
 //!
 //! # Examples
 //!
@@ -22,12 +24,12 @@
 //! let constant = canonicalize(&json!({"const": 1, "type": "integer"})).unwrap();
 //! assert_eq!(interval.to_json_schema(), constant.to_json_schema());
 //!
-//! // `allOf` folds into a single constraint set.
-//! let folded = canonicalize(&json!({
+//! // `allOf` merges into a single constraint set.
+//! let merged = canonicalize(&json!({
 //!     "allOf": [{"type": "integer", "minimum": 0}, {"type": "integer", "maximum": 10}]
 //! })).unwrap();
 //! assert_eq!(
-//!     folded.to_json_schema(),
+//!     merged.to_json_schema(),
 //!     json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 0, "maximum": 10})
 //! );
 //!
@@ -52,7 +54,12 @@
 //! Canonicalization parses a schema into an internal representation, normalizes it, then emits
 //! JSON Schema. Annotations such as `title` and `description` are dropped. The draft, whether
 //! `format` asserts, and the regular-expression engine all change what a schema accepts, so each
-//! result carries them, and set operations refuse operands that differ in any of them.
+//! result records them. [`intersect`](CanonicalSchema::intersect) and
+//! [`union`](CanonicalSchema::union) refuse operands that differ in any of them.
+//! [`subtract`](CanonicalSchema::subtract) and [`covers`](CanonicalSchema::covers) accept operands
+//! of different drafts and read each under its own draft. They still refuse operands with
+//! different regular-expression engines, and operands with different `format` settings when both
+//! have the same draft.
 //!
 //! # Comparing two versions of a schema
 //!
@@ -85,8 +92,9 @@
 //!
 //! - For a request schema, check `old.subtract(&new)`. It accepts the payloads existing callers
 //!   send that the new schema rejects.
-//! - For a response schema, check `new.subtract(&old)`. It accepts the values the new schema lets
-//!   a server return that callers never agreed to read.
+//! - For a response schema, check `new.subtract(&old)`. It accepts the values that the new schema
+//!   lets a server return and the old schema rejects. Existing callers never agreed to read these
+//!   values.
 //!
 //! [`Satisfiability::No`] on the difference proves the edit safe in that direction.
 //! [`Satisfiability::Unknown`] proves nothing either way. When the canonical form cannot express
@@ -105,10 +113,11 @@
 //!      old.subtract(&new)  =>  {"const": {}}   (the empty object, which `new` no longer takes)
 //! ```
 //!
-//! A result that still reads a renamed key shows its generated name.
+//! When a result still refers to a renamed key, it shows the generated name.
 //!
-//! Operands that differ in draft, `format` assertion or regular-expression engine return
-//! [`CanonicalizationError::IncompatibleOperands`], and so do two conflicts between documents:
+//! An operation returns [`CanonicalizationError::IncompatibleOperands`] for operands whose
+//! settings it refuses; [How it works](#how-it-works) says which. It returns the same error for two
+//! conflicts between documents:
 //!
 //! * The operands resolve **one external resource** to different schemas
 //!   ([`OperandMismatch::Definitions`]). A URI names the same resource in every document, so the
@@ -124,18 +133,28 @@
 //!      => Err(IncompatibleOperands(DocumentRoots))
 //! ```
 //!
-//! A result reads `#` as its operands did, so chained calls such as `a.union(&b)?.covers(&a)`
-//! work.
+//! In a result, `#` refers to the same document as in its operands, so chained calls such as
+//! `a.union(&b)?.covers(&a)` work.
 //!
-//! `covers` returns no schema, so it compares two such operands all the same.
+//! `covers` returns no schema, so it compares operands that read different document roots `#`
+//! without this error. It still returns the error when the operands resolve one external resource
+//! to different schemas.
 //!
 //! # Unsupported schemas
 //!
 //! A schema the canonical form cannot model exactly still canonicalizes: the result has kind
 //! [`CanonicalKind::Raw`] and holds the original document unchanged. [`CanonicalView::Raw`]
-//! carries a [`RawReason`] naming what stopped the run and, when a single subschema is at fault,
-//! its pointer. A reference into a document of another draft also yields `Raw`. A reference that
-//! cannot be resolved is an error, [`CanonicalizationError::ReferenceResolution`].
+//! holds a [`RawReason`] naming what stopped the run and, when a single subschema is at fault,
+//! its pointer. A reference into a resource of another draft is read under that draft. When the
+//! document's own draft has no keyword for what that resource says, the document stays `Raw`. For
+//! example, a Draft 7 document that refers to a Draft 2020-12 schema with `minContains` stays
+//! `Raw`, because Draft 7 has no `minContains`. A reference that cannot be resolved is an error,
+//! [`CanonicalizationError::ReferenceResolution`].
+//!
+//! On a `Raw` schema, [`satisfiability`](CanonicalSchema::satisfiability) returns
+//! `Unknown(`[`UnknownSatisfiabilityReason::UnsupportedSchema`]`)`.
+//! [`covers`](CanonicalSchema::covers), [`negate`](CanonicalSchema::negate) and the set operations
+//! need a modeled schema, so they return [`CanonicalizationError::UnsupportedOperand`].
 //!
 //! # Recursive schemas
 //!
@@ -153,22 +172,26 @@
 //! - [`canonicalize`](crate::canonicalize) canonicalizes with defaults.
 //! - [`options`](fn@options) configures canonicalization.
 //! - [`CanonicalSchema`] emits, inspects, and checks the result. Its
-//!   [`intersect`](CanonicalSchema::intersect), [`union`](CanonicalSchema::union),
-//!   [`subtract`](CanonicalSchema::subtract), and [`negate`](CanonicalSchema::negate) combine two
-//!   results as sets of values. `a.covers(&b)` asks whether `a` accepts every value `b` accepts,
-//!   and [`satisfiability`](CanonicalSchema::satisfiability) asks whether a schema accepts any.
+//!   [`intersect`](CanonicalSchema::intersect), [`union`](CanonicalSchema::union), and
+//!   [`subtract`](CanonicalSchema::subtract) combine two results as sets of values, and
+//!   [`negate`](CanonicalSchema::negate) gives the values one result rejects. `a.covers(&b)` asks
+//!   whether `a` accepts every value `b` accepts, and
+//!   [`satisfiability`](CanonicalSchema::satisfiability) asks whether a schema accepts any.
 //!
 //! # Reading `Unknown`
 //!
-//! `Unknown` means the canonicalizer could not decide. Read it as the answer that keeps you safe:
+//! `Unknown` means the canonicalizer could not decide. Treat it as the answer that is safe to act
+//! on:
 //!
 //! - [`satisfiability`](CanonicalSchema::satisfiability) - test for `No`, treat `Unknown` like `Yes`.
-//!   It carries an [`UnknownSatisfiabilityReason`] reason.
-//! - [`covers`](CanonicalSchema::covers) - test for `Yes`, treat `Unknown` like `No`. It carries an
-//!   [`UnknownContainmentReason`] reason.
+//!   It comes with an [`UnknownSatisfiabilityReason`].
+//! - [`covers`](CanonicalSchema::covers) - test for `Yes`, treat `Unknown` like `No`. It comes with
+//!   an [`UnknownContainmentReason`].
 //!
-//! Neither method returns an error on `Unknown`, so a caller that reads it the other way acts on a
-//! conclusion nobody proved.
+//! The reason is held in the `Unknown` variant. [`Containment::as_str`] and
+//! [`Satisfiability::as_str`] return `"unknown"` for every reason.
+//! Neither method returns an error on `Unknown`, so a caller that treats it the other way relies
+//! on a result that was never proven.
 
 #![deny(clippy::wildcard_enum_match_arm)]
 
@@ -186,7 +209,7 @@ pub(crate) mod ir;
 pub(crate) mod negate;
 pub(crate) mod options;
 pub(crate) mod parse;
-pub(crate) mod refold;
+pub(crate) mod ref_merge;
 pub(crate) mod rename;
 pub(crate) mod schema;
 pub(crate) mod view;
@@ -206,7 +229,7 @@ pub(crate) const CANONICAL_REFERENCE_PREFIX: &str = "urn:jsonschema:canonical:";
 
 /// Names the document root in the definition key space. No generated key can collide with it: a
 /// reference resolving to the root short-circuits before a key is derived, and every derived key
-/// is either a `#/$defs/`-style pointer or carries [`CANONICAL_REFERENCE_PREFIX`].
+/// is either a `#/$defs/`-style pointer or starts with [`CANONICAL_REFERENCE_PREFIX`].
 pub(crate) const ROOT_DEFINITION_KEY: &str = "#";
 
 pub(crate) use schema::DefinitionMap;

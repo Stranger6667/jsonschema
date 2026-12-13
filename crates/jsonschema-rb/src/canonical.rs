@@ -135,9 +135,9 @@ impl RbCanonicalSchema {
     }
 
     fn satisfiability(ruby: &Ruby, rb_self: &Self) -> Value {
-        let answer = rb_self.inner.satisfiability();
-        let label = match answer {
-            Satisfiability::Yes | Satisfiability::No => answer.as_str(),
+        let result = rb_self.inner.satisfiability();
+        let label = match result {
+            Satisfiability::Yes | Satisfiability::No => result.as_str(),
             Satisfiability::Unknown(reason) => reason.as_str(),
         };
         ruby.sym_new(label).as_value()
@@ -772,8 +772,8 @@ impl ArrayView {
 
     fn contains(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
         let array = ruby.ary_new_capa(rb_self.contains.len());
-        for facet in &rb_self.contains {
-            array.push(ruby.obj_wrap(ContainsView::from_core(facet)).as_value())?;
+        for entry in &rb_self.contains {
+            array.push(ruby.obj_wrap(ContainsView::from_core(entry)).as_value())?;
         }
         Ok(array.as_value())
     }
@@ -820,11 +820,11 @@ pub struct ContainsView {
 impl DataTypeFunctions for ContainsView {}
 
 impl ContainsView {
-    fn from_core(facet: &CoreContainsView) -> Self {
+    fn from_core(entry: &CoreContainsView) -> Self {
         Self {
-            schema: facet.schema.clone(),
-            min_contains: facet.min_contains.clone(),
-            max_contains: facet.max_contains.clone(),
+            schema: entry.schema.clone(),
+            min_contains: entry.min_contains.clone(),
+            max_contains: entry.max_contains.clone(),
         }
     }
 

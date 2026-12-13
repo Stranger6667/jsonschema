@@ -136,7 +136,7 @@ impl Sequence {
         parallel(&branches, anchored_end).map(|form| Sequence { form })
     }
 
-    /// `None` when the answer needs the regex engine: a non-ASCII byte was reached before the
+    /// `None` when the result needs the regex engine: a non-ASCII byte was reached before the
     /// outcome was known.
     #[must_use]
     #[inline]

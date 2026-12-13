@@ -223,7 +223,7 @@
     "relation": "narrow"
   },
   {
-    "description": "unique items: demanded element equals the filler",
+    "description": "unique items: required element equals the filler",
     "old": {
       "type": "array",
       "items": {

@@ -442,7 +442,7 @@ dereferenced = jsonschema_rs.dereference(schema, registry=registry)
 
 > **Experimental**: the canonicalization API may change in minor releases.
 
-`canonicalize` reduces a schema to a normal form that accepts the same values. Many schemas that accept the same values reduce to equal `CanonicalSchema` objects, and a schema proven to accept nothing reduces to `false`:
+`canonicalize` reduces a schema to a normal form that accepts the same values. The normal form drops annotations such as `title` and `description`. Many schemas that accept the same values reduce to equal `CanonicalSchema` objects, and a schema proven to accept nothing reduces to `false`:
 
 ```python
 import jsonschema_rs
@@ -473,41 +473,43 @@ empty = jsonschema_rs.canonicalize(
 assert empty.satisfiability() == Satisfiability.NO
 ```
 
-A schema the canonical form cannot model exactly comes back unchanged, with `kind == CanonicalKind.RAW`. Its `view().reason` names why canonicalization kept it raw, and `view().pointer` the subschema at fault when a single one is.
+`kind` names the kind of a canonical node as a `CanonicalKind` member. `view()` returns one view object for that kind, such as `StringView` or `ObjectView`, with the node's constraints as attributes; use `match` on it.
 
-Canonical schemas combine like sets of values. Every emitted schema carries `$schema`; the comments below leave it out:
+A schema the canonical form cannot model exactly comes back unchanged, with `kind == CanonicalKind.RAW`. Its `view().reason` names why canonicalization kept it raw, and `view().pointer` the subschema at fault when a single one is. A reference into a resource of another draft is read under that draft. When the document's own draft has no keyword for what that resource says, the document stays `RAW`. For example, a Draft 7 document that refers to a Draft 2020-12 schema with `minContains` stays `RAW`, because Draft 7 has no `minContains`.
+
+Canonical schemas combine like sets of values. Every emitted schema has `$schema`; the comments below leave it out:
 
 ```python
-positive = jsonschema_rs.canonicalize({"type": "integer", "minimum": 0})
+non_negative = jsonschema_rs.canonicalize({"type": "integer", "minimum": 0})
 bounded = jsonschema_rs.canonicalize({"type": "integer", "maximum": 100})
 
 # Every value both accept
-positive.intersect(bounded).to_json_schema()
+non_negative.intersect(bounded).to_json_schema()
 # {"type": "integer", "minimum": 0, "maximum": 100}
 
 # Every value either accepts
-positive.union(bounded).to_json_schema()
+non_negative.union(bounded).to_json_schema()
 # {"type": "integer"}
 
-# Every value `positive` accepts and `bounded` rejects
-positive.subtract(bounded).to_json_schema()
+# Every value `non_negative` accepts and `bounded` rejects
+non_negative.subtract(bounded).to_json_schema()
 # {"type": "integer", "minimum": 101}
 
-# Every value `positive` rejects: other types, negative integers
+# Every value `non_negative` rejects: other types, negative integers
 # and non-integer numbers
-positive.negate().to_json_schema()
+non_negative.negate().to_json_schema()
 # {"anyOf": [{"type": ["null", "boolean", "string", "array", "object"]},
 #            {"type": "integer", "maximum": -1},
 #            {"type": "number", "not": {"multipleOf": 1}}]}
 
-# `bounded` accepts negative integers, `positive` rejects them
-positive.covers(bounded)  # Containment.NO
-positive.satisfiability()  # Satisfiability.YES
+# `bounded` accepts negative integers, `non_negative` rejects them
+non_negative.covers(bounded)  # Containment.NO
+non_negative.satisfiability()  # Satisfiability.YES
 ```
 
 ### Comparing two versions of a schema
 
-`subtract` tells you what an edit did to a schema. `old.subtract(new)` accepts exactly the values `old` accepts and `new` rejects, so it accepts nothing when the edit lost nothing.
+`subtract` tells you what an edit did to a schema. `old.subtract(new)` accepts exactly the values `old` accepts and `new` rejects, so it accepts nothing when the edit removed no value.
 
 ```python
 old = jsonschema_rs.canonicalize({"type": "string"})
@@ -525,19 +527,25 @@ assert new.subtract(old).satisfiability() == Satisfiability.NO
 The direction to check depends on who sends the value:
 
 - For a request schema, check `old.subtract(new)`. It accepts the payloads existing callers send that the new schema rejects.
-- For a response schema, check `new.subtract(old)`. It accepts the values the new schema lets a server return that callers never agreed to read.
+- For a response schema, check `new.subtract(old)`. It accepts the values that the new schema lets a server return and the old schema rejects. Existing callers never agreed to read these values.
 
-Use `covers` when you only need the verdict: `new.covers(old)` is `Containment.YES` when `new` accepts every value `old` accepts. The two versions may declare different drafts.
+Use `covers` when you only need the verdict: `new.covers(old)` is `Containment.YES` when `new` accepts every value `old` accepts. The two versions may declare different drafts: `subtract` and `covers` read each schema under its own draft. `subtract` writes its result under the earlier draft, and raises `UnsupportedResult` when that draft has no keyword for the result.
 
-Some schemas are too hard to decide. `covers` then returns an `UnknownContainmentReason` member and `satisfiability()` an `UnknownSatisfiabilityReason` member, each naming why. Neither proves anything, so treat an undecided `covers` as `NO` and an undecided `satisfiability()` as `YES`.
+Some schemas are too hard to decide. Then `covers` returns an `UnknownContainmentReason` member instead of a `Containment` member, and `satisfiability()` returns an `UnknownSatisfiabilityReason` member instead of a `Satisfiability` member. The member names why. Neither proves anything: test `covers` for `Containment.YES` and treat a reason like `NO`, and test `satisfiability()` for `Satisfiability.NO` and treat a reason like `YES`. `isinstance(result, UnknownContainmentReason)` tells an unknown `covers` result apart, and `isinstance(result, UnknownSatisfiabilityReason)` an unknown `satisfiability()` result.
 
-Set operations raise a `CanonicalizationError` subclass when they cannot give an exact result:
+On a `RAW` schema, `satisfiability()` returns `UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA`. `covers`, `negate` and the set operations need a modeled schema, so they raise `UnsupportedOperand`.
 
-- `IncompatibleOperands`: the operands were canonicalized with different settings, or `intersect` or `union` got two drafts.
+The operations merge the `$defs` of both operands. When the two give one key different bodies, one side's key is renamed, so a result may show a generated name.
+
+Set operations raise a `CanonicalizationError` subclass when the operands cannot be combined or when they cannot give an exact result:
+
+- `IncompatibleOperands`: the operands cannot be combined. `intersect` and `union` need the same draft, `format` setting and `pattern_options` engine on both sides. `subtract` and `covers` accept two drafts, but refuse operands with different engines, and operands with different `format` settings when both have the same draft. Operands that resolve one external URI to different schemas also raise it: canonicalize both with one registry.
 - `UnsupportedOperand`: an operand is `RAW`.
 - `UnsupportedResult`: no schema expresses the result exactly.
 
-The enums and exceptions live in `jsonschema_rs.canonical`.
+The document root `#` has no key to rename. When both operands refer to `#` and it is a different schema on each side, `intersect`, `union` and `subtract` raise `IncompatibleOperands`. Write the recursion through a `$defs` entry instead, as in `{"$defs": {"Node": ...}, "$ref": "#/$defs/Node"}`.
+
+The enums, view classes and exceptions live in `jsonschema_rs.canonical`. The reason values are the members of `UnknownContainmentReason`, `UnknownSatisfiabilityReason` and `RawReason`; `.value` gives a member's `snake_case` label.
 
 ### Finding the dead subschemas of a document
 
@@ -803,7 +811,7 @@ registry = jsonschema_rs.Registry(
 
 ## Error Handling
 
-A `ValidationError` carries the message, the instance and schema paths, and a `kind` with keyword-specific details:
+A `ValidationError` holds the message, the instance and schema paths, and a `kind` with keyword-specific details:
 
 ```python
 import jsonschema_rs

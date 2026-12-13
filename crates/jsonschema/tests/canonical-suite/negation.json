@@ -185,7 +185,7 @@
     ]
   },
   {
-    "description": "not of a bare numeric facet negates within the number domain",
+    "description": "not of a bare numeric keyword negates within the number domain",
     "schema": {
       "not": {
         "minimum": 2
@@ -643,7 +643,7 @@
     ]
   },
   {
-    "description": "not of a string length floor accepts only shorter strings among strings",
+    "description": "not of a string minLength accepts only shorter strings among strings",
     "schema": {
       "not": {
         "type": "string",
@@ -684,7 +684,7 @@
     ]
   },
   {
-    "description": "not of an array length ceiling accepts only longer arrays among arrays",
+    "description": "not of an array maxItems accepts only longer arrays among arrays",
     "schema": {
       "not": {
         "type": "array",
@@ -731,7 +731,7 @@
     ]
   },
   {
-    "description": "not of an object size floor accepts only smaller objects among objects",
+    "description": "not of an object minProperties accepts only smaller objects among objects",
     "schema": {
       "not": {
         "type": "object",
@@ -971,7 +971,7 @@
     ]
   },
   {
-    "description": "not of a number window carrying a divisor bars the divisor",
+    "description": "not of a number window with a divisor excludes the divisor",
     "schema": {
       "not": {
         "type": "number",
@@ -1010,7 +1010,7 @@
     ]
   },
   {
-    "description": "not of a pattern-carrying string bars the pattern on the string branch",
+    "description": "not of a string with a pattern excludes the pattern on the string branch",
     "schema": {
       "not": {
         "type": "string",
@@ -1161,7 +1161,7 @@
     ]
   },
   {
-    "description": "not of a property schema demands the key with a violating value",
+    "description": "not of a property schema requires the key with a violating value",
     "schema": {
       "not": {
         "type": "object",
@@ -1227,7 +1227,7 @@
     ]
   },
   {
-    "description": "not of a forbidden key demands its presence",
+    "description": "not of a forbidden key requires its presence",
     "schema": {
       "not": {
         "type": "object",
@@ -1274,7 +1274,7 @@
     ]
   },
   {
-    "description": "not of a required key beside a size floor negates each facet",
+    "description": "not of a required key beside a minProperties negates each keyword",
     "schema": {
       "not": {
         "type": "object",
@@ -1386,7 +1386,7 @@
     ]
   },
   {
-    "description": "not of a key constraint demands a key that violates it",
+    "description": "not of a key constraint requires a key that violates it",
     "schema": {
       "not": {
         "type": "object",
@@ -1653,7 +1653,7 @@
     ]
   },
   {
-    "description": "not of a bare numeric facet under draft 4",
+    "description": "not of a bare numeric keyword under draft 4",
     "draft": "draft4",
     "schema": {
       "not": {
@@ -1686,7 +1686,7 @@
     ]
   },
   {
-    "description": "double negation of a conditional entry beside a two-key demand converges",
+    "description": "double negation of a conditional entry beside a two-key requirement converges",
     "schemas": [
       {
         "not": {
@@ -1847,7 +1847,7 @@
     ]
   },
   {
-    "description": "`not` an element schema beside a size bound, where each facet fails on its own",
+    "description": "`not` an element schema beside a size bound, where each keyword fails on its own",
     "schema": {
       "not": {
         "type": "array",
@@ -1956,7 +1956,7 @@
     ]
   },
   {
-    "description": "`not` an element schema under Draft 4, which writes the negation demand as a barred element schema",
+    "description": "`not` an element schema under Draft 4, which writes the negated requirement as an excluded element schema",
     "draft": "draft4",
     "schema": {
       "not": {
@@ -2109,7 +2109,7 @@
     ]
   },
   {
-    "description": "A value set narrowed by an exclusion, which drops the member rather than keeping a facet",
+    "description": "A value set narrowed by an exclusion, which drops the member rather than keeping a keyword",
     "schema": {
       "allOf": [
         {
@@ -2346,7 +2346,7 @@
     ]
   },
   {
-    "description": "`not` an existential demand, where an array fails it exactly when no element matches",
+    "description": "`not` a contains requirement, where an array fails it exactly when no element matches",
     "schema": {
       "not": {
         "type": "array",
@@ -2491,7 +2491,7 @@
     ]
   },
   {
-    "description": "a string barred from one format still carries the other",
+    "description": "a string excluded from one format still has the other",
     "validate_formats": true,
     "schema": {"allOf": [{"type": "string", "format": "ipv4"}, {"not": {"format": "date"}}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "ipv4", "allOf": [{"not": {"format": "date"}}]},
@@ -2503,7 +2503,7 @@
     ]
   },
   {
-    "description": "a format barred from itself accepts no string",
+    "description": "a format excluded from itself accepts no string",
     "validate_formats": true,
     "schema": {"allOf": [{"type": "string", "format": "date"}, {"not": {"format": "date"}}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -2526,7 +2526,7 @@
     ]
   },
   {
-    "description": "a value the barred format matches is no value at all",
+    "description": "a constant the excluded format matches accepts nothing",
     "validate_formats": true,
     "schema": {"allOf": [{"const": "2020-01-01"}, {"not": {"format": "date"}}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -2536,7 +2536,7 @@
     ]
   },
   {
-    "description": "an excluded value the barred format already rejects drops out",
+    "description": "an excluded constant the excluded format already rejects drops out",
     "validate_formats": true,
     "schemas": [
       {"allOf": [{"type": "string"}, {"not": {"format": "date"}}, {"not": {"const": "2020-01-01"}}]},
@@ -2550,7 +2550,7 @@
     ]
   },
   {
-    "description": "barring a format twice over leaves the strings that match it",
+    "description": "excluding a format twice over leaves the strings that match it",
     "validate_formats": true,
     "schema": {"not": {"allOf": [{"type": "string"}, {"not": {"format": "date"}}]}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "format": "date"}]},
@@ -2563,7 +2563,7 @@
     ]
   },
   {
-    "description": "a barred format no string in the window could match drops out",
+    "description": "an excluded format no string in the window could match drops out",
     "validate_formats": true,
     "schemas": [
       {"allOf": [{"type": "string", "maxLength": 3}, {"not": {"format": "date"}}]},
@@ -2599,7 +2599,7 @@
     ]
   },
   {
-    "description": "a divisor demanded and barred at once accepts no number",
+    "description": "a divisor required and excluded at once accepts no number",
     "schema": {"type": "number", "multipleOf": 3, "not": {"multipleOf": 3}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,
@@ -2609,7 +2609,7 @@
     ]
   },
   {
-    "description": "a barred divisor covering another folds the pair",
+    "description": "an excluded divisor covering another merges the pair",
     "schema": {"type": "number", "allOf": [{"not": {"multipleOf": 2}}, {"not": {"multipleOf": 4}}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "integer", "not": {"multipleOf": 2}}, {"type": "number", "not": {"multipleOf": 1}}]},
     "tests": [
@@ -2633,7 +2633,7 @@
     ]
   },
   {
-    "description": "not of a divisor-bearing integer bars the divisor over the integers",
+    "description": "not of an integer with a divisor excludes the divisor over the integers",
     "schema": {"not": {"type": "integer", "multipleOf": 3}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "integer", "not": {"multipleOf": 3}}, {"type": "number", "not": {"multipleOf": 1}}]},
     "tests": [
@@ -2654,7 +2654,7 @@
     ]
   },
   {
-    "description": "not of a barred divisor restores the demanded one",
+    "description": "not of an excluded divisor restores the required one",
     "schema": {"not": {"type": "number", "not": {"multipleOf": 3}}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "integer", "multipleOf": 3}]},
     "tests": [
@@ -2700,7 +2700,7 @@
     ]
   },
   {
-    "description": "a number barring the integers under draft 4 keeps its form",
+    "description": "a number excluding the integers under draft 4 keeps its form",
     "draft": "draft4",
     "schema": {"type": "number", "not": {"type": "integer"}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "not": {"type": "integer"}},
@@ -2712,7 +2712,7 @@
     ]
   },
   {
-    "description": "a bound survives beside the barred integers under draft 4",
+    "description": "a bound survives beside the excluded integers under draft 4",
     "draft": "draft4",
     "schema": {"type": "number", "minimum": 1, "not": {"type": "integer"}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "minimum": 1, "not": {"type": "integer"}},
@@ -2736,7 +2736,7 @@
     ]
   },
   {
-    "description": "not of the barred integers restores the integer type under draft 4",
+    "description": "not of the excluded integers restores the integer type under draft 4",
     "draft": "draft4",
     "schema": {"not": {"type": "number", "not": {"type": "integer"}}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": ["null", "boolean", "integer", "string", "array", "object"]},
@@ -2747,7 +2747,7 @@
     ]
   },
   {
-    "description": "an integer type intersecting the barred integers under draft 4 accepts nothing",
+    "description": "an integer type intersecting the excluded integers under draft 4 accepts nothing",
     "draft": "draft4",
     "schema": {"allOf": [{"type": "integer"}, {"not": {"type": "integer"}}]},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "not": {}},
@@ -2758,7 +2758,7 @@
     ]
   },
   {
-    "description": "a whole enum member intersecting the barred integers keeps its float form under draft 4",
+    "description": "a whole enum member intersecting the excluded integers keeps its float form under draft 4",
     "draft": "draft4",
     "schema": {"enum": [1, 2.5], "not": {"type": "integer"}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [{"type": "number", "minimum": 1, "maximum": 1, "not": {"type": "integer"}}, {"enum": [2.5]}]},
@@ -2782,7 +2782,7 @@
     ]
   },
   {
-    "description": "a whole enum member intersecting the barred integers folds outside draft 4",
+    "description": "a whole enum member intersecting the excluded integers merges outside draft 4",
     "schema": {"enum": [1, 2.5], "not": {"type": "integer"}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": 2.5},
     "tests": [
@@ -2791,7 +2791,7 @@
     ]
   },
   {
-    "description": "a fractional divisor demanded and barred at once accepts no number",
+    "description": "a fractional divisor required and excluded at once accepts no number",
     "schema": {"type": "number", "multipleOf": 0.5, "not": {"multipleOf": 0.5}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,
@@ -2801,7 +2801,7 @@
     ]
   },
   {
-    "description": "a barred divisor drops the value-set members on its grid",
+    "description": "an excluded divisor drops the value-set members on its grid",
     "schema": {"enum": [3, 4], "type": "integer", "not": {"multipleOf": 3}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": 4},
     "tests": [
@@ -2827,7 +2827,7 @@
     ]
   },
   {
-    "description": "negating a leaf that already bars a pattern demands the pattern back",
+    "description": "negating a leaf that already excludes a pattern requires the pattern back",
     "schemas": [
       {"not": {"type": "string", "not": {"pattern": "^a"}}},
       {"not": {"allOf": [{"type": "string"}, {"not": {"pattern": "^a"}}]}}
@@ -2848,7 +2848,7 @@
     ]
   },
   {
-    "description": "negating a leaf barring two patterns demands either one back",
+    "description": "negating a leaf excluding two patterns requires either one back",
     "schemas": [
       {
         "not": {
@@ -2929,7 +2929,7 @@
     ]
   },
   {
-    "description": "a barred format no checker covers leaves no value beside it",
+    "description": "an excluded format no checker covers leaves no value beside it",
     "draft": "draft7",
     "validate_formats": true,
     "schema": {"allOf": [{"const": "x"}, {"not": {"format": "unknownfmt"}}]},
@@ -2941,7 +2941,7 @@
     ]
   },
   {
-    "description": "a union keeps an array value beside an element barring a format no checker covers",
+    "description": "a union keeps an array value beside an element excluding a format no checker covers",
     "draft": "draft2020-12",
     "validate_formats": true,
     "schema": {"anyOf": [{"const": ["x"]}, {"type": "array", "items": {"not": {"format": "bogus-format"}}}]},
@@ -3098,7 +3098,7 @@
     ]
   },
   {
-    "description": "a required key that always violates propertyNames folds the demand away",
+    "description": "a required key that always violates propertyNames removes the requirement",
     "schemas": [
       {"allOf": [{"not": {"type": "object", "propertyNames": {"maxLength": 2}}}, {"type": "object", "required": ["abc"]}]},
       {"type": "object", "required": ["abc"]}
@@ -3113,7 +3113,7 @@
     ]
   },
   {
-    "description": "a required key the demand accepts leaves no slot for another to carry it",
+    "description": "a required key the requirement accepts leaves no slot for another key to hold the violation",
     "schema": {"type": "object", "maxProperties": 1, "minProperties": 1, "required": ["a"],
       "properties": {"a": {"type": "string"}},
       "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}},
@@ -3265,7 +3265,7 @@
     ]
   },
   {
-    "description": "a floor above the demanded key count survives the negated closed object",
+    "description": "a minProperties above the required key count survives the negated closed object",
     "schema": {"type": "object", "minProperties": 2, "properties": {"filter": {"type": "string"}},
       "not": {"additionalProperties": false, "properties": {"filter": {"type": "string"}}}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "minProperties": 2,
@@ -3295,7 +3295,7 @@
     ]
   },
   {
-    "description": "a ceiling with one slot beyond the required key keeps the demand satisfiable",
+    "description": "a maxProperties with one slot beyond the required key keeps the requirement satisfiable",
     "schema": {"type": "object", "maxProperties": 2, "minProperties": 1, "required": ["a"],
       "properties": {"a": {"type": "string"}},
       "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}},
@@ -3370,7 +3370,7 @@
     ]
   },
   {
-    "description": "a constant the negated key constraint already accepts folds into it",
+    "description": "a constant the negated key constraint already accepts merges into it",
     "schema": {"anyOf": [
       {"const": {"x": 1}},
       {"not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}
@@ -3403,7 +3403,7 @@
     ]
   },
   {
-    "description": "a constant the negated additionalProperties already accepts folds into it",
+    "description": "a constant the negated additionalProperties already accepts merges into it",
     "schema": {"anyOf": [
       {"const": {"c": 5}},
       {"not": {"type": "object", "additionalProperties": {"type": "string"}}}
@@ -3518,7 +3518,7 @@
     ]
   },
   {
-    "description": "a zero ceiling leaves no key to break the negated constraint",
+    "description": "a zero maxProperties leaves no key to break the negated constraint",
     "schema": {"allOf": [
       {"type": "object", "maxProperties": 0},
       {"not": {"type": "object", "propertyNames": {"const": "a"}}}
@@ -3586,7 +3586,7 @@
     ]
   },
   {
-    "description": "a constant folds into a branch whose property holds a negated additionalProperties",
+    "description": "a constant merges into a branch whose property holds a negated additionalProperties",
     "schema": {"anyOf": [
       {"const": {"x": {"c": 5}}},
       {"type": "object", "properties": {"x": {"not": {"type": "object", "additionalProperties": {"type": "string"}}}}}
@@ -3604,7 +3604,7 @@
     ]
   },
   {
-    "description": "a constant folds into a branch whose property holds a negated key constraint",
+    "description": "a constant merges into a branch whose property holds a negated key constraint",
     "schema": {"anyOf": [
       {"const": {"x": {"q": 1}}},
       {"type": "object", "properties": {"x": {"not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}}}
@@ -3640,7 +3640,7 @@
     ]
   },
   {
-    "description": "a negated closed object with a size ceiling under draft 4",
+    "description": "a negated closed object with a maxProperties under draft 4",
     "draft": "draft4",
     "schema": {"not": {"additionalProperties": false, "maxProperties": 3}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "object", "minProperties": 1},
@@ -3790,7 +3790,7 @@
     ]
   },
   {
-    "description": "a negated pointer reaching a cycle keeps the pointer barred from either entry",
+    "description": "a negated pointer reaching a cycle keeps the pointer excluded from either entry",
     "schemas": [
       {"$defs": {"K": {"type": "object", "properties": {"m": {"$ref": "#/$defs/M"}}},
         "M": {"not": {"$ref": "#/$defs/K"}}},
@@ -3921,7 +3921,7 @@
     ]
   },
   {
-    "description": "a negated choice whose branch carries a pattern map bars that map on the object branch",
+    "description": "a negated choice whose branch has a pattern map excludes that map on the object branch",
     "schema": {
       "$defs": {"a": {"type": "string"}},
       "not": {"oneOf": [
@@ -3943,7 +3943,7 @@
     ]
   },
   {
-    "description": "a negated element schema under draft 4 writes the violating element as a barred element schema",
+    "description": "a negated element schema under draft 4 writes the violating element as an excluded element schema",
     "draft": "draft4",
     "schema": {"not": {"type": "array", "items": {"type": "string"}}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [
@@ -3997,7 +3997,7 @@
     ]
   },
   {
-    "description": "two negated element schemas under draft 4, where the second demand takes a clause of its own",
+    "description": "two negated element schemas under draft 4, where the second requirement takes a clause of its own",
     "draft": "draft4",
     "schema": {"type": "array", "not": {"items": {"type": "string"}},
       "allOf": [{"not": {"items": {"type": "object"}}}]},
@@ -4014,7 +4014,7 @@
     ]
   },
   {
-    "description": "a negated existential demand under draft 4, where the barred element schema returns to an element schema",
+    "description": "a negated contains requirement under draft 4, where the excluded element schema returns to an element schema",
     "draft": "draft4",
     "schema": {"not": {"not": {"type": "array", "items": {"type": "string"}}}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "array", "items": {"type": "string"}},
@@ -4026,7 +4026,7 @@
     ]
   },
   {
-    "description": "a negated element schema over arrays under draft 4, whose demand carries a demand",
+    "description": "a negated element schema under draft 4 whose elements are arrays with an element schema of their own",
     "draft": "draft4",
     "schema": {"not": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}}},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [
@@ -4072,7 +4072,7 @@
     ]
   },
   {
-    "description": "a negated one-position tuple, where reaching the position takes a length floor",
+    "description": "a negated one-position tuple, where reaching the position takes a minItems",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"type": "string"}]}},
     "kind": "any_of",
@@ -4090,7 +4090,7 @@
     ]
   },
   {
-    "description": "a negated tuple closed by `additionalItems`, where the ceiling carries the tail",
+    "description": "a negated tuple closed by `additionalItems`, where a minItems past the tuple breaks the closed tail",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"type": "string"}], "additionalItems": false}},
     "kind": "any_of",
@@ -4108,7 +4108,7 @@
     ]
   },
   {
-    "description": "a negated `prefixItems` tuple, where the position negation stands under the same floor",
+    "description": "a negated `prefixItems` tuple, where the position negation stands under the same minItems",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "string"}]}},
     "kind": "any_of",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
@@ -4124,7 +4124,7 @@
     ]
   },
   {
-    "description": "a negated `prefixItems` tuple closed by `items`, where the ceiling carries the tail",
+    "description": "a negated `prefixItems` tuple closed by `items`, where a minItems past the tuple breaks the closed tail",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "string"}], "items": false}},
     "kind": "any_of",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
@@ -4141,7 +4141,7 @@
     ]
   },
   {
-    "description": "a negated two-position tuple, where each position carries its own floor",
+    "description": "a negated two-position tuple, where each position has its own minItems",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "string"}, {"type": "boolean"}]}},
     "kind": "any_of",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
@@ -4177,7 +4177,7 @@
     ]
   },
   {
-    "description": "a negated tuple within a length window, where the position branch takes over the ray below the floor",
+    "description": "a negated tuple within a length window, where the position branch takes over the range below minItems",
     "draft": "draft6",
     "schema": {"not": {"type": "array", "items": [{"type": "string"}], "minItems": 1, "maxItems": 3}},
     "kind": "any_of",
@@ -4195,7 +4195,7 @@
     ]
   },
   {
-    "description": "a negated tuple carrying a `contains` demand, where each keeps its own branch",
+    "description": "a negated tuple with a `contains` requirement, where each keeps its own branch",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "boolean"}], "contains": {"type": "string"}}},
     "kind": "any_of",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
@@ -4212,7 +4212,7 @@
     ]
   },
   {
-    "description": "a negated tuple with a leading unconstrained position, where that position bars nothing",
+    "description": "a negated tuple with a leading unconstrained position, where that position excludes nothing",
     "draft": "draft2019-09",
     "schema": {"not": {"type": "array", "items": [true, {"type": "string"}]}},
     "kind": "any_of",
@@ -4228,7 +4228,7 @@
     ]
   },
   {
-    "description": "a negated tuple with an open tail stays barred, since no demand names a position",
+    "description": "a negated tuple with an open tail stays excluded, since no requirement names a position",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"type": "string"}], "additionalItems": {"type": "integer"}}},
     "kind": "raw",
@@ -4241,7 +4241,7 @@
     ]
   },
   {
-    "description": "a negated `prefixItems` tuple with an open tail stays barred",
+    "description": "a negated `prefixItems` tuple with an open tail stays excluded",
     "schema": {"not": {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}},
     "kind": "raw",
     "expected": {"not": {"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}},
@@ -4253,7 +4253,7 @@
     ]
   },
   {
-    "description": "a negated tuple whose position accepts an array value stays barred",
+    "description": "a negated tuple whose position accepts an array value stays excluded",
     "draft": "draft7",
     "schema": {"not": {"type": "array", "items": [{"enum": [[1]]}]}},
     "kind": "raw",
@@ -4265,7 +4265,7 @@
     ]
     },
   {
-    "description": "a negated distinctness demand, where the negation demands a repeat within a length floor",
+    "description": "a negated distinctness requirement, where the negation requires a repeat and a minItems of 2",
     "schema": {"not": {"type": "array", "uniqueItems": true}},
     "kind": "any_of",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [
@@ -4282,7 +4282,7 @@
     ]
   },
   {
-    "description": "a negated distinctness demand under draft 4, written the same way",
+    "description": "a negated distinctness requirement under draft 4, written the same way",
     "draft": "draft4",
     "schema": {"not": {"type": "array", "uniqueItems": true}},
     "kind": "any_of",
@@ -4297,7 +4297,7 @@
     ]
   },
   {
-    "description": "a repeat demand carries its own length floor, which an explicit one restates",
+    "description": "a repeat requirement has its own minItems, which an explicit one restates",
     "schemas": [
       {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]},
       {"type": "array", "minItems": 2, "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}
@@ -4312,7 +4312,7 @@
     ]
   },
   {
-    "description": "a repeat demand beside a distinctness demand shares no array",
+    "description": "a repeat requirement beside a distinctness requirement shares no array",
     "schema": {"allOf": [{"type": "array", "uniqueItems": true}, {"not": {"type": "array", "uniqueItems": true}}]},
     "kind": "false",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -4324,7 +4324,7 @@
     ]
   },
   {
-    "description": "a repeat demand within a single-item window shares no array",
+    "description": "a repeat requirement within a single-item window shares no array",
     "schema": {"type": "array", "maxItems": 1, "allOf": [{"not": {"type": "array", "uniqueItems": true}}]},
     "kind": "false",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -4349,7 +4349,7 @@
     ]
   },
   {
-    "description": "a repeat demand is a restriction, so an unconstrained sibling swallows it",
+    "description": "a repeat requirement is a restriction, so an unconstrained sibling covers it",
     "schema": {"anyOf": [{"type": "array"}, {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}]},
     "kind": "multi_type",
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "array"},
@@ -4359,7 +4359,7 @@
     ]
   },
   {
-    "description": "a repeat demand beside a distinctness demand keeps both branches apart",
+    "description": "a repeat requirement beside a distinctness requirement keeps both branches apart",
     "schema": {"anyOf": [
       {"type": "array", "uniqueItems": true, "minItems": 4},
       {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": true}}]}
@@ -4610,7 +4610,7 @@
     ]
   },
   {
-    "description": "a negated pattern map keeps its other facets exact and bars the pattern facet alone",
+    "description": "a negated pattern map keeps its other keywords exact and excludes the pattern keyword alone",
     "schema": {"not": {"type": "object", "required": ["id"], "patternProperties": {"^x-": {"type": "string"}}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4629,7 +4629,7 @@
     ]
   },
   {
-    "description": "a negated closed pattern map bars the pattern facet and keeps the additionalProperties violation exact",
+    "description": "a negated closed pattern map excludes the pattern keyword and keeps the additionalProperties violation exact",
     "schema": {"not": {"type": "object", "additionalProperties": false, "patternProperties": {"^x-": {"type": "string"}}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4648,7 +4648,7 @@
     ]
   },
   {
-    "description": "a negated pattern map whose value is a reference bars the pattern facet with the reference intact",
+    "description": "a negated pattern map whose value is a reference excludes the pattern keyword with the reference intact",
     "schema": {"$defs": {"ext": {}}, "not": {"type": "object", "patternProperties": {"^x-": {"$ref": "#/$defs/ext"}}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4666,7 +4666,7 @@
     ]
   },
   {
-    "description": "a pattern map beside its own negated closed pattern map folds the barred pattern facet into the leaf",
+    "description": "a pattern map beside its own negated closed pattern map merges the excluded pattern keyword into the leaf",
     "schema": {
       "type": "object",
       "additionalProperties": false,
@@ -4700,7 +4700,7 @@
     ]
   },
   {
-    "description": "a negated closed pattern map under draft 4 whose values are references bars the map on the object branch",
+    "description": "a negated closed pattern map under draft 4 whose values are references excludes the map on the object branch",
     "draft": "draft4",
     "schema": {
       "definitions": {"ext": {}},
@@ -4723,7 +4723,7 @@
     ]
   },
   {
-    "description": "a draft 4 pattern map beside its own negated closed pattern map with reference values folds it into the leaf",
+    "description": "a draft 4 pattern map beside its own negated closed pattern map with reference values merges it into the leaf",
     "draft": "draft4",
     "schema": {
       "definitions": {"ext": {}, "value": {"type": "object"}},
@@ -4794,7 +4794,7 @@
     ]
   },
   {
-    "description": "a negated pattern map bars the pattern facet on the object branch",
+    "description": "a negated pattern map excludes the pattern keyword on the object branch",
     "schema": {"not": {"type": "object", "patternProperties": {"^a": {"type": "integer"}}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4812,7 +4812,7 @@
     ]
   },
   {
-    "description": "a negated pattern map bars each pattern on its own branch",
+    "description": "a negated pattern map excludes each pattern on its own branch",
     "schema": {"not": {"type": "object", "patternProperties": {"^a": {"type": "integer"}, "b$": {"type": "string"}}}},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4846,7 +4846,7 @@
     ]
   },
   {
-    "description": "ir: a floor of one beside a demand that some key break a rule says nothing, even where a reference keeps the allOf",
+    "description": "ir: a minProperties of one beside a requirement that some key break a rule says nothing, even where a reference keeps the allOf",
     "draft": "draft6",
     "schema": {"allOf": [{"allOf": [{"anyOf": [{"not": {"propertyNames": {"pattern": "^a"}, "type": "object"}}, {"type": "string"}]}, {"$ref": "#"}]}, {"minProperties": 1, "type": "object"}]},
     "expected": {

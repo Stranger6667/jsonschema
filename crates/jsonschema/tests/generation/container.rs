@@ -11,7 +11,7 @@ use jsonschema::{
 use serde_json::{json, Value};
 
 use super::{
-    fraction::Fraction, pool::arbitrary_scalar, size_ceiling, size_floor, Sampler, MAX_ATTEMPTS,
+    fraction::Fraction, pool::arbitrary_scalar, size_maximum, size_minimum, Sampler, MAX_ATTEMPTS,
     MAX_SIZE,
 };
 
@@ -41,66 +41,69 @@ fn pattern_matcher(draft: Draft, pattern: &str) -> Option<jsonschema::Validator>
         .ok()
 }
 
-struct Demand<'a> {
+struct ContainsRequirement<'a> {
     schema: &'a CanonicalSchema,
     need: u64,
 }
 
 // An element added for `contains` must also pass `items`.
-fn demanded_element(demand: &CanonicalSchema, items: Option<&CanonicalSchema>) -> CanonicalSchema {
+fn contains_element(
+    requirement: &CanonicalSchema,
+    items: Option<&CanonicalSchema>,
+) -> CanonicalSchema {
     match items {
-        Some(tail) => match demand.intersect(tail) {
+        Some(tail) => match requirement.intersect(tail) {
             Ok(joint) => joint,
-            Err(_) => demand.clone(),
+            Err(_) => requirement.clone(),
         },
-        None => demand.clone(),
+        None => requirement.clone(),
     }
 }
 
-fn plan_demands(contains: &[ContainsView]) -> Option<Vec<Demand<'_>>> {
-    let mut demands = Vec::new();
-    for demand in contains {
-        let need = demand
+fn plan_contains(contains: &[ContainsView]) -> Option<Vec<ContainsRequirement<'_>>> {
+    let mut requirements = Vec::new();
+    for entry in contains {
+        let need = entry
             .min_contains
             .as_ref()
             .map_or(1, |bound| bound.as_u64().unwrap_or(u64::MAX));
-        let cap = size_ceiling(demand.max_contains.as_ref());
+        let cap = size_maximum(entry.max_contains.as_ref());
         if need > cap || need > MAX_SIZE {
             return None;
         }
-        demands.push(Demand {
-            schema: &demand.schema,
+        requirements.push(ContainsRequirement {
+            schema: &entry.schema,
             need,
         });
     }
-    Some(demands)
+    Some(requirements)
 }
 
-/// Narrow prefix positions toward each `contains` demand where the demand covers them or their
-/// intersection is satisfiable; what remains comes back as element schemas to append.
-fn carry_demands(
-    demands: &[Demand<'_>],
+/// Narrow prefix positions toward each `contains` schema where it covers them or their intersection
+/// is satisfiable; what remains comes back as element schemas to append.
+fn place_contains_matches(
+    requirements: &[ContainsRequirement<'_>],
     prefix: &mut [CanonicalSchema],
     items: Option<&CanonicalSchema>,
 ) -> Vec<CanonicalSchema> {
     let mut appends = Vec::new();
-    for demand in demands {
-        let mut missing = demand.need;
-        // Prefix positions the demand already covers carry matches of their own.
+    for requirement in requirements {
+        let mut missing = requirement.need;
+        // Prefix positions the `contains` schema already covers count as matches.
         for entry in prefix.iter() {
-            if missing > 0 && matches!(demand.schema.covers(entry), Ok(Containment::Yes)) {
+            if missing > 0 && matches!(requirement.schema.covers(entry), Ok(Containment::Yes)) {
                 missing -= 1;
             }
         }
-        // Narrowing a further prefix position toward the demand spends no appended slot.
+        // Narrowing a further prefix position toward the `contains` schema spends no appended slot.
         for entry in prefix.iter_mut() {
             if missing == 0 {
                 break;
             }
-            if matches!(demand.schema.covers(entry), Ok(Containment::Yes)) {
+            if matches!(requirement.schema.covers(entry), Ok(Containment::Yes)) {
                 continue;
             }
-            if let Ok(narrowed) = entry.intersect(demand.schema) {
+            if let Ok(narrowed) = entry.intersect(requirement.schema) {
                 if narrowed.satisfiability() != Satisfiability::No {
                     *entry = narrowed;
                     missing -= 1;
@@ -108,7 +111,7 @@ fn carry_demands(
             }
         }
         for _ in 0..missing {
-            appends.push(demanded_element(demand.schema, items));
+            appends.push(contains_element(requirement.schema, items));
         }
     }
     appends
@@ -123,19 +126,19 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
         items,
         contains,
     } = view;
-    let floor = size_floor(min_items.as_ref());
-    if floor > MAX_SIZE {
+    let minimum = size_minimum(min_items.as_ref());
+    if minimum > MAX_SIZE {
         return None;
     }
-    let ceiling = size_ceiling(max_items.as_ref());
-    if ceiling < floor {
+    let maximum = size_maximum(max_items.as_ref());
+    if maximum < minimum {
         return None;
     }
-    let capped_ceiling = usize::try_from(ceiling.min(MAX_SIZE + 4)).expect("capped ceiling fits");
+    let capped_maximum = usize::try_from(maximum.min(MAX_SIZE + 4)).expect("capped maximum fits");
     // `prefixItems` accepts arrays shorter than the prefix, so the prefix stops at `maxItems`.
-    let mut prefix: Vec<CanonicalSchema> = prefix_items.into_iter().take(capped_ceiling).collect();
-    let demands = plan_demands(&contains)?;
-    let mut appends = carry_demands(&demands, &mut prefix, items.as_ref());
+    let mut prefix: Vec<CanonicalSchema> = prefix_items.into_iter().take(capped_maximum).collect();
+    let requirements = plan_contains(&contains)?;
+    let mut appends = place_contains_matches(&requirements, &mut prefix, items.as_ref());
     let mut drawn = Vec::new();
     let mut truncated = false;
     for entry in &prefix {
@@ -148,16 +151,16 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
         }
     }
     if truncated {
-        // The carried counts assumed the whole prefix; behind a truncation every demand
+        // The counts above assumed the whole prefix; behind a truncation every `contains` schema
         // appends its full count.
         appends.clear();
-        for demand in &demands {
-            for _ in 0..demand.need {
-                appends.push(demanded_element(demand.schema, items.as_ref()));
+        for requirement in &requirements {
+            for _ in 0..requirement.need {
+                appends.push(contains_element(requirement.schema, items.as_ref()));
             }
         }
     }
-    if drawn.len() + appends.len() > capped_ceiling {
+    if drawn.len() + appends.len() > capped_maximum {
         return None;
     }
     for element in &appends {
@@ -165,13 +168,13 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
     }
     // Filler drawn from `items` and the negation of each `contains` with `maxContains`, where
     // satisfiable, cannot raise those counts.
-    let steered = items.as_ref().and_then(|tail| {
+    let narrowed_items = items.as_ref().and_then(|tail| {
         let mut narrowed = tail.clone();
-        for demand in contains
+        for requirement in contains
             .iter()
-            .filter(|demand| demand.max_contains.is_some())
+            .filter(|requirement| requirement.max_contains.is_some())
         {
-            narrowed = demand
+            narrowed = requirement
                 .schema
                 .negate()
                 .ok()
@@ -180,22 +183,22 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
         (narrowed.satisfiability() != Satisfiability::No).then_some(narrowed)
     });
     let fill = || -> Option<Value> {
-        match (&steered, &items) {
-            (Some(steered), _) => sampler.descend(steered),
+        match (&narrowed_items, &items) {
+            (Some(narrowed_items), _) => sampler.descend(narrowed_items),
             (None, Some(tail)) => sampler.descend(tail),
             (None, None) => Some(sampler.tc.draw(arbitrary_scalar())),
         }
     };
-    while (drawn.len() as u64) < floor {
+    while (drawn.len() as u64) < minimum {
         drawn.push(fill()?);
     }
     match distinctness {
         Distinctness::AllDistinct => {
             let mut seen = HashSet::new();
             drawn.retain(|item| seen.insert(uniqueness_key(item)));
-            // Deduplication can fall below the floor; a few fresh draws may climb back.
+            // Deduplication can fall below the minimum; a few fresh draws may climb back.
             for _ in 0..4 {
-                if drawn.len() as u64 >= floor {
+                if drawn.len() as u64 >= minimum {
                     break;
                 }
                 let fresh = fill()?;
@@ -203,7 +206,7 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
                     drawn.push(fresh);
                 }
             }
-            if (drawn.len() as u64) < floor {
+            if (drawn.len() as u64) < minimum {
                 return None;
             }
         }
@@ -212,10 +215,10 @@ pub(crate) fn draw_array(sampler: &Sampler<'_>, view: ArrayView) -> Option<Value
                 return None;
             }
             let first = drawn[0].clone();
-            if drawn.len() < capped_ceiling {
+            if drawn.len() < capped_maximum {
                 drawn.push(first);
             } else {
-                // No room to append, so the last position carries the repeat.
+                // No room to append, so the last position holds the repeat.
                 let last = drawn.len() - 1;
                 drawn[last] = first;
             }
@@ -230,17 +233,17 @@ struct ObjectDraw<'a> {
     draft: Draft,
     view: &'a ObjectView,
     // Pattern schemas paired with the validator deciding which names they match.
-    claims: Vec<(jsonschema::Validator, &'a CanonicalSchema)>,
+    pattern_matchers: Vec<(jsonschema::Validator, &'a CanonicalSchema)>,
 }
 
 impl ObjectDraw<'_> {
-    /// The value a key answers to: its named schema and every matching pattern schema at once.
+    /// The schemas a key's value must match: its named schema and every matching pattern schema.
     fn value_for(&self, key: &str) -> Option<Value> {
         let mut parts: Vec<&CanonicalSchema> = Vec::new();
         if let Some(entry) = self.view.properties.get(key) {
             parts.push(entry);
         }
-        for (matcher, entry) in &self.claims {
+        for (matcher, entry) in &self.pattern_matchers {
             if matcher.is_valid(&Value::String(key.to_owned())) {
                 parts.push(entry);
             }
@@ -275,9 +278,9 @@ impl ObjectDraw<'_> {
     fn inject_name_violation(
         &self,
         object: &mut serde_json::Map<String, Value>,
-        bar: &CanonicalSchema,
+        name_schema: &CanonicalSchema,
     ) -> Option<()> {
-        let refuses = node_validator(bar)?;
+        let refuses = node_validator(name_schema)?;
         for _ in 0..MAX_ATTEMPTS {
             let Some(name) = self.drawn_name() else {
                 continue;
@@ -371,19 +374,19 @@ impl ObjectDraw<'_> {
 }
 
 pub(crate) fn draw_object(sampler: &Sampler<'_>, draft: Draft, view: &ObjectView) -> Option<Value> {
-    let floor = size_floor(view.min_properties.as_ref());
-    if floor > MAX_SIZE {
+    let minimum = size_minimum(view.min_properties.as_ref());
+    if minimum > MAX_SIZE {
         return None;
     }
-    let ceiling = size_ceiling(view.max_properties.as_ref());
+    let maximum = size_maximum(view.max_properties.as_ref());
     let injected = view.violations.len() as u64;
-    if ceiling < floor || view.required.len() as u64 + injected > ceiling {
+    if maximum < minimum || view.required.len() as u64 + injected > maximum {
         return None;
     }
     // Violation entries land last, each with a key of its own, so the base draw keeps
-    // that much of the ceiling free.
-    let budget = ceiling - injected;
-    let claims: Vec<(jsonschema::Validator, &CanonicalSchema)> = view
+    // that much of the maximum free.
+    let budget = maximum - injected;
+    let pattern_matchers: Vec<(jsonschema::Validator, &CanonicalSchema)> = view
         .pattern_properties
         .iter()
         .filter_map(|(pattern, entry)| {
@@ -394,7 +397,7 @@ pub(crate) fn draw_object(sampler: &Sampler<'_>, draft: Draft, view: &ObjectView
         sampler,
         draft,
         view,
-        claims,
+        pattern_matchers,
     };
     let mut object = serde_json::Map::new();
     for key in &view.required {
@@ -448,7 +451,7 @@ pub(crate) fn draw_object(sampler: &Sampler<'_>, draft: Draft, view: &ObjectView
     }
     // Keys filling `minProperties` come from `propertyNames` where present; a closed name set can
     // run out, and the attempts cap turns that into a decline.
-    let fill_target = floor.saturating_sub(injected).min(budget);
+    let fill_target = minimum.saturating_sub(injected).min(budget);
     for _ in 0..MAX_ATTEMPTS {
         if object.len() as u64 >= fill_target {
             break;
@@ -473,8 +476,8 @@ pub(crate) fn draw_object(sampler: &Sampler<'_>, draft: Draft, view: &ObjectView
     }
     for violation in &view.violations {
         match violation {
-            ObjectViolationView::NameFails(bar) => {
-                draw.inject_name_violation(&mut object, bar)?;
+            ObjectViolationView::NameFails(name_schema) => {
+                draw.inject_name_violation(&mut object, name_schema)?;
             }
             ObjectViolationView::UndeclaredValueFails {
                 names,
@@ -488,7 +491,7 @@ pub(crate) fn draw_object(sampler: &Sampler<'_>, draft: Draft, view: &ObjectView
             }
         }
     }
-    if (object.len() as u64) < floor {
+    if (object.len() as u64) < minimum {
         return None;
     }
     Some(Value::Object(object))

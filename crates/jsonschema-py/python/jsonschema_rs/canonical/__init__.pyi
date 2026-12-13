@@ -189,7 +189,7 @@ class NumberView:
 
 @final
 class IntegerView:
-    """An integer value within a range, optionally a multiple of a divisor."""
+    """An integer value within a range, a multiple of every ``multiple_of`` divisor and of no ``not_multiple_of`` divisor."""
 
     __match_args__ = ("minimum", "maximum", "multiple_of", "not_multiple_of")
     @property
@@ -419,7 +419,7 @@ def find_unsatisfiable(
     """Map the JSON Pointer of each subschema that accepts no value to the reason.
 
     A pointer left out is not proven satisfiable: for a document the canonical form does not model,
-    the map is empty and ``satisfiability()`` answers ``UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA``.
+    the map is empty and ``satisfiability()`` returns ``UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA``.
 
     Raises :class:`ValidationError` when the schema fails meta-schema validation and
     :class:`CanonicalizationError` when the root is not a boolean or an object.

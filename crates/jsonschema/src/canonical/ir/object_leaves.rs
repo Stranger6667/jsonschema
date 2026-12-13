@@ -36,7 +36,7 @@ impl ObjectLeaves {
         self.leaves = merge(std::mem::take(&mut self.leaves));
         extend_over_bare_windows(&mut self.leaves);
         hand_off_empty(&mut self.leaves);
-        // Extending can overlap the windows of leaves sharing their facets; fold those again.
+        // Extending can overlap the windows of leaves sharing their keywords; merge those again.
         self.leaves = merge(std::mem::take(&mut self.leaves));
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
@@ -68,8 +68,8 @@ impl IntoIterator for ObjectLeaves {
     }
 }
 
-/// The facets shared by a merge group; only the size window differs within one.
-struct Facets {
+/// The keywords shared by a merge group; only the size window differs within one.
+struct Group {
     required: Vec<Arc<str>>,
     property_names: Option<Schema>,
     properties: PropertyMap,
@@ -78,7 +78,7 @@ struct Facets {
     violations: Vec<ObjectViolation>,
 }
 
-/// Fold the size windows of leaves that agree on every other facet.
+/// Merge the size windows of leaves that agree on every other keyword.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "required": ["a"], "maxProperties": 2},
@@ -86,7 +86,7 @@ struct Facets {
 ///       ]  =>  {"type": "object", "required": ["a"]}
 /// ```
 ///
-/// Leaves demanding different keys accept different objects, so they stay apart.
+/// Leaves requiring different keys accept different objects, so they stay apart.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "required": ["a"]},
@@ -117,9 +117,9 @@ fn merge(mut leaves: Vec<ObjectLeaf>) -> Vec<ObjectLeaf> {
     });
     let mut merged: Vec<ObjectLeaf> = Vec::with_capacity(leaves.len());
     let mut windows: Vec<LengthBounds> = Vec::new();
-    let mut facets: Option<Facets> = None;
+    let mut current: Option<Group> = None;
     for leaf in leaves {
-        if facets.as_ref().is_none_or(|group| {
+        if current.as_ref().is_none_or(|group| {
             group.required != leaf.required
                 || group.property_names != leaf.property_names
                 || group.properties != leaf.properties
@@ -127,8 +127,8 @@ fn merge(mut leaves: Vec<ObjectLeaf>) -> Vec<ObjectLeaf> {
                 || group.additional != leaf.additional
                 || group.violations != leaf.violations
         }) {
-            flush_group(&mut merged, facets.take(), &mut windows);
-            facets = Some(Facets {
+            flush_group(&mut merged, current.take(), &mut windows);
+            current = Some(Group {
                 required: leaf.required,
                 property_names: leaf.property_names,
                 properties: leaf.properties,
@@ -139,24 +139,24 @@ fn merge(mut leaves: Vec<ObjectLeaf>) -> Vec<ObjectLeaf> {
         }
         windows.push(leaf.sizes);
     }
-    flush_group(&mut merged, facets, &mut windows);
+    flush_group(&mut merged, current, &mut windows);
     merged
 }
 
 /// Emit one leaf per merged window, cloning the keys onto each and moving them into the last.
 fn flush_group(
     merged: &mut Vec<ObjectLeaf>,
-    facets: Option<Facets>,
+    group: Option<Group>,
     windows: &mut Vec<LengthBounds>,
 ) {
-    let Some(Facets {
+    let Some(Group {
         required,
         property_names,
         properties,
         pattern_properties,
         additional,
         violations,
-    }) = facets
+    }) = group
     else {
         return;
     };
@@ -184,9 +184,9 @@ fn flush_group(
     });
 }
 
-/// Widen a facet-carrying window over a bare sibling window it touches: the sizes gained lie
+/// Widen a window with other keywords over a bare sibling window it touches: the sizes gained lie
 /// inside the bare window, which accepts those objects with any content, so the union is unchanged.
-/// The boundary between the two then has one form, whatever the facet leaf's window said.
+/// The boundary between the two then has one form, whatever the other leaf's window said.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "maxProperties": 1},
@@ -197,8 +197,8 @@ fn flush_group(
 ///       ]
 /// ```
 fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
-    // A violation demands a key that breaks a rule, so its leaf accepts only some objects of
-    // that size, not every one of them - it is a facet, not a bare window.
+    // A violation requires a key that breaks a rule, so its leaf accepts only some objects of
+    // that size, not every one of them - it is a constraint, not a bare window.
     let bare: Vec<LengthBounds> = leaves
         .iter()
         .filter(|leaf| {
@@ -244,8 +244,8 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
 }
 
 /// Drop a `minProperties: 1` when another branch accepts the empty object: the drop adds only `{}`,
-/// which that branch accepts and whose keys satisfy any constraint vacuously. A leaf demanding a
-/// key never carries that minimum, since it folds into the required count.
+/// which that branch accepts and which has no keys to break any constraint. A leaf requiring a
+/// key never has that minimum, since it merges into the required count.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "properties": {"a": {"type": "integer"}}},
@@ -256,7 +256,7 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
 ///       ]
 /// ```
 fn hand_off_empty(leaves: &mut [ObjectLeaf]) {
-    // A violation demands a key present, so the empty object never satisfies it, whatever `sizes` says.
+    // A violation requires a key, so the empty object never satisfies it, whatever `sizes` says.
     if !leaves.iter().any(|leaf| {
         leaf.required.is_empty()
             && leaf.violations.is_empty()

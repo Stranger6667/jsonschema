@@ -100,7 +100,7 @@ impl Fraction {
     }
 }
 
-/// Every barred divisor as a fraction, or `None` when one has no exact reading.
+/// Every excluded divisor as a fraction, or `None` when one has no exact reading.
 pub(crate) fn excluded_divisors(not_multiple_of: &[Number]) -> Option<Vec<Fraction>> {
     not_multiple_of.iter().map(Fraction::divisor).collect()
 }

@@ -26,4 +26,4 @@ Report privately via [GitHub Security Advisories](https://github.com/Stranger666
 
 Validating untrusted instances against a trusted schema is supported. Panics, unbounded recursion and excessive resource use there are in scope.
 
-Schemas are treated as trusted code. If you compile untrusted schemas, disable the `resolve-http` and `resolve-file` features or supply a restricted `Retrieve` implementation. Otherwise, `$ref` can fetch arbitrary URLs and read local files.
+Schemas are treated as trusted code. If you compile untrusted schemas, disable the `resolve-http` and `resolve-file` features or provide a restricted `Retrieve` implementation. Otherwise, `$ref` can fetch arbitrary URLs and read local files.

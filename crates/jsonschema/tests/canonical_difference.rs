@@ -21,7 +21,7 @@ struct Case {
     old: Value,
     new: Value,
     relation: Relation,
-    /// Directions answering `Unknown` today.
+    /// Directions returning `Unknown`.
     #[serde(default)]
     pending: Vec<Direction>,
     draft: Option<String>,
@@ -94,7 +94,7 @@ impl Case {
             })
     }
 
-    /// One message per direction whose answer differs from `relation`, or that `pending` lists
+    /// One message per direction whose result differs from `relation`, or that `pending` lists
     /// but is decided.
     fn failures(&self) -> Vec<String> {
         let old = self.canonicalize(&self.old);

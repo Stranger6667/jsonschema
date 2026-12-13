@@ -77,7 +77,7 @@ pub struct ParsedOptions<'i, F: Json = Magnus> {
 /// the GC would collect the callbacks while the validator still holds them, causing
 /// use-after-free crashes.
 ///
-/// Two complementary collections keep every callback alive:
+/// Two collections together keep every callback alive:
 ///
 /// * **`CallbackRoots`** — held by the `Validator` wrapper and marked during Ruby's
 ///   GC mark phase (`DataTypeFunctions::mark`).

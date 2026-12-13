@@ -209,7 +209,7 @@
     "relation": "widen"
   },
   {
-    "description": "closed object at its size ceiling",
+    "description": "closed object at its maxProperties",
     "old": {
       "type": "object",
       "properties": {
@@ -251,7 +251,7 @@
     "relation": "narrow"
   },
   {
-    "description": "single required key at the size ceiling: additionalProperties added",
+    "description": "single required key at maxProperties: additionalProperties added",
     "old": {
       "type": "object",
       "required": ["c"],

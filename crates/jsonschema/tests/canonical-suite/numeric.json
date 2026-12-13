@@ -222,7 +222,7 @@
     ]
   },
   {
-    "description": "ir: an exclusive minimum folds to the next integer",
+    "description": "ir: an exclusive minimum becomes the next integer",
     "schema": {"type": "integer", "exclusiveMinimum": 5},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -236,7 +236,7 @@
     ]
   },
   {
-    "description": "ir: an exclusive maximum folds to the previous integer",
+    "description": "ir: an exclusive maximum becomes the previous integer",
     "schema": {"type": "integer", "exclusiveMaximum": 5},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -249,7 +249,7 @@
     ]
   },
   {
-    "description": "ir: exclusive bounds fold on both ends",
+    "description": "ir: exclusive bounds become inclusive on both ends",
     "schema": {"type": "integer", "exclusiveMinimum": 1, "exclusiveMaximum": 5},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -289,7 +289,7 @@
     ]
   },
   {
-    "description": "ir: draft 4 boolean exclusive minimum folds to the next integer",
+    "description": "ir: draft 4 boolean exclusive minimum becomes the next integer",
     "draft": "draft4",
     "schema": {"type": "integer", "minimum": 5, "exclusiveMinimum": true},
     "expected": {
@@ -317,7 +317,7 @@
     ]
   },
   {
-    "description": "ir: draft 4 boolean exclusive maximum folds to the previous integer",
+    "description": "ir: draft 4 boolean exclusive maximum becomes the previous integer",
     "draft": "draft4",
     "schema": {"type": "integer", "maximum": 5, "exclusiveMaximum": true},
     "expected": {
@@ -345,7 +345,7 @@
     ]
   },
   {
-    "description": "ir: exclusive bounds folding onto one value collapse to that value",
+    "description": "ir: exclusive bounds narrowing onto one value collapse to that value",
     "schema": {"type": "integer", "exclusiveMinimum": 4, "exclusiveMaximum": 6},
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -393,7 +393,7 @@
     ]
   },
   {
-    "description": "ir: multipleOf is an integer facet",
+    "description": "ir: multipleOf is an integer keyword",
     "schema": {"type": "integer", "multipleOf": 3},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 3},
     "tests": [
@@ -841,7 +841,7 @@
     ]
   },
   {
-    "description": "ir: a rational divisor is a number facet",
+    "description": "ir: a rational divisor is a number keyword",
     "schema": {"type": "number", "multipleOf": 0.5},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},
     "tests": [
@@ -926,7 +926,7 @@
     ]
   },
   {
-    "description": "ir: intervals folded under one divisor keep it",
+    "description": "ir: intervals merged under one divisor keep it",
     "schema": {"anyOf": [{"type": "number", "multipleOf": 0.5, "maximum": 10}, {"type": "number", "multipleOf": 0.5, "minimum": 10}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},
     "tests": [
@@ -946,7 +946,7 @@
     ]
   },
   {
-    "description": "ir: branches fold across divisor kinds only where one arithmetic reads both",
+    "description": "ir: branches merge across divisor kinds only where one arithmetic reads both",
     "schema": {"anyOf": [{"type": "number", "multipleOf": 1.5}, {"type": "number", "multipleOf": 3}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "integer", "multipleOf": 3}, {"type": "number", "multipleOf": 1.5}]},
     "expected_arbitrary_precision": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 1.5},
@@ -1041,7 +1041,7 @@
     ]
   },
   {
-    "description": "ir: a divisor-free branch is not covered by one carrying a divisor",
+    "description": "ir: a divisor-free branch is not covered by one with a divisor",
     "schema": {"anyOf": [{"type": "number", "minimum": 0, "multipleOf": 1.5}, {"type": "number", "minimum": 1}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "number", "minimum": 0, "multipleOf": 1.5}, {"type": "number", "minimum": 1}]},
     "tests": [
@@ -1127,7 +1127,7 @@
     ]
   },
   {
-    "description": "ir: divisors that cannot fold still see an excluded end on a multiple",
+    "description": "ir: divisors that cannot merge still see an excluded end on a multiple",
     "schema": {"allOf": [{"type": "number", "multipleOf": 3, "exclusiveMinimum": 3, "maximum": 4}, {"type": "number", "multipleOf": 1.5}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,
@@ -1371,7 +1371,7 @@
     ]
   },
   {
-    "description": "ir: integer windows a gap holding no multiple separates fold into one progression",
+    "description": "ir: integer windows a gap holding no multiple separates merge into one progression",
     "schemas": [
       {"anyOf": [{"type": "integer", "multipleOf": 2, "maximum": 4}, {"type": "integer", "multipleOf": 2, "minimum": 6}]},
       {"type": "integer", "multipleOf": 2}
@@ -1402,7 +1402,7 @@
     ]
   },
   {
-    "description": "ir: integer windows barring different divisors stay apart over an empty gap",
+    "description": "ir: integer windows excluding different divisors stay apart over an empty gap",
     "schema": {"anyOf": [
       {"type": "integer", "multipleOf": 2, "maximum": 4},
       {"type": "integer", "multipleOf": 2, "minimum": 6, "not": {"multipleOf": 4}}
@@ -1422,7 +1422,7 @@
     ]
   },
   {
-    "description": "ir: draft 4 keeps the integer guard on folded progressions",
+    "description": "ir: draft 4 keeps the integer guard on merged progressions",
     "draft": "draft4",
     "schema": {"anyOf": [{"type": "integer", "multipleOf": 2, "maximum": 4}, {"type": "integer", "multipleOf": 2, "minimum": 6}]},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer", "multipleOf": 2},
@@ -1434,7 +1434,7 @@
     ]
   },
   {
-    "description": "ir: integer windows at the ends of the i64 range fold over a gap holding no multiple",
+    "description": "ir: integer windows at the ends of the i64 range merge over a gap holding no multiple",
     "schema": {"anyOf": [
       {"type": "integer", "multipleOf": 2, "minimum": -9223372036854775808, "maximum": -9223372036854775804},
       {"type": "integer", "multipleOf": 2, "minimum": -9223372036854775802, "maximum": 9223372036854775806}
@@ -1454,7 +1454,7 @@
     ]
   },
   {
-    "description": "ir: a progression snapping past i64 folds over the gap the snap leaves",
+    "description": "ir: a progression snapping past i64 merges over the gap the snap leaves",
     "schema": {"anyOf": [
       {"type": "integer", "multipleOf": 2, "maximum": 9223372036854775806},
       {"type": "integer", "multipleOf": 2, "minimum": 9223372036854775807}
@@ -1467,7 +1467,7 @@
     ]
   },
   {
-    "description": "ir: number intervals a gap holding no multiple separates fold into one progression",
+    "description": "ir: number intervals a gap holding no multiple separates merge into one progression",
     "schemas": [
       {"anyOf": [{"type": "number", "multipleOf": 1.5, "maximum": 3}, {"type": "number", "multipleOf": 1.5, "minimum": 4}]},
       {"type": "number", "multipleOf": 1.5}
@@ -1498,7 +1498,7 @@
     ]
   },
   {
-    "description": "ir: bounded number intervals fold over a gap the progression steps across",
+    "description": "ir: bounded number intervals merge over a gap the progression steps across",
     "schema": {"anyOf": [
       {"type": "number", "multipleOf": 1.5, "minimum": 0, "maximum": 3},
       {"type": "number", "multipleOf": 1.5, "minimum": 4, "maximum": 9}
@@ -1520,7 +1520,7 @@
     ]
   },
   {
-    "description": "ir: number intervals barring different divisors stay apart over an empty gap",
+    "description": "ir: number intervals excluding different divisors stay apart over an empty gap",
     "schema": {"anyOf": [
       {"type": "number", "multipleOf": 1.5, "maximum": 3},
       {"type": "number", "multipleOf": 1.5, "minimum": 4, "not": {"multipleOf": 4.5}}
@@ -1540,7 +1540,7 @@
     ]
   },
   {
-    "description": "ir: an integer window every value of a number interval accepts folds into it",
+    "description": "ir: an integer window every value of a number interval accepts merges into it",
     "schema": {"anyOf": [{"type": "integer", "minimum": -5}, {"type": "number", "multipleOf": 0.1}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.1},
     "tests": [
@@ -1553,7 +1553,7 @@
     ]
   },
   {
-    "description": "ir: an integer window inside a bounded number interval folds into it",
+    "description": "ir: an integer window inside a bounded number interval merges into it",
     "schema": {"anyOf": [
       {"type": "integer", "minimum": 0, "maximum": 10},
       {"type": "number", "minimum": -1, "maximum": 20, "multipleOf": 0.5}
@@ -1613,7 +1613,7 @@
     ]
   },
   {
-    "description": "ir: an integer window a barred divisor reaches stays apart",
+    "description": "ir: an integer window an excluded divisor reaches stays apart",
     "schema": {"anyOf": [
       {"type": "integer", "minimum": 0},
       {"type": "number", "multipleOf": 0.1, "not": {"multipleOf": 0.3}}
@@ -1634,7 +1634,7 @@
     ]
   },
   {
-    "description": "ir: Draft 4, an integer window every value of a number interval accepts folds into it",
+    "description": "ir: Draft 4, an integer window every value of a number interval accepts merges into it",
     "draft": "draft4",
     "schema": {"anyOf": [{"type": "integer", "minimum": -5}, {"type": "number", "multipleOf": 0.1}]},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "multipleOf": 0.1},
@@ -1646,7 +1646,7 @@
     ]
   },
   {
-    "description": "ir: Draft 4, an integer group every value of a number interval accepts folds into it",
+    "description": "ir: Draft 4, an integer group every value of a number interval accepts merges into it",
     "draft": "draft4",
     "schema": {"anyOf": [{"type": "integer", "enum": [1, 2]}, {"type": "number", "multipleOf": 0.5}]},
     "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "multipleOf": 0.5},
@@ -1659,7 +1659,7 @@
     ]
   },
   {
-    "description": "ir: Draft 4, an integer window stays beside a number interval barring the integers",
+    "description": "ir: Draft 4, an integer window stays beside a number interval excluding the integers",
     "draft": "draft4",
     "schema": {"anyOf": [{"type": "integer", "minimum": 0}, {"type": "number", "not": {"type": "integer"}}]},
     "expected": {
@@ -1694,7 +1694,7 @@
     ]
   },
   {
-    "description": "ir: Draft 4, a branch barring the integers folds into its sibling under a divisor no f64 writes",
+    "description": "ir: Draft 4, a branch excluding the integers merges into its sibling under a divisor no f64 writes",
     "draft": "draft4",
     "schema": {
       "anyOf": [
@@ -1721,7 +1721,7 @@
     ]
   },
   {
-    "description": "a divisor barred beside itself accepts nothing, even one no f64 writes",
+    "description": "a divisor excluded beside itself accepts nothing, even one no f64 writes",
     "schema": {"type": "number", "multipleOf": 9007199254740993, "not": {"multipleOf": 9007199254740993}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,

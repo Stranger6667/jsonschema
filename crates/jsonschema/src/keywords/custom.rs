@@ -149,7 +149,7 @@ pub trait Keyword<'i, F: Json = SerdeJson>: Send + Sync {
     ///
     /// [`Validator::is_valid`](crate::Validator::is_valid) calls this instead of
     /// [`validate`](Keyword::validate), so the two must agree on every instance.
-    /// A keyword that carries state across calls must update it in both.
+    /// A keyword that keeps state across calls must update it in both.
     fn is_valid(&self, instance: F::Node<'i>) -> bool;
 
     /// Validate an instance, yielding every error at once.

@@ -41,7 +41,7 @@ pub(crate) use property_map::PropertyMap;
 pub(crate) use raw::RawJson;
 pub use raw::RawReason;
 pub(crate) use string_leaves::StringLeaves;
-pub(crate) use verdict::{NumberForm, UncheckableFacet, Verdict};
+pub(crate) use verdict::{NumberForm, UncheckableKeyword, Verdict};
 
 /// A format name kept inline for the built-in set and shared only when the draft does not recognize
 /// it. Canonicalization preserves the latter because it cannot decide its assertion semantics.
@@ -269,9 +269,9 @@ impl Schema {
     doc = "Structural discriminant of a [`CanonicalSchema`](crate::CanonicalSchema), one variant per IR arm."
 )]
 pub(crate) enum SchemaKind {
-    /// A value matches iff its JSON type is in the set (`Integer` drops when `Number` is present).
+    /// A value matches when its JSON type is in the set (`Integer` drops when `Number` is present).
     MultiType(JsonTypeSet),
-    /// A value matches iff its JSON type is `ty` *and* it satisfies `body` (Draft 4 `integer`, where `1.0` is not an integer).
+    /// A value matches when its JSON type is `ty` *and* it satisfies `body` (Draft 4 `integer`, where `1.0` is not an integer).
     TypedGroup { ty: JsonType, body: Schema },
     /// A string value within the leaf's constraints; non-string values are matched by a surrounding
     /// union.
@@ -294,11 +294,11 @@ pub(crate) enum SchemaKind {
     Enum(AtLeastTwo<CanonicalJson>),
     /// Accepts the values the inner schema rejects, keeping the references it names symbolic.
     Not(Schema),
-    /// A value matches iff every branch matches.
+    /// A value matches when every branch matches.
     AllOf(AtLeastTwo<Schema>),
-    /// A value matches iff at least one of the sorted, mutually unmergeable branches matches.
+    /// A value matches when at least one of the sorted, mutually unmergeable branches matches.
     AnyOf(AtLeastTwo<Schema>),
-    /// A value matches iff exactly one branch matches; sorted branches retain duplicates because multiplicity is semantic.
+    /// A value matches when exactly one branch matches; sorted branches retain duplicates because multiplicity is semantic.
     OneOf(Vec<Schema>),
     /// A static `$ref` kept symbolic. Its target, when known, lives in `CanonicalSchema::definitions`.
     Reference(Arc<str>),
@@ -311,7 +311,7 @@ pub(crate) enum SchemaKind {
 }
 
 /// The constraints a [`SchemaKind::Number`] places on a number value. The interval is over the
-/// reals, so each end carries its own inclusivity and no successor exists to fold it away.
+/// reals, so each end has its own inclusivity and no successor exists to merge it away.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct NumberLeaf {
     pub(crate) minimum: Option<BoundNumber>,
@@ -329,7 +329,7 @@ impl NumberLeaf {
     /// Whether the leaf accepts no number: its divisors conflict or leave no multiple between the
     /// ends, or the ends leave no room.
     pub(crate) fn is_vacant(&self) -> bool {
-        // A demanded divisor whose multiples are all barred leaves nothing.
+        // A required divisor whose multiples are all excluded leaves nothing.
         if self.not_multiple_of.conflicts(&self.multiple_of) {
             return true;
         }
@@ -368,7 +368,7 @@ impl MaybeEmpty for IntegerLeaf {
     fn is_empty(&self) -> bool {
         self.bounds.is_empty()
             || self.not_multiple_of.conflicts(&self.multiple_of)
-            // Every integer is a multiple of one, so barring a divisor that covers the whole grid
+            // Every integer is a multiple of one, so excluding a divisor that covers the whole grid
             // leaves no integer.
             || self.not_multiple_of.empties_integers()
     }
@@ -376,8 +376,8 @@ impl MaybeEmpty for IntegerLeaf {
 
 /// What an array leaf requires of its elements: all distinct, some repeated, or neither.
 ///
-/// Exhaustive on purpose: a new state must break every consumer that reads it, the bindings
-/// included, rather than reaching a runtime fallback.
+/// Not `#[non_exhaustive]` on purpose: adding a state must fail to compile in every crate that
+/// matches on it, the bindings included, so none of them falls back silently at run time.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, IntoStaticStr, VariantArray,
 )]
@@ -393,7 +393,7 @@ pub enum Distinctness {
 }
 
 /// The constraints a [`SchemaKind::Array`] places on an array value. An array of at most one item
-/// is distinct on its own, so distinctness is demanded only when `maxItems` allows a second item.
+/// is distinct on its own, so distinctness is required only when `maxItems` allows a second item.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct ArrayLeaf {
     pub(crate) lengths: LengthBounds,
@@ -402,13 +402,13 @@ pub(crate) struct ArrayLeaf {
     pub(crate) prefix: Vec<Schema>,
     /// The schema every element from `prefix.len()` onward must satisfy.
     pub(crate) items: Option<Schema>,
-    /// Existential demands: the number of elements matching each facet's schema sits in its window.
-    pub(crate) contains: Vec<ContainsFacet>,
+    /// `contains` entries: the number of elements matching each entry's schema sits in its window.
+    pub(crate) contains: Vec<ContainsConstraint>,
 }
 
 impl ArrayLeaf {
     /// Whether every array satisfies this leaf, which makes it the `array` type written longhand.
-    /// Every facet has to be listed here, or a union folds the leaf into the type set and drops it.
+    /// Every keyword must be listed here, or a union merges the leaf into its type and drops it.
     pub(crate) fn spans_domain(&self) -> bool {
         self.lengths.is_unbounded()
             && matches!(self.distinctness, Distinctness::Unconstrained)
@@ -418,17 +418,17 @@ impl ArrayLeaf {
     }
 }
 
-/// One `contains` demand: how many elements match `schema`. An absent minimum means the draft
+/// One `contains` entry: how many elements match `schema`. An absent minimum means the draft
 /// default of one; an explicit one is normalized to absent.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct ContainsFacet {
+pub(crate) struct ContainsConstraint {
     pub(crate) schema: Schema,
     pub(crate) minimum: Option<BoundCardinality>,
     pub(crate) maximum: Option<BoundCardinality>,
 }
 
-impl ContainsFacet {
-    /// The smallest matching count the facet allows.
+impl ContainsConstraint {
+    /// The smallest matching count the entry allows.
     pub(crate) fn effective_minimum(&self) -> BoundCardinality {
         self.minimum
             .clone()
@@ -442,7 +442,7 @@ impl MaybeEmpty for ArrayLeaf {
     }
 }
 
-/// One demand produced by negation: the object must hold at least one entry that breaks the
+/// One requirement produced by negation: the object must hold at least one entry that breaks the
 /// stored rule.
 // Each variant names the rule an object has to break, which is what the shared suffix says.
 #[allow(clippy::enum_variant_names)]
@@ -465,13 +465,13 @@ pub(crate) enum ObjectViolation {
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct ObjectLeaf {
     pub(crate) sizes: LengthBounds,
-    /// Sorted, deduplicated. An object must carry every one of these keys.
+    /// Sorted, deduplicated. An object must have every one of these keys.
     pub(crate) required: Vec<Arc<str>>,
-    /// Every key must satisfy this schema, which is narrowed to the string domain.
+    /// Every key must satisfy this schema. It only constrains strings, since keys are strings.
     pub(crate) property_names: Option<Schema>,
-    /// The schema each named key must satisfy when the object carries it.
+    /// The schema each named key must satisfy when the object has it.
     pub(crate) properties: PropertyMap,
-    /// The schema every key matching the pattern must satisfy when the object carries it.
+    /// The schema every key matching the pattern must satisfy when the object has it.
     pub(crate) pattern_properties: PropertyMap,
     /// The schema every key `properties` does not name and no pattern in `pattern_properties`
     /// matches must satisfy; never `True` (normalized away).
@@ -488,17 +488,17 @@ impl ObjectLeaf {
         let values = self.property_names.as_ref()?.kind().finite_values()?;
         // Only a key whose own schema accepts nothing drops out of the count. Those keys are the
         // ones looked up in the name set, not the other way round: the property map hands them over
-        // in ascending order, so the set answers all of them in one pass.
+        // in ascending order, so the set checks all of them in one pass.
         let mut accepted = AscendingMembership::new(values);
-        let barred = self
+        let excluded = self
             .properties
             .iter()
             .filter(|(key, child)| matches!(child.kind(), SchemaKind::False) && accepted.holds(key))
             .count();
-        Some(BoundCardinality::from((values.len() - barred) as u64))
+        Some(BoundCardinality::from((values.len() - excluded) as u64))
     }
 
-    /// The size window with a finite set of accepted keys folded in as a ceiling: those keys are
+    /// The size window with a finite set of accepted keys merged in as a maximum: those keys are
     /// distinct, so they cap the property count just as `maxProperties` does.
     #[must_use]
     pub(crate) fn effective_sizes(&self) -> LengthBounds {
@@ -513,7 +513,7 @@ impl ObjectLeaf {
     }
 
     /// Whether every object satisfies this leaf, which makes it the `object` type written longhand.
-    /// Every facet has to be listed here, or a union folds the leaf into the type set and drops it.
+    /// Every keyword must be listed here, or a union merges the leaf into its type and drops it.
     pub(crate) fn spans_domain(&self) -> bool {
         self.sizes.is_unbounded()
             && self.required.is_empty()
@@ -524,7 +524,7 @@ impl ObjectLeaf {
             && self.violations.is_empty()
     }
 
-    /// The keys an object must carry, as a count bound.
+    /// The keys an object must have, as a count bound.
     #[must_use]
     pub(crate) fn required_count(&self) -> BoundCardinality {
         BoundCardinality::from(self.required.len() as u64)
@@ -536,20 +536,20 @@ impl MaybeEmpty for ObjectLeaf {
         if self.sizes.is_empty() {
             return true;
         }
-        let Some(ceiling) = self.effective_sizes().maximum else {
+        let Some(maximum) = self.effective_sizes().maximum else {
             return false;
         };
-        // A demand needs a key present to break its rule, just as a required key needs one to be,
-        // and a ceiling of zero leaves no slot for either.
-        if ceiling.is_zero() && !self.violations.is_empty() {
+        // A violation needs a key present to break its rule, just as a required key needs one to
+        // be, and a maximum of zero leaves no slot for either.
+        if maximum.is_zero() && !self.violations.is_empty() {
             return true;
         }
-        ceiling < self.required_count()
+        maximum < self.required_count()
             || self
                 .sizes
                 .minimum
                 .as_ref()
-                .is_some_and(|min| ceiling < *min)
+                .is_some_and(|min| maximum < *min)
     }
 }
 
@@ -705,7 +705,7 @@ impl<T> IntoIterator for AtLeastTwo<T> {
     }
 }
 
-/// A facet set accepting at least one value; the only way to build one is [`NonEmpty::new`].
+/// Constraints accepting at least one value; the only way to build one is [`NonEmpty::new`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct NonEmpty<T>(T);
 
@@ -796,14 +796,14 @@ impl<T: Ord> Bounds<T> {
 }
 
 impl<T: Discrete> Bounds<T> {
-    /// Fold windows that overlap or touch into one; windows with a value between them stay apart.
+    /// Merge windows that overlap or touch into one; windows with a value between them stay apart.
     pub(crate) fn merge_all(windows: Vec<Self>) -> Vec<Self> {
         // The window bounds are all that decides membership here, so every value between two of them
         // is one the pair leaves out.
         Self::merge_all_across_vacant_gaps(windows, |_, _| false)
     }
 
-    /// [`Bounds::merge_all`], folding a pair as well when `gap_is_vacant` reports that the values
+    /// [`Bounds::merge_all`], merging a pair as well when `gap_is_vacant` reports that the values
     /// strictly between the two ends it is handed are all rejected anyway. Their hull then holds
     /// no accepted value the pair did not, so the windows are as good as touching.
     pub(crate) fn merge_all_across_vacant_gaps(
@@ -815,7 +815,7 @@ impl<T: Discrete> Bounds<T> {
         }
         let count = windows.len();
         windows.sort_by(|left, right| left.minimum.cmp(&right.minimum));
-        // `reaches` only holds left-to-right, so order the windows before folding.
+        // `reaches` only holds left-to-right, so order the windows before merging.
 
         let mut merged: Vec<Self> = Vec::with_capacity(windows.len());
         for window in windows {
@@ -1056,7 +1056,7 @@ impl Hash for SchemaData {
     }
 }
 
-// Folds in the variant plus each child's cached hash - O(direct children), not the whole subtree.
+// Hashes the variant plus each child's cached hash - O(direct children), not the whole subtree.
 fn structural_hash(kind: &SchemaKind) -> u64 {
     let mut hasher = ahash::AHasher::default();
     kind.hash(&mut hasher);

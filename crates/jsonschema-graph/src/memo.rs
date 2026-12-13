@@ -108,7 +108,7 @@ impl SchemaGraph<'_> {
                     })
             })
             .collect();
-        let edges = FoldedEdges::new(self.nodes.len(), &edges, RepeatedEdges::Kept);
+        let edges = MergedEdges::new(self.nodes.len(), &edges, RepeatedEdges::Kept);
         let mut nodes = GraphNodes {
             graph: self,
             exclusive,
@@ -155,8 +155,8 @@ impl SchemaGraph<'_> {
 /// so it runs once per path. Inside a cycle, that repeats at every turn of it. Outside, it
 /// multiplies only when the schema where the paths split runs more than once itself.
 /// `nodes` tells which edges of a node run together only on some instances.
-pub fn memo_points(folded: &FoldedEdges, nodes: &mut impl MemoNodes) -> Vec<MemoNode> {
-    let edges = &folded.edges;
+pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Vec<MemoNode> {
+    let edges = &merged_edges.edges;
     let references = References::count(edges);
     // A member name is a new instance on every run
     let components = Components::compute(edges);
@@ -172,7 +172,7 @@ pub fn memo_points(folded: &FoldedEdges, nodes: &mut impl MemoNodes) -> Vec<Memo
     // A set of components fits one word, so they are checked 64 at a time
     for batch in 0..reaches.targets.len().div_ceil(64) {
         reaches.compute(batch * 64);
-        reached_twice_on_one_instance(nodes, folded, &components, &reaches, &mut found);
+        reached_twice_on_one_instance(nodes, merged_edges, &components, &reaches, &mut found);
     }
     let TwiceReached {
         mut memoized,
@@ -197,7 +197,7 @@ pub fn memo_points(folded: &FoldedEdges, nodes: &mut impl MemoNodes) -> Vec<Memo
             let component = components.of[node] as usize;
             references.referenced(node) && memoized[component] && leads[component]
         })
-        .map(|node| MemoNode(folded.original[node]))
+        .map(|node| MemoNode(merged_edges.original[node]))
         .collect()
 }
 
@@ -241,10 +241,10 @@ pub enum RepeatedEdges {
 }
 
 /// Every node's edges, with each subschema that holds only a reference, and that no reference
-/// leads to, folded into the edges leading to it: those lead to the reference target instead.
-/// Such a subschema runs exactly where its target does, so the analysis gives the same answer on
+/// leads to, merged into the edges leading to it: those lead to the reference target instead.
+/// Such a subschema runs exactly where its target does, so the analysis gives the same result on
 /// fewer nodes.
-pub struct FoldedEdges {
+pub struct MergedEdges {
     /// Edges between the nodes left, numbered anew. A node's edges keep their positions.
     edges: EdgeList,
     /// The node each new number stands for.
@@ -262,7 +262,7 @@ struct FoldedNode {
     /// The target of the node's first edge.
     target: u32,
     edges: u32,
-    /// The node's new number, or `FOLDED`.
+    /// The node's new number, or `MERGED_AWAY`.
     renumbered: u32,
     /// The node whose edges led to this one last, plus one.
     seen_from: u32,
@@ -274,9 +274,9 @@ struct FoldedNode {
     referenced: bool,
 }
 
-const FOLDED: u32 = u32::MAX;
+const MERGED_AWAY: u32 = u32::MAX;
 
-impl FoldedEdges {
+impl MergedEdges {
     /// The edges of `node_count` nodes from `edges` in any order; a node's edges keep the order
     /// they come in.
     ///
@@ -284,7 +284,7 @@ impl FoldedEdges {
     ///
     /// If there are 2^32 edges or more.
     #[must_use]
-    pub fn new(node_count: usize, edges: &[AppliedEdge], repeated: RepeatedEdges) -> FoldedEdges {
+    pub fn new(node_count: usize, edges: &[AppliedEdge], repeated: RepeatedEdges) -> MergedEdges {
         let mut nodes = vec![
             FoldedNode {
                 target: 0,
@@ -325,7 +325,7 @@ impl FoldedEdges {
                 && node.target != node_id
                 && !node.referenced
             {
-                node.renumbered = FOLDED;
+                node.renumbered = MERGED_AWAY;
             } else {
                 node.renumbered = to_u32(original.len());
                 original.push(node_id);
@@ -342,14 +342,14 @@ impl FoldedEdges {
         let mut keywords = vec![Keyword::AllOf; count];
         for edge in edges {
             let from = nodes[edge.from.index()].renumbered;
-            if from == FOLDED {
+            if from == MERGED_AWAY {
                 continue;
             }
             let start = &mut starts[from as usize + 1];
             let index = *start as usize;
             *start += 1;
             let to = nodes[edge.to.index()];
-            (targets[index], kinds[index]) = if to.renumbered == FOLDED {
+            (targets[index], kinds[index]) = if to.renumbered == MERGED_AWAY {
                 (
                     nodes[to.target as usize].renumbered,
                     edge.kind.bits | REFERENCE,
@@ -360,7 +360,7 @@ impl FoldedEdges {
             written[index] = edge.to.0;
             keywords[index] = edge.kind.keyword;
         }
-        let mut folded = FoldedEdges {
+        let mut merged_edges = MergedEdges {
             edges: EdgeList {
                 starts,
                 targets,
@@ -372,9 +372,9 @@ impl FoldedEdges {
             keywords,
         };
         if repeated == RepeatedEdges::Merged {
-            folded.merge_repeated();
+            merged_edges.merge_repeated();
         }
-        folded
+        merged_edges
     }
 
     /// Drops every edge that has the target before folding and the kind of an earlier edge of
@@ -431,11 +431,11 @@ impl FoldedEdges {
         keywords.truncate(kept);
     }
 
-    /// The keywords of the edges of `node`, in the order of its edges. Empty for a folded node.
+    /// The keywords of `node`'s edges, in the order of its edges. Empty for a node merged away.
     #[must_use]
     pub fn keywords(&self, node: MemoNode) -> &[Keyword] {
         match self.nodes[node.index()].renumbered {
-            FOLDED => &[],
+            MERGED_AWAY => &[],
             number => {
                 let number = number as usize;
                 let (start, end) = (self.edges.starts[number], self.edges.starts[number + 1]);
@@ -448,7 +448,7 @@ impl FoldedEdges {
     ///
     /// # Panics
     ///
-    /// If `node` is folded or has no edge at `position`.
+    /// If `node` was merged away or has no edge at `position`.
     #[must_use]
     pub fn target(&self, node: MemoNode, position: usize) -> MemoNode {
         let number = self.nodes[node.index()].renumbered as usize;
@@ -718,7 +718,7 @@ struct TwiceReached {
 /// `nodes` tells by the node, for the components in the batch.
 fn reached_twice_on_one_instance(
     nodes: &mut impl MemoNodes,
-    folded: &FoldedEdges,
+    merged_edges: &MergedEdges,
     components: &Components,
     reaches: &Reaches<'_>,
     found: &mut TwiceReached,
@@ -735,7 +735,7 @@ fn reached_twice_on_one_instance(
     let mut properties: Vec<Option<Vec<(u64, usize)>>> = Vec::new();
     // The nodes each edge runs on its instance, by position
     let mut same_instance: Vec<Option<Vec<u32>>> = Vec::new();
-    let edges = &folded.edges;
+    let edges = &merged_edges.edges;
     let mut visited = vec![false; edges.node_count()];
     // Nodes an edge of the node at hand runs on its instance
     let mut reached = vec![false; edges.node_count()];
@@ -766,7 +766,7 @@ fn reached_twice_on_one_instance(
         }
         groups.clear(targets.len());
         if same_count > 1 {
-            groups.fill(nodes.exclusive_edges(MemoNode(folded.original[node])));
+            groups.fill(nodes.exclusive_edges(MemoNode(merged_edges.original[node])));
         }
         // Only components two edges can both lead into on one instance can be recorded
         let mut suspect = suspects(kinds, &reach_at[..targets.len()], &rows, &groups);
@@ -791,7 +791,7 @@ fn reached_twice_on_one_instance(
                 if row[same_step] & revisited == 0 {
                     continue;
                 }
-                walk.run(folded, node, position, &mut visited);
+                walk.run(merged_edges, node, position, &mut visited);
                 for &member in &walk.seen {
                     let bit = reaches.component_bit(components.of[member as usize]) & revisited;
                     if bit == 0 {
@@ -835,7 +835,7 @@ fn reached_twice_on_one_instance(
                 FROM_OBJECT => JsonTypeSet::from(JsonType::Object),
                 FROM_ARRAY => JsonTypeSet::from(JsonType::Array),
                 FROM_ANY => JsonTypeSet::all(),
-                _ => with_integers(nodes.accepted_types(folded.written(node, position))),
+                _ => with_integers(nodes.accepted_types(merged_edges.written(node, position))),
             };
             reaching += 1;
         }
@@ -889,7 +889,7 @@ fn reached_twice_on_one_instance(
                 if one_steps & other_steps & SAME != 0 && components.cyclic[component as usize] {
                     for position in [first, second] {
                         if same_instance[position].is_none() {
-                            walk.run(folded, node, position, &mut visited);
+                            walk.run(merged_edges, node, position, &mut visited);
                             walk.seen.sort_unstable();
                             same_instance[position] = Some(walk.seen.clone());
                         }
@@ -913,8 +913,13 @@ fn reached_twice_on_one_instance(
                     let by_name = *by_name.get_or_insert_with(|| {
                         for position in [first, second] {
                             if properties[position].is_none() {
-                                let mut applied =
-                                    properties_applied(nodes, folded, node, position, &mut visited);
+                                let mut applied = properties_applied(
+                                    nodes,
+                                    merged_edges,
+                                    node,
+                                    position,
+                                    &mut visited,
+                                );
                                 applied.sort_unstable();
                                 properties[position] = Some(applied);
                             }
@@ -1592,16 +1597,16 @@ fn overlaps(one: u8, other: u8) -> bool {
 /// `visited` is all `false` before and after.
 fn properties_applied(
     nodes: &impl MemoNodes,
-    folded: &FoldedEdges,
+    merged_edges: &MergedEdges,
     node: usize,
     position: usize,
     visited: &mut [bool],
 ) -> Vec<(u64, usize)> {
     let hasher = RandomState::with_seeds(0, 0, 0, 0);
     let name = |node: usize, position: usize| {
-        hasher.hash_one(nodes.property_name(MemoNode(folded.original[node]), position))
+        hasher.hash_one(nodes.property_name(MemoNode(merged_edges.original[node]), position))
     };
-    let edges = &folded.edges;
+    let edges = &merged_edges.edges;
     let mut properties = Vec::new();
     let (targets, kinds) = edges.edges(node);
     let start = targets[position] as usize;
@@ -1644,9 +1649,15 @@ struct SameInstanceWalk {
 impl SameInstanceWalk {
     /// Finds the nodes the subschema of `node`'s edge at `position` runs on its instance, itself
     /// included. `visited` is all `false` before and after.
-    fn run(&mut self, folded: &FoldedEdges, node: usize, position: usize, visited: &mut [bool]) {
+    fn run(
+        &mut self,
+        merged_edges: &MergedEdges,
+        node: usize,
+        position: usize,
+        visited: &mut [bool],
+    ) {
         self.seen.clear();
-        let edges = &folded.edges;
+        let edges = &merged_edges.edges;
         let (targets, kinds) = edges.edges(node);
         if step(kinds[position]) != SAME {
             return;

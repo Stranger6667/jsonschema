@@ -626,7 +626,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// Draft 2019-09/2020-12). Original `$ref` values are preserved, and the bundled
     /// document validates identically.
     ///
-    /// An embedded resource of another draft carries both `id` and `$id`, so its own draft and
+    /// An embedded resource of another draft has both `id` and `$id`, so its own draft and
     /// the root's both find it.
     ///
     /// # Errors
@@ -1132,7 +1132,7 @@ impl PatternOptions<FancyRegex> {
             _marker: PhantomData,
         }
     }
-    /// Limit backtracking steps per match. A match past it is undecided, and validation fails
+    /// Limit backtracking steps per match. A match past it has no result, and validation fails
     /// with an error only when the result depends on it.
     ///
     /// Default is `1_000_000`.

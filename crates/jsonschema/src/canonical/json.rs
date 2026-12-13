@@ -286,7 +286,7 @@ pub fn canonical_number(raw: &str) -> Option<Cow<'_, str>> {
         }
         let digits_start = idx;
         while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-            // Saturates: steers the branch below; scientific form recomputes exactly.
+            // Saturates: only picks the branch below; scientific form recomputes exactly.
             exponent = exponent
                 .saturating_mul(10)
                 .saturating_add(i64::from(bytes[idx] - b'0'));
@@ -312,7 +312,7 @@ pub fn canonical_number(raw: &str) -> Option<Cow<'_, str>> {
     }
 
     // In-cap plain decimal with a non-zero last digit is already canonical: nothing is left to strip,
-    // so the fraction run is exactly the point offset the expansion carries, under the same cap.
+    // so the fraction run is exactly the point offset the expansion has, under the same cap.
     if !has_exponent && integer_within_cap && fraction_within_cap && bytes[fraction_end - 1] != b'0'
     {
         return Some(Cow::Borrowed(raw));
@@ -371,8 +371,8 @@ pub fn canonical_number(raw: &str) -> Option<Cow<'_, str>> {
     Some(Cow::Owned(output))
 }
 
-/// Parsed number facets needed past the digit buffer: fraction length, the exact exponent digits (the
-/// `i64` working exponent saturates; the slice keeps a leading `-`), and the sign.
+/// Parsed number parts needed past the digit buffer: fraction length, the exact exponent digits
+/// (the `i64` working exponent saturates; the slice keeps a leading `-`), and the sign.
 #[cfg(feature = "arbitrary-precision")]
 struct NumberParts<'a> {
     fraction_len: usize,
@@ -419,8 +419,9 @@ fn canonical_fractional_number(
     Some(output)
 }
 
-/// Scientific normal form `d[.rest]e{E}` for values whose plain expansion exceeds `MAX_EXPANDED_INTEGER_DIGITS`.
-/// `digits` carry `digits x 10^(exponent - fraction_len)`, so `E = exponent + len(digits) - fraction_len - 1`.
+/// Scientific normal form `d[.rest]e{E}` for values whose plain expansion exceeds
+/// `MAX_EXPANDED_INTEGER_DIGITS`. `digits` encode `digits x 10^(exponent - fraction_len)`, so
+/// `E = exponent + len(digits) - fraction_len - 1`.
 #[cfg(feature = "arbitrary-precision")]
 fn canonical_scientific_number(digits: &[u8], parts: &NumberParts<'_>) -> Option<String> {
     use num_bigint::BigInt;

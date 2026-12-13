@@ -1162,7 +1162,7 @@ fn crawl_owned_schema<'r, 'doc>(
 }
 
 /// Index the subschemas below `subschema`, which declares `$schema`, under that `$schema` when
-/// their resource root does not settle their vocabularies: `subschema` has no id, or its
+/// their resource root does not decide their vocabularies: `subschema` has no id, or its
 /// `$schema` names a custom meta-schema, whose vocabularies an embedded resource without a
 /// `$schema` also takes. A subschema below with a `$schema` of its own starts its own scope.
 #[cold]
@@ -1606,7 +1606,7 @@ fn resolve_deferred_target<'a>(
 /// Whether `pointer_path` leads from the document root to a node the crawl of that root visits
 /// with the base URI and draft `resolve_deferred_target` computes for it: every step enters a
 /// subschema keyword of the enclosing schema the way `Draft::walk_children` does, and no
-/// container of subschemas carries a `$schema` or an id.
+/// container of subschemas has a `$schema` or an id.
 fn is_crawled_path(root: &Value, root_draft: Draft, pointer_path: &str) -> bool {
     let Some(rest) = pointer_path.strip_prefix('/') else {
         return pointer_path.is_empty();

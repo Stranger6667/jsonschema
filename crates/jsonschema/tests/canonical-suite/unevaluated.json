@@ -2214,7 +2214,7 @@
     ]
   },
   {
-    "description": "ir: dependentSchemas beside if, then and else split together, carrying a sibling allOf into every case",
+    "description": "ir: dependentSchemas beside if, then and else split together, passing a sibling allOf into every case",
     "schema": {
       "type": "object",
       "allOf": [{"properties": {"z": {"type": "integer"}}}],
@@ -2661,7 +2661,7 @@
     ]
   },
   {
-    "description": "raw: a conditional whose body carries an anchor keeps the document raw, since a copy would register it twice",
+    "description": "raw: a conditional whose body has an anchor keeps the document raw, since a copy would register it twice",
     "schema": {
       "type": "object",
       "if": {"required": ["a"]},

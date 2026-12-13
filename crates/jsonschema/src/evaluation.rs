@@ -626,7 +626,7 @@ pub(crate) struct EvaluationArena {
     chunks: Vec<Vec<EvaluationNode>>,
     len: usize,
     positions: InstancePositions,
-    /// Every run, by the index its child link carries.
+    /// Every run, by the index its child link holds.
     runs: Vec<ItemRun>,
     /// How many items all runs hold: the next run's offset into `run_locations`.
     run_items: u32,

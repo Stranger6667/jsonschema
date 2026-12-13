@@ -2885,7 +2885,7 @@ mod tests {
         }
     }
 
-    /// The hostname ceiling, too long to write out as a case above.
+    /// The maximum hostname length, too long to write out as a case above.
     #[test]
     fn the_longest_hostname_is_accepted() {
         let label = "a".repeat(63);
@@ -2895,7 +2895,7 @@ mod tests {
         assert_eq!(BuiltinFormat::Hostname.length_window(), Some((1, 253)));
     }
 
-    /// The exact window ends, which no corpus is guaranteed to carry.
+    /// The exact window ends, which no corpus is guaranteed to contain.
     #[test_case("00:00:00Z", BuiltinFormat::Time; "shortest time")]
     #[test_case("0000-01-01T00:00:00Z", BuiltinFormat::DateTime; "shortest date-time")]
     #[test_case("P1D", BuiltinFormat::Duration; "shortest duration")]
