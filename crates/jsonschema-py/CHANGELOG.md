@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `CanonicalSchema.satisfiability()` answering `UNKNOWN` for a `$ref` beside other `allOf` or `anyOf` branches.
+
+### Performance
+
+- `CanonicalSchema.satisfiability()` up to 100x faster for schemas whose `$ref`s sit beside other `allOf` branches.
+
 ## [0.66.0] - 2026-12-12
 
 ### Added

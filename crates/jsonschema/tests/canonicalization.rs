@@ -4970,6 +4970,35 @@ fn satisfiability_reads_a_value_against_a_recursive_definition(schema: &Value) {
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
 }
 
+// Both definitions of a level point at both of the next one, so the paths from the first level to
+// the last double per level while the targets a value meets stay two per level.
+#[test]
+fn satisfiability_reads_a_value_against_definitions_every_level_shares() {
+    let mut definitions = Map::new();
+    for level in 0..20 {
+        let next = level + 1;
+        let both = json!({"allOf": [
+            {"$ref": format!("#/$defs/left{next}")},
+            {"$ref": format!("#/$defs/right{next}")}
+        ]});
+        definitions.insert(format!("left{level}"), both.clone());
+        definitions.insert(format!("right{level}"), both);
+    }
+    definitions.insert(
+        "left20".to_string(),
+        json!({"properties": {"child": {"$ref": "#/$defs/left20"}}}),
+    );
+    definitions.insert(
+        "right20".to_string(),
+        json!({"properties": {"other": {"type": ["string", "null"]}}}),
+    );
+    let canonical = canonicalize(
+        &json!({"$defs": definitions, "$ref": "#/$defs/left0", "required": ["child"]}),
+    )
+    .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
+
 fn expression_tree(choice: &str, required: &[&str]) -> Value {
     json!({
         "$ref": "#/$defs/Root",

@@ -135,6 +135,10 @@ pub(crate) struct CanonicalizationContext {
     opened: RefCell<Vec<Arc<str>>>,
     /// Whether a containment proof took every intersection it was allowed.
     proof_outgrew: Cell<bool>,
+    /// Whether each target asked about so far names one this run cannot read, in its body or
+    /// through the targets that body names. A value is checked against one schema at every level
+    /// of the value, and each check asks about the same targets.
+    unreadable_targets: RefCell<AHashMap<Arc<str>, bool>>,
     /// Intersections this run may still take before giving up. An `allOf` over unions multiplies them.
     intersections_left: Cell<u64>,
     /// Variants the conditional splits of this run may still produce. Nesting multiplies them.
@@ -193,6 +197,7 @@ impl CanonicalizationContext {
             attempted: RefCell::new(Vec::new()),
             opened: RefCell::new(Vec::new()),
             proof_outgrew: Cell::new(false),
+            unreadable_targets: RefCell::new(AHashMap::new()),
         }
     }
 
@@ -243,6 +248,7 @@ impl CanonicalizationContext {
         // Found over the bodies, so an edited map is asked again.
         self.guarded.take();
         self.settled.get_mut().clear();
+        self.unreadable_targets.get_mut().clear();
         Arc::make_mut(definitions)
     }
 
@@ -279,6 +285,18 @@ impl CanonicalizationContext {
             return None;
         }
         self.definitions.as_ref()?.get(uri)
+    }
+
+    /// Whether the target `uri` names holds a pointer this run cannot read, where
+    /// [`Self::remember_unreadable_target`] recorded it.
+    pub(crate) fn unreadable_target(&self, uri: &str) -> Option<bool> {
+        self.unreadable_targets.borrow().get(uri).copied()
+    }
+
+    pub(crate) fn remember_unreadable_target(&self, uri: &Arc<str>, unreadable: bool) {
+        self.unreadable_targets
+            .borrow_mut()
+            .insert(Arc::clone(uri), unreadable);
     }
 
     /// The body `uri` names where a containment proof may assume it inside another target, cycle

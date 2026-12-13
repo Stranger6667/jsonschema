@@ -1,7 +1,7 @@
 //! Set algebra over canonical IR nodes.
 use std::{cell::Cell, collections::BTreeSet, ops::ControlFlow, sync::Arc};
 
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 use serde_json::Value;
 
 use crate::{
@@ -5060,10 +5060,33 @@ fn accepts_in_form(
     form: NumberForm,
     ctx: &CanonicalizationContext,
 ) -> Verdict {
+    accepts_one_value(
+        schema,
+        value,
+        uncheckable,
+        form,
+        ctx,
+        &mut TargetVerdicts::new(),
+    )
+}
+
+/// What each target read so far says about one value. Several pointers to one target meet the
+/// value where a schema combines them, and targets combining the same ones nest.
+type TargetVerdicts = AHashMap<Arc<str>, Verdict>;
+
+/// [`accepts_in_form`] with the targets already read against `value`.
+fn accepts_one_value(
+    schema: &Schema,
+    value: &Value,
+    uncheckable: UncheckableFacet,
+    form: NumberForm,
+    ctx: &CanonicalizationContext,
+    targets: &mut TargetVerdicts,
+) -> Verdict {
     // The intersection below reads no target on a cycle, so a schema naming one is read against
     // the value keyword by keyword.
     if holds_unreadable_reference(schema, ctx) {
-        return accepts_through_cycles(schema, value, uncheckable, form, ctx);
+        return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
     }
     let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
     // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
@@ -5080,6 +5103,11 @@ fn accepts_in_form(
     }
     let accepted = resolved(intersection, ctx);
     if accepted != member {
+        // An intersection that kept a pointer beside the value differs from the value in form
+        // alone, which rejects nothing: whether the target accepts the value is still open.
+        if contains_reference(&accepted) {
+            return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
+        }
         if matches!(form, NumberForm::Both) || ctx.integer_valued_numbers_are_integers() {
             return Verdict::Rejects;
         }
@@ -5098,37 +5126,58 @@ fn accepts_in_form(
     Verdict::Accepts
 }
 
-/// Whether a schema naming a target on a cycle accepts `value`. A target opens where the value
-/// reaches it; every cycle through a guarded one passes a property or an element, which the value
-/// has finitely many of.
-fn accepts_through_cycles(
+/// Whether a schema naming a target accepts `value`, where intersecting the two leaves the pointer
+/// unread. A target opens where the value reaches it; every cycle through a guarded one passes a
+/// property or an element, which the value has finitely many of.
+fn accepts_keyword_by_keyword(
     schema: &Schema,
     value: &Value,
     uncheckable: UncheckableFacet,
     form: NumberForm,
     ctx: &CanonicalizationContext,
+    targets: &mut TargetVerdicts,
 ) -> Verdict {
-    let accepts = |schema: &Schema| accepts_in_form(schema, value, uncheckable, form, ctx);
+    let accepts = |schema: &Schema, targets: &mut TargetVerdicts| {
+        accepts_one_value(schema, value, uncheckable, form, ctx, targets)
+    };
     match schema.kind() {
-        SchemaKind::Reference(uri) => ctx
-            .definition(uri)
-            .or_else(|| ctx.guarded_target(uri))
-            .map_or(Verdict::Unknown, accepts),
+        SchemaKind::Reference(uri) => {
+            if let Some(known) = targets.get(uri) {
+                return *known;
+            }
+            let verdict = ctx
+                .definition(uri)
+                .or_else(|| ctx.guarded_target(uri))
+                .map_or(Verdict::Unknown, |target| accepts(target, targets));
+            targets.insert(Arc::clone(uri), verdict);
+            verdict
+        }
         // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one is not an
         // acceptance of the other under `not`.
-        SchemaKind::Not(inner) if ctx.integer_valued_numbers_are_integers() => match accepts(inner)
-        {
-            Verdict::Accepts => Verdict::Rejects,
-            Verdict::Rejects => Verdict::Accepts,
-            Verdict::Unknown => Verdict::Unknown,
-        },
-        SchemaKind::AllOf(branches) => Verdict::all(branches.as_slice().iter().map(accepts)),
-        SchemaKind::AnyOf(branches) => Verdict::any(branches.as_slice().iter().map(accepts)),
+        SchemaKind::Not(inner) if ctx.integer_valued_numbers_are_integers() => {
+            match accepts(inner, targets) {
+                Verdict::Accepts => Verdict::Rejects,
+                Verdict::Rejects => Verdict::Accepts,
+                Verdict::Unknown => Verdict::Unknown,
+            }
+        }
+        SchemaKind::AllOf(branches) => Verdict::all(
+            branches
+                .as_slice()
+                .iter()
+                .map(|branch| accepts(branch, targets)),
+        ),
+        SchemaKind::AnyOf(branches) => Verdict::any(
+            branches
+                .as_slice()
+                .iter()
+                .map(|branch| accepts(branch, targets)),
+        ),
         SchemaKind::OneOf(branches) => {
             let mut accepted = 0_usize;
             let mut undecided = false;
             for branch in branches {
-                match accepts(branch) {
+                match accepts(branch, targets) {
                     Verdict::Accepts => accepted += 1,
                     Verdict::Unknown => undecided = true,
                     Verdict::Rejects => {}
@@ -5207,44 +5256,70 @@ fn accepts_as_written(accepted: &Schema, value: &Value, ctx: &CanonicalizationCo
 ///
 /// A name on a cycle is one of those: the context declines it, so the walk sees no target for it.
 fn holds_unreadable_reference(schema: &Schema, ctx: &CanonicalizationContext) -> bool {
-    unreadable_reference(schema, ctx, &mut AHashSet::new())
+    unreadable_reference(
+        schema,
+        ctx,
+        &mut ReferenceWalk {
+            opened: AHashSet::new(),
+            skipped: false,
+        },
+    )
 }
 
-/// `walked` holds the targets already read. An unreadable one ends the whole walk at the first
-/// name that reaches it, so a second visit only ever repeats a "readable" answer.
+/// The targets one walk for an unreadable pointer has opened.
+struct ReferenceWalk {
+    opened: AHashSet<Arc<str>>,
+    /// Whether the walk passed a target it had opened without an answer the context records, so a
+    /// "readable" answer below it may still change once that target is read.
+    skipped: bool,
+}
+
+/// An unreadable target ends the whole walk at the first name that reaches it.
 fn unreadable_reference(
     schema: &Schema,
     ctx: &CanonicalizationContext,
-    walked: &mut AHashSet<Arc<str>>,
+    walk: &mut ReferenceWalk,
 ) -> bool {
     match schema.kind() {
         SchemaKind::Reference(uri) => {
-            if walked.contains(uri) {
+            if let Some(known) = ctx.unreadable_target(uri) {
+                return known;
+            }
+            if walk.opened.contains(uri) {
+                walk.skipped = true;
                 return false;
             }
             let Some(target) = ctx.definition(uri) else {
                 return true;
             };
-            walked.insert(Arc::clone(uri));
-            unreadable_reference(target, ctx, walked)
+            walk.opened.insert(Arc::clone(uri));
+            let skipped_before = std::mem::replace(&mut walk.skipped, false);
+            let unreadable = unreadable_reference(target, ctx, walk);
+            // A path to an unreadable target holds wherever the walk started; "readable" holds only
+            // where the walk below skipped nothing.
+            if unreadable || !walk.skipped {
+                ctx.remember_unreadable_target(uri, unreadable);
+            }
+            walk.skipped |= skipped_before;
+            unreadable
         }
         SchemaKind::Not(inner) | SchemaKind::TypedGroup { body: inner, .. } => {
-            unreadable_reference(inner, ctx, walked)
+            unreadable_reference(inner, ctx, walk)
         }
         SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
             .as_slice()
             .iter()
-            .any(|branch| unreadable_reference(branch, ctx, walked)),
+            .any(|branch| unreadable_reference(branch, ctx, walk)),
         SchemaKind::OneOf(branches) => branches
             .iter()
-            .any(|branch| unreadable_reference(branch, ctx, walked)),
+            .any(|branch| unreadable_reference(branch, ctx, walk)),
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
             leaf.prefix
                 .iter()
                 .chain(&leaf.items)
                 .chain(leaf.contains.iter().map(|facet| &facet.schema))
-                .any(|schema| unreadable_reference(schema, ctx, walked))
+                .any(|schema| unreadable_reference(schema, ctx, walk))
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
@@ -5258,7 +5333,7 @@ fn unreadable_reference(
                     | ObjectViolation::PatternValueFails { schema, .. } => schema,
                     ObjectViolation::UndeclaredValueFails { additional, .. } => additional,
                 }))
-                .any(|schema| unreadable_reference(schema, ctx, walked))
+                .any(|schema| unreadable_reference(schema, ctx, walk))
         }
         SchemaKind::MultiType(_)
         | SchemaKind::String(_)

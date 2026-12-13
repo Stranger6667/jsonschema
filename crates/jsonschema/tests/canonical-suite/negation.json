@@ -4880,6 +4880,7 @@
   {
     "description": "a negation kept symbolic resolves a reference whose negation has a structural form",
     "schema": {"not": {"prefixItems": [true], "allOf": [{"$ref": "#/$defs/d"}], "unevaluatedItems": {"type": "integer"}}, "$defs": {"d": {"minItems": 1}}},
+    "satisfiability": "yes",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$defs": {"d": {"anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"minItems": 1, "type": "array"}]}},
