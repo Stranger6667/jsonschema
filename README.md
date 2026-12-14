@@ -82,7 +82,7 @@ Try `jsonschema` in the browser in the WebAssembly [playground](https://jsonsche
 - ✨ Meta-schema validation for schema documents, including custom metaschemas
 - 🧮 Experimental schema canonicalization
 - 🧩 Validation of raw JSON text and custom in-memory JSON representations
-- 🔗 Bindings for [Python](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-py) and [Ruby](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-rb)
+- 🔗 Bindings for [Python](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-py) and [Ruby](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-rb), and a [SQLite extension](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-sqlite)
 - 🚀 WebAssembly support
 - 💻 Command Line Interface
 

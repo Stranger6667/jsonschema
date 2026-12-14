@@ -30,6 +30,10 @@ test-rs *FLAGS:
 test-py *FLAGS:
   uvx --with="crates/jsonschema-py[tests]" --with=crates/jsonschema-testsuite-pyo3 --refresh pytest crates/jsonschema-py/tests-py -rs {{FLAGS}}
 
+test-sqlite *FLAGS:
+  cargo build -p jsonschema-sqlite
+  uvx --with pytest pytest crates/jsonschema-sqlite/tests-py {{FLAGS}}
+
 test-py-no-rebuild *FLAGS:
   uvx --with="crates/jsonschema-py[tests]" --with=crates/jsonschema-testsuite-pyo3 pytest crates/jsonschema-py/tests-py -rs {{FLAGS}}
 
