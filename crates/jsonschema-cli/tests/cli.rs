@@ -3326,6 +3326,23 @@ const TREE_WITH_NOTES: &str = r##"{
         "Note": {"type": "object", "properties": {"kind": {"const": "note"}}, "required": ["kind"]}
     }
 }"##;
+const TITLED_TREE: &str = r##"{
+    "$ref": "#/$defs/Node",
+    "$defs": {
+        "Node": {"oneOf": [{"title": "Leaf", "$ref": "#/$defs/Leaf"}, {"title": "Branch", "$ref": "#/$defs/Branch"}]},
+        "Leaf": {"type": "object", "properties": {"kind": {"const": "leaf"}, "value": {"type": "integer"}}, "required": ["kind"]},
+        "Branch": {"type": "object", "properties": {"kind": {"const": "branch"}, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}, "required": ["kind"]}
+    }
+}"##;
+const TITLED_TREE_WITH_NOTES: &str = r##"{
+    "$ref": "#/$defs/Node",
+    "$defs": {
+        "Node": {"oneOf": [{"title": "Leaf", "$ref": "#/$defs/Leaf"}, {"title": "Branch", "$ref": "#/$defs/Branch"}, {"title": "Note", "$ref": "#/$defs/Note"}]},
+        "Leaf": {"type": "object", "properties": {"kind": {"const": "leaf"}, "value": {"type": "integer"}}, "required": ["kind"]},
+        "Branch": {"type": "object", "properties": {"kind": {"const": "branch"}, "children": {"type": "array", "items": {"$ref": "#/$defs/Node"}}}, "required": ["kind"]},
+        "Note": {"type": "object", "properties": {"kind": {"const": "note"}}, "required": ["kind"]}
+    }
+}"##;
 
 const SETTINGS: &str = r##"{
     "type": "object",
@@ -3343,6 +3360,22 @@ const SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
         "Count": {"type": "integer", "minimum": 0}
     }
 }"##;
+const TITLED_SETTINGS: &str = r##"{
+    "type": "object",
+    "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
+    "$defs": {
+        "Duration": {"title": "Timeout", "type": "string", "pattern": "^(\\d+)(s|m)$"},
+        "Count": {"title": "Retries", "type": "integer"}
+    }
+}"##;
+const TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
+    "type": "object",
+    "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
+    "$defs": {
+        "Duration": {"title": "Timeout", "type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
+        "Count": {"title": "Retries", "type": "integer", "minimum": 0}
+    }
+}"##;
 
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
@@ -3353,6 +3386,8 @@ const STRING_ANY_OF_SHORT: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value
 const INTEGER_OR_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string"}]}}}"##;
 const NON_NEGATIVE_INTEGER_OR_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string"}], "minimum": 0}}}"##;
 const INTEGER_OR_SHORT_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "integer"}, {"type": "string", "maxLength": 3}]}}}"##;
+const TITLED_INTEGER_OR_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"title": "Integer", "type": "integer"}, {"title": "String", "type": "string"}]}}}"##;
+const TITLED_INTEGER_OR_SHORT_STRING: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"title": "Integer", "type": "integer"}, {"title": "Short string", "type": "string", "maxLength": 3}]}}}"##;
 
 const INLINE_PROPERTY: &str = r#"{"type": "object", "properties": {"a": {"type": "string"}}}"#;
 const PROPERTY_FROM_NEW_DEFINITION: &str = r##"{"type": "object", "properties": {"a": {"$ref": "#/$defs/A"}}, "$defs": {"A": {"type": "string", "maxLength": 3}}}"##;
@@ -3397,6 +3432,12 @@ const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/
 #[test_case(INLINE_PROPERTY, PROPERTY_FROM_NEW_DEFINITION, &[], 1, "compare_root_with_new_definition"; "narrowing located at a root referring to a new definition")]
 #[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
 #[test_case(ROOT_AT_EMBEDDED_ITEM, ROOT_AT_EMBEDDED_SHORT_ITEM, &[], 1, "compare_embedded_resource_replaced"; "narrowing located at a root referring to an embedded resource with another identifier")]
+#[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &[], 1, "compare_titled_alternative_removed"; "narrowing located in a removed alternative with a title")]
+#[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &["--output", "json"], 1, "compare_json_titled_alternative_removed"; "json report locating a removed alternative with a title")]
+#[test_case(TITLED_INTEGER_OR_STRING, TITLED_INTEGER_OR_SHORT_STRING, &[], 1, "compare_titled_alternative_changed"; "narrowing located in an alternative with a title changed in place")]
+#[test_case(TITLED_INTEGER_OR_STRING, TITLED_INTEGER_OR_SHORT_STRING, &["--output", "json"], 1, "compare_json_titled_alternative_changed"; "json report locating an alternative with a title changed in place")]
+#[test_case(TITLED_SETTINGS, TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &[], 1, "compare_titled_definitions"; "changes located in definitions with titles")]
+#[test_case(TITLED_SETTINGS, TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &["--output", "json"], 1, "compare_json_titled_definitions"; "json report locating changes in definitions with titles")]
 #[test_case(ANY_STRING, EMAIL, &[], 0, "compare_equal"; "format as an annotation")]
 #[test_case(ANY_STRING, EMAIL, &["--assert-format"], 1, "compare_format_asserted"; "format as an assertion")]
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, &[], 0, "compare_equal"; "one schema under two drafts")]

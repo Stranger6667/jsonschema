@@ -6,7 +6,8 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
   "narrowed_at": [
     {
       "document": "new",
-      "pointer": "/$defs/Leaf"
+      "pointer": "/$defs/Leaf",
+      "title": null
     }
   ],
   "narrowing": "yes",

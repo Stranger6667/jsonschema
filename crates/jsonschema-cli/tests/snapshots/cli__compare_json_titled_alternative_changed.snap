@@ -1,0 +1,26 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+{
+  "narrowed_at": [
+    {
+      "document": "new",
+      "pointer": "/$defs/Value/anyOf/1",
+      "title": "Short string"
+    }
+  ],
+  "narrowing": "yes",
+  "narrowing_reason": null,
+  "narrowing_undecided_at": [],
+  "newly_accepted": null,
+  "no_longer_accepted": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "minLength": 4,
+    "type": "string"
+  },
+  "widened_at": [],
+  "widening": "no",
+  "widening_reason": null,
+  "widening_undecided_at": []
+}
