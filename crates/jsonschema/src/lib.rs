@@ -1988,7 +1988,7 @@ pub mod meta {
         // runtime validator is resolved lazily by draft only for the `evaluate` path (`AsRef`).
         enum MetaValidatorInner<'a> {
             // `accepts` answers `is_valid` and accepts the same schemas as `validator`.
-            #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             Borrowed {
                 validator: &'a Validator,
                 accepts: &'a Validator,
@@ -2003,13 +2003,10 @@ pub mod meta {
             },
         }
 
-        // `borrowed` is the only method using `'a`; it is absent on wasm and under `macros`.
-        #[cfg_attr(
-            any(target_family = "wasm", feature = "macros"),
-            allow(clippy::elidable_lifetime_names)
-        )]
+        // `borrowed` is the only method using `'a`; it is absent on wasm.
+        #[cfg_attr(target_family = "wasm", allow(clippy::elidable_lifetime_names))]
         impl<'a> MetaValidator<'a> {
-            #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
+            #[cfg(not(target_family = "wasm"))]
             pub(crate) fn borrowed(validator: &'a Validator, accepts: &'a Validator) -> Self {
                 Self(MetaValidatorInner::Borrowed { validator, accepts })
             }
@@ -2034,7 +2031,7 @@ pub mod meta {
                 match &self.0 {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { is_valid, .. } => is_valid(schema),
-                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
+                    #[cfg(not(target_family = "wasm"))]
                     MetaValidatorInner::Borrowed { accepts, .. } => accepts.is_valid(schema),
                     _ => self.as_ref().is_valid(schema),
                 }
@@ -2067,7 +2064,7 @@ pub mod meta {
         impl AsRef<Validator> for MetaValidator<'_> {
             fn as_ref(&self) -> &Validator {
                 match &self.0 {
-                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
+                    #[cfg(not(target_family = "wasm"))]
                     MetaValidatorInner::Borrowed { validator, .. } => validator,
                     MetaValidatorInner::Owned(validator, _) => validator,
                     // `evaluate` has no generated counterpart; fall back to the runtime validator.
@@ -2098,6 +2095,37 @@ pub mod meta {
                 .without_schema_validation()
                 .build(schema)
                 .expect("Meta-schema should be valid")
+        }
+
+        // Draft 4 to 7 assert `format` by default, and their meta-schemas name formats, such as
+        // `regex` for `pattern`. These leave them unchecked, for a build that does not validate
+        // formats.
+        fn build_validator_without_formats(schema: &serde_json::Value) -> Validator {
+            crate::options()
+                .without_schema_validation()
+                .should_validate_formats(false)
+                .build(schema)
+                .expect("Meta-schema should be valid")
+        }
+
+        #[cfg(not(target_family = "wasm"))]
+        pub(crate) static DRAFT4_META_VALIDATOR_WITHOUT_FORMATS: LazyLock<Validator> =
+            LazyLock::new(|| build_validator_without_formats(&referencing::meta::DRAFT4));
+        #[cfg(not(target_family = "wasm"))]
+        pub(crate) static DRAFT6_META_VALIDATOR_WITHOUT_FORMATS: LazyLock<Validator> =
+            LazyLock::new(|| build_validator_without_formats(&referencing::meta::DRAFT6));
+        #[cfg(not(target_family = "wasm"))]
+        pub(crate) static DRAFT7_META_VALIDATOR_WITHOUT_FORMATS: LazyLock<Validator> =
+            LazyLock::new(|| build_validator_without_formats(&referencing::meta::DRAFT7));
+
+        #[cfg(target_family = "wasm")]
+        pub(crate) fn meta_validator_without_formats(draft: crate::Draft) -> Validator {
+            use crate::Draft;
+            build_validator_without_formats(match draft {
+                Draft::Draft4 => &referencing::meta::DRAFT4,
+                Draft::Draft6 => &referencing::meta::DRAFT6,
+                _ => &referencing::meta::DRAFT7,
+            })
         }
 
         #[cfg(not(target_family = "wasm"))]
@@ -2220,6 +2248,27 @@ pub mod meta {
                 _ => validators::draft202012_meta_validator(),
             };
             MetaValidator::owned(validator)
+        }
+    }
+
+    /// The meta-schema validator of `draft` with its `format`s unchecked. Draft 2019-09 and later
+    /// do not assert `format` by default, so their validators are the usual ones.
+    pub(crate) fn validator_for_draft_without_formats(draft: Draft) -> MetaValidator<'static> {
+        if !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
+            return validator_for_draft(draft);
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let validator: &'static Validator = match draft {
+                Draft::Draft4 => &validators::DRAFT4_META_VALIDATOR_WITHOUT_FORMATS,
+                Draft::Draft6 => &validators::DRAFT6_META_VALIDATOR_WITHOUT_FORMATS,
+                _ => &validators::DRAFT7_META_VALIDATOR_WITHOUT_FORMATS,
+            };
+            MetaValidator::borrowed(validator, validator)
+        }
+        #[cfg(target_family = "wasm")]
+        {
+            MetaValidator::owned(validators::meta_validator_without_formats(draft))
         }
     }
 
@@ -6316,7 +6365,7 @@ mod tests {
     #[test_case(build_error, &json!({"$schema": DRAFT6, "exclusiveMinimum": true}), "true is not of type \"number\"", "/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-06/schema#/properties/exclusiveMinimum/type", "type" ; "draft 6")]
     #[test_case(build_error, &json!({"$schema": DRAFT7, "properties": {"a": {"type": "invalid_type"}}}), "\"invalid_type\" is not valid under any of the schemas listed in the 'anyOf' keyword", "/properties/a/type", "/properties/type/anyOf", "/properties/properties/additionalProperties/$ref/properties/type/anyOf", "http://json-schema.org/draft-07/schema#/properties/type/anyOf", "anyOf" ; "draft 7 subschema")]
     #[test_case(build_error, &json!({"$schema": DRAFT7, "pattern": "["}), "\"[\" is not a \"regex\"", "/pattern", "/properties/pattern/format", "/properties/pattern/format", "http://json-schema.org/draft-07/schema#/properties/pattern/format", "format" ; "draft 7 regex format")]
-    #[test_case(build_error_ignoring_formats, &json!({"$schema": DRAFT7, "pattern": "["}), "\"[\" is not a \"regex\"", "/pattern", "/properties/pattern/format", "/properties/pattern/format", "http://json-schema.org/draft-07/schema#/properties/pattern/format", "format" ; "draft 7 regex format with formats ignored")]
+    #[test_case(build_error_ignoring_formats, &json!({"$schema": DRAFT7, "pattern": "["}), "\"[\" is not a \"regex\"", "/pattern", "/pattern", "/pattern", "", "format" ; "draft 7 regex format with formats ignored")]
     #[test_case(build_error, &json!({"$schema": DRAFT201909, "items": {"minItems": -1}}), "{\"minItems\":-1} is not valid under any of the schemas listed in the 'anyOf' keyword", "/items", "/properties/items/anyOf", "/allOf/1/$ref/properties/items/anyOf", "https://json-schema.org/draft/2019-09/meta/applicator#/properties/items/anyOf", "anyOf" ; "2019-09 subschema")]
     #[test_case(build_error, &json!({"properties": {"a": {"$defs": {"b": {"required": "x"}}}}}), "\"x\" is not of type \"array\"", "/properties/a/$defs/b/required", "/$defs/stringArray/type", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/0/$ref/properties/$defs/additionalProperties/$dynamicRef/allOf/3/$ref/properties/required/$ref/type", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray/type", "type" ; "2020-12 subschema")]
     #[test_case(build_error_asserting_formats, &json!({"properties": {"a": {"$defs": {"b": {"required": "x"}}}}}), "\"x\" is not of type \"array\"", "/properties/a/$defs/b/required", "/$defs/stringArray/type", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/0/$ref/properties/$defs/additionalProperties/$dynamicRef/allOf/3/$ref/properties/required/$ref/type", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray/type", "type" ; "2020-12 subschema with formats asserted")]
@@ -6629,6 +6678,26 @@ mod tests {
 
         let validate_result = crate::meta::validate(&schema);
         assert_eq!(validate_result.is_ok(), expected);
+    }
+
+    // A build that does not validate formats checks none in the schema either: a pattern nothing
+    // applies is not read, and one the build applies still fails it.
+    #[test_case(Draft::Draft4, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 4 unapplied")]
+    #[test_case(Draft::Draft6, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 6 unapplied")]
+    #[test_case(Draft::Draft7, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 7 unapplied")]
+    #[test_case(Draft::Draft7, &json!({"patternProperties": {"[": {}}, "definitions": {}}), false ; "draft 7 applied")]
+    #[test_case(Draft::Draft7, &json!({"pattern": "["}), false ; "draft 7 applied pattern")]
+    fn meta_schema_formats_follow_the_build(draft: Draft, schema: &Value, builds: bool) {
+        let without_formats = crate::options()
+            .with_draft(draft)
+            .should_validate_formats(false)
+            .build(schema);
+        assert_eq!(without_formats.is_ok(), builds, "{without_formats:?}");
+        let error = crate::options()
+            .with_draft(draft)
+            .build(schema)
+            .expect_err("Draft 4 to 7 assert formats by default");
+        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
     }
 
     #[test]
