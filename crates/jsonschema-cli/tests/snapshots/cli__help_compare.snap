@@ -21,6 +21,7 @@ Options:
           - narrowing: The new schema rejects a value the old one accepts
           - widening:  The new schema accepts a value the old one rejects
           - any:       Either of the two
+          - none:      No change
           
           [default: narrowing]
 
