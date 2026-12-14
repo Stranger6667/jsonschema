@@ -3444,6 +3444,8 @@ const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/
 #[test_case(DRAFT4_INTEGER, DRAFT7_INTEGER, &[], 0, "compare_draft_4_integer_widened"; "an integer moved to a draft that accepts 1.0")]
 #[test_case(DRAFT7_INTEGER, DRAFT4_INTEGER, &[], 1, "compare_draft_4_integer_narrowed"; "an integer moved to draft 4")]
 #[test_case(DRAFT6_STRING, DRAFT201909_STRING, &[], 0, "compare_equal"; "draft 6 and draft 2019-09")]
+#[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--fail-on", "none"], 0, "compare_narrowed"; "narrowing passes when no change fails")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--fail-on", "none"], 0, "compare_undecided_narrowing"; "undecided narrowing passes when no change fails")]
 fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &str) {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", old);

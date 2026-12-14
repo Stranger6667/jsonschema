@@ -288,7 +288,7 @@ schema to a later draft is reported as a widening.
 
 | Flag | Description |
 |---|---|
-| `--fail-on <CHANGE>` | The change that makes the run fail: `narrowing` (default), `widening` or `any` |
+| `--fail-on <CHANGE>` | The change that makes the run fail: `narrowing` (default), `widening`, `any` or `none` |
 | `--allow-undecided` | Exit with `0` when a change named by `--fail-on` could not be decided |
 | `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |

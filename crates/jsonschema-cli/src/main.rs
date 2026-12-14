@@ -430,6 +430,8 @@ enum FailOn {
     Widening,
     /// Either of the two.
     Any,
+    /// No change.
+    None,
 }
 
 impl FailOn {
@@ -438,6 +440,7 @@ impl FailOn {
             FailOn::Narrowing => change == Change::Narrowing,
             FailOn::Widening => change == Change::Widening,
             FailOn::Any => true,
+            FailOn::None => false,
         }
     }
 }
