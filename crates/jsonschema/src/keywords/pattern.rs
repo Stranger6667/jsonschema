@@ -408,6 +408,23 @@ mod tests {
         assert_eq!(validator.validate(&json!(text)).is_ok(), is_matching);
     }
 
+    #[test_case(r"^[^]$", "x", true; "negated empty class matches a character")]
+    #[test_case(r"^[^]$", "\n", true; "negated empty class matches a line feed")]
+    #[test_case(r"^a[^]*$", "a\nb", true; "repeated negated empty class")]
+    #[test_case(r"[]", "a", false; "empty class matches nothing")]
+    #[test_case(r"^a[]?$", "a", true; "optional empty class")]
+    #[test_case(r"^(?=[^])a", "a", true; "negated empty class in a lookahead")]
+    #[test_case(r"\uD800", "a", false; "lone surrogate escape matches nothing")]
+    #[test_case(r"^[^\uD800]$", "a", true; "negated class of a lone surrogate")]
+    #[test_case(r"^[A-\uDFFF]$", "\u{D7FF}", true; "range ending in a surrogate")]
+    #[test_case(r"^\ud83d\ude00$", "\u{1F600}", true; "lowercase surrogate pair")]
+    #[test_case(r"^\uD83D\uDE00$", "\u{1F600}", true; "uppercase surrogate pair")]
+    fn ecma_262_patterns_rust_strings_read(pattern: &str, text: &str, is_matching: bool) {
+        let schema = json!({"pattern": pattern});
+        let validator = crate::validator_for(&schema).unwrap();
+        assert_eq!(validator.is_valid(&json!(text)), is_matching);
+    }
+
     #[test_case("^(?!eo:)", "eo:bands", false)]
     #[test_case("^(?!eo:)", "proj:epsg", true)]
     fn negative_lookbehind_match(pattern: &str, text: &str, is_matching: bool) {
