@@ -328,7 +328,8 @@ $ jsonschema-cli compare old.json new.json --output json
   "narrowed_at": [
     {
       "document": "new",
-      "pointer": ""
+      "pointer": "",
+      "title": null
     }
   ],
   "narrowing": "yes",
@@ -353,13 +354,14 @@ $ jsonschema-cli compare old.json new.json --output json
 
 Each `at` line is a JSON Pointer to a part whose change alone narrows or widens the schema: the
 root's own keywords, one entry of `$defs` or `definitions`, or one alternative of an entry's `oneOf`
-or `anyOf`. A removed alternative is located in the old document:
+or `anyOf`. A removed alternative is located in the old document. A location shows the subschema's
+`title`, so giving alternatives a `title` names them in reports:
 
 ```console
 $ jsonschema-cli compare old.json new.json
 narrowed: new.json rejects values old.json accepts
   at new.json#/$defs/Leaf
-  at old.json#/$defs/Node/oneOf/2
+  at old.json#/$defs/Node/oneOf/2 (Note)
 ```
 
 `undecided at` marks a changed part the tool could not decide, with the reason on the

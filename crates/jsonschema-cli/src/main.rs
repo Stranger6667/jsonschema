@@ -1703,18 +1703,41 @@ enum Version {
 }
 
 /// A subschema of one version, as a JSON Pointer into its document.
+#[derive(Clone)]
 struct Location {
     version: Version,
     pointer: String,
+    /// The subschema's `title`, naming a part its pointer does not, like one alternative of a choice.
+    title: Option<String>,
 }
 
 impl Location {
+    fn new(version: Version, pointer: String, old: &Value, new: &Value) -> Self {
+        let document = match version {
+            Version::Old => old,
+            Version::New => new,
+        };
+        let title = document
+            .pointer(&pointer)
+            .and_then(|subschema| subschema.get("title"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Self {
+            version,
+            pointer,
+            title,
+        }
+    }
+
     fn display(&self, old: &str, new: &str) -> String {
         let document = match self.version {
             Version::Old => old,
             Version::New => new,
         };
-        format!("{document}#{}", self.pointer)
+        match &self.title {
+            Some(title) => format!("{document}#{} ({title})", self.pointer),
+            None => format!("{document}#{}", self.pointer),
+        }
     }
 
     fn as_json(&self) -> Value {
@@ -1724,6 +1747,7 @@ impl Location {
                 Version::New => "new",
             },
             "pointer": self.pointer,
+            "title": self.title,
         })
     }
 }
@@ -1757,16 +1781,14 @@ enum Edit {
 }
 
 impl Edit {
-    fn location(&self) -> Location {
-        match self {
-            Edit::Root => Location {
-                version: Version::New,
-                pointer: String::new(),
-            },
-            Edit::Definition { container, name } => Location {
-                version: Version::New,
-                pointer: format!("/{container}/{}", pointer_token(name)),
-            },
+    /// Where the part sits in the old or the new document.
+    fn location(&self, old_document: &Value, new_document: &Value) -> Location {
+        let (version, pointer) = match self {
+            Edit::Root => (Version::New, String::new()),
+            Edit::Definition { container, name } => (
+                Version::New,
+                format!("/{container}/{}", pointer_token(name)),
+            ),
             Edit::Alternative {
                 container,
                 name,
@@ -1779,12 +1801,13 @@ impl Edit {
                     (None, Some(index)) => (Version::Old, *index),
                     (None, None) => unreachable!("an alternative is held by a version"),
                 };
-                Location {
+                (
                     version,
-                    pointer: format!("/{container}/{}/{choice}/{index}", pointer_token(name)),
-                }
+                    format!("/{container}/{}/{choice}/{index}", pointer_token(name)),
+                )
             }
-        }
+        };
+        Location::new(version, pointer, old_document, new_document)
     }
 }
 
@@ -2003,6 +2026,7 @@ impl Located {
             return located;
         }
         for edit in &edits {
+            let location = edit.location(old, new);
             let edited = match canonicalize(&with_edit(old, new, edit)) {
                 Ok(edited) => edited,
                 Err(error) => {
@@ -2011,7 +2035,7 @@ impl Located {
                         &mut located.widening_undecided,
                     ] {
                         undecided.push(UndecidedPart {
-                            location: edit.location(),
+                            location: location.clone(),
                             unresolved: Unresolved::Incomparable(format!(
                                 "this part alone cannot be read: {error}"
                             )),
@@ -2041,7 +2065,7 @@ impl Located {
                 let unresolved = match covering.covers(other) {
                     Ok(Containment::Yes) => continue,
                     Ok(Containment::No) => {
-                        responsible.push(edit.location());
+                        responsible.push(location.clone());
                         continue;
                     }
                     Ok(Containment::Unknown(reason)) => Unresolved::Comparison(reason),
@@ -2050,7 +2074,7 @@ impl Located {
                     ),
                 };
                 undecided.push(UndecidedPart {
-                    location: edit.location(),
+                    location: location.clone(),
                     unresolved,
                 });
             }

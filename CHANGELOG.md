@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **CLI**: the subschema's `title` beside each location in `jsonschema-cli compare` reports.
+
 ### Fixed
 
 - `CanonicalSchema::satisfiability` returning `Unknown` for a `$ref` beside other `allOf` or `anyOf` branches.

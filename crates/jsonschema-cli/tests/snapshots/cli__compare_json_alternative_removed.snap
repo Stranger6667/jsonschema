@@ -6,7 +6,8 @@ expression: "sanitize_output(stdout, &[&old, &new])"
   "narrowed_at": [
     {
       "document": "old",
-      "pointer": "/$defs/Node/oneOf/2"
+      "pointer": "/$defs/Node/oneOf/2",
+      "title": null
     }
   ],
   "narrowing": "yes",

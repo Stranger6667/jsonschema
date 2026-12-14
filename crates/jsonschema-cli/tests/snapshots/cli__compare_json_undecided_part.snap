@@ -6,7 +6,8 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
   "narrowed_at": [
     {
       "document": "new",
-      "pointer": "/$defs/Count"
+      "pointer": "/$defs/Count",
+      "title": null
     }
   ],
   "narrowing": "yes",
@@ -15,7 +16,8 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
     {
       "document": "new",
       "pointer": "/$defs/Duration",
-      "reason": "found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none"
+      "reason": "found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none",
+      "title": null
     }
   ],
   "newly_accepted": {
@@ -101,7 +103,8 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
   "widened_at": [
     {
       "document": "new",
-      "pointer": "/$defs/Duration"
+      "pointer": "/$defs/Duration",
+      "title": null
     }
   ],
   "widening": "yes",

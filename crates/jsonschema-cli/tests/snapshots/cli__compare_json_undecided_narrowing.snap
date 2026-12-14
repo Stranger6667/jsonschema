@@ -23,7 +23,8 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
   "widened_at": [
     {
       "document": "new",
-      "pointer": ""
+      "pointer": "",
+      "title": null
     }
   ],
   "widening": "yes",
