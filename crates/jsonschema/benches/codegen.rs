@@ -27,6 +27,8 @@ mod bench {
     struct ItemsValidator;
     #[jsonschema::validator(schema = r#"{"propertyNames": {"maxLength": 1}}"#)]
     struct PropertyNamesValidator;
+    #[jsonschema::validator(schema = r#"{"items": {"minLength": 1, "maxLength": 1000}}"#)]
+    struct StringLengthsValidator;
     #[jsonschema::validator(
         schema = r##"{"definitions": {"node": {"oneOf": [{"required": ["a"], "properties": {"a": {"const": 1}, "c": {"$ref": "#/definitions/node"}}}, {"properties": {"b": {"const": 1}, "c": {"$ref": "#/definitions/node"}}}, {"type": "string"}]}}, "$ref": "#/definitions/node"}"##,
         draft = Draft7
@@ -183,6 +185,30 @@ mod bench {
             PropertyNamesValidator::evaluate,
             &long_names,
         );
+
+        // Strings whose byte length decides `minLength` and `maxLength`, and strings that need counting.
+        let lengths =
+            jsonschema::validator_for(&json!({"items": {"minLength": 1, "maxLength": 1000}}))
+                .expect("Valid schema");
+        let short_ascii = Value::Array((0..1000).map(|i| json!(format!("item-{i}"))).collect());
+        let long_ascii = Value::Array((0..100).map(|_| json!("a".repeat(900))).collect());
+        let cyrillic = Value::Array((0..100).map(|_| json!("\u{436}".repeat(600))).collect());
+        for (instance_name, instance) in [
+            ("Short ASCII", &short_ascii),
+            ("Long ASCII", &long_ascii),
+            ("Cyrillic", &cyrillic),
+        ] {
+            c.bench_with_input(
+                BenchmarkId::new("codegen/String lengths/is_valid", instance_name),
+                instance,
+                |b, instance| b.iter(|| black_box(StringLengthsValidator::is_valid(instance))),
+            );
+            c.bench_with_input(
+                BenchmarkId::new("is_valid", format!("String lengths/{instance_name}")),
+                instance,
+                |b, instance| b.iter(|| black_box(lengths.is_valid(instance))),
+            );
+        }
 
         let cycle = json!({"definitions": {"node": {"oneOf": [{"required": ["a"], "properties": {"a": {"const": 1}, "c": {"$ref": "#/definitions/node"}}}, {"properties": {"b": {"const": 1}, "c": {"$ref": "#/definitions/node"}}}, {"type": "string"}]}}, "$ref": "#/definitions/node"});
         let runtime = jsonschema::draft7::new(&cycle).expect("Valid schema");
