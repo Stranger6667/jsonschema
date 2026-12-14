@@ -1146,7 +1146,7 @@
       ]
     },
     {
-      "suite_id": 8,
+      "suite_id": 10,
       "tests": [
         {
           "id": 0,
@@ -1371,15 +1371,6 @@
       ]
     },
     {
-      "suite_id": 1,
-      "tests": [
-        {
-          "id": 0,
-          "instance_path": []
-        }
-      ]
-    },
-    {
       "suite_id": 2,
       "tests": [
         {
@@ -1401,6 +1392,15 @@
       "suite_id": 4,
       "tests": [
         {
+          "id": 0,
+          "instance_path": []
+        }
+      ]
+    },
+    {
+      "suite_id": 5,
+      "tests": [
+        {
           "id": 1,
           "instance_path": []
         },
@@ -1411,19 +1411,10 @@
       ]
     },
     {
-      "suite_id": 5,
-      "tests": [
-        {
-          "id": 0,
-          "instance_path": []
-        }
-      ]
-    },
-    {
       "suite_id": 6,
       "tests": [
         {
-          "id": 1,
+          "id": 0,
           "instance_path": []
         }
       ]
@@ -1432,13 +1423,22 @@
       "suite_id": 7,
       "tests": [
         {
-          "id": 0,
+          "id": 1,
           "instance_path": []
         }
       ]
     },
     {
       "suite_id": 8,
+      "tests": [
+        {
+          "id": 0,
+          "instance_path": []
+        }
+      ]
+    },
+    {
+      "suite_id": 9,
       "tests": [
         {
           "id": 9,
@@ -1451,7 +1451,7 @@
       ]
     },
     {
-      "suite_id": 9,
+      "suite_id": 10,
       "tests": [
         {
           "id": 0,
