@@ -62,7 +62,7 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - name: Install cross compilation tools
-        uses: taiki-e/setup-cross-toolchain-action@0375eb1d01bea430aa3202965839a7092960a23b # v1.43.1
+        uses: taiki-e/setup-cross-toolchain-action@badc3f6f9c8610857f621ec458a1507c54bf4484 # v1.44.1
         with:
           target: ${{ matrix.target }}
         if: startsWith(matrix.os, 'ubuntu')
