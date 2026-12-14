@@ -24,6 +24,7 @@ mod __validator_impl {
     use jsonschema::__private::numeric as __num;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
+    use jsonschema::__private::string as __str;
     use jsonschema::__private::types as __types;
     use jsonschema::__private::unique_items as __uniq;
     use jsonschema::__private::unfinished_matches as __unfinished;
@@ -89,7 +90,7 @@ mod __validator_impl {
                             true
                         });
                     __object_pass
-                }) && (obj.keys().all(|s| { (s.chars().count() as u64) <= 3 }))
+                }) && (obj.keys().all(|s| { __str::length_within(s, 0, 3) }))
             }
             _ => true,
         }
@@ -180,7 +181,7 @@ mod __validator_impl {
                         let s = key;
                         let instance = &__key_val;
                         let __errors = &mut __key_errors;
-                        if !((s.chars().count() as u64) <= 3) {
+                        if !(__str::length_within(s, 0, 3)) {
                             if __errors
                                 .push(
                                     __err::max_length(
@@ -290,12 +291,12 @@ mod __validator_impl {
             __errors: &mut __eval::Descriptions,
         ) -> bool {
             if !(match instance {
-                __Value::String(s) => (s.chars().count() as u64) <= 3,
+                __Value::String(s) => __str::length_within(s, 0, 3),
                 _ => true,
             }) {
                 match instance {
                     __Value::String(s) => {
-                        if !((s.chars().count() as u64) <= 3) {
+                        if !(__str::length_within(s, 0, 3)) {
                             if __errors
                                 .push(
                                     __err::max_length("/maxLength", __path.into(), instance, 3),

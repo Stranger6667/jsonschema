@@ -4,9 +4,6 @@ description: "{\"maxLength\":5,\"minLength\":5,\"type\":\"string\"}"
 expression: is_valid_body(schema)
 ---
 match instance {
-            __Value::String(s) => {
-                let len = s.chars().count();
-                (len as u64) >= 5 && (len as u64) <= 5
-            }
+            __Value::String(s) => __str::length_within(s, 5, 5),
             _ => false,
         }

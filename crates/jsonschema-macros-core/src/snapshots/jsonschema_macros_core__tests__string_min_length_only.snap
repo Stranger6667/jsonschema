@@ -5,7 +5,7 @@ expression: errors_body(schema)
 ---
 match instance {
             __Value::String(s) => {
-                if !((s.chars().count() as u64) >= 3) {
+                if !(__str::length_within(s, 3, u64::MAX)) {
                     if __errors
                         .push(
                             __err::min_length("/minLength", __path.into(), instance, 3),
