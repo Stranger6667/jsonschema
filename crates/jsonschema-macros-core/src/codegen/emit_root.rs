@@ -712,6 +712,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             #ref_memo_import
             use jsonschema::__private::regex as __re;
             use jsonschema::__private::serde_json as __sj;
+            use jsonschema::__private::string as __str;
             use jsonschema::__private::types as __types;
             use jsonschema::__private::unique_items as __uniq;
             use jsonschema::__private::unfinished_matches as __unfinished;

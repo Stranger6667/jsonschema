@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance
+
+- `minLength` and `maxLength` in `#[jsonschema::validator]` validators faster.
+
 ## [0.66.1] - 2026-12-14
 
 ### Added

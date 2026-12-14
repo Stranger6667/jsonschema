@@ -24,6 +24,7 @@ mod __validator_impl {
     use jsonschema::__private::numeric as __num;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
+    use jsonschema::__private::string as __str;
     use jsonschema::__private::types as __types;
     use jsonschema::__private::unique_items as __uniq;
     use jsonschema::__private::unfinished_matches as __unfinished;
@@ -37,10 +38,7 @@ mod __validator_impl {
     type __Map = __sj::Map<String, __Value>;
     pub(super) fn is_valid(instance: &__Value) -> bool {
         match instance {
-            __Value::String(s) => {
-                let len = s.chars().count();
-                (len as u64) >= 2 && (len as u64) <= 3
-            }
+            __Value::String(s) => __str::length_within(s, 2, 3),
             _ => false,
         }
     }
@@ -52,13 +50,12 @@ mod __validator_impl {
         match instance {
             __Value::String(s) => {
                 if let Some(__e) = '__first_error: {
-                    let len = s.chars().count();
-                    if (len as u64) < 2 {
-                        break '__first_error Some(
-                            __err::min_length("/minLength", __path.into(), instance, 2),
-                        );
-                    }
-                    if (len as u64) > 3 {
+                    if !__str::length_within(s, 2, 3) {
+                        if __str::length(s) < 2 {
+                            break '__first_error Some(
+                                __err::min_length("/minLength", __path.into(), instance, 2),
+                            );
+                        }
                         break '__first_error Some(
                             __err::max_length("/maxLength", __path.into(), instance, 3),
                         );
@@ -121,12 +118,12 @@ mod __validator_impl {
             __errors: &mut __eval::Descriptions,
         ) -> bool {
             if !(match instance {
-                __Value::String(s) => (s.chars().count() as u64) >= 2,
+                __Value::String(s) => __str::length_within(s, 2, u64::MAX),
                 _ => true,
             }) {
                 match instance {
                     __Value::String(s) => {
-                        if !((s.chars().count() as u64) >= 2) {
+                        if !(__str::length_within(s, 2, u64::MAX)) {
                             if __errors
                                 .push(
                                     __err::min_length("/minLength", __path.into(), instance, 2),
@@ -147,12 +144,12 @@ mod __validator_impl {
             __errors: &mut __eval::Descriptions,
         ) -> bool {
             if !(match instance {
-                __Value::String(s) => (s.chars().count() as u64) <= 3,
+                __Value::String(s) => __str::length_within(s, 0, 3),
                 _ => true,
             }) {
                 match instance {
                     __Value::String(s) => {
-                        if !((s.chars().count() as u64) <= 3) {
+                        if !(__str::length_within(s, 0, 3)) {
                             if __errors
                                 .push(
                                     __err::max_length("/maxLength", __path.into(), instance, 3),

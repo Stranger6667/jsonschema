@@ -1,6 +1,5 @@
 ---
 source: crates/jsonschema-macros-core/src/tests.rs
-assertion_line: 1122
 expression: rendered
 ---
 struct Validator;
@@ -26,6 +25,7 @@ mod __validator_impl {
     use jsonschema::__private::numeric as __num;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
+    use jsonschema::__private::string as __str;
     use jsonschema::__private::types as __types;
     use jsonschema::__private::unique_items as __uniq;
     use jsonschema::__private::unfinished_matches as __unfinished;
@@ -1040,7 +1040,7 @@ mod __validator_impl {
                                             .map(|(__name, _)| __name)
                                             .all(|__name| {
                                                 let s: &str = ::std::convert::AsRef::<str>::as_ref(&__name);
-                                                (s.chars().count() as u64) <= 5
+                                                __str::length_within(s, 0, 5)
                                             }))
                                 }
                                 None => true,
@@ -2025,7 +2025,7 @@ mod __validator_impl {
                                             .map(|(__name, _)| __name)
                                             .all(|__name| {
                                                 let s: &str = ::std::convert::AsRef::<str>::as_ref(&__name);
-                                                (s.chars().count() as u64) <= 5
+                                                __str::length_within(s, 0, 5)
                                             }))
                                 }
                                 None => true,
@@ -2071,7 +2071,7 @@ mod __validator_impl {
                                                 let s = (::std::convert::AsRef::<str>::as_ref(&key));
                                                 let instance = __key_val;
                                                 let __errors = &mut __key_errors;
-                                                if !((s.chars().count() as u64) <= 5) {
+                                                if !(__str::length_within(s, 0, 5)) {
                                                     if __errors
                                                         .push(
                                                             __err::max_length(
