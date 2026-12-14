@@ -1,0 +1,49 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+narrowed: {FILE_2} rejects values {FILE_1} accepts
+{
+  "$defs": {
+    "A-2": {
+      "type": "string"
+    },
+    "B-2": {
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/A-2"
+    },
+    {
+      "$ref": "#/$defs/B-2"
+    }
+  ]
+}
+widened: {FILE_2} accepts values {FILE_1} rejects
+  at {FILE_2}#/$defs/A
+  at {FILE_2}#/$defs/B
+{
+  "$defs": {
+    "A": {
+      "type": "integer"
+    },
+    "B": {
+      "type": "integer"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/A"
+    },
+    {
+      "$ref": "#/$defs/B"
+    }
+  ]
+}
+::error::narrowed: {FILE_2} rejects values {FILE_1} accepts
+::warning::widened: {FILE_2} accepts values {FILE_1} rejects, at {FILE_2}#/$defs/A
+::warning::widened: {FILE_2} accepts values {FILE_1} rejects, at {FILE_2}#/$defs/B

@@ -292,7 +292,7 @@ schema to a later draft is reported as a widening.
 | `--allow-undecided` | Exit with `0` when a change named by `--fail-on` could not be decided |
 | `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
-| `--output <OUTPUT>` | `text` (default) or `json` |
+| `--output <OUTPUT>` | `text` (default), `json`, or `github`: the text report and a GitHub Actions annotation per finding |
 | `--resource <[URI=]FILE>` | Register an external schema resource under `URI`, or under its own `$id` (repeatable) |
 | `--offline` | Refuse to fetch references outside `--resource` |
 | `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
@@ -368,12 +368,13 @@ narrowed: new.json rejects values old.json accepts
 next line. In the JSON report each entry of `narrowing_undecided_at` and `widening_undecided_at`
 holds it as `reason`.
 
-In GitHub Actions, compare the schema with the one on the base branch:
+In GitHub Actions, compare the schema with the one on the base branch and annotate the run with
+each change:
 
 ```yaml
 - run: |
     git show "origin/${{ github.base_ref }}:schema.json" > old.json
-    jsonschema-cli compare old.json schema.json
+    jsonschema-cli compare old.json schema.json --output github
 ```
 
 A change the tool cannot decide is reported as `undecided`, with the reason on the next line. It

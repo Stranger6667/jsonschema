@@ -1,0 +1,22 @@
+---
+source: crates/jsonschema-cli/tests/cli.rs
+expression: "sanitize_output(stdout, &[&old, &new])"
+---
+undecided: {FILE_2} may reject values {FILE_1} accepts
+  reason: found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none
+widened: {FILE_2} accepts values {FILE_1} rejects
+  at {FILE_2}#
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "allOf": [
+    {
+      "not": {
+        "pattern": "^(\\d+)(s|m)$"
+      }
+    }
+  ],
+  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+  "type": "string"
+}
+::warning::undecided: {FILE_2} may reject values {FILE_1} accepts, reason: found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none
+::warning::widened: {FILE_2} accepts values {FILE_1} rejects, at {FILE_2}#
