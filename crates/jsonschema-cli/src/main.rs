@@ -449,6 +449,7 @@ impl FailOn {
 enum CompareOutput {
     Text,
     Json,
+    Github,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -2094,6 +2095,61 @@ impl Located {
     }
 }
 
+/// Print a GitHub Actions workflow command per finding about `check`, as an error where the finding fails the run.
+fn annotate(
+    check: &ChangeCheck,
+    located: &Located,
+    fail_on: FailOn,
+    allow_undecided: bool,
+    old: &str,
+    new: &str,
+) {
+    let named = fail_on.names(check.change);
+    let summary = check.summary(old, new);
+    match &check.outcome {
+        Outcome::Absent => {}
+        Outcome::Happened { .. } => {
+            let (responsible, undecided) = located.of(check.change);
+            if responsible.is_empty() {
+                print_workflow_command(named, &summary);
+            }
+            for location in responsible {
+                print_workflow_command(
+                    named,
+                    &format!("{summary}, at {}", location.display(old, new)),
+                );
+            }
+            for part in undecided {
+                print_workflow_command(
+                    false,
+                    &format!(
+                        "{summary}, undecided at {}, reason: {}",
+                        part.location.display(old, new),
+                        part.unresolved.describe(check.change, old, new)
+                    ),
+                );
+            }
+        }
+        Outcome::Undecided(unresolved) => print_workflow_command(
+            named && !allow_undecided,
+            &format!(
+                "{summary}, reason: {}",
+                unresolved.describe(check.change, old, new)
+            ),
+        ),
+    }
+}
+
+/// Print `message` as a GitHub Actions error, or as a warning where it does not fail the run.
+fn print_workflow_command(fails: bool, message: &str) {
+    let level = if fails { "error" } else { "warning" };
+    let message = message
+        .replace('%', "%25")
+        .replace('\r', "%0D")
+        .replace('\n', "%0A");
+    out!("::{level}::{message}");
+}
+
 fn run_compare(args: CompareArgs) -> ExitCode {
     let CompareArgs {
         old,
@@ -2169,7 +2225,7 @@ fn run_compare(args: CompareArgs) -> ExitCode {
     };
 
     match output {
-        CompareOutput::Text => {
+        CompareOutput::Text | CompareOutput::Github => {
             for check in [&narrowing, &widening] {
                 out!("{}", check.summary(&old, &new));
                 if let Some(reason) = check.reason(&old, &new) {
@@ -2190,6 +2246,11 @@ fn run_compare(args: CompareArgs) -> ExitCode {
                 }
                 if let Some(difference) = check.difference() {
                     out!("{difference:#}");
+                }
+            }
+            if output == CompareOutput::Github {
+                for check in [&narrowing, &widening] {
+                    annotate(check, &located, fail_on, allow_undecided, &old, &new);
                 }
             }
         }

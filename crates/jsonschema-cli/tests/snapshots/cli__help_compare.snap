@@ -46,7 +46,7 @@ Options:
           Report format
           
           [default: text]
-          [possible values: text, json]
+          [possible values: text, json, github]
 
       --connect-timeout <SECONDS>
           Timeout for establishing connections (in seconds)

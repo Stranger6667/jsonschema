@@ -3400,6 +3400,15 @@ const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs"
 const ROOT_AT_EMBEDDED_ITEM: &str = r#"{"$ref": "https://example.com/item/1", "$defs": {"item": {"$id": "https://example.com/item/1", "type": "string"}}}"#;
 const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/2", "$defs": {"item": {"$id": "https://example.com/item/2", "type": "string", "maxLength": 3}}}"#;
 
+// Either definition alone keeps the strings the old version accepts; only both together drop them.
+const STRING_IN_TWO_DEFINITIONS: &str = r##"{"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {"A": {"type": "string"}, "B": {"type": "string"}}}"##;
+const INTEGER_IN_TWO_DEFINITIONS: &str = r##"{"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {"A": {"type": "integer"}, "B": {"type": "integer"}}}"##;
+
+// A definition name holding characters that GitHub workflow commands escape.
+const STRING_UNDER_SPECIAL_NAME: &str =
+    r##"{"$ref": "#/$defs/50%25,%20off:%0Anow", "$defs": {"50%, off:\nnow": {"type": "string"}}}"##;
+const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off:%0Anow", "$defs": {"50%, off:\nnow": {"type": "string", "maxLength": 3}}}"##;
+
 #[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
 #[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
 #[test_case(ANY_OBJECT, UNSUPPORTED, &["--output", "json"], 4, "compare_json_unsupported"; "json report for an unsupported schema")]
@@ -3446,6 +3455,14 @@ const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/
 #[test_case(DRAFT6_STRING, DRAFT201909_STRING, &[], 0, "compare_equal"; "draft 6 and draft 2019-09")]
 #[test_case(OPTIONAL_NAME, REQUIRED_NAME, &["--fail-on", "none"], 0, "compare_narrowed"; "narrowing passes when no change fails")]
 #[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--fail-on", "none"], 0, "compare_undecided_narrowing"; "undecided narrowing passes when no change fails")]
+#[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &["--output", "github"], 1, "compare_github_definition_narrowed"; "github error for a located narrowing")]
+#[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &["--output", "github", "--fail-on", "none"], 0, "compare_github_definition_narrowed_reported"; "github warning for a located narrowing when no change fails")]
+#[test_case(TREE, TREE_WITH_NOTES, &["--output", "github"], 0, "compare_github_alternative_added"; "github warning for a widening that does not fail")]
+#[test_case(SETTINGS, SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &["--output", "github"], 1, "compare_github_undecided_part"; "github warning for a part undecided on its own")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--output", "github"], 4, "compare_github_undecided_narrowing"; "github error for an undecided narrowing")]
+#[test_case(SECONDS_OR_MINUTES, ANY_DURATION, &["--output", "github", "--allow-undecided"], 0, "compare_github_undecided_narrowing_allowed"; "github warning for an allowed undecided narrowing")]
+#[test_case(STRING_IN_TWO_DEFINITIONS, INTEGER_IN_TWO_DEFINITIONS, &["--output", "github"], 1, "compare_github_narrowing_not_located"; "github error for a narrowing no part makes alone")]
+#[test_case(STRING_UNDER_SPECIAL_NAME, SHORT_STRING_UNDER_SPECIAL_NAME, &["--output", "github"], 1, "compare_github_escaped_location"; "github error escaping a location")]
 fn test_compare(old: &str, new: &str, args: &[&str], exit_code: i32, snapshot: &str) {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", old);

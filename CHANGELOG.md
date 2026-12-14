@@ -5,6 +5,7 @@
 ### Added
 
 - **CLI**: the subschema's `title` beside each location in `jsonschema-cli compare` reports.
+- **CLI**: `--output github` for `jsonschema-cli compare`, reporting each change as a GitHub Actions annotation.
 - **CLI**: `--fail-on none` for `jsonschema-cli compare`, reporting changes without failing the run.
 
 ### Fixed
