@@ -1766,7 +1766,7 @@ pub(crate) fn build_validator<F: Json>(
     let resource = draft.create_resource_ref(schema);
 
     if config.validate_schema {
-        validate_schema(draft, schema)?;
+        validate_schema(draft, schema, config.validate_formats())?;
     }
 
     let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
@@ -1811,7 +1811,7 @@ pub(crate) async fn build_validator_async<F: Json>(
     let resource_ref = draft.create_resource_ref(schema);
 
     if config.validate_schema {
-        validate_schema(draft, schema)?;
+        validate_schema(draft, schema, config.validate_formats())?;
     }
 
     let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource_ref.id())?;
@@ -1979,9 +1979,12 @@ pub(crate) fn resolve_base_uri(
     }
 }
 
+/// Check `schema` against the meta-schema of `draft`, whose `format`s assert as they do in the
+/// instances a validator checks, unless `validate_formats` is `Some(false)`.
 pub(crate) fn validate_schema(
     draft: Draft,
     schema: &Value,
+    validate_formats: Option<bool>,
 ) -> Result<(), ValidationError<'static>> {
     // Boolean schemas skip meta-validation, though the Draft 4 meta-schema rejects them
     if schema.is_boolean() {
@@ -1998,7 +2001,11 @@ pub(crate) fn validate_schema(
     if declares_nested_schema(schema) {
         collect_nested_dialects(draft, draft, schema, &mut nested);
     }
-    let validator = crate::meta::validator_for_draft(draft);
+    let validator = if validate_formats == Some(false) {
+        crate::meta::validator_for_draft_without_formats(draft)
+    } else {
+        crate::meta::validator_for_draft(draft)
+    };
     if nested.is_empty() {
         return check_against_meta_schema(&validator, schema);
     }
@@ -2008,7 +2015,7 @@ pub(crate) fn validate_schema(
     let enclosing = without_nested_dialects(schema, &nested, &Location::new(), &mut subschemas);
     check_against_meta_schema(&validator, &enclosing)?;
     for (location, draft, contents) in subschemas {
-        validate_schema(draft, contents)
+        validate_schema(draft, contents, validate_formats)
             .map_err(|error| error.with_instance_path_prefix(&location))?;
     }
     Ok(())
@@ -2471,7 +2478,7 @@ pub(crate) fn build_validator_map<F: Json>(
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
-    validate_schema(draft, schema)?;
+    validate_schema(draft, schema, config.validate_formats())?;
 
     if let Some(registry) = config.registry {
         let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
@@ -2497,7 +2504,7 @@ pub(crate) async fn build_validator_map_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource = draft.create_resource_ref(schema);
 
-    validate_schema(draft, schema)?;
+    validate_schema(draft, schema, config.validate_formats())?;
 
     if let Some(registry) = config.registry {
         let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;

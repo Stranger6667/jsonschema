@@ -248,7 +248,7 @@ impl PreparedOpenApi<'_> {
         let draft = resource
             .as_ref()
             .map_or(self.document.draft, |(_, draft)| *draft);
-        validate_schema(draft, target)?;
+        validate_schema(draft, target, self.document.format_assertion)?;
         self.document.reduce(target, resource)
     }
 
@@ -599,7 +599,7 @@ fn prepare<'a, 'r: 'a>(
     if draft == Draft::Unknown {
         return Ok(PreparedDocument::new(value, draft, options, None));
     }
-    validate_schema(draft, value)?;
+    validate_schema(draft, value, options.validate_formats)?;
     let resource = draft.create_resource_ref(value);
     let base_uri = resolve_base_uri(options.base_uri.as_ref(), resource.id())?;
     let mut builder = match options.registry {

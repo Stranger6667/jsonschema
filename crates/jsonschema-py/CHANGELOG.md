@@ -6,6 +6,10 @@
 
 - `openapi` argument of `Registry` for Open API documents, which resolves references to an `$id` or `$anchor` declared in their Schema Objects and to their `$self`.
 
+### Changed
+
+- `should_validate_formats(false)` leaves the formats of the Draft 4 to 7 meta-schemas unchecked when a schema is built, as in the instances: a `pattern` nothing applies no longer fails the build, and one the build applies fails it with its own error.
+
 ### Fixed
 
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
