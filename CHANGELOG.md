@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- **SQLite**: `jsonschema-sqlite`, a SQLite extension for validating JSON in queries and `CHECK` constraints.
+
 ### Fixed
 
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.

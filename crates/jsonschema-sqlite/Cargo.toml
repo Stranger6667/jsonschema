@@ -1,0 +1,31 @@
+[package]
+name = "jsonschema-sqlite"
+version = "0.66.1"
+description = "A SQLite extension for JSON Schema validation."
+keywords = ["jsonschema", "validation", "sqlite", "sqlite-extension"]
+categories = ["database", "web-programming"]
+readme = "README.md"
+rust-version = "1.89"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["loadable"]
+# The `sqlite3_extension_init` entry point for loading the library into SQLite.
+# Turn it off to call `register` on a connection of your own.
+loadable = ["rusqlite/loadable_extension"]
+
+[dependencies]
+ahash.workspace = true
+jsonschema = { version = "0.66.1", path = "../jsonschema", default-features = false, features = ["json-text"] }
+lru = { version = "0.16", default-features = false }
+rusqlite = { version = "0.44", default-features = false, features = ["functions", "vtab"] }
+serde_json.workspace = true
+
+[lints]
+workspace = true

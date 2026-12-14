@@ -209,6 +209,34 @@ jobs:
         env:
           JSONB_LIVE_PG_URL: postgres://postgres@localhost:5432/postgres
 
+  test-sqlite:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+
+    name: SQLite extension on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: ${{ matrix.os }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - run: cargo build -p jsonschema-sqlite
+
+      # uv's own Python builds allow loading SQLite extensions.
+      - run: uvx --python-preference only-managed --with pytest pytest crates/jsonschema-sqlite/tests-py
+
   test-wasm:
     strategy:
       fail-fast: false
@@ -397,13 +425,18 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # The extensions are built instrumented, so the bindings, the `backend = Pyo3` macro
-      # expansions and the validators Python calls into all count toward coverage.
+      # expansions, the SQLite extension and the validators Python calls into all count toward
+      # coverage.
       - name: Run tests
         run: |
           source <(cargo llvm-cov show-env --sh)
           export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
           cargo llvm-cov clean --workspace
           just test-py-coverage
+          cargo build -p jsonschema-sqlite
+          # The system Python's SQLite is older than the extension supports; uv's is newer.
+          .venv-coverage/bin/pytest crates/jsonschema-sqlite/tests-py
+          uvx --python-preference only-managed --with pytest pytest crates/jsonschema-sqlite/tests-py
           cargo llvm-cov report --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
@@ -863,6 +896,7 @@ jobs:
 
       - run: cargo clippy --all-targets --all-features -- -D warnings
       - run: cargo clippy --all-targets --features arbitrary-precision -p jsonschema -- -D warnings
+      - run: cargo clippy --all-targets --no-default-features -p jsonschema-sqlite -- -D warnings
       - run: cargo clippy --all-targets --all-features -- -D warnings
         working-directory: profiler
       - run: cargo clippy --all-targets --all-features -- -D warnings
@@ -931,7 +965,7 @@ jobs:
       # No cache: the packages unpack under an unchanged version, so cargo would reuse the restored
       # sources and builds of an earlier commit instead of verifying this one.
       # One invocation: separate dry-runs would need every dependency version already on crates.io.
-      - run: cargo publish --dry-run -p referencing -p jsonschema-value -p jsonschema-regex -p jsonschema-graph -p jsonschema-macros-core -p jsonschema-macros -p jsonschema -p jsonschema-cli
+      - run: cargo publish --dry-run -p referencing -p jsonschema-value -p jsonschema-regex -p jsonschema-graph -p jsonschema-macros-core -p jsonschema-macros -p jsonschema -p jsonschema-cli -p jsonschema-sqlite
 
   check-release-python:
     name: Check Python release
