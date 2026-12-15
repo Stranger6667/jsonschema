@@ -419,6 +419,12 @@ mod tests {
     #[test_case(r"^[A-\uDFFF]$", "\u{D7FF}", true; "range ending in a surrogate")]
     #[test_case(r"^\ud83d\ude00$", "\u{1F600}", true; "lowercase surrogate pair")]
     #[test_case(r"^\uD83D\uDE00$", "\u{1F600}", true; "uppercase surrogate pair")]
+    #[test_case(r"^[\uD800^]$", "a", false; "caret after a removed surrogate is a literal")]
+    #[test_case(r"^[\uD800^a]$", "a", true; "caret after a removed surrogate does not negate")]
+    #[test_case(r"^[a\uD800-\uD800-z]$", "b", false; "hyphen after a removed range is a literal")]
+    #[test_case(r"^[a\uD800-\uD800-z]$", "-", true; "hyphen after a removed range matches itself")]
+    #[test_case(r"^[a\uD800-\uDFFF--b]$", "0", true; "range after a removed range")]
+    #[test_case(r"^[a\uD800-\uD800--]$", "-", true; "doubled hyphen after a removed range")]
     fn ecma_262_patterns_rust_strings_read(pattern: &str, text: &str, is_matching: bool) {
         let schema = json!({"pattern": pattern});
         let validator = crate::validator_for(&schema).unwrap();

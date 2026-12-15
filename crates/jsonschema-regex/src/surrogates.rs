@@ -99,10 +99,21 @@ impl<'a> Scanner<'a> {
                 let end = self.atom();
                 self.range(&start, &end);
             } else if start.is_surrogate() {
-                self.edits.push((start.span, Cow::Borrowed("")));
+                self.remove(start.span);
             } else {
                 self.write_pair(&start);
             }
+        }
+    }
+
+    /// Leaves out the class item at `span`. A `-` or `^` after it is escaped: it would otherwise
+    /// join the item before it into a range or negate the class.
+    fn remove(&mut self, span: Range<usize>) {
+        let end = span.end;
+        self.edits.push((span, Cow::Borrowed("")));
+        if let Some(next @ ('-' | '^')) = self.pattern[end..].chars().next() {
+            self.edits
+                .push((end..end + 1, Cow::Owned(format!(r"\{next}"))));
         }
     }
 
@@ -110,9 +121,9 @@ impl<'a> Scanner<'a> {
     fn range(&mut self, start: &Atom, end: &Atom) {
         match (start.is_surrogate(), end.is_surrogate()) {
             // A range out of order is left to the parser, which rejects it.
-            (true, true) if start.value <= end.value => self
-                .edits
-                .push((start.span.start..end.span.end, Cow::Borrowed(""))),
+            (true, true) if start.value <= end.value => {
+                self.remove(start.span.start..end.span.end);
+            }
             (true, false) if end.value.is_some_and(|value| value >= SURROGATES.end) => {
                 self.edits
                     .push((start.span.clone(), Cow::Borrowed(r"\u{E000}")));
