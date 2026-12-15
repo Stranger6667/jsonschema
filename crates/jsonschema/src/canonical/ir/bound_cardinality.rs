@@ -1,6 +1,41 @@
 //! A non-negative count bound on a string, array, or object size.
 #[cfg(feature = "arbitrary-precision")]
-type InnerCardinality = num_bigint::BigInt;
+use num_bigint::BigInt;
+
+/// Counts that fit `u64` stay inline, so bounds stay small and copy without allocating.
+#[cfg(feature = "arbitrary-precision")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum InnerCardinality {
+    // Declared first: every count here is below every `Large` one, which the derived order needs.
+    Small(u64),
+    /// Only counts past `u64::MAX`.
+    Large(Box<BigInt>),
+}
+
+#[cfg(feature = "arbitrary-precision")]
+impl Default for InnerCardinality {
+    fn default() -> Self {
+        Self::Small(0)
+    }
+}
+
+#[cfg(feature = "arbitrary-precision")]
+impl InnerCardinality {
+    fn from_big(value: BigInt) -> Self {
+        match num_traits::ToPrimitive::to_u64(&value) {
+            Some(small) => Self::Small(small),
+            None => Self::Large(Box::new(value)),
+        }
+    }
+
+    fn to_big(&self) -> BigInt {
+        match self {
+            Self::Small(value) => BigInt::from(*value),
+            Self::Large(value) => (**value).clone(),
+        }
+    }
+}
+
 #[cfg(not(feature = "arbitrary-precision"))]
 type InnerCardinality = u64;
 
@@ -16,10 +51,9 @@ impl BoundCardinality {
         }
         #[cfg(feature = "arbitrary-precision")]
         {
-            match num_traits::ToPrimitive::to_u64(&self.0) {
-                Some(value) => serde_json::Number::from(value),
-                None => self
-                    .0
+            match &self.0 {
+                InnerCardinality::Small(value) => serde_json::Number::from(*value),
+                InnerCardinality::Large(value) => value
                     .to_string()
                     .parse()
                     .expect("an integer is a JSON number"),
@@ -47,7 +81,10 @@ impl BoundCardinality {
             let canonical = crate::canonical::json::canonical_number(text);
             let integer = canonical.as_deref().unwrap_or(text);
             if integer.bytes().all(|byte| byte.is_ascii_digit()) {
-                integer.parse::<num_bigint::BigInt>().ok().map(Self)
+                integer
+                    .parse::<BigInt>()
+                    .ok()
+                    .map(|value| Self(InnerCardinality::from_big(value)))
             } else {
                 None
             }
@@ -62,10 +99,13 @@ impl BoundCardinality {
         }
         #[cfg(feature = "arbitrary-precision")]
         {
-            if num_traits::Zero::is_zero(&self.0) {
-                None
-            } else {
-                Some(Self(self.0 - 1))
+            match self.0 {
+                InnerCardinality::Small(value) => value
+                    .checked_sub(1)
+                    .map(|value| Self(InnerCardinality::Small(value))),
+                InnerCardinality::Large(value) => {
+                    Some(Self(InnerCardinality::from_big(*value - 1)))
+                }
             }
         }
     }
@@ -78,7 +118,16 @@ impl BoundCardinality {
         }
         #[cfg(feature = "arbitrary-precision")]
         {
-            Some(Self(self.0 + &other.0))
+            if let (InnerCardinality::Small(left), InnerCardinality::Small(right)) =
+                (&self.0, &other.0)
+            {
+                if let Some(sum) = left.checked_add(*right) {
+                    return Some(Self(InnerCardinality::Small(sum)));
+                }
+            }
+            Some(Self(InnerCardinality::from_big(
+                self.0.to_big() + other.0.to_big(),
+            )))
         }
     }
 
@@ -89,14 +138,21 @@ impl BoundCardinality {
         }
         #[cfg(feature = "arbitrary-precision")]
         {
-            num_traits::Zero::is_zero(&self.0)
+            matches!(self.0, InnerCardinality::Small(0))
         }
     }
 }
 
 impl From<u64> for BoundCardinality {
     fn from(value: u64) -> Self {
-        Self(InnerCardinality::from(value))
+        #[cfg(not(feature = "arbitrary-precision"))]
+        {
+            Self(value)
+        }
+        #[cfg(feature = "arbitrary-precision")]
+        {
+            Self(InnerCardinality::Small(value))
+        }
     }
 }
 
@@ -108,7 +164,13 @@ impl super::Discrete for BoundCardinality {
         }
         #[cfg(feature = "arbitrary-precision")]
         {
-            Some(Self(self.0 + 1))
+            Some(Self(match self.0 {
+                InnerCardinality::Small(value) => match value.checked_add(1) {
+                    Some(next) => InnerCardinality::Small(next),
+                    None => InnerCardinality::from_big(BigInt::from(value) + 1),
+                },
+                InnerCardinality::Large(value) => InnerCardinality::Large(Box::new(*value + 1)),
+            }))
         }
     }
 }
