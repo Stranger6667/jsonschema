@@ -57,6 +57,7 @@ pub mod bench {
         let registry = Registry::new()
             .draft(draft)
             .extend([(base, resource)])
+            .map(RegistryBuilder::skip_ignored_conditionals)
             .and_then(RegistryBuilder::prepare)
             .expect("registry build failed");
         let base_uri = referencing::uri::from_str(base)
@@ -906,6 +907,7 @@ so the generated methods cannot depend on type parameters",
                 .iter()
                 .map(|(uri, r)| (uri.as_str(), r.clone())),
         )
+        .map(referencing::RegistryBuilder::skip_ignored_conditionals)
         .and_then(referencing::RegistryBuilder::prepare)
         .map_err(|err| {
             syn::Error::new(

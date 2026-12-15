@@ -9284,6 +9284,9 @@ struct EvaluateIfWithoutBranches;
 #[jsonschema::validator(schema = r##"{"then": {"$ref": "#/$defs/missing"}, "else": {"$ref": "#/$defs/missing"}, "minLength": 1}"##, draft = Draft202012)]
 struct EvaluateBranchesWithoutIf;
 
+#[jsonschema::validator(schema = r#"{"then": {"$ref": "https://example.invalid/schema"}, "else": {"$ref": "https://example.invalid/schema"}, "minLength": 1}"#, draft = Draft202012)]
+struct EvaluateExternalBranchesWithoutIf;
+
 #[jsonschema::validator(schema = r#"{"anyOf": [{"allOf": [{"type": "array"}, {"items": {"not": {"type": "string"}}}]}, {"oneOf": [{"type": "object"}, {"type": "null"}]}]}"#, draft = Draft202012)]
 struct EvaluateNestedCombinators;
 #[jsonschema::validator(schema = r##"{"$defs": {"a": {"type": "integer", "minimum": 2}}, "$ref": "#/$defs/a"}"##, draft = Draft202012)]
@@ -9701,6 +9704,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateIfAlone::evaluate, serde_json::json!({"if": {"type": "integer"}, "minLength": 1}), None, Draft::Draft202012 ; "if_alone")]
 #[test_case(EvaluateIfWithoutBranches::evaluate, serde_json::json!({"if": {"$ref": "#/$defs/missing"}, "minLength": 1}), None, Draft::Draft202012 ; "if_without_branches")]
 #[test_case(EvaluateBranchesWithoutIf::evaluate, serde_json::json!({"then": {"$ref": "#/$defs/missing"}, "else": {"$ref": "#/$defs/missing"}, "minLength": 1}), None, Draft::Draft202012 ; "branches_without_if")]
+#[test_case(EvaluateExternalBranchesWithoutIf::evaluate, serde_json::json!({"then": {"$ref": "https://example.invalid/schema"}, "else": {"$ref": "https://example.invalid/schema"}, "minLength": 1}), None, Draft::Draft202012 ; "external_branches_without_if")]
 #[test_case(EvaluateNestedCombinators::evaluate, serde_json::json!({"anyOf": [{"allOf": [{"type": "array"}, {"items": {"not": {"type": "string"}}}]}, {"oneOf": [{"type": "object"}, {"type": "null"}]}]}), None, Draft::Draft202012 ; "nested_combinators")]
 #[test_case(EvaluateRef::evaluate, serde_json::json!({"$defs": {"a": {"type": "integer", "minimum": 2}}, "$ref": "#/$defs/a"}), None, Draft::Draft202012 ; "ref")]
 #[test_case(EvaluateRefSiblings::evaluate, serde_json::json!({"$defs": {"a": {"type": "integer"}}, "$ref": "#/$defs/a", "minimum": 5, "title": "t"}), None, Draft::Draft202012 ; "ref_siblings")]
