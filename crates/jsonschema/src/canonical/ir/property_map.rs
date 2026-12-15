@@ -1,6 +1,8 @@
 use std::{
     cmp::Ordering,
     hash::{Hash, Hasher},
+    iter::Map,
+    slice,
     sync::Arc,
 };
 
@@ -208,9 +210,9 @@ impl FromIterator<Entry> for PropertyMap {
 
 impl<'a> IntoIterator for &'a PropertyMap {
     type Item = (&'a Arc<str>, &'a Schema);
-    type IntoIter = Box<dyn Iterator<Item = (&'a Arc<str>, &'a Schema)> + 'a>;
+    type IntoIter = Map<slice::Iter<'a, Entry>, fn(&'a Entry) -> (&'a Arc<str>, &'a Schema)>;
 
     fn into_iter(self) -> Self::IntoIter {
-        Box::new(self.iter())
+        self.as_slice().iter().map(|entry| (&entry.0, &entry.1))
     }
 }

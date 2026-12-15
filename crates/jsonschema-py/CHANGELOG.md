@@ -16,6 +16,10 @@
 - `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
 - `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 
+### Performance
+
+- `canonicalize()` up to 10% faster for unions of object branches.
+
 ## [0.66.1] - 2026-12-14
 
 ### Fixed
