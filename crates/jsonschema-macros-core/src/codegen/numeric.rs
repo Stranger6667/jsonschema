@@ -58,14 +58,46 @@ fn parse_nonnegative_integer_number_literal(literal: &str) -> Option<u64> {
 
 /// Extract u64 from a JSON value, handling both integers and decimals like 2.0.
 /// Draft 6+ allows integer-valued numbers (e.g., 2.0), Draft 4 does not.
+///
+/// A count at or past `u64::MAX` saturates to it, as the runtime does: no collection is that large.
 pub(super) fn value_as_u64(draft: Draft, value: &Value) -> Option<u64> {
     if let Some(n) = value.as_u64() {
         return Some(n);
     }
+    if is_integer_past_u64(value) {
+        return Some(u64::MAX);
+    }
     if !matches!(draft, Draft::Draft4) {
         if let Value::Number(number) = value {
-            return parse_nonnegative_integer_number_literal(&number.to_string());
+            return parse_nonnegative_integer_number_literal(&number.to_string()).or_else(|| {
+                // Every `f64` at or past `2^64` is an exact integer
+                value
+                    .as_f64()
+                    .filter(|number| *number >= U64_UPPER_EXCLUSIVE_F64)
+                    .map(|_| u64::MAX)
+            });
         }
     }
     None
+}
+
+const U64_UPPER_EXCLUSIVE_F64: f64 = 18_446_744_073_709_551_616.0;
+
+/// Whether the value is an integer too large for `u64`.
+#[cfg(feature = "arbitrary-precision")]
+fn is_integer_past_u64(value: &Value) -> bool {
+    // The raw JSON text survives here, so a bare digit run is exactly an integer literal
+    match value {
+        Value::Number(number) => number.as_str().bytes().all(|byte| byte.is_ascii_digit()),
+        _ => false,
+    }
+}
+
+/// Whether the value is an integer too large for `u64`.
+#[cfg(not(feature = "arbitrary-precision"))]
+fn is_integer_past_u64(value: &Value) -> bool {
+    // Every `f64` at or past `2^64` is an exact integer
+    value
+        .as_f64()
+        .is_some_and(|number| number >= U64_UPPER_EXCLUSIVE_F64)
 }
