@@ -1,4 +1,4 @@
-use std::cmp::Ordering;
+use std::{cmp::Ordering, sync::Arc};
 
 use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, ObjectLeaf};
 
@@ -123,22 +123,36 @@ fn merge(leaves: &mut Vec<ObjectLeaf>) {
 
 /// Order leaves by every keyword but the size window, so leaves sharing them sit together.
 fn compare_keywords(left: &ObjectLeaf, right: &ObjectLeaf) -> Ordering {
-    (
-        &left.required,
-        &left.property_names,
-        &left.properties,
-        &left.pattern_properties,
-        &left.additional,
-        &left.violations,
-    )
-        .cmp(&(
-            &right.required,
-            &right.property_names,
-            &right.properties,
-            &right.pattern_properties,
-            &right.additional,
-            &right.violations,
-        ))
+    compare_keys(&left.required, &right.required).then_with(|| {
+        (
+            &left.property_names,
+            &left.properties,
+            &left.pattern_properties,
+            &left.additional,
+            &left.violations,
+        )
+            .cmp(&(
+                &right.property_names,
+                &right.properties,
+                &right.pattern_properties,
+                &right.additional,
+                &right.violations,
+            ))
+    })
+}
+
+/// Order key lists as `Vec` does, skipping the byte comparison for keys that share an allocation.
+fn compare_keys(left: &[Arc<str>], right: &[Arc<str>]) -> Ordering {
+    for (left_key, right_key) in left.iter().zip(right) {
+        if Arc::ptr_eq(left_key, right_key) {
+            continue;
+        }
+        let ordering = left_key.cmp(right_key);
+        if ordering.is_ne() {
+            return ordering;
+        }
+    }
+    left.len().cmp(&right.len())
 }
 
 /// Whether two leaves agree on every keyword but the size window.
