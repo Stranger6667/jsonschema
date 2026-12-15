@@ -4,13 +4,14 @@
 
 ### Fixed
 
-- `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
-- `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
-- `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
-- `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 - `pattern` and `patternProperties` failing to build on a quantified group that matches only the empty string, such as `(?:)?` or `(?:(?=a))*`.
+- `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
 - `pattern` and `patternProperties` matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
+- `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
+- `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
+- `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
+- `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 
 ### Performance
 

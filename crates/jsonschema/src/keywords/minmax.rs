@@ -92,6 +92,7 @@ pub(crate) mod bigint_validators {
         u64_lt_bigint, Decimal,
     };
     use num_bigint::BigInt;
+    use num_traits::ToPrimitive;
 
     macro_rules! define_bigint_validator {
         ($struct_name:ident, $u64_cmp:path, $i64_cmp:path, $f64_cmp:path, $bigint_op:tt, $error_fn:ident, $infinity_fn:expr) => {
@@ -143,6 +144,12 @@ pub(crate) mod bigint_validators {
                         } else if let Some(v) = item.as_i64() {
                             $i64_cmp(v, &self.limit)
                         } else if let Some(v) = item.as_f64() {
+                            // Rounding onto the limit's own `f64` loses the side it was on.
+                            if self.limit.to_f64() == Some(v) {
+                                if let Some(instance_bigfrac) = try_parse_bigfraction(&item.to_number()) {
+                                    return instance_bigfrac $bigint_op numeric::bignum::whole(self.limit.clone());
+                                }
+                            }
                             $f64_cmp(v, &self.limit)
                         } else {
                             // A non-integer past `f64`: compare it as a `BigFraction`.
@@ -637,6 +644,10 @@ mod tests {
     #[test_case(r#"{"minimum": 0}"#, "1e-400"; "underflowing positive above zero minimum")]
     #[test_case(r#"{"maximum": 0}"#, "-1e-400"; "underflowing negative below zero maximum")]
     #[test_case(r#"{"maximum": 1}"#, "0.99999999999999999999999"; "instance f64 rounds onto an integer maximum")]
+    // Past 2^53 an instance and a limit that differ can round to the same `f64`.
+    #[test_case(r#"{"minimum": 9007199254740993}"#, "9007199254740993.0"; "integer minimum vs equal instance with fraction")]
+    #[test_case(r#"{"exclusiveMinimum": 9007199254740992.0}"#, "9007199254740992.5"; "exclusive minimum with fraction vs instance above")]
+    #[test_case(r#"{"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 9007199254740992.0, "exclusiveMinimum": true}"#, "9007199254740992.5"; "draft 4 exclusive minimum with fraction vs instance above")]
     fn is_valid_arbitrary_precision(schema_json: &str, instance_json: &str) {
         let schema = parse_json(schema_json);
         let instance = parse_json(instance_json);
@@ -678,6 +689,13 @@ mod tests {
     #[test_case(r#"{"exclusiveMaximum": 0}"#, "1e-400"; "underflowing positive above exclusive zero maximum")]
     #[test_case(r#"{"exclusiveMinimum": 0}"#, "-1e-400"; "underflowing negative below exclusive zero minimum")]
     #[test_case(r#"{"minimum": 1}"#, "0.99999999999999999999999"; "instance f64 rounds onto an integer minimum")]
+    // Past 2^53 an instance and a limit that differ can round to the same `f64`.
+    #[test_case(r#"{"exclusiveMaximum": 9007199254740993}"#, "9007199254740993.0"; "integer exclusive maximum vs equal instance with fraction")]
+    #[test_case(r#"{"minimum": 9007199254740993.0}"#, "9007199254740992.5"; "minimum with fraction vs instance below")]
+    #[test_case(r#"{"minimum": 9007199254740992.0}"#, "9007199254740991.5"; "minimum at 2^53 with fraction vs instance below")]
+    #[test_case(r#"{"minimum": 18446744073709551615.0}"#, "18446744073709551614.5"; "minimum at u64 max with fraction vs instance below")]
+    #[test_case(r#"{"maximum": 9007199254740992.0}"#, "9007199254740992.5"; "maximum with fraction vs instance above")]
+    #[test_case(r#"{"$schema": "http://json-schema.org/draft-04/schema#", "maximum": 9007199254740993, "exclusiveMaximum": true}"#, "9007199254740993.0"; "draft 4 exclusive maximum vs equal instance with fraction")]
     fn is_not_valid_arbitrary_precision(schema_json: &str, instance_json: &str) {
         let schema = parse_json(schema_json);
         let instance = parse_json(instance_json);
