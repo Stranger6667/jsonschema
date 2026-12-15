@@ -411,7 +411,7 @@ impl<'r> Builder<'r> {
                     }
                     _ => children.push((Keyword::Items, Position::AnyItem, value)),
                 },
-                "additionalItems" if applicator => {
+                "additionalItems" if applicator && !since_draft202012 => {
                     children.push((Keyword::AdditionalItems, Position::AnyItem, value));
                 }
                 "contains" if applicator && since_draft6 => {

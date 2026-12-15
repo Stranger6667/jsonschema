@@ -1068,6 +1068,12 @@ struct RootWithDynamicAnchorNotReferencingItself;
 )]
 struct RootBesideReferenceToItself;
 
+#[jsonschema::validator(
+    schema = r##"{"oneOf": [false, {"$ref": "#"}], "additionalItems": {"$ref": "https://example.invalid/missing"}}"##,
+    methods = { evaluate = true }
+)]
+struct RootOneOfReferencingItselfBesideAdditionalItems;
+
 // A `$ref: "#"` runs the root's own code, so on a cycle back to the root's instance it stops where
 // it would below a root that only references the schema, and one the root holds itself applies
 // nothing.
@@ -1081,6 +1087,7 @@ struct RootBesideReferenceToItself;
 #[test_case(RootWithDynamicAnchorAllOfReferencingItself::is_valid, RootWithDynamicAnchorAllOfReferencingItself::validate, RootWithDynamicAnchorAllOfReferencingItself::iter_errors, RootWithDynamicAnchorAllOfReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"$dynamicAnchor": "node", "minProperties": 2, "allOf": [{"$ref": "#"}]}) ; "all_of_beside_dynamic_anchor")]
 #[test_case(RootWithDynamicAnchorNotReferencingItself::is_valid, RootWithDynamicAnchorNotReferencingItself::validate, RootWithDynamicAnchorNotReferencingItself::iter_errors, RootWithDynamicAnchorNotReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"$dynamicAnchor": "node", "not": {"$ref": "#"}}) ; "not_beside_dynamic_anchor")]
 #[test_case(RootBesideReferenceToItself::is_valid, RootBesideReferenceToItself::validate, RootBesideReferenceToItself::iter_errors, RootBesideReferenceToItself::evaluate, jsonschema::options(), serde_json::json!({"$ref": "#", "minimum": 1, "allOf": [{"$ref": "#"}]}) ; "beside_reference_to_itself")]
+#[test_case(RootOneOfReferencingItselfBesideAdditionalItems::is_valid, RootOneOfReferencingItselfBesideAdditionalItems::validate, RootOneOfReferencingItselfBesideAdditionalItems::iter_errors, RootOneOfReferencingItselfBesideAdditionalItems::evaluate, jsonschema::options(), serde_json::json!({"oneOf": [false, {"$ref": "#"}], "additionalItems": {"$ref": "https://example.invalid/missing"}}) ; "one_of_beside_additional_items")]
 fn test_root_referencing_itself_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,
