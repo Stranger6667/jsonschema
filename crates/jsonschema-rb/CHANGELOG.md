@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
 - `pattern` and `patternProperties` failing to build on a quantified group that matches only the empty string, such as `(?:)?` or `(?:(?=a))*`.
