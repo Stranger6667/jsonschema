@@ -466,7 +466,7 @@ pub(crate) enum ObjectViolation {
 pub(crate) struct ObjectLeaf {
     pub(crate) sizes: LengthBounds,
     /// Sorted, deduplicated. An object must have every one of these keys.
-    pub(crate) required: Vec<Arc<str>>,
+    pub(crate) required: Arc<[Arc<str>]>,
     /// Every key must satisfy this schema. It only constrains strings, since keys are strings.
     pub(crate) property_names: Option<Schema>,
     /// The schema each named key must satisfy when the object has it.

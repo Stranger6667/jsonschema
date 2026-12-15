@@ -552,16 +552,19 @@ pub(crate) fn pinned_apart(left: &Schema, right: &Schema) -> bool {
         return false;
     };
     let (left, right) = (left.get(), right.get());
-    left.required.iter().chain(&right.required).any(|key| {
-        let (Some(first), Some(second)) = (left.properties.get(key), right.properties.get(key))
-        else {
-            return false;
-        };
-        match (listed_strings(first), listed_strings(second)) {
-            (Some(first), Some(second)) => !first.iter().any(|value| second.contains(value)),
-            _ => false,
-        }
-    })
+    left.required
+        .iter()
+        .chain(right.required.iter())
+        .any(|key| {
+            let (Some(first), Some(second)) = (left.properties.get(key), right.properties.get(key))
+            else {
+                return false;
+            };
+            match (listed_strings(first), listed_strings(second)) {
+                (Some(first), Some(second)) => !first.iter().any(|value| second.contains(value)),
+                _ => false,
+            }
+        })
 }
 
 /// The members of a schema listing its values, where every one is a string: a number is one value
@@ -2002,7 +2005,7 @@ fn lift_degenerate_member(
                     maximum: Some(BoundCardinality::from(0)),
                 },
                 additional: None,
-                required: Vec::new(),
+                required: Arc::default(),
                 property_names: None,
                 properties: PropertyMap::default(),
                 pattern_properties: PropertyMap::default(),
@@ -2207,12 +2210,12 @@ fn sole_differing_key(left: &ObjectLeaf, right: &ObjectLeaf) -> Option<Arc<str>>
             differing.push(Arc::clone(key));
         }
     };
-    for key in &left.required {
+    for key in left.required.iter() {
         if !right.required.contains(key) {
             note(key, &mut differing);
         }
     }
-    for key in &right.required {
+    for key in right.required.iter() {
         if !left.required.contains(key) {
             note(key, &mut differing);
         }
@@ -2269,7 +2272,7 @@ fn collapse_object_leaves_covering_domain(
     keys.dedup();
     let piece = ObjectLeaf {
         sizes: LengthBounds::default(),
-        required: Vec::new(),
+        required: Arc::default(),
         property_names: None,
         properties: PropertyMap::default(),
         pattern_properties: PropertyMap::default(),
@@ -2399,7 +2402,7 @@ fn every_leaf_misses_the_piece_holding_every_key(
             continue;
         }
         if let Err(position) = holding.required.binary_search(key) {
-            holding.required.insert(position, Arc::clone(key));
+            holding.required = with_key(&holding.required, position, key);
         }
     }
     let every_leaf_misses = leaves.iter().all(|leaf| match leaf.kind() {
@@ -2488,7 +2491,7 @@ fn split_piece_is_covered_by_halves(
     };
     let mut holding = piece.clone();
     if let Err(position) = holding.required.binary_search(key) {
-        holding.required.insert(position, Arc::clone(key));
+        holding.required = with_key(&holding.required, position, key);
     }
     let mut missing = piece;
     missing.properties.insert(Arc::clone(key), Schema::falsy());
@@ -2766,7 +2769,7 @@ fn drop_required_covered_by_sibling(
             // the key.
             debug_assert_eq!(candidates, {
                 let mut weakened = leaves[index].clone();
-                weakened.required.remove(key_index);
+                weakened.required = without_key(&weakened.required, key_index);
                 (0..leaves.len())
                     .filter(|&sibling| sibling != index)
                     .filter(|&sibling| requires_every_key_of(&weakened, &leaves[sibling]))
@@ -2782,7 +2785,7 @@ fn drop_required_covered_by_sibling(
                     break;
                 }
                 let mut weakened = leaves[index].clone();
-                weakened.required.remove(key_index);
+                weakened.required = without_key(&weakened.required, key_index);
                 if keep_minimum {
                     weakened.sizes.minimum = Some(implied_minimum.clone());
                 }
@@ -3010,7 +3013,7 @@ fn widen_entry_covered_by_sibling(
                     }
                 }
                 if let Err(position) = gained.required.binary_search(&key) {
-                    gained.required.insert(position, Arc::clone(&key));
+                    gained.required = with_key(&gained.required, position, &key);
                 }
                 let gained = object_leaf(gained, ctx);
                 let covered = holds_exactly(ctx, || {
@@ -5618,7 +5621,7 @@ fn intersect_object_leaves(
     violations.dedup();
     ObjectLeaf {
         sizes: first.sizes.clone().intersect(second.sizes.clone()),
-        required,
+        required: required.into(),
         property_names,
         properties,
         pattern_properties,
@@ -6561,4 +6564,23 @@ fn string_leaf_accepts_text(
                 )
             })),
     )
+}
+
+/// `keys` with `key` inserted at `position`.
+fn with_key(keys: &[Arc<str>], position: usize, key: &Arc<str>) -> Arc<[Arc<str>]> {
+    keys[..position]
+        .iter()
+        .chain(std::iter::once(key))
+        .chain(&keys[position..])
+        .cloned()
+        .collect()
+}
+
+/// `keys` without the key at `position`.
+fn without_key(keys: &[Arc<str>], position: usize) -> Arc<[Arc<str>]> {
+    keys[..position]
+        .iter()
+        .chain(&keys[position + 1..])
+        .cloned()
+        .collect()
 }

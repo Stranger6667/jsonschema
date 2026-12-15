@@ -2373,7 +2373,7 @@ impl<'v> Keywords<'v> {
                             minimum: min_properties,
                             maximum: max_properties,
                         },
-                        required,
+                        required: required.into(),
                         property_names,
                         properties,
                         pattern_properties,
@@ -5176,7 +5176,7 @@ fn dependency_schema(key: &str, consequent: Schema, ctx: &CanonicalizationContex
     let absent = algebra::object_leaf(
         ObjectLeaf {
             sizes: LengthBounds::default(),
-            required: Vec::new(),
+            required: Arc::default(),
             property_names: None,
             properties: PropertyMap::from_iter([(Arc::from(key), Schema::falsy())]),
             pattern_properties: PropertyMap::default(),
@@ -5193,7 +5193,7 @@ fn object_with_required(required: Vec<Arc<str>>, ctx: &CanonicalizationContext) 
     algebra::object_leaf(
         ObjectLeaf {
             sizes: LengthBounds::default(),
-            required,
+            required: required.into(),
             property_names: None,
             properties: PropertyMap::default(),
             pattern_properties: PropertyMap::default(),
