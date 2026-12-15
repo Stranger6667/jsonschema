@@ -32,10 +32,12 @@ impl ObjectLeaves {
         }
         let was_empty = self.leaves.is_empty();
         merge(&mut self.leaves);
-        extend_over_bare_windows(&mut self.leaves);
-        hand_off_empty(&mut self.leaves);
+        let extended = extend_over_bare_windows(&mut self.leaves);
+        let handed_off = hand_off_empty(&mut self.leaves);
         // Extending can overlap the windows of leaves sharing their keywords; merge those again.
-        merge(&mut self.leaves);
+        if extended || handed_off {
+            merge(&mut self.leaves);
+        }
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -163,7 +165,8 @@ fn same_keywords(left: &ObjectLeaf, right: &ObjectLeaf) -> bool {
 ///         {"type": "object", "properties": {"a": {"type": "integer"}}}
 ///       ]
 /// ```
-fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
+/// Reports whether any window grew.
+fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) -> bool {
     // A violation requires a key that breaks a rule, so its leaf accepts only some objects of
     // that size, not every one of them - it is a constraint, not a bare window.
     let bare: Vec<LengthBounds> = leaves
@@ -179,8 +182,9 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
         .map(|leaf| leaf.sizes.clone())
         .collect();
     if bare.is_empty() {
-        return;
+        return false;
     }
+    let mut changed = false;
     for leaf in leaves.iter_mut() {
         if leaf.required.is_empty()
             && leaf.property_names.is_none()
@@ -206,8 +210,10 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
             if !grown {
                 break;
             }
+            changed = true;
         }
     }
+    changed
 }
 
 /// Drop a `minProperties: 1` when another branch accepts the empty object: the drop adds only `{}`,
@@ -222,7 +228,8 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) {
 ///         {"type": "object", "propertyNames": {"maxLength": 3}}
 ///       ]
 /// ```
-fn hand_off_empty(leaves: &mut [ObjectLeaf]) {
+/// Reports whether any window changed.
+fn hand_off_empty(leaves: &mut [ObjectLeaf]) -> bool {
     // A violation requires a key, so the empty object never satisfies it, whatever `sizes` says.
     if !leaves.iter().any(|leaf| {
         leaf.required.is_empty()
@@ -233,12 +240,15 @@ fn hand_off_empty(leaves: &mut [ObjectLeaf]) {
                 .as_ref()
                 .is_none_or(BoundCardinality::is_zero)
     }) {
-        return;
+        return false;
     }
     let one = BoundCardinality::from(1);
+    let mut changed = false;
     for leaf in leaves.iter_mut() {
         if leaf.sizes.minimum.as_ref() == Some(&one) {
             leaf.sizes.minimum = None;
+            changed = true;
         }
     }
+    changed
 }
