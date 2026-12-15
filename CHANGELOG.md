@@ -11,6 +11,7 @@
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
 - `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
+- `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
 - `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 
 ### Performance

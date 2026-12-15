@@ -363,6 +363,44 @@ fn test_bundle_fragment_qualified_external_ref(
     );
 }
 
+// A boolean resource cannot hold `$id`, so it is embedded as the object schema it equals.
+#[test_case(
+    &json!(false),
+    &json!({"$id": "https://example.com/a.json", "not": {}}),
+    &[json!({})],
+    &[json!({"p": 1})];
+    "false"
+)]
+#[test_case(
+    &json!(true),
+    &json!({"$id": "https://example.com/a.json"}),
+    &[json!({"p": 1})],
+    &[];
+    "true"
+)]
+fn test_bundle_boolean_resource(
+    resource: &Value,
+    embedded: &Value,
+    valid: &[Value],
+    invalid: &[Value],
+) {
+    let root = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"p": {"$ref": "https://example.com/a.json"}}
+    });
+    let resources = [("https://example.com/a.json", resource.clone())];
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"p": {"$ref": "https://example.com/a.json"}},
+            "$defs": {"https://example.com/a.json": embedded}
+        })
+    );
+    assert_bundle_parity(&root, &resources, valid, invalid);
+}
+
 // A relative `$ref` inside an embedded document pulls in its target.
 #[test]
 fn test_bundle_relative_ref_inside_external_schema() {

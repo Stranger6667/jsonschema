@@ -6,7 +6,7 @@ use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
 use referencing::{Draft, Resolver, Retrieve};
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 fn bundle_from_registry(
     schema: &Value,
@@ -153,7 +153,12 @@ fn walk(
                     let uri = base_uri.as_str().to_owned();
                     visited.insert(uri.clone());
 
-                    let mut embedded = contents.clone();
+                    // A boolean schema cannot hold `$id`, so embed the object schema it equals
+                    let mut embedded = match contents {
+                        Value::Bool(true) => Value::Object(Map::new()),
+                        Value::Bool(false) => json!({"not": {}}),
+                        other => other.clone(),
+                    };
                     // Ensure the embedded resource is discoverable both by its own draft and
                     // by the root draft that will index subresources in the final bundle.
                     if let Some(obj) = embedded.as_object_mut() {
