@@ -6245,6 +6245,37 @@ fn test_object_count_bounds_error_matches_runtime(instance: serde_json::Value) {
     );
 }
 
+// A count past `u64`, or a whole number written with an exponent, still bounds the count
+#[jsonschema::validator(schema = r#"{"maxItems": 1e+30}"#)]
+struct MaxItemsWrittenWithExponent;
+
+#[jsonschema::validator(schema = r#"{"maxLength": 100000000000000000000000000001}"#)]
+struct MaxLengthPastU64;
+
+#[jsonschema::validator(schema = r#"{"minItems": 18446744073709551616}"#)]
+struct MinItemsPastU64;
+
+#[test_case(MaxItemsWrittenWithExponent::is_valid, MaxItemsWrittenWithExponent::validate, r#"{"maxItems": 1e+30}"# ; "max_items_written_with_exponent")]
+#[test_case(MaxLengthPastU64::is_valid, MaxLengthPastU64::validate, r#"{"maxLength": 100000000000000000000000000001}"# ; "max_length_past_u64")]
+#[test_case(MinItemsPastU64::is_valid, MinItemsPastU64::validate, r#"{"minItems": 18446744073709551616}"# ; "min_items_past_u64")]
+fn test_count_past_u64_matches_runtime(is_valid: IsValidFn, validate: ValidateFn, schema: &str) {
+    let runtime = jsonschema::validator_for(&serde_json::from_str(schema).expect("valid JSON"))
+        .expect("valid schema");
+    for instance in [
+        serde_json::json!([]),
+        serde_json::json!([1, 2]),
+        serde_json::json!("ab"),
+        serde_json::json!({}),
+    ] {
+        assert_validate_parity(
+            is_valid(&instance),
+            validate(&instance),
+            &runtime,
+            &instance,
+        );
+    }
+}
+
 // Overlapping properties and patternProperties on the same object.
 
 #[jsonschema::validator(

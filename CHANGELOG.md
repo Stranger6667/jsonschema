@@ -19,6 +19,7 @@
 - `#[jsonschema::validator]` failing to compile for a `type` list with `integer` beside a type that has no keywords in the schema, such as `{"type": ["integer", "boolean"], "minItems": 1}`.
 - `#[jsonschema::validator]` failing to compile for an external `$ref` in `then` or `else` without `if`.
 - `#[jsonschema::validator]` code overflowing the stack on a `$ref` cycle when an `additionalItems` that does not apply, in draft 2020-12 or without an array of `items`, holds a `$ref` that does not resolve.
+- `#[jsonschema::validator]` failing to compile for `maxItems`, `maxLength` and other count keywords past `u64` or written with an exponent, such as `1e+30`.
 
 ### Performance
 
