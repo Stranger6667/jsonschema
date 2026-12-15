@@ -472,6 +472,42 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "ref_to_dynamic_anchor_ignores_outer_anchor_of_that_name"
 )]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root",
+        "properties": {"a": {"$ref": "#node"}},
+        "$defs": {
+            "node": {"$anchor": "node", "$ref": "other"},
+            "other": {"$id": "other", "type": "string"}
+        }
+    }),
+    json!({
+        "$id": "https://example.com/root",
+        "properties": {
+            "a": {"$anchor": "node", "allOf": [{"$id": "other", "type": "string"}]}
+        },
+        "$defs": {
+            "node": {"$anchor": "node", "allOf": [{"$id": "other", "type": "string"}]},
+            "other": {"$id": "other", "type": "string"}
+        }
+    });
+    "anchor_beside_ref_to_resource_with_id_stays_in_its_resource"
+)]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root",
+        "properties": {"a": {"$ref": "other", "$defs": {"inner": {"$anchor": "inner"}}}},
+        "$defs": {"other": {"$id": "other", "type": "string"}}
+    }),
+    json!({
+        "$id": "https://example.com/root",
+        "properties": {
+            "a": {"$defs": {"inner": {"$anchor": "inner"}}, "allOf": [{"$id": "other", "type": "string"}]}
+        },
+        "$defs": {"other": {"$id": "other", "type": "string"}}
+    });
+    "defs_beside_ref_to_resource_with_id_stay_in_their_resource"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
