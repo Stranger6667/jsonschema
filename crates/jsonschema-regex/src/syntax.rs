@@ -21,6 +21,14 @@ pub(crate) fn constructs(pattern: &str) -> Option<Vec<Construct<'_>>> {
     Parser::new(pattern).parse().ok()
 }
 
+/// Where the class atom of `pattern` starting at `start` ends, or `None` if it is not valid.
+pub(crate) fn class_atom_end(pattern: &str, start: usize) -> Option<usize> {
+    let mut parser = Parser::new(pattern);
+    parser.position = start;
+    parser.class_atom().ok()?;
+    Some(parser.position)
+}
+
 /// A construct only a backtracking engine supports, or one written differently for it.
 pub(crate) struct Construct<'a> {
     /// The bytes of the pattern it is written as: up to the body of a group, all of a reference.

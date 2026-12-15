@@ -527,6 +527,11 @@ mod tests {
     #[test_case(r"^[\b]$", "\x08", true; "backspace escape in a class")]
     #[test_case(r"^[\b]$", "b", false; "backspace escape in a class is not a letter")]
     #[test_case(r"^[\0-\b]+$", "\0\x08", true; "backspace escape as a range end")]
+    #[test_case(r"^[a-\u{7A}--a]$", "5", true; "range from a hyphen after an escape ending a range")]
+    #[test_case(r"^[a-\u{7A}--a]$", "{", false; "escape ending a range keeps its end")]
+    #[test_case(r"^[a-\x7A--a]$", "A", true; "hex escape ending a range before a range from a hyphen")]
+    #[test_case(r"^[\cA-\cZ--a]$", "5", true; "control escape ending a range before a range from a hyphen")]
+    #[test_case(r"^[a-\u{7A}--a--]$", "-", true; "escape ending a range before two doubled hyphens")]
     fn unicode_classes(pattern: &str, text: &str, is_matching: bool) {
         let schema = json!({"pattern": pattern});
         let text = json!(text);

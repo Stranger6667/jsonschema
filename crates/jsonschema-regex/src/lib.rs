@@ -200,6 +200,12 @@ fn escape_class_set_syntax(pattern: &str) -> Cow<'_, str> {
                 class_state.consume_atom();
                 previous_atom_is_class_escape = matches!(c, 'd' | 'D' | 's' | 'S' | 'w' | 'W');
                 class_initial = false;
+                // An escape such as `\u{7A}` is one class atom, not one per character.
+                if matches!(c, 'u' | 'x' | 'c' | 'p' | 'P') {
+                    if let Some(end) = syntax::class_atom_end(pattern, offset - 1) {
+                        while chars.next_if(|&(next, _)| next < end).is_some() {}
+                    }
+                }
             }
             continue;
         }
@@ -788,6 +794,11 @@ mod tests {
     #[test_case(r"^[\w--z]$", r"^[[A-Za-z0-9_]\-\-z]$"; "word class escape before doubled hyphen")]
     #[test_case(r"^[\d--z]$", r"^[[0-9]\-\-z]$"; "digit class escape before doubled hyphen")]
     #[test_case(r"^[a~~b]$", r"^[a\~\~b]$"; "class symmetric difference syntax is literal")]
+    #[test_case(r"^[a-\u{7A}--a]$", r"^[a-\u{7A}\--a]$"; "braced code point escape as a range end before doubled hyphen")]
+    #[test_case(r"^[a-\u007A--a]$", r"^[a-\u007A\--a]$"; "code point escape as a range end before doubled hyphen")]
+    #[test_case(r"^[a-\x7A--a]$", r"^[a-\x7A\--a]$"; "hex escape as a range end before doubled hyphen")]
+    #[test_case(r"^[\cA-\cZ--a]$", "^[\x01-\x1a\\--a]$"; "control escape as a range end before doubled hyphen")]
+    #[test_case(r"^[a-\u{7A}--a--]$", r"^[a-\u{7A}\--a\-\-]$"; "escape as a range end before two doubled hyphens")]
     #[test_case(r"^[[a]]$", r"^[\[a]]$"; "nested class opener is literal")]
     #[test_case(r"[]", r"[^\u{0}-\u{10FFFF}]"; "empty class")]
     #[test_case(r"[^]", r"[\u{0}-\u{10FFFF}]"; "negated empty class")]
@@ -908,15 +919,23 @@ mod tests {
         }
     }
 
-    #[test]
-    fn doubled_hyphen_preserves_ecmascript_range_semantics() {
-        let translated = to_rust_regex(r"^[a-z--b]$").expect("valid ECMAScript regex");
+    #[test_case(r"^[a-z--b]$", &["0", "A", "z"], &["{"]; "ranges around a doubled hyphen")]
+    #[test_case(r"^[a-\u{7A}--a]$", &["5", "A", "z", "-", "."], &["{", ","]; "braced code point escape as a range end")]
+    #[test_case(r"^[a-\x7A--a]$", &["5", "A", "z", "-"], &["{", ","]; "hex escape as a range end")]
+    #[test_case(r"^[\cA-\cZ--a]$", &["\x01", "\x1a", "5"], &["\x1b", ","]; "control escape as a range end")]
+    fn doubled_hyphen_preserves_ecmascript_range_semantics(
+        pattern: &str,
+        matching: &[&str],
+        other: &[&str],
+    ) {
+        let translated = to_rust_regex(pattern).expect("valid ECMAScript regex");
         let regex = regex::Regex::new(&translated).expect("translation compiles");
-
-        assert!(regex.is_match("0"));
-        assert!(regex.is_match("A"));
-        assert!(regex.is_match("z"));
-        assert!(!regex.is_match("{"));
+        for text in matching {
+            assert!(regex.is_match(text), "{pattern} should match {text:?}");
+        }
+        for text in other {
+            assert!(!regex.is_match(text), "{pattern} should not match {text:?}");
+        }
     }
 
     #[test_case("^foo", Some("foo"))]
