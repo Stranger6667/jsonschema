@@ -8,8 +8,9 @@ use std::{borrow::Cow, fmt::Write, ops::Range};
 
 use regex_syntax::{
     ast::{
-        self, parse::Parser, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind, Literal,
-        LiteralKind, Span, SpecialLiteralKind, Visitor,
+        self, parse::Parser, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind, GroupKind,
+        Literal, LiteralKind, Repetition, RepetitionKind, RepetitionRange, Span,
+        SpecialLiteralKind, Visitor,
     },
     hir::{Class, Hir, HirKind},
 };
@@ -75,8 +76,10 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
         }
         return Err(());
     };
-    let edits = backtracking.map_or_else(Vec::new, |backtracking| backtracking.edits);
-    ast::visit(&ast, Ecma262Translator::new(pattern, edits)).map_err(|_| ())
+    let (edits, lookarounds) = backtracking.map_or_else(Default::default, |backtracking| {
+        (backtracking.edits, backtracking.lookarounds)
+    });
+    ast::visit(&ast, Ecma262Translator::new(pattern, edits, lookarounds)).map_err(|_| ())
 }
 
 /// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands for.
@@ -112,6 +115,8 @@ struct Backtracking {
     masked: String,
     /// What each construct is written as for `fancy-regex`.
     edits: Vec<Edit>,
+    /// Where each lookaround starts.
+    lookarounds: Vec<usize>,
 }
 
 impl Backtracking {
@@ -120,7 +125,11 @@ impl Backtracking {
         let constructs = syntax::constructs(pattern)?;
         let mut masked = pattern.to_owned();
         let mut edits = Vec::new();
+        let mut lookarounds = Vec::new();
         for Construct { span, kind } in &constructs {
+            if matches!(kind, ConstructKind::Lookahead | ConstructKind::Lookbehind) {
+                lookarounds.push(span.start);
+            }
             let (mask, edit) = match kind {
                 ConstructKind::Lookahead => ("(?:", None),
                 ConstructKind::Lookbehind => ("(?:_", None),
@@ -144,7 +153,11 @@ impl Backtracking {
                 edits.push((span.clone(), edit));
             }
         }
-        Some(Self { masked, edits })
+        Some(Self {
+            masked,
+            edits,
+            lookarounds,
+        })
     }
 }
 
@@ -309,11 +322,74 @@ struct Ecma262Translator<'a> {
     pattern: Cow<'a, str>,
     /// Applied together once the whole pattern is visited.
     edits: Vec<Edit>,
+    /// Where each lookaround starts.
+    lookarounds: Vec<usize>,
 }
 
 impl<'a> Ecma262Translator<'a> {
-    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>) -> Self {
-        Self { pattern, edits }
+    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>, lookarounds: Vec<usize>) -> Self {
+        Self {
+            pattern,
+            edits,
+            lookarounds,
+        }
+    }
+
+    /// What `fancy-regex` reads `ast` as when it is an empty group or a lookaround, which it
+    /// refuses to repeat. It drops empty pieces from a sequence and reads a sequence of one piece
+    /// as that piece.
+    fn zero_width(&self, ast: &Ast) -> Option<ZeroWidth> {
+        match ast {
+            Ast::Empty(_) => Some(ZeroWidth::Empty),
+            Ast::Group(group) if self.lookarounds.contains(&group.span.start.offset) => {
+                Some(ZeroWidth::Lookaround)
+            }
+            Ast::Group(group) if matches!(group.kind, GroupKind::NonCapturing(_)) => {
+                self.zero_width(&group.ast)
+            }
+            // Written as its group alone, see `repeat_zero_width`.
+            Ast::Repetition(repetition) if minimum(repetition) > 0 => {
+                self.zero_width(&repetition.ast)
+            }
+            Ast::Concat(concat) => {
+                let mut pieces = concat
+                    .asts
+                    .iter()
+                    .filter(|piece| self.zero_width(piece) != Some(ZeroWidth::Empty));
+                match (pieces.next(), pieces.next()) {
+                    (None, _) => Some(ZeroWidth::Empty),
+                    (Some(piece), None) => self.zero_width(piece),
+                    (Some(_), Some(_)) => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Writes `repetition` of a group that matches only the empty string as ECMA 262 reads it: a
+    /// further iteration matching the empty string fails, so the group runs only when the
+    /// repetition requires it, and then once.
+    fn repeat_zero_width(&mut self, repetition: &Repetition) {
+        if self.zero_width(&repetition.ast).is_none() {
+            return;
+        }
+        let target = repetition.ast.span();
+        if minimum(repetition) == 0 {
+            // A group behind a class matching no character never runs, and its groups keep their
+            // numbers.
+            let start = target.start.offset;
+            let end = target.end.offset;
+            self.edits.push((
+                start..start,
+                Cow::Owned(format!("(?:{}", surrogates::NOTHING)),
+            ));
+            self.edits.push((end..end, Cow::Borrowed(")")));
+        } else {
+            self.edits.push((
+                target.end.offset..repetition.span.end.offset,
+                Cow::Borrowed(""),
+            ));
+        }
     }
 
     fn replace_impl(&mut self, span: &Span, replacement: impl Into<Cow<'static, str>>) {
@@ -352,6 +428,24 @@ impl<'a> Ecma262Translator<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ZeroWidth {
+    Empty,
+    Lookaround,
+}
+
+fn minimum(repetition: &Repetition) -> u32 {
+    match &repetition.op.kind {
+        RepetitionKind::ZeroOrOne | RepetitionKind::ZeroOrMore => 0,
+        RepetitionKind::OneOrMore => 1,
+        RepetitionKind::Range(
+            RepetitionRange::Exactly(minimum)
+            | RepetitionRange::AtLeast(minimum)
+            | RepetitionRange::Bounded(minimum, _),
+        ) => *minimum,
+    }
+}
+
 impl<'a> Visitor for Ecma262Translator<'a> {
     type Output = Cow<'a, str>;
     type Err = ast::Error;
@@ -383,6 +477,7 @@ impl<'a> Visitor for Ecma262Translator<'a> {
             Ast::ClassPerl(perl) => {
                 self.replace(perl);
             }
+            Ast::Repetition(repetition) => self.repeat_zero_width(repetition),
             // ECMA-262 `.` rejects every line terminator, Rust's only `\n`.
             Ast::Dot(span) => {
                 self.replace_impl(span, r"[^\n\r\x{2028}\x{2029}]");
