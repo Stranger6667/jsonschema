@@ -394,7 +394,7 @@ mod tests {
                 minimum: None,
                 maximum: Some(BoundCardinality::from(maximum)),
             },
-            required: vec![Arc::from("a")],
+            required: Arc::from([Arc::from("a")]),
             violations: vec![ObjectViolation::NameFails(Schema::new(SchemaKind::Const(
                 CanonicalJson::from_value(&json!("a")),
             )))],

@@ -903,7 +903,7 @@ fn negate_object_leaf(
             ctx,
         ));
     }
-    for key in &leaf.required {
+    for key in leaf.required.iter() {
         let absent = PropertyMap::from_iter([(key.clone(), Schema::falsy())]);
         branches.push(object_branch(
             LengthBounds::default(),
@@ -1026,7 +1026,7 @@ fn object_branch(
     algebra::object_leaf(
         ObjectLeaf {
             sizes,
-            required,
+            required: required.into(),
             property_names: None,
             properties,
             pattern_properties: PropertyMap::default(),
