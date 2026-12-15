@@ -160,8 +160,16 @@ fn flush_group(
     else {
         return;
     };
-    let mut sizes = Bounds::merge_all(std::mem::take(windows));
-    let last = sizes.pop().expect("a group holds at least one window");
+    // A lone window needs no merging; popping it keeps the buffer for the next group.
+    let mut sizes = if windows.len() == 1 {
+        Vec::new()
+    } else {
+        Bounds::merge_all(std::mem::take(windows))
+    };
+    let last = windows
+        .pop()
+        .or_else(|| sizes.pop())
+        .expect("a group holds at least one window");
     for window in sizes {
         merged.push(ObjectLeaf {
             sizes: window,
