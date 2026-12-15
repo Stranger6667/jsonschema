@@ -143,7 +143,9 @@ fn walk(
         if let Some(Value::String(ref_str)) = obj.get("$ref") {
             // Fragment-only refs (e.g. "#/$defs/Foo") are local — skip
             if !ref_str.starts_with('#') {
-                let resolved = resolver.lookup(ref_str)?;
+                // Embed the whole resource so the fragment still resolves inside it
+                let target = resolver.lookup_target(ref_str)?;
+                let resolved = resolver.lookup(target.document().as_str())?;
                 let (contents, inner_resolver, inner_draft) = resolved.into_inner();
                 let base_uri = inner_resolver.base_uri();
 
