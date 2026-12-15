@@ -425,6 +425,27 @@ mod tests {
         assert_eq!(validator.is_valid(&json!(text)), is_matching);
     }
 
+    #[test_case(r"(?:)?b", "ab", true; "optional empty group")]
+    #[test_case(r"^a(?:)*$", "a", true; "repeated empty group")]
+    #[test_case(r"^(?:(?:)+?)?a$", "a", true; "optional repeated empty group")]
+    #[test_case(r"^(?:(?:)(?:(?=(a))))?\1a$", "a", true; "optional sequence of an empty group and a lookahead")]
+    #[test_case(r"^(?:(?:(?=b))+)?a$", "a", true; "optional repeated lookahead is never tried")]
+    #[test_case(r"^(?i:)+a$", "a", true; "empty group with modifiers")]
+    #[test_case(r"^(?:(?=b))?a$", "a", true; "optional lookahead is never tried")]
+    #[test_case(r"^(?:(?<=b))*a$", "a", true; "repeated lookbehind is never tried")]
+    #[test_case(r"^(?:(?=b)){1,2}", "a", false; "required lookahead is tried")]
+    #[test_case(r"^(?:(?=a))+a$", "a", true; "required lookahead holds")]
+    #[test_case(r"^(?:(?=(a)))?\1a$", "a", true; "group in an optional lookahead stays unset")]
+    #[test_case(r"^(?:(?=(a))){2}\1$", "a", true; "group in a required lookahead is set")]
+    fn quantified_groups_matching_only_the_empty_string(
+        pattern: &str,
+        text: &str,
+        is_matching: bool,
+    ) {
+        let validator = crate::validator_for(&json!({"pattern": pattern})).unwrap();
+        assert_eq!(validator.is_valid(&json!(text)), is_matching);
+    }
+
     #[test_case("^(?!eo:)", "eo:bands", false)]
     #[test_case("^(?!eo:)", "proj:epsg", true)]
     fn negative_lookbehind_match(pattern: &str, text: &str, is_matching: bool) {

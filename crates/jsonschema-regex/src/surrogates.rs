@@ -9,7 +9,7 @@
 use std::{borrow::Cow, ops::Range};
 
 /// A class that matches no character, which the Rust parser reads.
-const NOTHING: &str = r"[^\u{0}-\u{10FFFF}]";
+pub(crate) const NOTHING: &str = r"[^\u{0}-\u{10FFFF}]";
 const SURROGATES: Range<u32> = 0xD800..0xE000;
 
 /// `pattern` with its surrogate escapes written as what they match in a Rust string.
