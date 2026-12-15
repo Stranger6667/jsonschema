@@ -1,5 +1,6 @@
 use jsonschema::{ReferencingError, Registry};
 use serde_json::{json, Value};
+use test_case::test_case;
 
 const TEST_ROOT_URI: &str = "urn:jsonschema:test:root";
 
@@ -208,33 +209,158 @@ fn test_bundle_circular_ref() {
     assert!(!defs["https://example.com/node.json"].is_null());
 }
 
-// A fragment-qualified `$ref` embeds the whole referenced document.
-#[test]
-fn test_bundle_fragment_qualified_external_ref() {
-    let schemas = json!({
-        "$id": "https://example.com/schema.json",
-        "$defs": {
-            "Name": { "type": "string" }
-        }
-    });
-    let root = json!({
+fn resource_with_defs() -> Value {
+    json!({
+        "$id": "https://example.com/a.json",
+        "$defs": {"X": {"type": "string"}},
+        "type": "object"
+    })
+}
+
+fn resource_with_anchor() -> Value {
+    json!({
+        "$id": "https://example.com/a.json",
+        "$defs": {"X": {"$anchor": "name", "type": "string"}},
+        "type": "object"
+    })
+}
+
+fn draft4_resource_with_definitions() -> Value {
+    json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "id": "https://example.com/a.json",
+        "definitions": {"X": {"type": "string"}},
+        "type": "object"
+    })
+}
+
+// A `$ref` with a JSON pointer fragment embeds the whole referenced resource and stays unchanged.
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"p": {"$ref": "https://example.com/a.json#/$defs/X"}}
+    }),
+    &resource_with_defs(),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"p": {"$ref": "https://example.com/a.json#/$defs/X"}},
+        "$defs": {"https://example.com/a.json": resource_with_defs()}
+    }),
+    &json!({"p": "text"}),
+    &json!({"p": {}});
+    "pointer fragment"
+)]
+#[test_case(
+    &json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "properties": {
-            "name": { "$ref": "https://example.com/schema.json#/$defs/Name" }
+            "p": {"$ref": "https://example.com/a.json#/$defs/X"},
+            "w": {"$ref": "https://example.com/a.json"}
         }
-    });
-    let bundled = try_bundle_with_resources(&root, &[("https://example.com/schema.json", schemas)])
-        .expect("bundle failed");
-
-    // $ref must NOT be rewritten
-    let name_prop = bundled["properties"]["name"].as_object().unwrap();
-    assert_eq!(
-        name_prop["$ref"],
-        json!("https://example.com/schema.json#/$defs/Name")
+    }),
+    &resource_with_defs(),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "p": {"$ref": "https://example.com/a.json#/$defs/X"},
+            "w": {"$ref": "https://example.com/a.json"}
+        },
+        "$defs": {"https://example.com/a.json": resource_with_defs()}
+    }),
+    &json!({"p": "text", "w": {}}),
+    &json!({"w": "text"});
+    "pointer fragment before whole resource"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "a": {"$ref": "https://example.com/a.json"},
+            "b": {"$ref": "https://example.com/a.json#/$defs/X"}
+        }
+    }),
+    &resource_with_defs(),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "a": {"$ref": "https://example.com/a.json"},
+            "b": {"$ref": "https://example.com/a.json#/$defs/X"}
+        },
+        "$defs": {"https://example.com/a.json": resource_with_defs()}
+    }),
+    &json!({"a": {}, "b": "text"}),
+    &json!({"b": {}});
+    "whole resource before pointer fragment"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root.json",
+        "properties": {"p": {"$ref": "a.json#/$defs/X"}}
+    }),
+    &resource_with_defs(),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root.json",
+        "properties": {"p": {"$ref": "a.json#/$defs/X"}},
+        "$defs": {"https://example.com/a.json": resource_with_defs()}
+    }),
+    &json!({"p": "text"}),
+    &json!({"p": {}});
+    "relative reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "properties": {"p": {"$ref": "https://example.com/a.json#/definitions/X"}}
+    }),
+    &draft4_resource_with_definitions(),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "properties": {"p": {"$ref": "https://example.com/a.json#/definitions/X"}},
+        "definitions": {"https://example.com/a.json": draft4_resource_with_definitions()}
+    }),
+    &json!({"p": "text"}),
+    &json!({"p": {}});
+    "draft 4"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "p": {"$ref": "https://example.com/a.json#name"},
+            "w": {"$ref": "https://example.com/a.json"}
+        }
+    }),
+    &resource_with_anchor(),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "p": {"$ref": "https://example.com/a.json#name"},
+            "w": {"$ref": "https://example.com/a.json"}
+        },
+        "$defs": {"https://example.com/a.json": resource_with_anchor()}
+    }),
+    &json!({"p": "text", "w": {}}),
+    &json!({"w": "text"});
+    "anchor fragment before whole resource"
+)]
+fn test_bundle_fragment_qualified_external_ref(
+    root: &Value,
+    resource: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let resources = [("https://example.com/a.json", resource.clone())];
+    let bundled = try_bundle_with_resources(root, &resources).expect("bundle failed");
+    assert_eq!(&bundled, expected);
+    assert_bundle_parity(
+        root,
+        &resources,
+        std::slice::from_ref(valid),
+        std::slice::from_ref(invalid),
     );
-    // The whole schema.json document is embedded
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert!(!defs["https://example.com/schema.json"].is_null());
 }
 
 // A relative `$ref` inside an embedded document pulls in its target.
