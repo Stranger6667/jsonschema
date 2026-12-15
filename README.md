@@ -169,6 +169,16 @@ If you have questions, need help, or want to suggest improvements, please use [G
 
 If you find `jsonschema` useful, please consider [sponsoring its development](https://github.com/sponsors/Stranger6667).
 
+Performance tracking is sponsored by [CodSpeed](https://codspeed.io/?utm_source=oss-sponsorship&utm_medium=stranger6667):
+
+<a href="https://codspeed.io/?utm_source=oss-sponsorship&utm_medium=stranger6667">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://codspeed.io/codspeed-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://codspeed.io/codspeed-logo-light.svg">
+    <img alt="CodSpeed logo" src="https://codspeed.io/codspeed-logo-light.svg" width="400">
+  </picture>
+</a>
+
 ## Contributing
 
 Contributions are welcome: share your use cases, or see [CONTRIBUTING.md](https://github.com/Stranger6667/jsonschema/blob/master/CONTRIBUTING.md) to send a change.
