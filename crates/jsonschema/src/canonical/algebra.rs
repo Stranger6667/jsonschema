@@ -1511,7 +1511,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     // as they entered where the merges would spend more than `OBJECT_BRANCH_BUDGET`: a smaller form
     // is not worth the document.
     let mut objects: Vec<ObjectLeaf> = objects.into_iter().collect();
-    if objects.len() > 1 {
+    if objects.len() > 1 && objects.len() <= OBJECT_BRANCH_LIMIT {
         let entered = objects.clone();
         let (((), inexact), outgrew) = ctx.capped(OBJECT_BRANCH_BUDGET, || {
             ctx.probe(|| {
