@@ -14,20 +14,19 @@ use std::cmp::Ordering;
 
 /// Exact ordering of `value` against `limit`, given `rounded`, the instance's `f64` form.
 ///
-/// Rounding to `f64` is monotone, so an instance landing strictly to one side of the limit is on
-/// that side exactly. Disagreement needs a conversion that saturates, underflows to a signed
-/// zero, or lands on the limit itself, and only those take the exact route.
-/// `None` leaves the caller on `f64`.
+/// Rounding to `f64` is monotone, so an instance rounding to a different `f64` than the limit
+/// does is on that side of the limit exactly. Disagreement needs a conversion that saturates,
+/// underflows to a signed zero, or rounds onto the limit's own `f64`, and only those take the
+/// exact route. `None` leaves the caller on `f64`.
 #[cfg(feature = "arbitrary-precision")]
 #[inline]
 fn exact_ordering<N, T>(value: &N, rounded: f64, limit: T) -> Option<Ordering>
 where
     N: crate::JsonNumber,
     T: Copy + num_traits::ToPrimitive,
-    f64: crate::num_cmp::NumCmp<T>,
 {
     let saturated = rounded <= i64::MIN as f64 || rounded >= u64::MAX as f64;
-    if !saturated && !crate::num_cmp::NumCmp::num_eq(rounded, limit) {
+    if !saturated && limit.to_f64() != Some(rounded) {
         return None;
     }
     bignum::compare_to_limit(&value.to_number(), limit)

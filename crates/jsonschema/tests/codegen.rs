@@ -3835,6 +3835,40 @@ fn test_numeric_minimum_mixed_representations_match_runtime(
 }
 
 #[cfg(feature = "arbitrary-precision")]
+#[jsonschema::validator(schema = r#"{"exclusiveMaximum":9007199254740993}"#)]
+struct ArbitraryPrecisionExclusiveMaximumPastSafeIntegerValidator;
+
+#[cfg(feature = "arbitrary-precision")]
+#[jsonschema::validator(schema = r#"{"minimum":9007199254740993.0}"#)]
+struct ArbitraryPrecisionMinimumWithFractionPastSafeIntegerValidator;
+
+#[cfg(feature = "arbitrary-precision")]
+#[jsonschema::validator(schema = r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#)]
+struct ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator;
+
+// Past 2^53 an instance and a limit that differ can round to the same `f64`.
+#[cfg(feature = "arbitrary-precision")]
+#[test_case(r#"{"type":"number","minimum":9007199254740993}"#, NumericMinimumMixedRepresentationValidator::is_valid, "9007199254740993.0", true ; "minimum_vs_equal_instance_with_fraction")]
+#[test_case(r#"{"type":"number","minimum":9007199254740993}"#, NumericMinimumMixedRepresentationValidator::is_valid, "9007199254740992.5", false ; "minimum_vs_instance_below")]
+#[test_case(r#"{"exclusiveMaximum":9007199254740993}"#, ArbitraryPrecisionExclusiveMaximumPastSafeIntegerValidator::is_valid, "9007199254740993.0", false ; "exclusive_maximum_vs_equal_instance_with_fraction")]
+#[test_case(r#"{"minimum":9007199254740993.0}"#, ArbitraryPrecisionMinimumWithFractionPastSafeIntegerValidator::is_valid, "9007199254740992.5", false ; "minimum_with_fraction_vs_instance_below")]
+#[test_case(r#"{"minimum":9007199254740993.0}"#, ArbitraryPrecisionMinimumWithFractionPastSafeIntegerValidator::is_valid, "9007199254740993", true ; "minimum_with_fraction_vs_equal_integer")]
+#[test_case(r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#, ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator::is_valid, "9007199254740993.0", true ; "equal_bounds_vs_equal_instance_with_fraction")]
+#[test_case(r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#, ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator::is_valid, "9007199254740992.0", false ; "equal_bounds_vs_instance_below")]
+fn test_arbitrary_precision_bounds_past_safe_integer(
+    schema_json: &str,
+    is_valid: fn(&serde_json::Value) -> bool,
+    instance_json: &str,
+    expected: bool,
+) {
+    let schema: serde_json::Value = serde_json::from_str(schema_json).expect("valid schema json");
+    let instance: serde_json::Value =
+        serde_json::from_str(instance_json).expect("valid instance json");
+    assert_eq!(runtime_valid(&schema, &instance), expected, "runtime");
+    assert_eq!(is_valid(&instance), expected, "generated");
+}
+
+#[cfg(feature = "arbitrary-precision")]
 #[jsonschema::validator(schema = r#"{"type":"integer"}"#)]
 struct ArbitraryPrecisionIntegerTypeValidator;
 

@@ -3,6 +3,8 @@
 use serde_json::Number;
 
 use super::numeric;
+#[cfg(feature = "arbitrary-precision")]
+use num_traits::ToPrimitive;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BoundOp {
@@ -145,6 +147,15 @@ fn check_bigint_bound(op: BoundOp, limit: &num_bigint::BigInt, value: &Number) -
     }
 
     if let Some(v) = value.as_f64() {
+        // Rounding onto the limit's own `f64` loses the side it was on.
+        if limit.to_f64() == Some(v) {
+            if let Some(instance_bigfrac) = numeric::bignum::try_parse_bigfraction(value) {
+                return holds(
+                    op,
+                    instance_bigfrac.cmp(&numeric::bignum::whole(limit.clone())),
+                );
+            }
+        }
         return match op {
             BoundOp::Lt => numeric::bignum::f64_lt_bigint(v, limit),
             BoundOp::Lte => numeric::bignum::f64_le_bigint(v, limit),
