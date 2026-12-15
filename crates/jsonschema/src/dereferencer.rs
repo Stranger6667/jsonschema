@@ -82,6 +82,9 @@ const MERGEABLE_SIBLINGS: &[&str] = &[
     "writeOnly",
 ];
 
+// `$ref` siblings whose meaning depends on the resource they are written in
+const RESOURCE_SIBLINGS: &[&str] = &["$anchor", "$defs", "definitions"];
+
 // `resolver` tracks the base URI where `value` is written, `output` the base URI where its
 // dereferenced form is placed; they differ inside an inlined target
 fn walk(
@@ -141,7 +144,11 @@ fn walk(
                             || obj.iter().all(|(k, v)| {
                                 k == "$ref"
                                     || (MERGEABLE_SIBLINGS.contains(&k.as_str())
-                                        && merged.get(k.as_str()).is_none_or(|t| t == v))
+                                        && merged.get(k.as_str()).is_none_or(|t| t == v)
+                                        // Merged into a target with its own `$id`, these would
+                                        // belong to the target's resource
+                                        && !(merged.contains_key("$id")
+                                            && RESOURCE_SIBLINGS.contains(&k.as_str())))
                             }) =>
                     {
                         for (k, v) in obj {
