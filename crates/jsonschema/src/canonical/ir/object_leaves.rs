@@ -1,8 +1,6 @@
-use std::sync::Arc;
+use std::cmp::Ordering;
 
-use crate::canonical::ir::{
-    BoundCardinality, Bounds, LengthBounds, ObjectLeaf, ObjectViolation, PropertyMap, Schema,
-};
+use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, ObjectLeaf};
 
 /// Object branches of one `anyOf`, merged where only their size windows differ. Inserts are
 /// batched; the form is restored before any read, so the order in which leaves arrive cannot
@@ -33,11 +31,11 @@ impl ObjectLeaves {
             return;
         }
         let was_empty = self.leaves.is_empty();
-        self.leaves = merge(std::mem::take(&mut self.leaves));
+        merge(&mut self.leaves);
         extend_over_bare_windows(&mut self.leaves);
         hand_off_empty(&mut self.leaves);
         // Extending can overlap the windows of leaves sharing their keywords; merge those again.
-        self.leaves = merge(std::mem::take(&mut self.leaves));
+        merge(&mut self.leaves);
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -68,16 +66,6 @@ impl IntoIterator for ObjectLeaves {
     }
 }
 
-/// The keywords shared by a merge group; only the size window differs within one.
-struct Group {
-    required: Vec<Arc<str>>,
-    property_names: Option<Schema>,
-    properties: PropertyMap,
-    pattern_properties: PropertyMap,
-    additional: Option<Schema>,
-    violations: Vec<ObjectViolation>,
-}
-
 /// Merge the size windows of leaves that agree on every other keyword.
 /// ```text
 /// e.g.  anyOf [
@@ -93,103 +81,73 @@ struct Group {
 ///         {"type": "object", "required": ["b"]}
 ///       ]  =>  unchanged
 /// ```
-fn merge(mut leaves: Vec<ObjectLeaf>) -> Vec<ObjectLeaf> {
+fn merge(leaves: &mut Vec<ObjectLeaf>) {
     if leaves.len() < 2 {
-        return leaves;
+        return;
     }
-    leaves.sort_by(|left, right| {
-        (
-            &left.required,
-            &left.property_names,
-            &left.properties,
-            &left.pattern_properties,
-            &left.additional,
-            &left.violations,
-        )
-            .cmp(&(
-                &right.required,
-                &right.property_names,
-                &right.properties,
-                &right.pattern_properties,
-                &right.additional,
-                &right.violations,
-            ))
-    });
-    let mut merged: Vec<ObjectLeaf> = Vec::with_capacity(leaves.len());
-    let mut windows: Vec<LengthBounds> = Vec::new();
-    let mut current: Option<Group> = None;
-    for leaf in leaves {
-        if current.as_ref().is_none_or(|group| {
-            group.required != leaf.required
-                || group.property_names != leaf.property_names
-                || group.properties != leaf.properties
-                || group.pattern_properties != leaf.pattern_properties
-                || group.additional != leaf.additional
-                || group.violations != leaf.violations
-        }) {
-            flush_group(&mut merged, current.take(), &mut windows);
-            current = Some(Group {
-                required: leaf.required,
-                property_names: leaf.property_names,
-                properties: leaf.properties,
-                pattern_properties: leaf.pattern_properties,
-                additional: leaf.additional,
-                violations: leaf.violations,
-            });
+    leaves.sort_by(compare_keywords);
+    let mut kept = 0;
+    let mut start = 0;
+    while start < leaves.len() {
+        let end = start
+            + 1
+            + leaves[start + 1..]
+                .iter()
+                .take_while(|leaf| same_keywords(leaf, &leaves[start]))
+                .count();
+        // The leaves of a group differ only in their windows, so each merged window goes back onto
+        // one of them and the rest are dropped.
+        let count = if end - start == 1 {
+            1
+        } else {
+            let windows = leaves[start..end]
+                .iter_mut()
+                .map(|leaf| std::mem::take(&mut leaf.sizes))
+                .collect();
+            let merged = Bounds::merge_all(windows);
+            let count = merged.len();
+            for (leaf, window) in leaves[start..end].iter_mut().zip(merged) {
+                leaf.sizes = window;
+            }
+            count
+        };
+        for offset in 0..count {
+            leaves.swap(kept, start + offset);
+            kept += 1;
         }
-        windows.push(leaf.sizes);
+        start = end;
     }
-    flush_group(&mut merged, current, &mut windows);
-    merged
+    leaves.truncate(kept);
 }
 
-/// Emit one leaf per merged window, cloning the keys onto each and moving them into the last.
-fn flush_group(
-    merged: &mut Vec<ObjectLeaf>,
-    group: Option<Group>,
-    windows: &mut Vec<LengthBounds>,
-) {
-    let Some(Group {
-        required,
-        property_names,
-        properties,
-        pattern_properties,
-        additional,
-        violations,
-    }) = group
-    else {
-        return;
-    };
-    // A lone window needs no merging; popping it keeps the buffer for the next group.
-    let mut sizes = if windows.len() == 1 {
-        Vec::new()
-    } else {
-        Bounds::merge_all(std::mem::take(windows))
-    };
-    let last = windows
-        .pop()
-        .or_else(|| sizes.pop())
-        .expect("a group holds at least one window");
-    for window in sizes {
-        merged.push(ObjectLeaf {
-            sizes: window,
-            required: required.clone(),
-            property_names: property_names.clone(),
-            properties: properties.clone(),
-            pattern_properties: pattern_properties.clone(),
-            additional: additional.clone(),
-            violations: violations.clone(),
-        });
-    }
-    merged.push(ObjectLeaf {
-        sizes: last,
-        required,
-        property_names,
-        properties,
-        pattern_properties,
-        additional,
-        violations,
-    });
+/// Order leaves by every keyword but the size window, so leaves sharing them sit together.
+fn compare_keywords(left: &ObjectLeaf, right: &ObjectLeaf) -> Ordering {
+    (
+        &left.required,
+        &left.property_names,
+        &left.properties,
+        &left.pattern_properties,
+        &left.additional,
+        &left.violations,
+    )
+        .cmp(&(
+            &right.required,
+            &right.property_names,
+            &right.properties,
+            &right.pattern_properties,
+            &right.additional,
+            &right.violations,
+        ))
+}
+
+/// Whether two leaves agree on every keyword but the size window.
+fn same_keywords(left: &ObjectLeaf, right: &ObjectLeaf) -> bool {
+    left.required == right.required
+        && left.property_names == right.property_names
+        && left.properties == right.properties
+        && left.pattern_properties == right.pattern_properties
+        && left.additional == right.additional
+        && left.violations == right.violations
 }
 
 /// Widen a window with other keywords over a bare sibling window it touches: the sizes gained lie
