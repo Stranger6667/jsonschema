@@ -77,6 +77,46 @@ jobs:
           mode: "simulation"
           token: ${{ secrets.CODSPEED_TOKEN }}
 
+  rust-memory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      matrix:
+        include:
+          - name: jsonschema
+            features: "--features macros,json-text"
+            benches: "--bench jsonschema --bench json_text"
+          # `arbitrary-precision` changes how every number is stored, so it gets its own build.
+          - name: canonicalize
+            features: "--features macros,arbitrary-precision"
+            benches: "--bench canonicalize --bench canonicalize_many"
+    name: "Track memory usage (${{ matrix.name }})"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          key: memory-${{ matrix.name }}
+
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-codspeed
+
+      # Debug symbols let CodSpeed resolve libc frames in memory flamegraphs.
+      - name: Install libc debug symbols
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libc6-dbg
+
+      - run: cargo codspeed build -m memory -p jsonschema ${{ matrix.features }} ${{ matrix.benches }}
+
+      - uses: CodSpeedHQ/action@ca909ca8b60401c041f627a1d9117aa90dce9524 # v5.8.1
+        with:
+          run: cargo codspeed run -p jsonschema
+          mode: "memory"
+          token: ${{ secrets.CODSPEED_TOKEN }}
+
   python:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
