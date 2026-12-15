@@ -80,6 +80,13 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
     let validation_expr = ctx.within_targets(&root_targets, |ctx| {
         ctx.with_helper_root_scope(|ctx| compile_schema(ctx, &config.schema))
     });
+    // `evaluate` can reach references the other methods skip, such as `unevaluatedProperties`
+    // under `propertyNames`, so it compiles before the stacks those references use are decided
+    let evaluation_body = config
+        .methods
+        .evaluate
+        .then(|| evaluation::compile(&mut ctx))
+        .transpose()?;
     let recursive_stack_needed = ctx.uses_recursive_ref;
     let dynamic_stack_needed = ctx.uses_dynamic_ref;
     let root_recursive_anchor = recursive_stack_needed
@@ -148,11 +155,6 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
             format!("Unknown vocabulary: '{uri}' is required by the meta-schema. Adjust configuration to declare support for it"),
         ));
     }
-    let evaluation_body = config
-        .methods
-        .evaluate
-        .then(|| evaluation::compile(&mut ctx))
-        .transpose()?;
     Ok(emit_root_module(
         &ctx,
         config.runtime_crate_alias.as_ref(),
