@@ -5598,7 +5598,8 @@ fn intersect_object_leaves(
     if !entries_capture_both_leaves(first, second, &properties, ctx) {
         ctx.record_inexact_intersection();
     }
-    let mut required = first.required.clone();
+    let mut required = Vec::with_capacity(first.required.len() + second.required.len());
+    required.extend(first.required.iter().cloned());
     required.extend(second.required.iter().cloned());
     required.sort();
     required.dedup();
@@ -5610,7 +5611,8 @@ fn intersect_object_leaves(
         (Some(left), Some(right)) => Some(intersect(left.clone(), right.clone(), ctx)),
         (only, None) | (None, only) => only.clone(),
     };
-    let mut violations = first.violations.clone();
+    let mut violations = Vec::with_capacity(first.violations.len() + second.violations.len());
+    violations.extend(first.violations.iter().cloned());
     violations.extend(second.violations.iter().cloned());
     violations.sort();
     violations.dedup();
