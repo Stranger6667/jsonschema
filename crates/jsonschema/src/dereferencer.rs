@@ -17,7 +17,7 @@ fn dereference_from_registry(
 ) -> Result<Value, referencing::Error> {
     let resolver = registry.resolver(base_uri.clone());
     let mut visited = AHashSet::new();
-    walk(schema, draft, &resolver, &mut visited)
+    walk(schema, draft, &resolver, &resolver, &mut visited)
 }
 
 pub(crate) fn dereference_with_options<F: Json>(
@@ -80,16 +80,20 @@ const MERGEABLE_SIBLINGS: &[&str] = &[
     "writeOnly",
 ];
 
+// `resolver` tracks the base URI where `value` is written, `output` the base URI where its
+// dereferenced form is placed; they differ inside an inlined target
 fn walk(
     value: &Value,
     draft: Draft,
     resolver: &Resolver<'_>,
+    output: &Resolver<'_>,
     visited: &mut AHashSet<String>,
 ) -> Result<Value, referencing::Error> {
     match value {
         Value::Object(obj) => {
             // Update resolver context for embedded resources (handles nested $id)
             let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
+            let output = output.in_subresource(draft.create_resource_ref(value))?;
             // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
             let subschemas: AHashSet<*const Value> =
                 draft.subresources_of(value).map(ptr::from_ref).collect();
@@ -108,12 +112,18 @@ fn walk(
                 };
 
                 if visited.contains(&visited_key) {
-                    // Circular back-edge: leave $ref in place
-                    return Ok(value.clone());
+                    // Circular back-edge: leave $ref in place, absolute if it lands under another base
+                    let mut back_edge = obj.clone();
+                    if output.base_uri() != resolver.base_uri() {
+                        let target =
+                            resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+                        back_edge.insert("$ref".to_string(), Value::String(target.to_string()));
+                    }
+                    return Ok(Value::Object(back_edge));
                 }
 
                 visited.insert(visited_key.clone());
-                let inlined = walk(contents, inner_draft, &inner_resolver, visited)?;
+                let inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
                 visited.remove(&visited_key);
 
                 // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
@@ -135,8 +145,14 @@ fn walk(
                                 && !merged.contains_key(k.as_str())
                             {
                                 // walk sibling values so nested $refs within siblings are also resolved
-                                let walked =
-                                    walk_keyword(v, &subschemas, draft, &resolver, visited)?;
+                                let walked = walk_keyword(
+                                    v,
+                                    &subschemas,
+                                    draft,
+                                    &resolver,
+                                    &output,
+                                    visited,
+                                )?;
                                 merged.insert(k.clone(), walked);
                             }
                         }
@@ -148,8 +164,14 @@ fn walk(
                         let mut siblings = Map::with_capacity(obj.len());
                         for (k, v) in obj {
                             if k != "$ref" {
-                                let walked =
-                                    walk_keyword(v, &subschemas, draft, &resolver, visited)?;
+                                let walked = walk_keyword(
+                                    v,
+                                    &subschemas,
+                                    draft,
+                                    &resolver,
+                                    &output,
+                                    visited,
+                                )?;
                                 siblings.insert(k.clone(), walked);
                             }
                         }
@@ -162,7 +184,7 @@ fn walk(
                     }
                 }
             } else {
-                walk_keyword(value, &subschemas, draft, &resolver, visited)
+                walk_keyword(value, &subschemas, draft, &resolver, &output, visited)
             }
         }
         _ => Ok(value.clone()),
@@ -175,10 +197,11 @@ fn walk_keyword(
     subschemas: &AHashSet<*const Value>,
     draft: Draft,
     resolver: &Resolver<'_>,
+    output: &Resolver<'_>,
     visited: &mut AHashSet<String>,
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
-        return walk(value, draft, resolver, visited);
+        return walk(value, draft, resolver, output, visited);
     }
     match value {
         Value::Object(obj) => {
@@ -186,14 +209,14 @@ fn walk_keyword(
             for (k, v) in obj {
                 result.insert(
                     k.clone(),
-                    walk_keyword(v, subschemas, draft, resolver, visited)?,
+                    walk_keyword(v, subschemas, draft, resolver, output, visited)?,
                 );
             }
             Ok(Value::Object(result))
         }
         Value::Array(arr) => arr
             .iter()
-            .map(|v| walk_keyword(v, subschemas, draft, resolver, visited))
+            .map(|v| walk_keyword(v, subschemas, draft, resolver, output, visited))
             .collect(),
         _ => Ok(value.clone()),
     }

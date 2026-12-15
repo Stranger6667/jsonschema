@@ -563,6 +563,147 @@ fn test_mutual_recursion_left_in_place() {
     );
 }
 
+// `C` declares `$id`, so the `$ref` closing the cycle lands under another base than the one it is written under
+#[test_case(
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {
+            "A": {"properties": {"b": {"$ref": "#/$defs/C"}}},
+            "C": {
+                "$id": "inner.json",
+                "$defs": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"$ref": "root.json#/$defs/A"}
+            }
+        },
+        "properties": {"a": {"$ref": "#/$defs/C"}}
+    }),
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {
+            "A": {"properties": {"b": {
+                "$id": "inner.json",
+                "$defs": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/$defs/C"}}}
+            }}},
+            "C": {
+                "$id": "inner.json",
+                "$defs": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"properties": {"b": {
+                    "$id": "inner.json",
+                    "$defs": {"C": {"type": "string"}},
+                    "type": "array",
+                    "items": {"$ref": "root.json#/$defs/A"}
+                }}}
+            }
+        },
+        "properties": {"a": {
+            "$id": "inner.json",
+            "$defs": {"C": {"type": "string"}},
+            "type": "array",
+            "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/$defs/C"}}}
+        }}
+    });
+    "inner_resource_with_same_pointer"
+)]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {
+            "A": {"properties": {"b": {"$ref": "#/$defs/C"}}},
+            "C": {
+                "$id": "inner.json",
+                "type": "array",
+                "items": {"$ref": "root.json#/$defs/A"}
+            }
+        },
+        "properties": {"a": {"$ref": "#/$defs/C"}}
+    }),
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {
+            "A": {"properties": {"b": {
+                "$id": "inner.json",
+                "type": "array",
+                "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/$defs/C"}}}
+            }}},
+            "C": {
+                "$id": "inner.json",
+                "type": "array",
+                "items": {"properties": {"b": {
+                    "$id": "inner.json",
+                    "type": "array",
+                    "items": {"$ref": "root.json#/$defs/A"}
+                }}}
+            }
+        },
+        "properties": {"a": {
+            "$id": "inner.json",
+            "type": "array",
+            "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/$defs/C"}}}
+        }}
+    });
+    "inner_resource_without_pointer_target"
+)]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "A": {"properties": {"b": {"$ref": "#/definitions/C"}}},
+            "C": {
+                "$id": "inner.json",
+                "definitions": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"$ref": "root.json#/definitions/A"}
+            }
+        },
+        "properties": {"a": {"$ref": "#/definitions/C"}}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "A": {"properties": {"b": {
+                "$id": "inner.json",
+                "definitions": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/definitions/C"}}}
+            }}},
+            "C": {
+                "$id": "inner.json",
+                "definitions": {"C": {"type": "string"}},
+                "type": "array",
+                "items": {"properties": {"b": {
+                    "$id": "inner.json",
+                    "definitions": {"C": {"type": "string"}},
+                    "type": "array",
+                    "items": {"$ref": "root.json#/definitions/A"}
+                }}}
+            }
+        },
+        "properties": {"a": {
+            "$id": "inner.json",
+            "definitions": {"C": {"type": "string"}},
+            "type": "array",
+            "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/definitions/C"}}}
+        }}
+    });
+    "draft7_inner_resource_with_same_pointer"
+)]
+#[allow(clippy::needless_pass_by_value)]
+fn test_dereference_cycle_under_another_base(schema: Value, expected: Value) {
+    let dereferenced = jsonschema::dereference(&schema).unwrap();
+    let original = jsonschema::validator_for(&schema).unwrap();
+    let validator = jsonschema::validator_for(&dereferenced).unwrap();
+    for instance in [json!({"a": [{"b": []}]}), json!({"a": [{"b": "text"}]})] {
+        assert_eq!(validator.is_valid(&instance), original.is_valid(&instance));
+    }
+    assert_eq!(dereferenced, expected);
+}
+
 #[cfg(all(feature = "resolve-async", not(target_arch = "wasm32")))]
 mod async_tests {
     use super::*;
