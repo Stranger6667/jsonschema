@@ -411,7 +411,12 @@ impl<'r> Builder<'r> {
                     }
                     _ => children.push((Keyword::Items, Position::AnyItem, value)),
                 },
-                "additionalItems" if applicator && !since_draft202012 => {
+                // `additionalItems` applies only beside an array of `items`
+                "additionalItems"
+                    if applicator
+                        && !since_draft202012
+                        && matches!(schema.get("items"), Some(Value::Array(_))) =>
+                {
                     children.push((Keyword::AdditionalItems, Position::AnyItem, value));
                 }
                 "contains" if applicator && since_draft6 => {
