@@ -14,6 +14,7 @@
 - `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
 - `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
 - `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
+- `#[jsonschema::validator]` failing to compile for a `type` list with `integer` beside a type that has no keywords in the schema, such as `{"type": ["integer", "boolean"], "minItems": 1}`.
 
 ### Performance
 
