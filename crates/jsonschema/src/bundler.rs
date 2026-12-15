@@ -17,6 +17,7 @@ fn bundle_from_registry(
     let resolver = registry.resolver(base_uri.clone());
     let mut defs: Map<String, Value> = Map::new();
     let mut visited: AHashSet<String> = AHashSet::new();
+    mark_document_resources(schema, draft, &resolver, &mut visited)?;
     // Seed visited with the root URI so back-references to root are not re-embedded
     visited.insert(base_uri.to_string());
     walk(schema, draft, draft, &resolver, &mut defs, &mut visited)?;
@@ -127,6 +128,26 @@ fn ensure_embedded_ids(
     if root_keyword != embedded_keyword {
         obj.entry(root_keyword.to_string()).or_insert(uri_value);
     }
+}
+
+// Resources the document already holds are referenced in place, never embedded again
+fn mark_document_resources(
+    schema: &Value,
+    draft: Draft,
+    resolver: &Resolver<'_>,
+    visited: &mut AHashSet<String>,
+) -> Result<(), referencing::Error> {
+    if schema.is_object() {
+        let resource = draft.create_resource_ref(schema);
+        let resolver = resolver.in_subresource(resource)?;
+        if resource.id().is_some() {
+            visited.insert(resolver.base_uri().as_str().to_owned());
+        }
+        for subresource in draft.subresources_of(schema) {
+            mark_document_resources(subresource, draft, &resolver, visited)?;
+        }
+    }
+    Ok(())
 }
 
 fn walk(

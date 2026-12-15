@@ -500,6 +500,37 @@ fn test_bundle_resolves_ref_with_nested_id_scope() {
     );
 }
 
+// A resource that already lives in the root document is referenced in place, not copied
+#[test_case("child/" ; "relative")]
+#[test_case("https://example.com/root/child/" ; "absolute")]
+fn test_bundle_ref_to_resource_inside_root(id: &str) {
+    let dependency = json!({"type": "integer"});
+    let root = json!({
+        "$id": "https://example.com/root/",
+        "$ref": "child/",
+        "$defs": {"child": {"$id": id, "allOf": [{"$ref": "dependency"}]}}
+    });
+    let resources = [("https://example.com/root/child/dependency", dependency)];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$id": "https://example.com/root/",
+            "$ref": "child/",
+            "$defs": {
+                "child": {"$id": id, "allOf": [{"$ref": "dependency"}]},
+                "https://example.com/root/child/dependency": {
+                    "$id": "https://example.com/root/child/dependency",
+                    "type": "integer"
+                }
+            }
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
+}
+
 #[test]
 fn test_bundle_ignores_ref_inside_const_annotation_payload() {
     let schema = json!({
