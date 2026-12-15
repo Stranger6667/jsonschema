@@ -134,19 +134,34 @@ pub(super) fn compile_count_limit<E: ValueEmitter>(
     error_name: &str,
     limit_kind: &Limit,
 ) -> CompiledExpr {
+    let valid_cmp = match limit_kind {
+        Limit::Min => quote! { >= },
+        Limit::Max => quote! { <= },
+    };
+    compile_limit(ctx, value, keyword, error_name, limit_kind, |limit| {
+        quote! { (#count as u64) #valid_cmp #limit }
+    })
+}
+
+/// Compile a non-negative integer limit keyword whose check `valid` builds from the limit,
+/// reporting failures via the `__private::error` constructor named by `error_name`.
+pub(super) fn compile_limit<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    value: &Value,
+    keyword: &str,
+    error_name: &str,
+    limit_kind: &Limit,
+    valid: impl FnOnce(&proc_macro2::Literal) -> TokenStream,
+) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
     match parse_nonnegative_integer_keyword(ctx.draft, value) {
         Ok(0) if matches!(limit_kind, Limit::Min) => CompiledExpr::always_true(),
         Ok(limit) => {
             let schema_path = ctx.schema_path_for_keyword(keyword);
             let error = format_ident!("{error_name}");
-            let valid_cmp = match limit_kind {
-                Limit::Min => quote! { >= },
-                Limit::Max => quote! { <= },
-            };
             let limit = proc_macro2::Literal::u64_unsuffixed(limit);
             CompiledExpr::from_check_and_error(
-                quote! { (#count as u64) #valid_cmp #limit },
+                valid(&limit),
                 quote! {
                     __err::#error(
                         #schema_path, __path.into(), #err_instance, #limit,

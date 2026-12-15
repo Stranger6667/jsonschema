@@ -4,6 +4,6 @@ description: "{\"maxLength\":10,\"type\":\"string\"}"
 expression: is_valid_body(schema)
 ---
 match instance {
-            __Value::String(s) => (s.chars().count() as u64) <= 10,
+            __Value::String(s) => __str::length_within(s, 0, 10),
             _ => false,
         }

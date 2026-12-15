@@ -6,6 +6,10 @@
 
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
 
+### Performance
+
+- `minLength` and `maxLength` in `#[jsonschema::validator]` validators faster.
+
 ## [0.66.1] - 2026-12-14
 
 ### Added

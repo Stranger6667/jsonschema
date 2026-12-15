@@ -3937,6 +3937,31 @@ pub mod __private {
     pub mod cmp {
         pub use crate::cmp::{equal, equal_numbers};
     }
+    /// String lengths in code points, as `minLength` and `maxLength` count them.
+    pub mod string {
+        /// Number of code points in `text`.
+        #[inline]
+        #[must_use]
+        pub fn length(text: &str) -> u64 {
+            bytecount::num_chars(text.as_bytes()) as u64
+        }
+
+        /// Whether `text` has between `min` and `max` code points, both included.
+        #[inline]
+        #[must_use]
+        pub fn length_within(text: &str, min: u64, max: u64) -> bool {
+            // A code point takes one to four bytes, so the count lies in `ceil(bytes / 4)..=bytes`.
+            let bytes = text.len() as u64;
+            let fewest = bytes.div_ceil(4);
+            if bytes < min || fewest > max {
+                return false;
+            }
+            if min <= fewest && bytes <= max {
+                return true;
+            }
+            (min..=max).contains(&length(text))
+        }
+    }
     pub mod custom {
         use crate::{
             json::{Json, Node},

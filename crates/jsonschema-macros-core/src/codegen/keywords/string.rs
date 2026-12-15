@@ -1,6 +1,6 @@
 use super::{
     super::{draft::DraftExt, parse_nonnegative_integer_keyword, CompileContext, CompiledExpr},
-    compile_count_limit, content, format, pattern, Limit,
+    compile_limit, content, format, pattern, Limit,
 };
 use crate::codegen::emit::ValueEmitter;
 use quote::{format_ident, quote};
@@ -48,23 +48,22 @@ pub(in super::super) fn compile<E: ValueEmitter>(
             let min = proc_macro2::Literal::u64_unsuffixed(*min);
             let max = proc_macro2::Literal::u64_unsuffixed(*max);
             items.push(CompiledExpr::from_first_error(
-                quote! { { let len = s.chars().count(); (len as u64) >= #min && (len as u64) <= #max } },
+                quote! { __str::length_within(s, #min, #max) },
                 quote! {
-                    let len = s.chars().count();
-                    if (len as u64) < #min {
-                        break '__first_error Some(__err::min_length(
-                            #min_path, __path.into(), #err_instance, #min,
-                        ));
-                    }
-                    if (len as u64) > #max {
+                    if !__str::length_within(s, #min, #max) {
+                        if __str::length(s) < #min {
+                            break '__first_error Some(__err::min_length(
+                                #min_path, __path.into(), #err_instance, #min,
+                            ));
+                        }
                         break '__first_error Some(__err::max_length(
                             #max_path, __path.into(), #err_instance, #max,
                         ));
                     }
-                }));
+                },
+            ));
         }
         _ => {
-            let length = quote! { s.chars().count() };
             if matches!(&min_length, Some(Ok(1))) {
                 let min_path = ctx.schema_path_for_keyword("minLength");
                 items.push(CompiledExpr::from_check_and_error(
@@ -75,13 +74,13 @@ pub(in super::super) fn compile<E: ValueEmitter>(
                 ));
             } else if let Some(value) = schema.get("minLength").filter(|_| validation_vocab_enabled)
             {
-                items.push(compile_count_limit(
+                items.push(compile_limit(
                     ctx,
                     value,
-                    &length,
                     "minLength",
                     "min_length",
                     &Limit::Min,
+                    |min| quote! { __str::length_within(s, #min, u64::MAX) },
                 ));
             }
             if matches!(&max_length, Some(Ok(0))) {
@@ -94,13 +93,13 @@ pub(in super::super) fn compile<E: ValueEmitter>(
                 ));
             } else if let Some(value) = schema.get("maxLength").filter(|_| validation_vocab_enabled)
             {
-                items.push(compile_count_limit(
+                items.push(compile_limit(
                     ctx,
                     value,
-                    &length,
                     "maxLength",
                     "max_length",
                     &Limit::Max,
+                    |max| quote! { __str::length_within(s, 0, #max) },
                 ));
             }
         }

@@ -1173,7 +1173,7 @@ fn discriminator_branch_helper_reduces_only_validity() {
     let collect = extract_fn_body(&code, "fn collect_branch_errors_0");
 
     assert!(!is_valid.contains("circle"));
-    assert!(is_valid.contains(">= 8"));
+    assert!(is_valid.contains("__str::length_within(s, 8, u64::MAX)"));
     assert!(collect.contains("circle"));
 }
 
