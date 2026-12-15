@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ptr, sync::Arc};
 
 use crate::{compiler, options::ValidationOptions};
 use ahash::AHashSet;
@@ -19,7 +19,15 @@ fn bundle_from_registry(
     let mut visited: AHashSet<String> = AHashSet::new();
     // Seed visited with the root URI so back-references to root are not re-embedded
     visited.insert(base_uri.to_string());
-    walk(schema, draft, draft, &resolver, &mut defs, &mut visited)?;
+    walk(
+        schema,
+        draft,
+        draft,
+        &resolver,
+        &mut defs,
+        &mut visited,
+        true,
+    )?;
     Ok(merge_defs(schema.clone(), defs, draft))
 }
 
@@ -35,6 +43,7 @@ pub(crate) fn bundle_with_options<F: Json>(
             .add(base_uri.as_str(), resource)?
             .retriever(config.retriever.clone())
             .draft(draft)
+            .skip_ignored_conditionals()
             .prepare()?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
         return bundle_from_registry(schema, draft, &registry, &base_uri);
@@ -56,6 +65,7 @@ pub(crate) async fn bundle_with_options_async<F: Json>(
             .add(base_uri.as_str(), resource)?
             .async_retriever(config.retriever.clone())
             .draft(draft)
+            .skip_ignored_conditionals()
             .async_prepare()
             .await?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
@@ -64,6 +74,19 @@ pub(crate) async fn bundle_with_options_async<F: Json>(
     let (registry, base_uri) =
         compiler::build_registry_async(config, draft, resource, resource.id()).await?;
     bundle_from_registry(schema, draft, &registry, &base_uri)
+}
+
+/// `then` and `else` without a sibling `if` never apply.
+pub(crate) fn is_ignored_conditional_branch(
+    schema: &Map<String, Value>,
+    subschema: &Value,
+) -> bool {
+    !schema.contains_key("if")
+        && ["then", "else"].iter().any(|keyword| {
+            schema
+                .get(*keyword)
+                .is_some_and(|branch| ptr::eq(branch, subschema))
+        })
 }
 
 fn definitions_keyword(draft: Draft) -> &'static str {
@@ -136,16 +159,29 @@ fn walk(
     resolver: &Resolver<'_>,
     defs: &mut Map<String, Value>,
     visited: &mut AHashSet<String>,
+    required: bool,
 ) -> Result<(), referencing::Error> {
     if let Value::Object(obj) = schema {
         let resolver = resolver.in_subresource(draft.create_resource_ref(schema))?;
 
         if let Some(Value::String(ref_str)) = obj.get("$ref") {
             // Fragment-only refs (e.g. "#/$defs/Foo") are local — skip
-            if !ref_str.starts_with('#') {
+            let resolved = if ref_str.starts_with('#') {
+                None
+            } else {
+                match resolver
+                    .lookup_target(ref_str)
+                    .and_then(|target| resolver.lookup(target.document().as_str()))
+                {
+                    Ok(resolved) => Some(resolved),
+                    // The registry holds the references of an ignored branch only when another
+                    // reference selects it
+                    Err(_) if !required => None,
+                    Err(error) => return Err(error),
+                }
+            };
+            if let Some(resolved) = resolved {
                 // Embed the whole resource so the fragment still resolves inside it
-                let target = resolver.lookup_target(ref_str)?;
-                let resolved = resolver.lookup(target.document().as_str())?;
                 let (contents, inner_resolver, inner_draft) = resolved.into_inner();
                 let base_uri = inner_resolver.base_uri();
 
@@ -169,6 +205,7 @@ fn walk(
                         &inner_resolver,
                         defs,
                         visited,
+                        required,
                     )?;
 
                     defs.insert(uri, embedded);
@@ -179,7 +216,16 @@ fn walk(
         // Recurse only into draft-defined subresource locations. This avoids
         // treating annotation payloads as schemas.
         for subresource in draft.subresources_of(schema) {
-            walk(subresource, root_draft, draft, &resolver, defs, visited)?;
+            let required = required && !is_ignored_conditional_branch(obj, subresource);
+            walk(
+                subresource,
+                root_draft,
+                draft,
+                &resolver,
+                defs,
+                visited,
+                required,
+            )?;
         }
     }
     Ok(())

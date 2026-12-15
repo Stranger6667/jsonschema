@@ -1752,6 +1752,7 @@ pub(crate) fn build_registry<'a, F: Json>(
         .draft(draft)
         .retrieve_known_draft_meta_schemas(config.draft.is_none())
         .add(base_uri.as_str(), resource)?
+        .skip_ignored_conditionals()
         .prepare()?;
     Ok((registry, base_uri))
 }
@@ -1795,6 +1796,7 @@ pub(crate) async fn build_registry_async<'a, F: Json>(
         .draft(draft)
         .retrieve_known_draft_meta_schemas(config.draft.is_none())
         .add(base_uri.as_str(), resource)?
+        .skip_ignored_conditionals()
         .async_prepare()
         .await?;
     Ok((registry, base_uri))
@@ -2478,6 +2480,7 @@ pub(crate) fn build_validator_map<F: Json>(
             .retriever(config.retriever.clone())
             .draft(draft)
             .retrieve_known_draft_meta_schemas(config.draft.is_none())
+            .skip_ignored_conditionals()
             .prepare()?;
         return build_validator_map_with_registry(config, schema, draft, resource, &registry);
     }
@@ -2503,6 +2506,7 @@ pub(crate) async fn build_validator_map_async<F: Json>(
             .async_retriever(config.retriever.clone())
             .draft(draft)
             .retrieve_known_draft_meta_schemas(config.draft.is_none())
+            .skip_ignored_conditionals()
             .async_prepare()
             .await?;
         return build_validator_map_with_registry(config, schema, draft, resource, &registry);
