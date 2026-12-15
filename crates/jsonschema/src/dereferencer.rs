@@ -7,7 +7,7 @@ use referencing::AsyncRetrieve;
 use referencing::{Draft, Resolver, Retrieve};
 use serde_json::{Map, Value};
 
-use crate::{compiler, options::ValidationOptions};
+use crate::{bundler::is_ignored_conditional_branch, compiler, options::ValidationOptions};
 
 fn dereference_from_registry(
     schema: &Value,
@@ -32,6 +32,7 @@ pub(crate) fn dereference_with_options<F: Json>(
             .add(base_uri.as_str(), resource)?
             .retriever(config.retriever.clone())
             .draft(draft)
+            .skip_ignored_conditionals()
             .prepare()?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
         return dereference_from_registry(schema, draft, &registry, &base_uri);
@@ -53,6 +54,7 @@ pub(crate) async fn dereference_with_options_async<F: Json>(
             .add(base_uri.as_str(), resource)?
             .async_retriever(config.retriever.clone())
             .draft(draft)
+            .skip_ignored_conditionals()
             .async_prepare()
             .await?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
@@ -95,8 +97,12 @@ fn walk(
             let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
             let output = output.in_subresource(draft.create_resource_ref(value))?;
             // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
-            let subschemas: AHashSet<*const Value> =
-                draft.subresources_of(value).map(ptr::from_ref).collect();
+            // Ignored branches stay as written; a reference that selects one inlines it
+            let subschemas: AHashSet<*const Value> = draft
+                .subresources_of(value)
+                .filter(|subschema| !is_ignored_conditional_branch(obj, subschema))
+                .map(ptr::from_ref)
+                .collect();
 
             if let Some(Value::String(ref_str)) = obj.get("$ref") {
                 let resolved = resolver.lookup(ref_str)?;

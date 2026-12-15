@@ -1611,6 +1611,18 @@ mod tests {
         assert!(validator.is_valid(&json!(0)));
     }
 
+    #[test_matrix([Draft::Draft7, Draft::Draft201909, Draft::Draft202012], ["then", "else"])]
+    fn test_offline_bundle_dereference_and_map_ignore_branches_without_if(
+        draft: Draft,
+        keyword: &str,
+    ) {
+        let schema = json!({(keyword): {"$ref": "https://example.invalid/schema"}});
+        let options = crate::options().with_draft(draft).offline();
+        assert_eq!(options.bundle(&schema).unwrap(), schema);
+        assert_eq!(options.dereference(&schema).unwrap(), schema);
+        assert!(options.build_map(&schema).unwrap()["#"].is_valid(&json!(0)));
+    }
+
     #[test_case(true, "then")]
     #[test_case(false, "else")]
     fn test_offline_refuses_remote_references_in_conditional_branches(
@@ -1659,6 +1671,29 @@ mod tests {
             .unwrap();
         assert_eq!(retriever.retrieved(), [uri]);
         assert!(validator.is_valid(&json!(0)));
+    }
+
+    #[test_case("#/then", json!({}))]
+    #[test_case("#branch", json!({"$anchor": "branch"}))]
+    fn test_bundle_keeps_references_of_a_selected_ignored_branch(
+        reference: &str,
+        mut branch: Value,
+    ) {
+        let uri = "https://example.invalid/dependency";
+        branch["allOf"] = json!([{"$ref": "dependency"}]);
+        let schema =
+            json!({"$id": "https://example.invalid/root", "$ref": reference, "then": branch});
+        let options = crate::options()
+            .with_retriever(RecordingRetriever::serving(uri, json!({"type": "integer"})));
+        let bundled = options.bundle(&schema).unwrap();
+        assert_eq!(
+            bundled["$defs"],
+            json!({(uri): {"$id": uri, "type": "integer"}})
+        );
+        let dereferenced = options.dereference(&schema).unwrap();
+        let validator = crate::options().offline().build(&dereferenced).unwrap();
+        assert!(validator.is_valid(&json!(0)));
+        assert!(!validator.is_valid(&json!("string")));
     }
 
     #[test]
