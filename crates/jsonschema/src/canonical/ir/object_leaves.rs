@@ -85,7 +85,8 @@ fn merge(leaves: &mut Vec<ObjectLeaf>) {
     if leaves.len() < 2 {
         return;
     }
-    leaves.sort_by(compare_keywords);
+    // Leaves with equal keywords differ only in their windows, which merging orders itself.
+    leaves.sort_unstable_by(compare_keywords);
     let mut kept = 0;
     let mut start = 0;
     while start < leaves.len() {
