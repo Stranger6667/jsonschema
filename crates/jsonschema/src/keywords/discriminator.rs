@@ -45,6 +45,7 @@ impl<F: Json> Discriminator<F> {
                 "allOf",
                 "$ref",
                 "type",
+                "not",
             ]
             .iter()
             .any(|keyword| ctx.is_keyword_overridden(keyword))
@@ -486,6 +487,25 @@ mod tests {
             .build(schema)
             .expect("schema builds");
         (validator, calls)
+    }
+
+    // A custom `not` decides what its branch accepts, so dispatch cannot exclude the branch by
+    // the values the built-in one rejects.
+    #[test]
+    fn custom_not_keyword() {
+        let schema = json!({"anyOf": [
+            {"required": ["kind"], "properties": {"kind": {"const": "b"}}},
+            {"required": ["kind"], "properties": {"kind": {"const": "c"}}},
+            {"required": ["kind"], "properties": {"kind": {"not": {"const": "a"}}}}
+        ]});
+        let calls = Arc::new(AtomicUsize::new(0));
+        let validator = crate::options()
+            .with_keyword("not", move |_: &Map<String, Value>, _, _| {
+                Ok(Box::new(Probe(Arc::clone(&calls))) as Box<dyn for<'i> Keyword<'i>>)
+            })
+            .build(&schema)
+            .expect("schema builds");
+        assert!(validator.is_valid(&json!({"kind": "a"})));
     }
 
     fn branch(value: &str) -> Value {
