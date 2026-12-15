@@ -20,6 +20,7 @@
 ### Performance
 
 - `minLength` and `maxLength` in `#[jsonschema::validator]` validators faster.
+- `canonicalize` up to 10% faster for unions of object branches.
 
 ## [0.66.1] - 2026-12-14
 
