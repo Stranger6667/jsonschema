@@ -1074,6 +1074,12 @@ struct RootBesideReferenceToItself;
 )]
 struct RootOneOfReferencingItselfBesideAdditionalItems;
 
+#[jsonschema::validator(
+    schema = r##"{"$schema": "http://json-schema.org/draft-06/schema#", "oneOf": [{"$ref": "#"}], "not": {"additionalItems": {"$ref": "#missing"}, "minimum": 0}}"##,
+    methods = { evaluate = true }
+)]
+struct RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray;
+
 // A `$ref: "#"` runs the root's own code, so on a cycle back to the root's instance it stops where
 // it would below a root that only references the schema, and one the root holds itself applies
 // nothing.
@@ -1088,6 +1094,7 @@ struct RootOneOfReferencingItselfBesideAdditionalItems;
 #[test_case(RootWithDynamicAnchorNotReferencingItself::is_valid, RootWithDynamicAnchorNotReferencingItself::validate, RootWithDynamicAnchorNotReferencingItself::iter_errors, RootWithDynamicAnchorNotReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"$dynamicAnchor": "node", "not": {"$ref": "#"}}) ; "not_beside_dynamic_anchor")]
 #[test_case(RootBesideReferenceToItself::is_valid, RootBesideReferenceToItself::validate, RootBesideReferenceToItself::iter_errors, RootBesideReferenceToItself::evaluate, jsonschema::options(), serde_json::json!({"$ref": "#", "minimum": 1, "allOf": [{"$ref": "#"}]}) ; "beside_reference_to_itself")]
 #[test_case(RootOneOfReferencingItselfBesideAdditionalItems::is_valid, RootOneOfReferencingItselfBesideAdditionalItems::validate, RootOneOfReferencingItselfBesideAdditionalItems::iter_errors, RootOneOfReferencingItselfBesideAdditionalItems::evaluate, jsonschema::options(), serde_json::json!({"oneOf": [false, {"$ref": "#"}], "additionalItems": {"$ref": "https://example.invalid/missing"}}) ; "one_of_beside_additional_items")]
+#[test_case(RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray::is_valid, RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray::validate, RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray::iter_errors, RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray::evaluate, jsonschema::options(), serde_json::json!({"$schema": "http://json-schema.org/draft-06/schema#", "oneOf": [{"$ref": "#"}], "not": {"additionalItems": {"$ref": "#missing"}, "minimum": 0}}) ; "one_of_beside_additional_items_without_items_array")]
 fn test_root_referencing_itself_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,
