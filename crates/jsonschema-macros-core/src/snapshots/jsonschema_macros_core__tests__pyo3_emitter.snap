@@ -874,10 +874,11 @@ mod __validator_impl {
                                         None => Default::default(),
                                     }
                                 }
-                                __JT::String
-                                | __JT::Number if __NodeExt::as_number(&instance)
-                                    .is_some_and(|__number| __NumberExt::is_integer(&__number))
-                                    | __JT::Array => true,
+                                __JT::String | __JT::Array => true,
+                                __JT::Number if __NodeExt::as_number(&instance)
+                                    .is_some_and(|__number| __NumberExt::is_integer(
+                                        &__number,
+                                    )) => true,
                                 _ => false,
                             }
                         }
@@ -1409,10 +1410,11 @@ mod __validator_impl {
                                         None => Default::default(),
                                     }
                                 }
-                                __JT::String
-                                | __JT::Number if __NodeExt::as_number(&instance)
-                                    .is_some_and(|__number| __NumberExt::is_integer(&__number))
-                                    | __JT::Array => true,
+                                __JT::String | __JT::Array => true,
+                                __JT::Number if __NodeExt::as_number(&instance)
+                                    .is_some_and(|__number| __NumberExt::is_integer(
+                                        &__number,
+                                    )) => true,
                                 _ => false,
                             }) {
                                 let __path = &__path.push("fallbacks");
@@ -1439,11 +1441,11 @@ mod __validator_impl {
                                         }
                                     }
                                     __JT::String => {}
+                                    __JT::Array => {}
                                     __JT::Number if __NodeExt::as_number(&instance)
                                         .is_some_and(|__number| __NumberExt::is_integer(
                                             &__number,
                                         )) => {}
-                                    __JT::Array => {}
                                     _ => {
                                         if __errors
                                             .push(

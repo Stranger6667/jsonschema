@@ -3159,6 +3159,12 @@ struct IntegerMinimumValidator;
 #[jsonschema::validator(schema = r#"{"type":["integer","string"],"maximum":0}"#)]
 struct IntegerOrStringMaximumValidator;
 
+#[jsonschema::validator(schema = r#"{"type":["integer","boolean"],"minItems":1}"#)]
+struct IntegerOrBooleanMinItemsValidator;
+
+#[jsonschema::validator(schema = r#"{"type":["integer","string"],"properties":{"a":true}}"#)]
+struct IntegerOrStringPropertiesValidator;
+
 #[jsonschema::validator(
     schema = r#"{"type":"object","properties":{"foo":true},"dependencies":{"foo":{"properties":{"bar":true}}},"unevaluatedProperties":false}"#,
     draft = referencing::Draft::Draft201909
@@ -5316,6 +5322,36 @@ fn test_numeric_keywords_do_not_widen_integer_in_union_types(
         IntegerOrStringMaximumValidator::is_valid(&instance),
         expected
     );
+}
+
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r"1" ; "integer_or_boolean_integer")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r"1.5" ; "integer_or_boolean_fraction")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r"true" ; "integer_or_boolean_boolean")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r#""a""# ; "integer_or_boolean_string")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r"[1]" ; "integer_or_boolean_array")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r#"{"a":1}"# ; "integer_or_boolean_object")]
+#[test_case(r#"{"type":["integer","boolean"],"minItems":1}"#, IntegerOrBooleanMinItemsValidator::is_valid, IntegerOrBooleanMinItemsValidator::validate, r"null" ; "integer_or_boolean_null")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r"1" ; "integer_or_string_integer")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r"1.5" ; "integer_or_string_fraction")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r"true" ; "integer_or_string_boolean")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r#""a""# ; "integer_or_string_string")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r"[1]" ; "integer_or_string_array")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r#"{"a":1}"# ; "integer_or_string_object")]
+#[test_case(r#"{"type":["integer","string"],"properties":{"a":true}}"#, IntegerOrStringPropertiesValidator::is_valid, IntegerOrStringPropertiesValidator::validate, r"null" ; "integer_or_string_null")]
+fn test_integer_in_type_union_beside_types_without_keywords(
+    schema_json: &str,
+    is_valid: fn(&serde_json::Value) -> bool,
+    validate: for<'i> fn(&'i serde_json::Value) -> Result<(), jsonschema::ValidationError<'i>>,
+    instance_json: &str,
+) {
+    let schema: serde_json::Value = serde_json::from_str(schema_json).expect("valid schema json");
+    let instance: serde_json::Value =
+        serde_json::from_str(instance_json).expect("valid instance json");
+    let expected = jsonschema::validator_for(&schema)
+        .expect("valid schema")
+        .is_valid(&instance);
+    assert_eq!(is_valid(&instance), expected, "is_valid");
+    assert_eq!(validate(&instance).is_ok(), expected, "validate");
 }
 
 #[test_case(serde_json::json!({"foo": 1, "bar": 2}), false ; "dependency_schema_does_not_evaluate_bar")]

@@ -278,9 +278,8 @@ pub(super) fn compile_typed<E: ValueEmitter>(
         if has_number_fallback {
             additional_types.push(E::pattern_number());
         }
-        if has_integer_fallback {
-            additional_types.push(E::pattern_integer(integer_guard.clone()));
-        }
+        // A guarded pattern cannot join an or-pattern, so it takes an arm of its own.
+        let integer_type = has_integer_fallback.then(|| E::pattern_integer(integer_guard.clone()));
         if has_array_fallback {
             additional_types.push(E::pattern_array());
         }
@@ -294,12 +293,17 @@ pub(super) fn compile_typed<E: ValueEmitter>(
             additional_types.push(E::pattern_null());
         }
 
-        if !additional_types.is_empty() {
+        if !additional_types.is_empty() || integer_type.is_some() {
             typed_arms += 1;
-            // Bare (non-block) arm, so it carries its own trailing comma: `type_match`
-            // concatenates arms with no separator, and `_ => false` always follows it.
-            is_valid_arms.push(quote! { #(#additional_types)|* => true, });
-            for pattern in &additional_types {
+            // Bare (non-block) arms, so they carry their own trailing comma: `type_match`
+            // concatenates arms with no separator, and `_ => false` always follows them.
+            if !additional_types.is_empty() {
+                is_valid_arms.push(quote! { #(#additional_types)|* => true, });
+            }
+            if let Some(integer_type) = &integer_type {
+                is_valid_arms.push(quote! { #integer_type => true, });
+            }
+            for pattern in additional_types.iter().chain(&integer_type) {
                 errors_arms.push(quote! { #pattern => {} });
             }
         }
