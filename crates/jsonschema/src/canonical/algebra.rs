@@ -4594,7 +4594,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     if leaf
         .required
         .iter()
-        .any(|key| matches!(key_schema(&leaf, key, ctx).kind(), SchemaKind::False))
+        .any(|key| key_accepts_nothing(&leaf, key, ctx))
     {
         return Schema::falsy();
     }
@@ -4933,7 +4933,7 @@ fn key_schema(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> Sc
     let mut schema = leaf
         .properties
         .get(key)
-        .or_else(|| additional_for_key(leaf, key, ctx))
+        .or_else(|| additional_for_unnamed_key(leaf, key, ctx))
         .cloned()
         .unwrap_or_else(Schema::truthy);
     for (pattern, pattern_schema) in &leaf.pattern_properties {
@@ -4942,6 +4942,18 @@ fn key_schema(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> Sc
         }
     }
     schema
+}
+
+/// Whether no value of `key` satisfies every schema that applies to it.
+fn key_accepts_nothing(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> bool {
+    if leaf.pattern_properties.is_empty() {
+        return leaf
+            .properties
+            .get(key)
+            .or(leaf.additional.as_ref())
+            .is_some_and(|schema| matches!(schema.kind(), SchemaKind::False));
+    }
+    matches!(key_schema(leaf, key, ctx).kind(), SchemaKind::False)
 }
 
 /// Whether the pattern reaches `key`; a pattern matches anywhere in it, as `pattern` does.
