@@ -1348,6 +1348,12 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
 
     let mut stack = branches;
     while let Some(branch) = stack.pop() {
+        if branch.is_normal_object_in(ctx.generation()) {
+            if let SchemaKind::Object(leaf) = branch.kind() {
+                objects.insert_built(leaf.get().clone(), branch);
+                continue;
+            }
+        }
         match branch.into_kind() {
             // A branch that accepts everything makes the whole union accept everything.
             SchemaKind::True => return Schema::truthy(),
@@ -1510,7 +1516,10 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     // that adds more: the branches stand as they are, accepting the same values. They also stand
     // as they entered where the merges would spend more than `OBJECT_BRANCH_BUDGET`: a smaller form
     // is not worth the document.
-    let mut objects: Vec<ObjectLeaf> = objects.into_iter().collect();
+    let (mut objects, mut built): (Vec<ObjectLeaf>, Vec<Option<Schema>>) = objects
+        .into_iter()
+        .map(|branch| (branch.leaf, branch.built))
+        .unzip();
     if objects.len() > 1 && objects.len() <= OBJECT_BRANCH_LIMIT {
         let entered = objects.clone();
         let (((), inexact), outgrew) = ctx.capped(OBJECT_BRANCH_BUDGET, || {
@@ -1543,6 +1552,8 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         } else if inexact {
             ctx.record_inexact_intersection();
         }
+        // The passes rewrite, drop and add leaves, so none keeps its node.
+        built = vec![None; objects.len()];
     }
     let mut widened = types;
     integers.retain(|leaf| {
@@ -1586,7 +1597,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         }
         !spans_domain
     });
-    objects.retain(|leaf| {
+    retain_objects(&mut objects, &mut built, |leaf| {
         let spans_domain = leaf.spans_domain();
         if spans_domain {
             widened = union_type_sets(widened, JsonTypeSet::from(JsonType::Object));
@@ -1681,7 +1692,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
             .is_some_and(BoundCardinality::is_zero);
         !(pinned && lowers_to_value(array_leaf(leaf.clone(), ctx), &mut members))
     });
-    objects.retain(|leaf| {
+    retain_objects(&mut objects, &mut built, |leaf| {
         let pinned = leaf
             .effective_maximum()
             .as_ref()
@@ -1861,12 +1872,13 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     for leaf in arrays {
         out.push(array_leaf(leaf, ctx));
     }
-    for leaf in objects {
+    debug_assert_eq!(objects.len(), built.len(), "one node slot per object leaf");
+    for (leaf, node) in objects.into_iter().zip(built) {
         debug_assert!(
             !leaf.spans_domain(),
             "a leaf spanning the object domain merges into the type set before assembly"
         );
-        out.push(object_leaf(leaf, ctx));
+        out.push(node.unwrap_or_else(|| object_leaf(leaf, ctx)));
     }
     // Two of these can cover each other and the pass below drops whichever comes first, so sort:
     // the caller's operand order must not decide which survives.
@@ -4682,7 +4694,10 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
             &Value::Object(serde_json::Map::new()),
         )));
     }
-    Schema::new(SchemaKind::Object(leaf))
+    if leaf.get().spans_domain() {
+        return type_set_schema(JsonTypeSet::from(JsonType::Object));
+    }
+    Schema::normal_object(leaf, ctx.generation())
 }
 
 /// Bring `propertyNames` into normal form: dropped when it accepts every string, and read as
@@ -6636,4 +6651,17 @@ fn merged_keys(first: &Arc<[Arc<str>]>, second: &Arc<[Arc<str>]>) -> Arc<[Arc<st
     merged.extend(left.cloned());
     merged.extend(right.cloned());
     merged.into()
+}
+
+/// Keep the object leaves `keep` accepts, with the nodes built for them.
+fn retain_objects(
+    objects: &mut Vec<ObjectLeaf>,
+    built: &mut Vec<Option<Schema>>,
+    mut keep: impl FnMut(&ObjectLeaf) -> bool,
+) {
+    let kept: Vec<bool> = objects.iter().map(&mut keep).collect();
+    let mut flags = kept.iter().copied();
+    objects.retain(|_| flags.next().expect("one flag per leaf"));
+    let mut flags = kept.iter().copied();
+    built.retain(|_| flags.next().expect("one flag per node slot"));
 }

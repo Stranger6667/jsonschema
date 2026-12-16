@@ -1,14 +1,21 @@
 use std::{cmp::Ordering, sync::Arc};
 
-use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, ObjectLeaf};
+use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, ObjectLeaf, Schema};
 
 /// Object branches of one `anyOf`, merged where only their size windows differ. Inserts are
 /// batched; the form is restored before any read, so the order in which leaves arrive cannot
 /// change the result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ObjectLeaves {
-    leaves: Vec<ObjectLeaf>,
+    leaves: Vec<Branch>,
     canonical: bool,
+}
+
+/// A leaf with the node it came from, kept while no merge changes the leaf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Branch {
+    pub(crate) leaf: ObjectLeaf,
+    pub(crate) built: Option<Schema>,
 }
 
 impl Default for ObjectLeaves {
@@ -22,7 +29,16 @@ impl Default for ObjectLeaves {
 
 impl ObjectLeaves {
     pub(crate) fn insert(&mut self, leaf: ObjectLeaf) {
-        self.leaves.push(leaf);
+        self.leaves.push(Branch { leaf, built: None });
+        self.canonical = false;
+    }
+
+    /// Insert the leaf of `built`, a node already in normal form.
+    pub(crate) fn insert_built(&mut self, leaf: ObjectLeaf, built: Schema) {
+        self.leaves.push(Branch {
+            leaf,
+            built: Some(built),
+        });
         self.canonical = false;
     }
 
@@ -59,8 +75,8 @@ impl ObjectLeaves {
 }
 
 impl IntoIterator for ObjectLeaves {
-    type Item = ObjectLeaf;
-    type IntoIter = std::vec::IntoIter<ObjectLeaf>;
+    type Item = Branch;
+    type IntoIter = std::vec::IntoIter<Branch>;
 
     fn into_iter(mut self) -> Self::IntoIter {
         self.canonicalize();
@@ -83,12 +99,12 @@ impl IntoIterator for ObjectLeaves {
 ///         {"type": "object", "required": ["b"]}
 ///       ]  =>  unchanged
 /// ```
-fn merge(leaves: &mut Vec<ObjectLeaf>) {
+fn merge(leaves: &mut Vec<Branch>) {
     if leaves.len() < 2 {
         return;
     }
     // Leaves with equal keywords differ only in their windows, which merging orders itself.
-    leaves.sort_unstable_by(compare_keywords);
+    leaves.sort_unstable_by(|left, right| compare_keywords(&left.leaf, &right.leaf));
     let mut kept = 0;
     let mut start = 0;
     while start < leaves.len() {
@@ -96,7 +112,7 @@ fn merge(leaves: &mut Vec<ObjectLeaf>) {
             + 1
             + leaves[start + 1..]
                 .iter()
-                .take_while(|leaf| same_keywords(leaf, &leaves[start]))
+                .take_while(|branch| same_keywords(&branch.leaf, &leaves[start].leaf))
                 .count();
         // The leaves of a group differ only in their windows, so each merged window goes back onto
         // one of them and the rest are dropped.
@@ -105,12 +121,15 @@ fn merge(leaves: &mut Vec<ObjectLeaf>) {
         } else {
             let windows = leaves[start..end]
                 .iter_mut()
-                .map(|leaf| std::mem::take(&mut leaf.sizes))
+                .map(|branch| {
+                    branch.built = None;
+                    std::mem::take(&mut branch.leaf.sizes)
+                })
                 .collect();
             let merged = Bounds::merge_all(windows);
             let count = merged.len();
-            for (leaf, window) in leaves[start..end].iter_mut().zip(merged) {
-                leaf.sizes = window;
+            for (branch, window) in leaves[start..end].iter_mut().zip(merged) {
+                branch.leaf.sizes = window;
             }
             count
         };
@@ -180,11 +199,12 @@ fn same_keywords(left: &ObjectLeaf, right: &ObjectLeaf) -> bool {
 ///       ]
 /// ```
 /// Reports whether any window grew.
-fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) -> bool {
+fn extend_over_bare_windows(leaves: &mut [Branch]) -> bool {
     // A violation requires a key that breaks a rule, so its leaf accepts only some objects of
     // that size, not every one of them - it is a constraint, not a bare window.
     let bare: Vec<LengthBounds> = leaves
         .iter()
+        .map(|branch| &branch.leaf)
         .filter(|leaf| {
             leaf.required.is_empty()
                 && leaf.property_names.is_none()
@@ -199,7 +219,8 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) -> bool {
         return false;
     }
     let mut changed = false;
-    for leaf in leaves.iter_mut() {
+    for branch in leaves.iter_mut() {
+        let leaf = &mut branch.leaf;
         if leaf.required.is_empty()
             && leaf.property_names.is_none()
             && leaf.properties.is_empty()
@@ -217,6 +238,7 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) -> bool {
                 if let Ok([merged]) = <[_; 1]>::try_from(merged) {
                     if merged != leaf.sizes {
                         leaf.sizes = merged;
+                        branch.built = None;
                         grown = true;
                     }
                 }
@@ -243,9 +265,9 @@ fn extend_over_bare_windows(leaves: &mut [ObjectLeaf]) -> bool {
 ///       ]
 /// ```
 /// Reports whether any window changed.
-fn hand_off_empty(leaves: &mut [ObjectLeaf]) -> bool {
+fn hand_off_empty(leaves: &mut [Branch]) -> bool {
     // A violation requires a key, so the empty object never satisfies it, whatever `sizes` says.
-    if !leaves.iter().any(|leaf| {
+    if !leaves.iter().map(|branch| &branch.leaf).any(|leaf| {
         leaf.required.is_empty()
             && leaf.violations.is_empty()
             && leaf
@@ -258,9 +280,10 @@ fn hand_off_empty(leaves: &mut [ObjectLeaf]) -> bool {
     }
     let one = BoundCardinality::from(1);
     let mut changed = false;
-    for leaf in leaves.iter_mut() {
-        if leaf.sizes.minimum.as_ref() == Some(&one) {
-            leaf.sizes.minimum = None;
+    for branch in leaves.iter_mut() {
+        if branch.leaf.sizes.minimum.as_ref() == Some(&one) {
+            branch.leaf.sizes.minimum = None;
+            branch.built = None;
             changed = true;
         }
     }

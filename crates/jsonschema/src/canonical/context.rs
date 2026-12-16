@@ -5,7 +5,10 @@ use std::{
     cmp::Ordering,
     collections::BTreeSet,
     mem,
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicU64, Ordering as AtomicOrdering},
+        Arc, Mutex,
+    },
 };
 
 use ahash::{AHashMap, AHashSet};
@@ -83,7 +86,17 @@ pub(crate) struct Dialect {
     pub(crate) asserts_formats: bool,
 }
 
+/// The next value [`CanonicalizationContext::generation`] hands out; zero is never one.
+static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+fn next_generation() -> u64 {
+    NEXT_GENERATION.fetch_add(1, AtomicOrdering::Relaxed)
+}
+
 pub(crate) struct CanonicalizationContext {
+    /// Changes whenever what the context can read changes, so a node normalized under one
+    /// generation is known to stay normal under it alone.
+    generation: u64,
     draft: Draft,
     integers: IntegerRule,
     pattern_options: PatternEngineOptions,
@@ -169,6 +182,7 @@ impl CanonicalizationContext {
         validate_formats: bool,
     ) -> Self {
         Self {
+            generation: next_generation(),
             draft,
             integers: IntegerRule::of(draft),
             pattern_options,
@@ -216,12 +230,19 @@ impl CanonicalizationContext {
     ) -> Self {
         self.definitions = Some(definitions);
         self.cyclic = cyclic;
+        self.generation = next_generation();
         self
+    }
+
+    /// Identifies what this context can read; see [`Schema::normal_object`].
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
     }
 
     /// The same context, allowed `budget` intersections rather than a whole document's worth.
     pub(crate) fn within(mut self, budget: u64) -> Self {
         self.intersections_left = Cell::new(budget);
+        self.generation = next_generation();
         self
     }
 
@@ -246,6 +267,7 @@ impl CanonicalizationContext {
             "a merge run holds its targets alone"
         );
         // Found over the bodies, so an edited map is asked again.
+        self.generation = next_generation();
         self.guarded.take();
         self.decided.get_mut().clear();
         self.unreadable_targets.get_mut().clear();
@@ -488,6 +510,7 @@ impl CanonicalizationContext {
     #[must_use]
     pub(crate) fn reading_integers(mut self, integers: IntegerRule) -> Self {
         self.integers = integers;
+        self.generation = next_generation();
         self
     }
 
@@ -495,6 +518,7 @@ impl CanonicalizationContext {
     #[must_use]
     pub(crate) fn selecting_from(mut self, draft: Draft) -> Self {
         self.selected_from = Some(draft);
+        self.generation = next_generation();
         self
     }
 
