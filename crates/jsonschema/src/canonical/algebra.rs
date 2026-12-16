@@ -4876,6 +4876,7 @@ fn normalize_pattern_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationCon
         for key in keys {
             merge_matching_patterns(&mut leaf.properties, &patterns, &key, ctx);
         }
+        drop_entries_accepting_everything(leaf, has_additional);
         return;
     }
     // A named key is checked by its own schema and by every pattern matching it, so the two merge
@@ -4887,6 +4888,16 @@ fn normalize_pattern_properties(leaf: &mut ObjectLeaf, ctx: &CanonicalizationCon
     let keys: Vec<Arc<str>> = leaf.properties.keys().cloned().collect();
     for key in keys {
         merge_matching_patterns(&mut leaf.properties, &patterns, &key, ctx);
+    }
+    drop_entries_accepting_everything(leaf, has_additional);
+}
+
+/// Drop the entries a merge left accepting every value, as `normalize_properties` does before it:
+/// a pattern pointing at a definition that accepts everything makes its keys' entries say nothing.
+fn drop_entries_accepting_everything(leaf: &mut ObjectLeaf, has_additional: bool) {
+    if !has_additional {
+        leaf.properties
+            .retain(|_, schema| !matches!(schema.kind(), SchemaKind::True));
     }
 }
 
