@@ -250,7 +250,8 @@ def test_iter_errors_null_argument(connection, schema, instance):
             "invalid schema: \"unknown\" is not valid under any of the schemas listed in the 'anyOf' keyword",
         ),
         ('{"pattern": "(["}', '"a"', 'invalid schema: "([" is not a "regex"'),
-        (INTEGER, b"1", "instance must be JSON text"),
+        (INTEGER, b"1", "instance must be JSON text, wrap JSONB in json()"),
+        (INTEGER, 1, "instance must be JSON text"),
         (b"{}", "1", "schema must be JSON text"),
     ],
 )

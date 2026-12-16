@@ -149,8 +149,14 @@ fn compile(schema: &[u8]) -> std::result::Result<TextValidator, String> {
 }
 
 fn parse(instance: ValueRef<'_>) -> Result<JsonTextDocument<'_>> {
-    let ValueRef::Text(instance) = instance else {
-        return Err(user_error("instance must be JSON text".to_string()));
+    let instance = match instance {
+        ValueRef::Text(instance) => instance,
+        ValueRef::Blob(_) => {
+            return Err(user_error(
+                "instance must be JSON text, wrap JSONB in json()".to_string(),
+            ));
+        }
+        _ => return Err(user_error("instance must be JSON text".to_string())),
     };
     JsonText::parse(instance)
         .map_err(|error| user_error(format!("invalid JSON in instance: {error}")))
