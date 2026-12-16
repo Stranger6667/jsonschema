@@ -1,20 +1,12 @@
 import json
-import os
 import sqlite3
-import sys
 from pathlib import Path
 
+import jsonschema_sqlite
 import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 SUITE = ROOT / "crates" / "jsonschema" / "tests" / "suite" / "validation" / "tests"
-LIBRARY_NAME = {
-    "win32": "jsonschema_sqlite.dll",
-    "darwin": "libjsonschema_sqlite.dylib",
-}.get(sys.platform, "libjsonschema_sqlite.so")
-LIBRARY = (
-    Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug" / LIBRARY_NAME
-)
 
 MINIMUM_SQLITE = (3, 31, 0)
 MINIMUM_SQLITE_VERSION = ".".join(map(str, MINIMUM_SQLITE))
@@ -33,9 +25,7 @@ def connection():
             f"SQLite {sqlite3.sqlite_version} is older than the extension supports"
         )
     connection = sqlite3.connect(":memory:")
-    connection.enable_load_extension(True)
-    connection.load_extension(str(LIBRARY))
-    connection.enable_load_extension(False)
+    jsonschema_sqlite.load(connection)
     yield connection
     connection.close()
 
@@ -45,12 +35,35 @@ def connection():
 )
 def test_older_sqlite_is_rejected():
     connection = sqlite3.connect(":memory:")
-    connection.enable_load_extension(True)
     with pytest.raises(sqlite3.OperationalError) as error:
-        connection.load_extension(str(LIBRARY))
+        jsonschema_sqlite.load(connection)
     assert str(error.value) == (
         "error during initialization: jsonschema-sqlite requires "
         f"SQLite {MINIMUM_SQLITE_VERSION} or newer, found {sqlite3.sqlite_version}"
+    )
+
+
+def test_load_disables_extension_loading(connection):
+    with pytest.raises(sqlite3.OperationalError) as error:
+        connection.load_extension(jsonschema_sqlite.library_path())
+    assert str(error.value) == "not authorized"
+
+
+# Python built without `--enable-loadable-sqlite-extensions` lacks the method, as pyenv builds do by default.
+class ConnectionWithoutExtensionLoading(sqlite3.Connection):
+    @property
+    def enable_load_extension(self):
+        raise AttributeError("enable_load_extension")
+
+
+def test_load_without_extension_loading():
+    connection = sqlite3.connect(":memory:", factory=ConnectionWithoutExtensionLoading)
+    with pytest.raises(sqlite3.NotSupportedError) as error:
+        jsonschema_sqlite.load(connection)
+    assert str(error.value) == (
+        "This Python's sqlite3 module cannot load extensions. "
+        "With pyenv, reinstall Python with "
+        'PYTHON_CONFIGURE_OPTS="--enable-loadable-sqlite-extensions"'
     )
 
 

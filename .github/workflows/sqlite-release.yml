@@ -7,9 +7,18 @@ on:
   push:
     tags:
       - sqlite-v*
+  pull_request:
+    paths:
+      - "crates/jsonschema-sqlite/**"
+      - ".github/workflows/sqlite-release.yml"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   create-release:
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -25,47 +34,181 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-  upload-assets:
-    needs: create-release
+  build:
     strategy:
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-24.04
             library: libjsonschema_sqlite.so
+            wheel-platform: linux_x86_64
+            glibc: "2.17"
           - target: aarch64-unknown-linux-gnu
             os: ubuntu-24.04
             library: libjsonschema_sqlite.so
+            wheel-platform: linux_aarch64
+            glibc: "2.17"
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+            library: libjsonschema_sqlite.so
+            wheel-platform: musllinux_1_2_x86_64
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04
+            library: libjsonschema_sqlite.so
+            wheel-platform: musllinux_1_2_aarch64
           - target: x86_64-apple-darwin
             os: macos-15
             library: libjsonschema_sqlite.dylib
+            wheel-platform: macosx_10_12_x86_64
           - target: aarch64-apple-darwin
             os: macos-15
             library: libjsonschema_sqlite.dylib
+            wheel-platform: macosx_11_0_arm64
           - target: x86_64-pc-windows-msvc
             os: windows-2025
             library: jsonschema_sqlite.dll
+            wheel-platform: win_amd64
           - target: aarch64-pc-windows-msvc
             os: windows-11-arm
             library: jsonschema_sqlite.dll
+            wheel-platform: win_arm64
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    env:
+      LIBRARY: target/${{ matrix.target }}/release/${{ matrix.library }}
+      CARGO_PROFILE_RELEASE_STRIP: symbols
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
-      - name: Install cross compilation tools
-        uses: taiki-e/setup-cross-toolchain-action@badc3f6f9c8610857f621ec458a1507c54bf4484 # v1.44.1
-        with:
-          target: ${{ matrix.target }}
-        if: startsWith(matrix.os, 'ubuntu')
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # musl targets link statically by default, which rules out a shared library.
+      - name: Link musl dynamically
+        if: endsWith(matrix.target, '-musl')
+        run: echo "RUSTFLAGS=${RUSTFLAGS:+$RUSTFLAGS }-C target-feature=-crt-static" >> "$GITHUB_ENV"
       - run: cargo build --release -p jsonschema-sqlite --target ${{ matrix.target }}
-      - name: Upload the library
-        shell: bash
+        if: "!contains(matrix.target, 'linux')"
+      # Links against the oldest supported glibc instead of the runner's.
+      # Musl builds link the unwinder statically, so they need no `libgcc_s`, which Alpine lacks by default.
+      - run: uvx --from cargo-zigbuild cargo-zigbuild zigbuild --release -p jsonschema-sqlite --target ${{ matrix.target }}${{ matrix.glibc && format('.{0}', matrix.glibc) || '' }}
+        if: contains(matrix.target, 'linux')
+        env:
+          # A system SQLite found through pkg-config adds `-lsqlite3`, which the zig linker cannot resolve.
+          SQLITE3_NO_PKG_CONFIG: "1"
+      - name: Archive the library
+        if: "!contains(matrix.target, 'windows')"
         run: |
-          archive="jsonschema-sqlite-${{ matrix.target }}.tar.gz"
-          tar -czf "$archive" -C "target/${{ matrix.target }}/release" "${{ matrix.library }}"
-          gh release upload "${{ github.ref_name }}" "$archive"
+          mkdir assets
+          tar -czf "assets/jsonschema-sqlite-${{ matrix.target }}.tar.gz" -C "$(dirname "$LIBRARY")" "${{ matrix.library }}"
+      - name: Archive the library
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory assets
+          Compress-Archive -Path $env:LIBRARY -DestinationPath "assets/jsonschema-sqlite-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: asset-${{ matrix.target }}
+          path: assets
+      - name: Build the wheel
+        if: matrix.wheel-platform
+        run: uv build --wheel --out-dir dist crates/jsonschema-sqlite
+        env:
+          JSONSCHEMA_SQLITE_LIBRARY: ${{ github.workspace }}/${{ env.LIBRARY }}
+          JSONSCHEMA_SQLITE_PLATFORM: ${{ matrix.wheel-platform }}
+      # Retags the wheel with the oldest manylinux policy the library's glibc symbols allow.
+      # Musl wheels keep their build tag: auditwheel offers musllinux policies only on a musl host.
+      - name: Set the manylinux tag
+        if: matrix.wheel-platform && endsWith(matrix.target, '-linux-gnu')
+        run: |
+          uvx --with patchelf auditwheel repair --wheel-dir wheelhouse dist/*.whl
+          rm dist/*.whl
+          mv wheelhouse/*.whl dist/
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.wheel-platform
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist
+
+  smoke-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            os: ubuntu-24.04
+          - target: aarch64-unknown-linux-musl
+            os: ubuntu-24.04-arm
+          - target: x86_64-apple-darwin
+            os: macos-15-intel
+          - target: aarch64-apple-darwin
+            os: macos-15
+          - target: x86_64-pc-windows-msvc
+            os: windows-2025
+          - target: aarch64-pc-windows-msvc
+            os: windows-11-arm
+    name: Smoke test ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: wheel-${{ matrix.target }}
+          path: dist
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: "!endsWith(matrix.target, '-musl')"
+      # uv's own Python builds allow loading SQLite extensions.
+      - run: uvx --python-preference only-managed --with pytest --with dist/jsonschema_sqlite-*.whl pytest crates/jsonschema-sqlite/tests-py
+        if: "!endsWith(matrix.target, '-musl')"
+      - run: |
+          docker run --rm -v "$PWD:/work" -w /work public.ecr.aws/docker/library/python:3.10-alpine \
+            sh -c "pip install pytest dist/jsonschema_sqlite-*.whl && pytest crates/jsonschema-sqlite/tests-py"
+        if: endsWith(matrix.target, '-musl')
+
+  upload-assets:
+    needs: [create-release, smoke-test]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: asset-*
+          path: assets
+          merge-multiple: true
+      - name: Upload the libraries and their checksums
+        working-directory: assets
+        run: |
+          sha256sum * > SHA256SUMS
+          gh release upload "${{ github.ref_name }}" *
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+
+  publish-pypi:
+    needs: smoke-test
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: wheel-*
+          path: dist
+          merge-multiple: true
+      - name: Publish distribution package to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

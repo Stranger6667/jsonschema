@@ -5,6 +5,18 @@
 
 A SQLite extension for JSON Schema validation, powered by the `jsonschema` crate.
 
+## Installation
+
+For Python:
+
+```bash
+pip install jsonschema-sqlite
+```
+
+Otherwise, download the archive for your platform from the [releases page](https://github.com/Stranger6667/jsonschema/releases) and check it against `SHA256SUMS` there.
+
+## Usage
+
 ```sql
 .load ./libjsonschema_sqlite
 
@@ -21,8 +33,9 @@ Instances are JSON text. For a JSONB column, pass `json(column)`.
 Every connection that writes to a table with such a `CHECK` must load the extension first. In Python:
 
 ```python
-connection.enable_load_extension(True)
-connection.load_extension("./libjsonschema_sqlite")
+import jsonschema_sqlite
+
+jsonschema_sqlite.load(connection)
 ```
 
 Requires SQLite 3.31.0 or later.
