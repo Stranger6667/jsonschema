@@ -6,6 +6,12 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+#[cfg(feature = "loadable")]
+use std::{
+    mem::{offset_of, zeroed},
+    ptr::copy_nonoverlapping,
+};
+
 use ahash::RandomState;
 
 use jsonschema::{
@@ -111,12 +117,11 @@ pub unsafe extern "C" fn sqlite3_extension_init(
     api: *mut ffi::sqlite3_api_routines,
 ) -> c_int {
     unsafe {
-        // rusqlite aborts the process when SQLite is older than its bindings.
         let version = (*api).libversion_number.map_or(0, |version| version());
-        if version < ffi::SQLITE_VERSION_NUMBER {
+        if version < MINIMUM_SQLITE_VERSION {
             let message = format!(
                 "jsonschema-sqlite requires SQLite {} or newer, found {}\0",
-                format_version(ffi::SQLITE_VERSION_NUMBER),
+                format_version(MINIMUM_SQLITE_VERSION),
                 format_version(version)
             );
             *error_message = (*api).mprintf.map_or(std::ptr::null_mut(), |mprintf| {
@@ -124,10 +129,30 @@ pub unsafe extern "C" fn sqlite3_extension_init(
             });
             return ffi::SQLITE_ERROR;
         }
-        Connection::extension_init2(db, error_message, api, |connection| {
+        // The bindings describe a newer routine table than older SQLite provides and reject
+        // any runtime older than themselves. Pass only the routines of the minimum version;
+        // the extension calls nothing newer.
+        let mut routines: ffi::sqlite3_api_routines = zeroed();
+        copy_nonoverlapping(
+            api.cast::<u8>(),
+            (&raw mut routines).cast::<u8>(),
+            offset_of!(ffi::sqlite3_api_routines, create_filename),
+        );
+        routines.libversion_number = Some(bindings_version);
+        Connection::extension_init2(db, error_message, &raw mut routines, |connection| {
             register(&connection).map(|()| false)
         })
     }
+}
+
+// `SQLITE_INNOCUOUS` and `SQLITE_VTAB_INNOCUOUS` need 3.31.0. Its routine table ends before
+// `create_filename`.
+#[cfg(feature = "loadable")]
+const MINIMUM_SQLITE_VERSION: c_int = 3_031_000;
+
+#[cfg(feature = "loadable")]
+extern "C" fn bindings_version() -> c_int {
+    ffi::SQLITE_VERSION_NUMBER
 }
 
 #[cfg(feature = "loadable")]

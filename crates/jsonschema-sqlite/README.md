@@ -25,7 +25,7 @@ connection.enable_load_extension(True)
 connection.load_extension("./libjsonschema_sqlite")
 ```
 
-Requires SQLite 3.45.3 or later.
+Requires SQLite 3.31.0 or later.
 
 ## Functions
 

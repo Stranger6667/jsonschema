@@ -213,7 +213,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2025]
+        os: [ubuntu-22.04, ubuntu-24.04, macos-15, windows-2025]
 
     name: SQLite extension on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
@@ -236,6 +236,10 @@ jobs:
 
       # uv's own Python builds allow loading SQLite extensions.
       - run: uvx --python-preference only-managed --with pytest pytest crates/jsonschema-sqlite/tests-py
+
+      # Ubuntu 22.04 ships SQLite 3.37.2.
+      - if: matrix.os == 'ubuntu-22.04'
+        run: uvx --python /usr/bin/python3 --with pytest pytest crates/jsonschema-sqlite/tests-py
 
   test-wasm:
     strategy:
@@ -434,7 +438,6 @@ jobs:
           cargo llvm-cov clean --workspace
           just test-py-coverage
           cargo build -p jsonschema-sqlite
-          # The system Python's SQLite is older than the extension supports; uv's is newer.
           .venv-coverage/bin/pytest crates/jsonschema-sqlite/tests-py
           uvx --python-preference only-managed --with pytest pytest crates/jsonschema-sqlite/tests-py
           cargo llvm-cov report --lcov --output-path lcov.info
