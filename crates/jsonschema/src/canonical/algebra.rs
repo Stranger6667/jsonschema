@@ -1683,8 +1683,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     });
     objects.retain(|leaf| {
         let pinned = leaf
-            .effective_sizes()
-            .maximum
+            .effective_maximum()
             .as_ref()
             .is_some_and(BoundCardinality::is_zero);
         !(pinned && lowers_to_value(object_leaf(leaf.clone(), ctx), &mut members))
@@ -4544,8 +4543,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     //        "not": {"type": "object", "propertyNames": {"enum": ["a", "b"]}}}
     //       =>  {"not": {}}
     if leaf
-        .effective_sizes()
-        .maximum
+        .effective_maximum()
         .as_ref()
         .is_some_and(|max| *max <= leaf.required_count())
         && leaf.violations.iter().any(|violation| match violation {
@@ -4669,8 +4667,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     //       =>  {"const": {}}
     if leaf
         .get()
-        .effective_sizes()
-        .maximum
+        .effective_maximum()
         .as_ref()
         .is_some_and(BoundCardinality::is_zero)
     {
