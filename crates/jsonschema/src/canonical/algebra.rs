@@ -4591,11 +4591,7 @@ pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -
     // e.g.  {"type": "object", "required": ["ab"],
     //        "patternProperties": {"^a": {"type": "string"}, "b$": {"type": "integer"}}}
     //       =>  {"not": {}}
-    if leaf
-        .required
-        .iter()
-        .any(|key| key_accepts_nothing(&leaf, key, ctx))
-    {
+    if required_key_accepts_nothing(&leaf, ctx) {
         return Schema::falsy();
     }
     // A key the property names reject can never be present, so requiring it accepts nothing.
@@ -4944,16 +4940,20 @@ fn key_schema(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> Sc
     schema
 }
 
-/// Whether no value of `key` satisfies every schema that applies to it.
-fn key_accepts_nothing(leaf: &ObjectLeaf, key: &str, ctx: &CanonicalizationContext) -> bool {
-    if leaf.pattern_properties.is_empty() {
+/// Whether no value of some required key satisfies every schema that applies to it.
+fn required_key_accepts_nothing(leaf: &ObjectLeaf, ctx: &CanonicalizationContext) -> bool {
+    let rejects = |schema: &Schema| matches!(schema.kind(), SchemaKind::False);
+    if !leaf.pattern_properties.is_empty() {
         return leaf
-            .properties
-            .get(key)
-            .or(leaf.additional.as_ref())
-            .is_some_and(|schema| matches!(schema.kind(), SchemaKind::False));
+            .required
+            .iter()
+            .any(|key| rejects(&key_schema(leaf, key, ctx)));
     }
-    matches!(key_schema(leaf, key, ctx).kind(), SchemaKind::False)
+    // `additionalProperties: false` became `propertyNames` before this check, so without patterns
+    // only a `false` entry rejects a key: walk the entries rather than every key.
+    leaf.properties
+        .iter()
+        .any(|(key, schema)| rejects(schema) && leaf.required.binary_search(key).is_ok())
 }
 
 /// Whether the pattern reaches `key`; a pattern matches anywhere in it, as `pattern` does.
