@@ -16,6 +16,8 @@ SELECT jsonschema_validate('{"type": "integer"}', '"a"');
 -- "a" is not of type "integer"
 ```
 
+Instances are JSON text. For a JSONB column, pass `json(column)`.
+
 Every connection that writes to a table with such a `CHECK` must load the extension first. In Python:
 
 ```python
