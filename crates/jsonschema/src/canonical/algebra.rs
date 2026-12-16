@@ -403,7 +403,17 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
         (SchemaKind::MultiType(set), SchemaKind::Object(leaf))
         | (SchemaKind::Object(leaf), SchemaKind::MultiType(set)) => {
             if set.contains(JsonType::Object) {
-                object_leaf(leaf.get().clone(), ctx)
+                // A node already normal in this context is what packing its leaf again gives.
+                let node = if matches!(left.kind(), SchemaKind::Object(_)) {
+                    left
+                } else {
+                    right
+                };
+                if node.is_normal_object_in(ctx.generation()) {
+                    node.clone()
+                } else {
+                    object_leaf(leaf.get().clone(), ctx)
+                }
             } else {
                 Schema::falsy()
             }
