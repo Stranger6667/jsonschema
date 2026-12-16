@@ -222,7 +222,31 @@ impl Schema {
     #[must_use]
     pub(crate) fn new(kind: SchemaKind) -> Self {
         let hash = structural_hash(&kind);
-        Self(Arc::new(SchemaData { kind, hash }))
+        Self(Arc::new(SchemaData {
+            kind,
+            hash,
+            normal_in: 0,
+        }))
+    }
+
+    /// The node for an object leaf already in normal form under the context of `generation`:
+    /// building it again there gives this node. Another context may read more targets and fold
+    /// further.
+    #[must_use]
+    pub(crate) fn normal_object(leaf: NonEmpty<ObjectLeaf>, generation: u64) -> Self {
+        let kind = SchemaKind::Object(leaf);
+        let hash = structural_hash(&kind);
+        Self(Arc::new(SchemaData {
+            kind,
+            hash,
+            normal_in: generation,
+        }))
+    }
+
+    /// Whether this node came from [`Schema::normal_object`] under the context of `generation`.
+    #[must_use]
+    pub(crate) fn is_normal_object_in(&self, generation: u64) -> bool {
+        self.0.normal_in == generation
     }
 
     /// Matches every value. Handed out from one node per thread: it recurs throughout the tree, and
@@ -1022,6 +1046,9 @@ struct SchemaData {
     kind: SchemaKind,
     /// Cached so equality rejects a mismatch without deep-comparing the subtree.
     hash: u64,
+    /// The context generation [`Schema::normal_object`] built this node under, zero for any other
+    /// node. Equality and hashing ignore it.
+    normal_in: u64,
 }
 
 impl PartialEq for SchemaData {
