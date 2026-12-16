@@ -1522,11 +1522,19 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         .unzip();
     if objects.len() > 1 && objects.len() <= OBJECT_BRANCH_LIMIT {
         let entered = objects.clone();
+        let mut packed = objects
+            .iter()
+            .zip(&built)
+            .map(|(leaf, node)| PackedLeaf {
+                leaf: leaf.clone(),
+                node: node.clone(),
+            })
+            .collect();
         let (((), inexact), outgrew) = ctx.capped(OBJECT_BRANCH_BUDGET, || {
             ctx.probe(|| {
                 while objects.len() <= OBJECT_BRANCH_LIMIT {
                     merge_sole_differing_keys(&mut objects, ctx);
-                    if drop_object_branch_covered_by_siblings(&mut objects, ctx) {
+                    if drop_object_branch_covered_by_siblings(&mut objects, &mut packed, ctx) {
                         continue;
                     }
                     if drop_required_covered_by_sibling(&mut objects, ctx) {
@@ -1535,10 +1543,10 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
                     if drop_size_bound_covered_by_sibling(&mut objects, ctx) {
                         continue;
                     }
-                    if collapse_object_leaves_covering_domain(&mut objects, ctx) {
+                    if collapse_object_leaves_covering_domain(&mut objects, &mut packed, ctx) {
                         continue;
                     }
-                    if widen_size_window_covered_by_siblings(&mut objects, ctx) {
+                    if widen_size_window_covered_by_siblings(&mut objects, &mut packed, ctx) {
                         continue;
                     }
                     if !widen_entry_covered_by_sibling(&mut objects, ctx) {
@@ -2267,6 +2275,7 @@ fn sole_differing_key(left: &ObjectLeaf, right: &ObjectLeaf) -> Option<Arc<str>>
 /// ```
 fn collapse_object_leaves_covering_domain(
     leaves: &mut Vec<ObjectLeaf>,
+    cache: &mut Vec<PackedLeaf>,
     ctx: &CanonicalizationContext,
 ) -> bool {
     if leaves.len() < 2 {
@@ -2299,7 +2308,7 @@ fn collapse_object_leaves_covering_domain(
         // leaf with violations never falsely covers a piece without them.
         violations: Vec::new(),
     };
-    let packed = packed_leaves(leaves, ctx);
+    let packed = packed_leaves(leaves, cache, ctx);
     if !holds_exactly(ctx, || {
         split_piece_is_covered(piece.clone(), &packed, &keys, ctx)
     }) {
@@ -2347,13 +2356,45 @@ fn holds_a_value_the_siblings_miss(
     .is_break()
 }
 
+/// An object leaf beside the node packing it gave, when it has one.
+struct PackedLeaf {
+    leaf: ObjectLeaf,
+    node: Option<Schema>,
+}
+
 /// Pack every leaf into a node once. The coverage walk below tests one node against the same set of
 /// leaves at every step of a split, and packing makes a full copy of the property map.
-fn packed_leaves(leaves: &[ObjectLeaf], ctx: &CanonicalizationContext) -> Vec<Schema> {
-    leaves
+///
+/// A leaf equal to one `cache` holds takes its node: the passes run under one context, where packing
+/// a leaf always gives the same node. They keep the leaves in order and drop at most one, so an
+/// unchanged leaf sits at its old index or one past its new one.
+fn packed_leaves(
+    leaves: &[ObjectLeaf],
+    cache: &mut Vec<PackedLeaf>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Schema> {
+    let fresh: Vec<PackedLeaf> = leaves
         .iter()
-        .map(|leaf| object_leaf(leaf.clone(), ctx))
-        .collect()
+        .enumerate()
+        .map(|(index, leaf)| {
+            let cached = cache
+                .iter()
+                .skip(index)
+                .take(2)
+                .find(|entry| entry.node.is_some() && entry.leaf == *leaf)
+                .and_then(|entry| entry.node.clone());
+            PackedLeaf {
+                leaf: leaf.clone(),
+                node: Some(cached.unwrap_or_else(|| object_leaf(leaf.clone(), ctx))),
+            }
+        })
+        .collect();
+    let packed = fresh
+        .iter()
+        .filter_map(|entry| entry.node.clone())
+        .collect();
+    *cache = fresh;
+    packed
 }
 
 /// The packed leaves other than `index`.
@@ -2600,9 +2641,10 @@ fn excluding_keys_keeps_the_piece(piece: &ObjectLeaf, keys: &[Arc<str>]) -> bool
 /// ```
 fn widen_size_window_covered_by_siblings(
     leaves: &mut [ObjectLeaf],
+    cache: &mut Vec<PackedLeaf>,
     ctx: &CanonicalizationContext,
 ) -> bool {
-    let packed = packed_leaves(leaves, ctx);
+    let packed = packed_leaves(leaves, cache, ctx);
     for index in 0..leaves.len() {
         let Some(rays) = negate::length_windows(&leaves[index].sizes) else {
             continue;
@@ -2644,9 +2686,10 @@ fn widen_size_window_covered_by_siblings(
 /// ```
 fn drop_object_branch_covered_by_siblings(
     leaves: &mut Vec<ObjectLeaf>,
+    cache: &mut Vec<PackedLeaf>,
     ctx: &CanonicalizationContext,
 ) -> bool {
-    let packed = packed_leaves(leaves, ctx);
+    let packed = packed_leaves(leaves, cache, ctx);
     for index in 0..leaves.len() {
         let siblings = siblings_of(&packed, index);
         // Siblings sharing no value with the branch cover no part of it, and every piece the walks
