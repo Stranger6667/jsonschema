@@ -498,18 +498,15 @@ impl ObjectLeaf {
         Some(BoundCardinality::from((values.len() - excluded) as u64))
     }
 
-    /// The size window with a finite set of accepted keys merged in as a maximum: those keys are
-    /// distinct, so they cap the property count just as `maxProperties` does.
+    /// `maxProperties` with a finite set of accepted keys merged in: those keys are distinct, so
+    /// they cap the property count just as `maxProperties` does.
     #[must_use]
-    pub(crate) fn effective_sizes(&self) -> LengthBounds {
-        LengthBounds {
-            minimum: self.sizes.minimum.clone(),
-            maximum: tighter(
-                self.sizes.maximum.clone(),
-                self.accepted_key_count(),
-                Ord::min,
-            ),
-        }
+    pub(crate) fn effective_maximum(&self) -> Option<BoundCardinality> {
+        tighter(
+            self.sizes.maximum.clone(),
+            self.accepted_key_count(),
+            Ord::min,
+        )
     }
 
     /// Whether every object satisfies this leaf, which makes it the `object` type written longhand.
@@ -536,7 +533,7 @@ impl MaybeEmpty for ObjectLeaf {
         if self.sizes.is_empty() {
             return true;
         }
-        let Some(maximum) = self.effective_sizes().maximum else {
+        let Some(maximum) = self.effective_maximum() else {
             return false;
         };
         // A violation needs a key present to break its rule, just as a required key needs one to
