@@ -16,7 +16,8 @@ LIBRARY = (
     Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")) / "debug" / LIBRARY_NAME
 )
 
-MINIMUM_SQLITE = (3, 45, 3)
+MINIMUM_SQLITE = (3, 31, 0)
+MINIMUM_SQLITE_VERSION = ".".join(map(str, MINIMUM_SQLITE))
 SUPPORTED = sqlite3.sqlite_version_info >= MINIMUM_SQLITE
 
 INTEGER = '{"type": "integer"}'
@@ -39,15 +40,17 @@ def connection():
     connection.close()
 
 
-@pytest.mark.skipif(SUPPORTED, reason="needs SQLite older than 3.45.3")
+@pytest.mark.skipif(
+    SUPPORTED, reason=f"needs SQLite older than {MINIMUM_SQLITE_VERSION}"
+)
 def test_older_sqlite_is_rejected():
     connection = sqlite3.connect(":memory:")
     connection.enable_load_extension(True)
     with pytest.raises(sqlite3.OperationalError) as error:
         connection.load_extension(str(LIBRARY))
     assert str(error.value) == (
-        "error during initialization: jsonschema-sqlite requires SQLite 3.45.3 or newer, "
-        f"found {sqlite3.sqlite_version}"
+        "error during initialization: jsonschema-sqlite requires "
+        f"SQLite {MINIMUM_SQLITE_VERSION} or newer, found {sqlite3.sqlite_version}"
     )
 
 
@@ -201,8 +204,9 @@ def test_evaluate(connection, arguments, expected):
 
 def test_evaluate_annotations(connection):
     rows = connection.execute(
-        "SELECT value ->> 'instanceLocation', value -> 'annotations' "
-        "FROM json_each(jsonschema_evaluate(?, ?) -> 'details') WHERE value -> 'annotations' IS NOT NULL",
+        "SELECT json_extract(value, '$.instanceLocation'), json_extract(value, '$.annotations') "
+        "FROM json_each(jsonschema_evaluate(?, ?), '$.details') "
+        "WHERE json_extract(value, '$.annotations') IS NOT NULL",
         ('{"properties": {"a": {"title": "A"}}}', '{"a": 1}'),
     ).fetchall()
     assert rows == [("", '["a"]'), ("/a", '{"title":"A"}')]
