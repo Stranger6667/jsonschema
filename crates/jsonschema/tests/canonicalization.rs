@@ -3799,6 +3799,35 @@ fn intersect_is_commutative_and_idempotent() {
     }
 }
 
+// Both targets accept every value once read, which only the intersection reads.
+#[test]
+fn intersect_drops_an_entry_a_matching_pattern_leaves_accepting_everything() {
+    let draft4 = || options().with_draft(Draft::Draft4);
+    let left = draft4()
+        .canonicalize(&json!({
+            "$defs": {"raw": {"anyOf": [{}], "unevaluatedProperties": false}},
+            "type": "object",
+            "properties": {"a": {"$ref": "#/$defs/raw"}}
+        }))
+        .expect("canonicalizes");
+    let right = draft4()
+        .canonicalize(&json!({
+            "$defs": {"any": {"if": {"required": ["k"]}, "then": {}, "else": {"maxLength": 1}}},
+            "type": "object",
+            "patternProperties": {"^a": {"$ref": "#/$defs/any"}}
+        }))
+        .expect("canonicalizes");
+    assert_eq!(
+        left.intersect(&right).expect("intersects").to_json_schema(),
+        json!({
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "$defs": {"any": {}},
+            "type": "object",
+            "patternProperties": {"^a": {"$ref": "#/$defs/any"}}
+        })
+    );
+}
+
 // A pattern the canonical form does not support keeps the whole document raw.
 fn unsupported() -> Value {
     json!({"dependencies": {}, "unevaluatedProperties": false})
