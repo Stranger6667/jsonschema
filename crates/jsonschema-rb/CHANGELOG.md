@@ -20,6 +20,7 @@
 
 ### Performance
 
+- `JsonTextValidator` faster on instances with non-ASCII characters.
 - `JSONSchema.canonicalize` up to 10% faster for unions of object branches.
 - Lower peak memory in `JSONSchema.canonicalize` for unions of object branches.
 
