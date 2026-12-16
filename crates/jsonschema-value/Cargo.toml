@@ -23,7 +23,7 @@ jsonb = ["serde_json"]
 # Builds `jsonb` bytes; for tests and fixture generation, not for validation.
 jsonb-testkit = ["jsonb"]
 # The `json::JsonText` instance representation: reads JSON text in place.
-json-text = ["serde_json"]
+json-text = ["serde_json", "dep:simdutf8"]
 macros = []
 conformance = []
 arbitrary-precision = ["serde_json/arbitrary_precision", "dep:num-bigint", "dep:fraction"]
@@ -42,6 +42,7 @@ magnus = { version = "0.9", optional = true, features = ["rb-sys"] }
 pyo3 = { version = "0.30", optional = true }
 rb-sys = { version = "0.9", optional = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
+simdutf8 = { version = "0.1.5", optional = true }
 
 [build-dependencies]
 pyo3-build-config = { version = "0.30", optional = true }

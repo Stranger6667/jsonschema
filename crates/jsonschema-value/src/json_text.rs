@@ -78,7 +78,7 @@ impl JsonText {
     ///
     /// The error `serde_json` reports when `bytes` is not one JSON document.
     pub fn parse(bytes: &[u8]) -> Result<JsonTextDocument<'_>, serde_json::Error> {
-        std::str::from_utf8(bytes)
+        simdutf8::basic::from_utf8(bytes)
             .ok()
             .and_then(|text| {
                 let mut tokens = Vec::with_capacity(bytes.len() / 4 + 2);
