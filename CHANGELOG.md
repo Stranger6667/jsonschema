@@ -4,6 +4,7 @@
 
 ### Added
 
+- **SQLite**: `jsonschema-sqlite` package on PyPI for loading the extension from Python.
 - **SQLite**: `jsonschema-sqlite`, a SQLite extension for validating JSON in queries and `CHECK` constraints.
 
 ### Fixed

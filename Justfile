@@ -30,9 +30,11 @@ test-rs *FLAGS:
 test-py *FLAGS:
   uvx --with="crates/jsonschema-py[tests]" --with=crates/jsonschema-testsuite-pyo3 --refresh pytest crates/jsonschema-py/tests-py -rs {{FLAGS}}
 
+sqlite-library := if os() == "windows" { "jsonschema_sqlite.dll" } else if os() == "macos" { "libjsonschema_sqlite.dylib" } else { "libjsonschema_sqlite.so" }
+
 test-sqlite *FLAGS:
   cargo build -p jsonschema-sqlite
-  uvx --with pytest pytest crates/jsonschema-sqlite/tests-py {{FLAGS}}
+  JSONSCHEMA_SQLITE_LIBRARY="${CARGO_TARGET_DIR:-$PWD/target}/debug/{{sqlite-library}}" uvx --with pytest --with ./crates/jsonschema-sqlite --refresh-package jsonschema-sqlite pytest crates/jsonschema-sqlite/tests-py {{FLAGS}}
 
 test-py-no-rebuild *FLAGS:
   uvx --with="crates/jsonschema-py[tests]" --with=crates/jsonschema-testsuite-pyo3 pytest crates/jsonschema-py/tests-py -rs {{FLAGS}}
