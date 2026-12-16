@@ -5613,11 +5613,7 @@ fn intersect_object_leaves(
     if !entries_capture_both_leaves(first, second, &properties, ctx) {
         ctx.record_inexact_intersection();
     }
-    let mut required = Vec::with_capacity(first.required.len() + second.required.len());
-    required.extend(first.required.iter().cloned());
-    required.extend(second.required.iter().cloned());
-    required.sort();
-    required.dedup();
+    let required = merged_keys(&first.required, &second.required);
     let property_names = match (&first.property_names, &second.property_names) {
         (Some(left), Some(right)) => Some(intersect(left.clone(), right.clone(), ctx)),
         (names, None) | (None, names) => names.clone(),
@@ -5633,7 +5629,7 @@ fn intersect_object_leaves(
     violations.dedup();
     ObjectLeaf {
         sizes: first.sizes.clone().intersect(second.sizes.clone()),
-        required: required.into(),
+        required,
         property_names,
         properties,
         pattern_properties,
@@ -6595,4 +6591,34 @@ fn without_key(keys: &[Arc<str>], position: usize) -> Arc<[Arc<str>]> {
         .chain(&keys[position + 1..])
         .cloned()
         .collect()
+}
+
+/// Every key of two sorted, deduplicated key lists, sorted and deduplicated.
+fn merged_keys(first: &Arc<[Arc<str>]>, second: &Arc<[Arc<str>]>) -> Arc<[Arc<str>]> {
+    if second.is_empty() || Arc::ptr_eq(first, second) {
+        return Arc::clone(first);
+    }
+    if first.is_empty() {
+        return Arc::clone(second);
+    }
+    let mut merged = Vec::with_capacity(first.len() + second.len());
+    let (mut left, mut right) = (first.iter().peekable(), second.iter().peekable());
+    while let (Some(left_key), Some(right_key)) = (left.peek(), right.peek()) {
+        let ordering = if Arc::ptr_eq(left_key, right_key) {
+            std::cmp::Ordering::Equal
+        } else {
+            left_key.cmp(right_key)
+        };
+        match ordering {
+            std::cmp::Ordering::Less => merged.extend(left.next().cloned()),
+            std::cmp::Ordering::Greater => merged.extend(right.next().cloned()),
+            std::cmp::Ordering::Equal => {
+                merged.extend(left.next().cloned());
+                right.next();
+            }
+        }
+    }
+    merged.extend(left.cloned());
+    merged.extend(right.cloned());
+    merged.into()
 }
