@@ -1895,23 +1895,30 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         );
         return union(out, ctx);
     }
-    let top_level: ahash::AHashSet<Schema> = out.iter().cloned().collect();
-    // A branch beside its own negation leaves no value out: `A or (not A) = true`.
-    if out.iter().any(
-        |branch| matches!(branch.kind(), SchemaKind::Not(operand) if top_level.contains(operand)),
-    ) {
-        return Schema::truthy();
+    // Only a negation or an `allOf` branch reads the set of branches, so a union without one
+    // skips building it.
+    if out
+        .iter()
+        .any(|branch| matches!(branch.kind(), SchemaKind::Not(_) | SchemaKind::AllOf(_)))
+    {
+        let top_level: ahash::AHashSet<Schema> = out.iter().cloned().collect();
+        // A branch beside its own negation leaves no value out: `A or (not A) = true`.
+        if out.iter().any(
+            |branch| matches!(branch.kind(), SchemaKind::Not(operand) if top_level.contains(operand)),
+        ) {
+            return Schema::truthy();
+        }
+        // A direct branch covers every stricter `allOf` containing it: `A or (A and B) = A`.
+        out.retain(|branch| {
+            let SchemaKind::AllOf(inner) = branch.kind() else {
+                return true;
+            };
+            !inner
+                .as_slice()
+                .iter()
+                .any(|branch| top_level.contains(branch))
+        });
     }
-    // A direct branch covers every stricter `allOf` containing it: `A or (A and B) = A`.
-    out.retain(|branch| {
-        let SchemaKind::AllOf(inner) = branch.kind() else {
-            return true;
-        };
-        !inner
-            .as_slice()
-            .iter()
-            .any(|branch| top_level.contains(branch))
-    });
     drop_covered_all_ofs(&mut out, ctx);
     drop_property_alternatives_covered_by_sibling(&mut out, ctx);
     // A narrowed branch is rebuilt through `intersect`, which distributes over a union the target
