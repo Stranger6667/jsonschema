@@ -7,15 +7,12 @@ use super::{
     Children,
 };
 
-pub(crate) fn children(key: &str, value: &Value) -> Children {
+pub(crate) fn children(key: &str) -> Children {
     match key {
-        "items" if value.is_array() => Children::Array,
-        "additionalItems"
-        | "additionalProperties"
-        | "contains"
-        | "items"
-        | "not"
-        | "propertyNames" => Children::Single,
+        "items" => Children::ArrayOrSingle,
+        "additionalItems" | "additionalProperties" | "contains" | "not" | "propertyNames" => {
+            Children::Single
+        }
         "allOf" | "anyOf" | "oneOf" => Children::Array,
         "definitions" | "patternProperties" | "properties" => Children::Object,
         "dependencies" => Children::ObjectOfObjects,
@@ -57,7 +54,7 @@ pub(crate) fn object_iter<'a>((key, value): (&'a String, &'a Value)) -> ChildIte
     }
 }
 
-pub(crate) fn is_subschema(segments: &Segments, contents: &Value) -> bool {
+pub(crate) fn is_subschema(segments: &Segments, is_object: bool) -> bool {
     const IN_VALUE: &[&str] = &[
         "additionalItems",
         "additionalProperties",
@@ -73,5 +70,5 @@ pub(crate) fn is_subschema(segments: &Segments, contents: &Value) -> bool {
         "patternProperties",
         "properties",
     ];
-    draft202012::is_subschema_with_items_and_dependencies(segments, contents, IN_VALUE, IN_CHILD)
+    draft202012::is_subschema_with_items_and_dependencies(segments, is_object, IN_VALUE, IN_CHILD)
 }

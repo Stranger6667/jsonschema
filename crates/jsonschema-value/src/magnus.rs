@@ -34,7 +34,7 @@ use rb_sys::{
 };
 use serde_json::{Map, Number, Value};
 
-use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object};
+use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object, Reborrow};
 
 /// Depth cap for the walks that materialize a node. A self-referential instance has no bottom, so
 /// they stop here and report instead of overflowing the stack.
@@ -49,6 +49,12 @@ static PREPARED_KEYS: Mutex<Option<AHashMap<Box<str>, PreparedKey>>> = Mutex::ne
 pub struct PreparedKey {
     string: VALUE,
     symbol: VALUE,
+}
+
+impl Reborrow for Magnus {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short> {
+        node
+    }
 }
 
 impl Json for Magnus {
@@ -101,6 +107,12 @@ impl<'a> RbNode<'a> {
     #[must_use]
     pub fn raw(self) -> VALUE {
         self.value
+    }
+
+    /// The object as a `magnus` value.
+    #[must_use]
+    pub fn value(self) -> MagnusValue {
+        unsafe { MagnusValue::from_raw(self.value) }
     }
 }
 

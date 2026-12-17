@@ -1,3 +1,5 @@
+import gc
+import json
 from decimal import Decimal
 
 import pytest
@@ -636,6 +638,71 @@ def test_invalid_schema_type(schema):
 def test_invalid_pattern():
     with pytest.raises(canonical.InvalidPattern):
         canonicalize({"pattern": "["})
+
+
+def cyclic_dict():
+    schema = {"properties": {}}
+    schema["properties"]["next"] = schema
+    return schema
+
+
+def cyclic_list():
+    branches = []
+    branches.append({"anyOf": branches})
+    return {"anyOf": branches}
+
+
+@pytest.mark.parametrize("build", [cyclic_dict, cyclic_list], ids=["dict", "list"])
+def test_cyclic_schema_raises(build):
+    with pytest.raises(ValueError, match="^Recursion limit reached$"):
+        canonicalize(build())
+
+
+def test_non_string_key_raises():
+    with pytest.raises(ValueError, match="Dict key must be str or str enum. Got 'int'"):
+        canonicalize({"properties": {1: {"type": "string"}}})
+
+
+def test_retriever_replacing_part_of_the_schema():
+    def build():
+        return {
+            "$defs": {"a": {"$id": "https://example.com/a", "type": "string", "minLength": 1, "pattern": "^x"}},
+            "properties": {"x": {"$ref": "https://example.com/a"}, "y": {"$ref": "https://example.com/other"}},
+        }
+
+    schema = build()
+    filler = []
+
+    def retrieve(uri):
+        # An equal copy, so the original dict is freed unless canonicalization holds it.
+        schema["$defs"]["a"] = dict(schema["$defs"]["a"])
+        gc.collect()
+        # Takes over freed dicts, so a dangling read sees another schema.
+        filler.extend({"type": "null"} for _ in range(1000))
+        return {"type": "integer"}
+
+    assert canonicalize(schema, retriever=retrieve) == canonicalize(build(), retriever=lambda uri: {"type": "integer"})
+
+
+def test_one_dict_under_two_resources():
+    # The same dict resolves `item` against the base of each place it sits.
+    shared = {"$ref": "item"}
+    schema = {
+        "$defs": {
+            "a": {
+                "$id": "https://example.com/a/",
+                "$defs": {"item": {"$id": "item", "type": "string"}},
+                "properties": {"x": shared},
+            },
+            "b": {
+                "$id": "https://example.com/b/",
+                "$defs": {"item": {"$id": "item", "type": "integer"}},
+                "properties": {"x": shared},
+            },
+        },
+        "anyOf": [{"$ref": "https://example.com/a/"}, {"$ref": "https://example.com/b/"}],
+    }
+    assert canonicalize(schema) == canonicalize(json.loads(json.dumps(schema)))
 
 
 @pytest.mark.parametrize(

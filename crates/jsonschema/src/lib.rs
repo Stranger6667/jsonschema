@@ -1279,7 +1279,7 @@ pub mod json {
     #[cfg(feature = "conformance")]
     pub use jsonschema_value::conformance;
     pub use jsonschema_value::{
-        cmp, unique, Array, Json, JsonNumber, Node, NodeIdentity, Object, SerdeJson,
+        cmp, unique, Array, Json, JsonNumber, Node, NodeIdentity, Object, Reborrow, SerdeJson,
     };
     #[cfg(feature = "pyo3")]
     pub use jsonschema_value::{
@@ -2446,6 +2446,59 @@ pub mod meta {
         })
     }
 
+    /// Check `schema` against the bundled meta-schema of `draft`.
+    pub(crate) fn validate_with_draft<F: Json>(
+        draft: Draft,
+        schema: F::Node<'_>,
+    ) -> Result<(), ValidationError<'_>> {
+        let cache = meta_cache::<F>();
+        // Most schemas are accepted, which `is_valid` settles without building error paths.
+        let accepted = match cache.generated_is_valid {
+            Some(is_valid) => is_valid(draft, schema.clone()),
+            None => cache.validator(draft).is_valid(schema.clone()),
+        };
+        if accepted {
+            return Ok(());
+        }
+        cache.validator(draft).validate(schema)
+    }
+
+    /// An `is_valid` check compiled in for the bundled meta-schemas.
+    type GeneratedIsValid<F> = for<'a> fn(Draft, <F as Json>::Node<'a>) -> bool;
+
+    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+    struct Generated<F: Json>(GeneratedIsValid<F>);
+
+    /// The compiled-in check for representation `F`, if it has one.
+    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+    fn generated_is_valid<F: Json>() -> Option<GeneratedIsValid<F>> {
+        // A Python error raised while reading is left to the runtime validator to report.
+        #[cfg(feature = "pyo3")]
+        fn python(draft: Draft, schema: ::pyo3::Borrowed<'_, '_, ::pyo3::types::PyAny>) -> bool {
+            crate::meta_codegen::pyo3::is_valid_fn(draft)(&schema).unwrap_or(false)
+        }
+        // A Ruby error raised while reading is left to the runtime validator to report.
+        #[cfg(feature = "magnus")]
+        fn ruby(draft: Draft, schema: crate::json::RbNode<'_>) -> bool {
+            crate::meta_codegen::magnus::is_valid_fn(draft)(&schema.value()).unwrap_or(false)
+        }
+        let candidates: &[&dyn Any] = &[
+            #[cfg(feature = "pyo3")]
+            &Generated::<crate::json::Pyo3>(python),
+            #[cfg(feature = "magnus")]
+            &Generated::<crate::json::Magnus>(ruby),
+        ];
+        candidates
+            .iter()
+            .find_map(|candidate| candidate.downcast_ref::<Generated<F>>())
+            .map(|generated| generated.0)
+    }
+
+    #[cfg(not(all(feature = "macros", not(target_family = "wasm"))))]
+    fn generated_is_valid<F: Json>() -> Option<GeneratedIsValid<F>> {
+        None
+    }
+
     /// Meta-schemas outside the bundled drafts are resolved through the `$schema` chain.
     fn custom_meta_validator<F: Json>(
         cache: &MetaCache<F>,
@@ -2466,6 +2519,7 @@ pub mod meta {
     /// state is shared per `F` rather than globally.
     struct MetaCache<F: Json> {
         schema_key: F::PreparedKey,
+        generated_is_valid: Option<GeneratedIsValid<F>>,
         validators: [OnceLock<Validator<F>>; 5],
     }
 
@@ -2522,6 +2576,7 @@ pub mod meta {
         }
         let cache: &'static MetaCache<F> = Box::leak(Box::new(MetaCache {
             schema_key: F::prepare_key("$schema"),
+            generated_is_valid: generated_is_valid::<F>(),
             validators: Default::default(),
         }));
         entries.push((TypeId::of::<F>(), cache));

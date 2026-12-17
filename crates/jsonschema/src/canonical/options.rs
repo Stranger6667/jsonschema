@@ -7,15 +7,17 @@ use std::{
 };
 
 use ahash::{AHashMap, AHashSet};
-use referencing::{Draft, OpenApi, Registry, Resolver, Retrieve, Uri};
-use serde_json::Value;
+use jsonschema_value::{Mixed, MixedNode, NodeIdentity, Reborrow};
+use referencing::{DocumentNode, Draft, OpenApi, Registry, Resolver, ResourceRef, Retrieve, Uri};
+use serde_json::{json, Value};
 
 use crate::{
     canonical::{
+        built::{Built, BuiltNode, BuiltObject, Members, Rewriting},
         context::{CanonicalizationContext, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
-        parse::{self, Seed},
+        parse::{self, InputIn, JsonOf, Seed},
         ref_merge,
         schema::CanonicalSchema,
         CanonicalizationError, DefinitionMap, ROOT_DEFINITION_KEY,
@@ -23,7 +25,11 @@ use crate::{
     compiler::{
         formats_are_assertions_by_default, normalize_base_uri, resolve_base_uri, validate_schema,
     },
+    json::{Array, Json, Node, Object},
+    meta,
     options::{PatternEngineOptions, PatternOptions},
+    paths::Location,
+    JsonType, ValidationError,
 };
 
 /// Build a [`CanonicalizeOptions`] for configurable canonicalization.
@@ -141,6 +147,21 @@ impl<'r> CanonicalizeOptions<'r> {
         self.prepare(value)?.canonicalize()
     }
 
+    /// Run canonicalization on a schema held in a custom JSON representation
+    /// ([`json`](crate::json)).
+    ///
+    /// # Errors
+    ///
+    /// Same as [`crate::canonicalize`].
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn canonicalize_for<F: Reborrow>(
+        self,
+        schema: F::Node<'_>,
+    ) -> Result<CanonicalSchema, CanonicalizationError> {
+        prepare_node::<F>(F::reborrow(schema), &self)?.canonicalize()
+    }
+
     /// Prepare `value` for canonicalizing its subschemas.
     ///
     /// The document decides the draft, the base URI and what `#` means, so a subschema selected
@@ -245,9 +266,10 @@ impl PreparedOpenApi<'_> {
     /// `pointer` names nothing and [`CanonicalizationError::OutsideSchemaObjects`] when it names
     /// what is not in a Schema Object.
     pub fn canonicalize_at(&self, pointer: &str) -> Result<CanonicalSchema, CanonicalizationError> {
-        let target = referencing::pointer(self.document.document, pointer)
+        let prepared = &self.document.prepared;
+        let target = referencing::pointer(prepared.document, pointer)
             .ok_or_else(|| CanonicalizationError::PointerNotFound(pointer.to_string()))?;
-        if !OpenApi::document(self.document.document).has_schema_object_at(pointer) {
+        if !OpenApi::document(prepared.document).has_schema_object_at(pointer) {
             return Err(CanonicalizationError::OutsideSchemaObjects(
                 pointer.to_string(),
             ));
@@ -258,9 +280,9 @@ impl PreparedOpenApi<'_> {
         let resource = self.document.resource_of(pointer, target);
         let draft = resource
             .as_ref()
-            .map_or(self.document.draft, |(_, draft)| *draft);
-        validate_schema(draft, target, self.document.format_assertion)?;
-        self.document.reduce(target, resource)
+            .map_or(prepared.draft, |(_, draft)| *draft);
+        validate_schema(draft, target, prepared.format_assertion)?;
+        prepared.reduce(&target, resource)
     }
 
     /// A resolver for references written in the document, at its base URI.
@@ -272,6 +294,7 @@ impl PreparedOpenApi<'_> {
     pub fn resolver(&self) -> Resolver<'_> {
         let (registry, base_uri) = self
             .document
+            .prepared
             .resolution
             .as_ref()
             .expect("an Open API document is prepared with a registry");
@@ -283,7 +306,12 @@ impl PreparedOpenApi<'_> {
 ///
 /// Built by [`CanonicalizeOptions::prepare`].
 pub struct PreparedDocument<'a> {
-    document: &'a Value,
+    prepared: Prepared<'a, &'a Value>,
+}
+
+/// A document indexed once, held in any representation.
+struct Prepared<'a, N: DocumentNode> {
+    document: InputIn<'a, N>,
     draft: Draft,
     pattern_options: PatternEngineOptions,
     validate_formats: bool,
@@ -291,60 +319,21 @@ pub struct PreparedDocument<'a> {
     format_assertion: Option<bool>,
     ignore_unknown_formats: bool,
     // `None` when the draft is unknown: nothing resolves, and every selection stays verbatim.
-    resolution: Option<(Registry<'a>, Uri<String>)>,
+    resolution: Option<(Registry<'a, N>, Uri<String>)>,
     regexes: SharedRegexes,
     /// The definition bodies the reads of this document have parsed so far, which its later reads
     /// reuse. Grown out of those reads, so a document read once pays nothing for it.
     seed: Mutex<Option<Arc<Seed>>>,
     /// The address of every node of the document, which tells a definition written inside it from
     /// a retrieved one whatever subschema a read selects.
-    nodes: OnceLock<AHashSet<usize>>,
+    nodes: OnceLock<AHashSet<NodeIdentity>>,
 }
 
 impl<'a> PreparedDocument<'a> {
-    fn new(
-        document: &'a Value,
-        draft: Draft,
-        options: &CanonicalizeOptions<'_>,
-        resolution: Option<(Registry<'a>, Uri<String>)>,
-    ) -> Self {
-        Self {
-            document,
-            draft,
-            pattern_options: options.pattern_options,
-            validate_formats: options
-                .validate_formats
-                .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
-            format_assertion: options.validate_formats,
-            ignore_unknown_formats: options.ignore_unknown_formats,
-            resolution,
-            regexes: SharedRegexes::default(),
-            seed: Mutex::new(None),
-            nodes: OnceLock::new(),
-        }
-    }
-}
-
-impl PreparedDocument<'_> {
-    fn context(&self) -> CanonicalizationContext {
-        CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
-            .asserting_formats_as_told(self.format_assertion)
-            .ignoring_unknown_formats(self.ignore_unknown_formats)
-            .sharing_regexes(Arc::clone(&self.regexes))
-    }
-
-    /// A context for reading a schema of this document out of a resource written in `draft`.
-    fn selecting(&self, draft: Option<Draft>) -> CanonicalizationContext {
-        match draft {
-            Some(draft) => self.context().selecting_from(draft),
-            None => self.context(),
-        }
-    }
-
     /// The draft the document was read under.
     #[must_use]
     pub fn draft(&self) -> Draft {
-        self.draft
+        self.prepared.draft
     }
 
     /// Canonicalize the document itself.
@@ -353,7 +342,7 @@ impl PreparedDocument<'_> {
     ///
     /// Same as [`crate::canonicalize`].
     pub fn canonicalize(&self) -> Result<CanonicalSchema, CanonicalizationError> {
-        self.reduce(self.document, None)
+        self.prepared.reduce(&self.prepared.document, None)
     }
 
     /// Canonicalize the subschema at `pointer`, in the document's context.
@@ -363,12 +352,12 @@ impl PreparedDocument<'_> {
     /// Same as [`crate::canonicalize`], plus [`CanonicalizationError::PointerNotFound`] when
     /// `pointer` names nothing.
     pub fn canonicalize_at(&self, pointer: &str) -> Result<CanonicalSchema, CanonicalizationError> {
-        let target = referencing::pointer(self.document, pointer)
+        let target = referencing::pointer(self.prepared.document, pointer)
             .ok_or_else(|| CanonicalizationError::PointerNotFound(pointer.to_string()))?;
         match target {
-            Value::Bool(_) | Value::Object(_) => {
-                self.reduce(target, self.resource_of(pointer, target))
-            }
+            Value::Bool(_) | Value::Object(_) => self
+                .prepared
+                .reduce(&target, self.resource_of(pointer, target)),
             other @ (Value::Null | Value::Number(_) | Value::String(_) | Value::Array(_)) => {
                 Err(CanonicalizationError::InvalidSchemaType(other.to_string()))
             }
@@ -377,8 +366,12 @@ impl PreparedDocument<'_> {
 
     /// Where `target`, the schema at `pointer`, resolves its references from, and the draft of the
     /// resource it belongs to. A resource embedded in the document has its own of both.
-    fn resource_of(&self, pointer: &str, target: &Value) -> Option<(Resolver<'_>, Draft)> {
-        let (registry, base_uri) = self.resolution.as_ref()?;
+    fn resource_of(
+        &self,
+        pointer: &str,
+        target: &Value,
+    ) -> Option<(Resolver<'_, &'a Value>, Draft)> {
+        let (registry, base_uri) = self.prepared.resolution.as_ref()?;
         let fragment = format!(
             "#{}",
             percent_encoding::utf8_percent_encode(pointer, POINTER_IN_FRAGMENT)
@@ -402,12 +395,13 @@ impl PreparedDocument<'_> {
     pub fn unsatisfiable(
         &self,
     ) -> Result<BTreeMap<String, UnsatisfiableReason>, CanonicalizationError> {
-        let Some((registry, base_uri)) = &self.resolution else {
+        let Some((registry, base_uri)) = &self.prepared.resolution else {
             return Ok(BTreeMap::new());
         };
         let resolver = registry.resolver(base_uri.clone());
-        let mut context = self.context();
-        let Some(mut parsed) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
+        let mut context = self.prepared.context();
+        let Some(mut parsed) =
+            parse::parse_tracking_nodes(self.prepared.document, &context, &resolver)?
         else {
             return Ok(BTreeMap::new());
         };
@@ -415,9 +409,11 @@ impl PreparedDocument<'_> {
         // nothing.
         if parsed.reads_draft4_under_a_later_draft {
             context = self
+                .prepared
                 .context()
                 .reading_integers(IntegerRule::WrittenWithoutFraction);
-            let Some(reread) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
+            let Some(reread) =
+                parse::parse_tracking_nodes(self.prepared.document, &context, &resolver)?
             else {
                 return Ok(BTreeMap::new());
             };
@@ -435,13 +431,13 @@ impl PreparedDocument<'_> {
                             .insert(Arc::clone(key), parse::ParsedBody::Unsatisfiable);
                     }
                 }
-                let unresolved: AHashMap<usize, &Schema> = parsed
+                let unresolved: AHashMap<NodeIdentity, &Schema> = parsed
                     .with_reference
                     .iter()
                     .map(|(address, schema)| (*address, schema))
                     .collect();
                 resolve_nodes(
-                    self.document,
+                    self.prepared.document,
                     &unresolved,
                     &resolved,
                     &parsed.kept(),
@@ -466,7 +462,7 @@ impl PreparedDocument<'_> {
         let mut empties = Vec::new();
         let mut located = AHashMap::default();
         locate_unsatisfiable(
-            self.document,
+            self.prepared.document,
             &mut String::new(),
             &parsed,
             &resolved_reasons,
@@ -481,6 +477,52 @@ impl PreparedDocument<'_> {
                 (pointer, reason)
             })
             .collect())
+    }
+}
+
+impl<'a, N: DocumentNode + 'a> Prepared<'a, N> {
+    /// `resolution` is `None` for a document of an unknown dialect: nothing resolves, and every
+    /// selection stays verbatim.
+    fn new(
+        document: InputIn<'a, N>,
+        draft: Draft,
+        options: &CanonicalizeOptions<'_>,
+        resolution: Option<(Registry<'a, N>, Uri<String>)>,
+    ) -> Self {
+        Self {
+            document,
+            draft,
+            pattern_options: options.pattern_options,
+            validate_formats: options
+                .validate_formats
+                .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
+            format_assertion: options.validate_formats,
+            ignore_unknown_formats: options.ignore_unknown_formats,
+            resolution,
+            regexes: SharedRegexes::default(),
+            seed: Mutex::new(None),
+            nodes: OnceLock::new(),
+        }
+    }
+
+    /// Canonicalize the document itself.
+    fn canonicalize(&self) -> Result<CanonicalSchema, CanonicalizationError> {
+        self.reduce(&JsonOf::<N>::reborrow(self.document.clone()), None)
+    }
+
+    fn context(&self) -> CanonicalizationContext {
+        CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
+            .asserting_formats_as_told(self.format_assertion)
+            .ignoring_unknown_formats(self.ignore_unknown_formats)
+            .sharing_regexes(Arc::clone(&self.regexes))
+    }
+
+    /// A context for reading a schema of this document out of a resource written in `draft`.
+    fn selecting(&self, draft: Option<Draft>) -> CanonicalizationContext {
+        match draft {
+            Some(draft) => self.context().selecting_from(draft),
+            None => self.context(),
+        }
     }
 
     /// The definition bodies earlier reads of this document parsed. A poisoned cache reads as
@@ -497,15 +539,15 @@ impl PreparedDocument<'_> {
         }
     }
 
-    fn reduce(
-        &self,
-        target: &Value,
-        resource: Option<(Resolver<'_>, Draft)>,
+    fn reduce<'r>(
+        &'r self,
+        target: &InputIn<'r, N>,
+        resource: Option<(Resolver<'r, N>, Draft)>,
     ) -> Result<CanonicalSchema, CanonicalizationError> {
-        let opaque = |target: &Value, reason: RawReason, pointer: Option<Arc<str>>| {
+        let opaque = |target: &InputIn<'r, N>, reason: RawReason, pointer: Option<Arc<str>>| {
             CanonicalSchema::new(
                 Schema::new(SchemaKind::Raw(RawJson::new(
-                    target.clone(),
+                    target.to_value().into_owned(),
                     reason,
                     pointer,
                 ))),
@@ -532,17 +574,18 @@ impl PreparedDocument<'_> {
             let pointer = (reason == RawReason::Unmodeled)
                 .then(|| context.declined_at())
                 .flatten()
-                .and_then(|address| pointer_to(target, &mut String::new(), address));
+                .and_then(|address| pointer_to::<N>(target, &mut String::new(), address));
             opaque(target, reason, pointer)
         };
         let simplified = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
-            let parsed = emptiness::simplify_definitions(parsed, target, context, &resolver)?;
+            let parsed =
+                emptiness::simplify_definitions(parsed, target.clone(), context, &resolver)?;
             // Simplified with every body known, so this entry point and the set operations agree.
             Ok::<_, CanonicalizationError>(ref_merge::through_targets(parsed, context))
         };
         let context = self.selecting(selected_from);
         let seed = self.seed();
-        let (parsed, grown) = parse::parse(target, &context, &resolver, seed.as_deref())?;
+        let (parsed, grown) = parse::parse(target.clone(), &context, &resolver, seed.as_deref())?;
         if let Some(grown) = grown {
             self.grow_seed(grown);
         }
@@ -557,7 +600,7 @@ impl PreparedDocument<'_> {
             let as_draft4 = self
                 .selecting(selected_from)
                 .reading_integers(IntegerRule::WrittenWithoutFraction);
-            let (reread, _) = parse::parse(target, &as_draft4, &resolver, None)?;
+            let (reread, _) = parse::parse(target.clone(), &as_draft4, &resolver, None)?;
             let Some(reread) = reread else {
                 return Ok(unmodeled(&as_draft4));
             };
@@ -579,7 +622,7 @@ impl PreparedDocument<'_> {
             Arc::new(parsed.definitions),
             Arc::new(parsed.definition_origins.local(|| {
                 self.nodes
-                    .get_or_init(|| parse::node_addresses(self.document))
+                    .get_or_init(|| parse::node_identities::<N>(&self.document))
             })),
         );
         Ok(CanonicalSchema::new(
@@ -612,7 +655,9 @@ fn prepare<'a, 'r: 'a>(
     }
     let draft = detect_draft(value, options.draft, options.registry)?;
     if draft == Draft::Unknown {
-        return Ok(PreparedDocument::new(value, draft, options, None));
+        return Ok(PreparedDocument {
+            prepared: Prepared::new(value, draft, options, None),
+        });
     }
     validate_schema(draft, value, options.validate_formats)?;
     let resource = draft.create_resource_ref(value);
@@ -626,8 +671,57 @@ fn prepare<'a, 'r: 'a>(
     }
     let registry = builder.draft(draft).prepare()?;
     let base_uri = normalize_base_uri(&registry, &base_uri);
-    Ok(PreparedDocument::new(
-        value,
+    Ok(PreparedDocument {
+        prepared: Prepared::new(value, draft, options, Some((registry, base_uri))),
+    })
+}
+
+/// [`prepare`] for a schema held in the representation `F`, read in place.
+fn prepare_node<'a, 'r: 'a, F: Reborrow>(
+    schema: F::Node<'a>,
+    options: &CanonicalizeOptions<'r>,
+) -> Result<Prepared<'a, MixedNode<'a, F>>, CanonicalizationError> {
+    // Only a boolean or object is a schema document.
+    if !matches!(schema.json_type(), JsonType::Boolean | JsonType::Object) {
+        return Err(CanonicalizationError::InvalidSchemaType(
+            schema.to_value().to_string(),
+        ));
+    }
+    let document = MixedNode::<F>::Native(schema.clone());
+    // Only `$schema` decides the draft, so it alone is read out of the document.
+    let declared = match schema
+        .as_object()
+        .and_then(|map| map.member("$schema"))
+        .and_then(|declared| declared.as_string())
+    {
+        Some(declared) => json!({ "$schema": declared }),
+        None => json!({}),
+    };
+    let draft = detect_draft(&declared, options.draft, options.registry)?;
+    if draft == Draft::Unknown {
+        return Ok(Prepared::new(document, draft, options, None));
+    }
+    if options.validate_formats == Some(false) {
+        // The meta-schema validators with `format`s unchecked read `serde_json` values.
+        validate_schema(draft, &schema.to_value(), options.validate_formats)?;
+    } else {
+        validate_schema_for::<F>(draft, &schema)?;
+    }
+    let id = ResourceRef::<F>::from_node(schema, draft).node_id();
+    let base_uri = resolve_base_uri(options.base_uri.as_ref(), id.as_deref())?;
+    let mut builder = match options.registry {
+        Some(registry) => registry.extend(iter::empty::<(&str, &Value)>())?,
+        None => Registry::new(),
+    };
+    if let Some(retriever) = &options.retriever {
+        builder = builder.retriever(Arc::clone(retriever));
+    }
+    let registry = builder
+        .draft(draft)
+        .prepare_with::<Mixed<F>>([(base_uri.as_str(), document.clone())])?;
+    let base_uri = normalize_base_uri(&registry, &base_uri);
+    Ok(Prepared::new(
+        document,
         draft,
         options,
         Some((registry, base_uri)),
@@ -661,8 +755,135 @@ fn prepare_openapi<'a, 'r: 'a>(
     let registry = builder.prepare()?;
     let base_uri = normalize_base_uri(&registry, &base_uri);
     Ok(PreparedOpenApi {
-        document: PreparedDocument::new(document, draft, options, Some((registry, base_uri))),
+        document: PreparedDocument {
+            prepared: Prepared::new(document, draft, options, Some((registry, base_uri))),
+        },
     })
+}
+
+/// [`validate_schema`] for a schema held in the representation `F`.
+fn validate_schema_for<F: Json>(
+    draft: Draft,
+    schema: &F::Node<'_>,
+) -> Result<(), ValidationError<'static>> {
+    if schema.as_object().is_none_or(|map| map.is_empty()) {
+        return Ok(());
+    }
+    let mut nested = Vec::new();
+    if declares_nested_schema::<F>(schema) {
+        collect_nested_dialects::<F>(draft, draft, schema, &mut nested);
+    }
+    if nested.is_empty() {
+        return meta::validate_with_draft::<F>(draft, schema.clone())
+            .map_err(ValidationError::to_owned);
+    }
+    // Each subschema whose `$schema` names another draft is validated against that draft's
+    // meta-schema, so the enclosing one sees it as `{}`.
+    let mut subschemas = Vec::with_capacity(nested.len());
+    let enclosing =
+        without_nested_dialects::<F>(schema, &nested, &Location::new(), &mut subschemas)
+            .unwrap_or_else(|| BuiltNode::Input(schema.clone()));
+    meta::validate_with_draft::<Built<F>>(draft, enclosing).map_err(ValidationError::to_owned)?;
+    for (location, draft, contents) in subschemas {
+        validate_schema_for::<F>(draft, &contents)
+            .map_err(|error| error.with_instance_path_prefix(&location))?;
+    }
+    Ok(())
+}
+
+/// Subschemas below `schema` whose `$schema` names a draft other than `meta_draft`, the draft whose
+/// meta-schema the enclosing schema is validated against.
+fn collect_nested_dialects<'a, F: Json>(
+    draft: Draft,
+    meta_draft: Draft,
+    schema: &F::Node<'a>,
+    nested: &mut Vec<(F::Node<'a>, Draft)>,
+) {
+    for subschema in draft.subresource_nodes::<F>(schema) {
+        let subschema_draft = draft.detect_node::<F>(&subschema);
+        if subschema_draft != meta_draft && subschema_draft != Draft::Unknown {
+            nested.push((subschema, subschema_draft));
+        } else {
+            collect_nested_dialects::<F>(subschema_draft, meta_draft, &subschema, nested);
+        }
+    }
+}
+
+/// `value` with every `nested` subschema replaced by `{}`, which every draft accepts; `None` where
+/// nothing below it is replaced. The replaced subschemas are recorded with their location.
+fn without_nested_dialects<'a, F: Json>(
+    value: &F::Node<'a>,
+    nested: &[(F::Node<'a>, Draft)],
+    location: &Location,
+    replaced: &mut Vec<(Location, Draft, F::Node<'a>)>,
+) -> Option<BuiltNode<'a, F>> {
+    if let Some((_, draft)) = nested.iter().find(|(subschema, _)| {
+        subschema.identity().is_some() && subschema.identity() == value.identity()
+    }) {
+        replaced.push((location.clone(), *draft, value.clone()));
+        return Some(Members::default().into_node());
+    }
+    if let Some(map) = value.as_object() {
+        let mut members: Option<Members<'a, F>> = None;
+        for (key, child) in map.members() {
+            if let Some(child) =
+                without_nested_dialects::<F>(&child, nested, &location.join(key.as_ref()), replaced)
+            {
+                members
+                    .get_or_insert_with(|| {
+                        Members::of(
+                            &BuiltNode::<F>::Input(value.clone())
+                                .as_object()
+                                .expect("checked to be an object"),
+                        )
+                    })
+                    .insert(key.as_ref(), child);
+            }
+        }
+        return members.map(Members::into_node);
+    }
+    if let Some(items) = value.as_array() {
+        let mut elements: Vec<BuiltNode<'a, F>> = Vec::with_capacity(items.len());
+        let mut changed = false;
+        for (index, child) in items.elements().enumerate() {
+            match without_nested_dialects::<F>(&child, nested, &location.join(index), replaced) {
+                Some(child) => {
+                    elements.push(child);
+                    changed = true;
+                }
+                None => elements.push(BuiltNode::Input(child)),
+            }
+        }
+        return changed.then(|| BuiltNode::array(elements));
+    }
+    None
+}
+
+/// Whether some subschema below the root of `schema` writes `$schema`.
+fn declares_nested_schema<F: Json>(schema: &F::Node<'_>) -> bool {
+    let mut pending: Vec<F::Node<'_>> = match schema.as_object() {
+        Some(map) => map.values().collect(),
+        None => return false,
+    };
+    while let Some(node) = pending.pop() {
+        if let Some(map) = node.as_object() {
+            if map.len() <= F::MEMBERS_PER_PROPERTY {
+                for (key, member) in map.members() {
+                    if key.as_ref() == "$schema" {
+                        return true;
+                    }
+                    pending.push(member);
+                }
+            } else if map.member("$schema").is_some() {
+                return true;
+            } else {
+                pending.extend(map.values());
+            }
+        } else if let Some(items) = node.as_array() {
+            pending.extend(items.elements());
+        }
+    }
+    false
 }
 
 /// Resolve the draft: an explicit override, else detected from `$schema`.
@@ -747,36 +968,36 @@ fn raw_reason(context: &CanonicalizationContext) -> RawReason {
 
 /// The pointer naming the node at `address`, or `None` where the parse declined on a schema it
 /// rewrote, which the document does not hold.
-fn pointer_to(value: &Value, pointer: &mut String, address: usize) -> Option<Arc<str>> {
-    if std::ptr::from_ref(value) as usize == address {
+fn pointer_to<N: DocumentNode>(
+    value: &InputIn<'_, N>,
+    pointer: &mut String,
+    address: NodeIdentity,
+) -> Option<Arc<str>> {
+    if value.identity() == Some(address) {
         return Some(Arc::from(pointer.as_str()));
     }
     let restore = pointer.len();
-    let mut children = |children: Box<dyn Iterator<Item = (String, &Value)> + '_>| {
-        for (segment, child) in children {
+    if let Some(map) = value.as_object() {
+        for (key, child) in map.members() {
             pointer.push('/');
-            pointer.push_str(&segment);
-            if let Some(found) = pointer_to(child, pointer, address) {
+            referencing::write_escaped_str(pointer, key.as_ref());
+            if let Some(found) = pointer_to::<N>(&child, pointer, address) {
                 return Some(found);
             }
             pointer.truncate(restore);
         }
-        None
-    };
-    match value {
-        Value::Object(map) => children(Box::new(map.iter().map(|(key, child)| {
-            let mut segment = String::new();
-            referencing::write_escaped_str(&mut segment, key);
-            (segment, child)
-        }))),
-        Value::Array(items) => children(Box::new(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, child)| (index.to_string(), child)),
-        )),
-        Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => None,
+    } else if let Some(items) = value.as_array() {
+        let mut index_buffer = itoa::Buffer::new();
+        for (index, child) in items.elements().enumerate() {
+            pointer.push('/');
+            pointer.push_str(index_buffer.format(index));
+            if let Some(found) = pointer_to::<N>(&child, pointer, address) {
+                return Some(found);
+            }
+            pointer.truncate(restore);
+        }
     }
+    None
 }
 
 /// An empty node as the walk found it: the recorded reason, or a pointer whose body is empty.
@@ -790,12 +1011,12 @@ enum Emptiness<'p> {
 /// that simplify to `false` accept no value.
 fn resolve_nodes(
     value: &Value,
-    unresolved: &AHashMap<usize, &Schema>,
+    unresolved: &AHashMap<NodeIdentity, &Schema>,
     resolved: &ref_merge::MergedDocument,
     kept: &parse::Kept<'_>,
-    out: &mut AHashMap<usize, parse::RecordedReason>,
+    out: &mut AHashMap<NodeIdentity, parse::RecordedReason>,
 ) {
-    let address = std::ptr::from_ref(value) as usize;
+    let address = parse::value_address(value);
     if let (Some(schema), Value::Object(map)) = (unresolved.get(&address), value) {
         let simplifies_to_false = resolved
             .merge(schema)
@@ -810,7 +1031,13 @@ fn resolve_nodes(
                 .collect();
             out.insert(
                 address,
-                parse::attribute(address, map, &sides, resolved.context(), kept),
+                parse::attribute::<parse::ReadAs<&Value, Rewriting>>(
+                    address,
+                    &BuiltObject::Input(map),
+                    &sides,
+                    resolved.context(),
+                    kept,
+                ),
             );
         }
     }
@@ -835,19 +1062,19 @@ fn locate_unsatisfiable<'v>(
     value: &'v Value,
     pointer: &mut String,
     parsed: &'v parse::ParseOutput,
-    resolved: &'v AHashMap<usize, parse::RecordedReason>,
-    named: &AHashSet<usize>,
+    resolved: &'v AHashMap<NodeIdentity, parse::RecordedReason>,
+    named: &AHashSet<NodeIdentity>,
     empties: &mut Vec<(String, &'v Value, Emptiness<'v>)>,
-    located: &mut AHashMap<usize, (String, &'v Value)>,
+    located: &mut AHashMap<NodeIdentity, (String, &'v Value)>,
 ) {
-    let address = std::ptr::from_ref(value) as usize;
+    let address = parse::value_address(value);
     if named.contains(&address) {
         located.insert(address, (pointer.clone(), value));
     }
     if let Some(reason) = resolved.get(&address) {
         empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
     } else {
-        match parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
+        match parsed.parsed_nodes.get(&address) {
             Some(parse::ParsedNode::Unsatisfiable(reason)) => {
                 empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
             }
@@ -884,7 +1111,7 @@ fn resolve_reason(
     reason: Emptiness<'_>,
     pointer: &str,
     value: &Value,
-    located: &AHashMap<usize, (String, &Value)>,
+    located: &AHashMap<NodeIdentity, (String, &Value)>,
 ) -> UnsatisfiableReason {
     match reason {
         Emptiness::Recorded(parse::RecordedReason::Literal) => UnsatisfiableReason::Literal,
@@ -912,7 +1139,7 @@ fn resolve_cause(
     cause: &parse::RecordedCause,
     enclosing: &str,
     enclosing_value: &Value,
-    located: &AHashMap<usize, (String, &Value)>,
+    located: &AHashMap<NodeIdentity, (String, &Value)>,
 ) -> Cause {
     match located.get(&cause.node) {
         Some((pointer, value)) => Cause {
@@ -958,12 +1185,16 @@ mod tests {
     /// [`parse_cost`] with the run allowed `budget` intersections in place of a whole document's.
     fn parse_cost_within(document: &Value, budget: Option<u64>) -> (bool, u64) {
         let prepared = options().prepare(document).expect("prepares");
-        let (registry, base_uri) = prepared.resolution.as_ref().expect("a known dialect");
+        let (registry, base_uri) = prepared
+            .prepared
+            .resolution
+            .as_ref()
+            .expect("a known dialect");
         let resolver = registry.resolver(base_uri.clone());
         let mut context = CanonicalizationContext::new(
-            prepared.draft,
-            prepared.pattern_options,
-            prepared.validate_formats,
+            prepared.prepared.draft,
+            prepared.prepared.pattern_options,
+            prepared.prepared.validate_formats,
         );
         if let Some(budget) = budget {
             context = context.within(budget);

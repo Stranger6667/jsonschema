@@ -1,11 +1,14 @@
-use serde_json::{Map, Value};
+use std::borrow::Cow;
+
+use jsonschema_value::{types::JsonType, Json, Node, SerdeJson};
+use serde_json::Value;
 
 use crate::{
-    anchor,
+    node::{string_member, NodeOf, ObjectOf},
     path::JsonPointerSegment,
     spec::{self, draft201909, draft202012, draft4, draft6, draft7, ObjectAnalysis},
     vocabularies::{VocabularySet, DRAFT_2019_09_VOCABULARIES, DRAFT_2020_12_VOCABULARIES},
-    Anchor, Error, Resource, ResourceRef, Segments,
+    Error, Resource, ResourceRef, Segments,
 };
 
 /// JSON Schema specification versions.
@@ -72,12 +75,13 @@ impl Draft {
     /// Registry building rejects a custom `$schema` absent from the registry.
     #[must_use]
     pub fn detect(self, contents: &Value) -> Draft {
-        if let Some(uri) = contents
-            .as_object()
-            .and_then(|contents| contents.get("$schema"))
-            .and_then(|schema| schema.as_str())
-        {
-            Draft::from_schema_uri(uri)
+        self.detect_node::<SerdeJson>(&contents)
+    }
+    /// [`Draft::detect`] for a node of `J`.
+    #[must_use]
+    pub fn detect_node<J: Json>(self, contents: &NodeOf<'_, J>) -> Draft {
+        if let Some(uri) = string_member::<J>(contents, "$schema") {
+            Draft::from_schema_uri(&uri)
         } else {
             self
         }
@@ -94,12 +98,12 @@ impl Draft {
             | Draft::Unknown => "$id",
         }
     }
-    pub(crate) fn id_of(self, contents: &Value) -> Option<&str> {
+    pub(crate) fn id_of<'a, J: Json>(self, contents: &NodeOf<'a, J>) -> Option<Cow<'a, str>> {
         match self {
-            Draft::Draft4 => spec::ids::legacy_id(contents),
-            Draft::Draft6 | Draft::Draft7 => spec::ids::legacy_dollar_id(contents),
+            Draft::Draft4 => spec::ids::legacy_id::<J>(contents),
+            Draft::Draft6 | Draft::Draft7 => spec::ids::legacy_dollar_id::<J>(contents),
             Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown => {
-                spec::ids::dollar_id(contents)
+                spec::ids::dollar_id::<J>(contents)
             }
         }
     }
@@ -119,59 +123,70 @@ impl Draft {
             None => draft202012::ChildIter::Empty,
         }
     }
-    pub(crate) fn analyze_object(self, contents: &Map<String, Value>) -> ObjectAnalysis<'_> {
+    /// [`Draft::subresources_of`] for a schema held in the representation `J`.
+    #[must_use]
+    pub fn subresource_nodes<'a, J: Json>(self, contents: &J::Node<'a>) -> Vec<J::Node<'a>> {
+        let mut subresources = Vec::new();
+        if let Some(object) = contents.as_object() {
+            let _ = self.walk_children::<J>(&object, &mut |_, _, child, _| {
+                subresources.push(child);
+                Ok(())
+            });
+        }
+        subresources
+    }
+    pub(crate) fn analyze_object<'a, J: Json>(
+        self,
+        contents: &ObjectOf<'a, J>,
+    ) -> ObjectAnalysis<'a> {
         match self {
-            Draft::Draft4 => spec::analyze_object_classic(contents, "id"),
-            Draft::Draft6 | Draft::Draft7 => spec::analyze_object_classic(contents, "$id"),
-            Draft::Draft201909 => spec::analyze_object_modern(contents, false),
-            Draft::Draft202012 | Draft::Unknown => spec::analyze_object_modern(contents, true),
+            Draft::Draft4 => spec::analyze_object_classic::<J>(contents, "id"),
+            Draft::Draft6 | Draft::Draft7 => spec::analyze_object_classic::<J>(contents, "$id"),
+            Draft::Draft201909 => spec::analyze_object_modern::<J>(contents, false),
+            Draft::Draft202012 | Draft::Unknown => spec::analyze_object_modern::<J>(contents, true),
         }
     }
-    pub(crate) fn walk_children<'a>(
+    pub(crate) fn walk_children<'a, J: Json>(
         self,
-        contents: &'a Map<String, Value>,
+        contents: &ObjectOf<'a, J>,
         f: &mut impl FnMut(
-            &'a str,
-            Option<JsonPointerSegment<'a>>,
-            &'a Value,
+            &str,
+            Option<JsonPointerSegment<'_>>,
+            NodeOf<'a, J>,
             Draft,
         ) -> Result<(), Error>,
     ) -> Result<(), Error> {
         match self {
-            Draft::Draft4 => spec::walk_children(contents, self, draft4::children, f),
-            Draft::Draft6 => spec::walk_children(contents, self, draft6::children, f),
-            Draft::Draft7 => spec::walk_children(contents, self, draft7::children, f),
-            Draft::Draft201909 => spec::walk_children(contents, self, draft201909::children, f),
+            Draft::Draft4 => spec::walk_children::<J>(contents, self, draft4::children, f),
+            Draft::Draft6 => spec::walk_children::<J>(contents, self, draft6::children, f),
+            Draft::Draft7 => spec::walk_children::<J>(contents, self, draft7::children, f),
+            Draft::Draft201909 => {
+                spec::walk_children::<J>(contents, self, draft201909::children, f)
+            }
             Draft::Draft202012 | Draft::Unknown => {
-                spec::walk_children(contents, self, draft202012::children, f)
+                spec::walk_children::<J>(contents, self, draft202012::children, f)
             }
         }
     }
     /// How the value of `key` holds subschemas in a schema object of this draft.
-    pub(crate) fn children(self, key: &str, value: &Value) -> spec::Children {
+    pub(crate) fn children(self, key: &str, value: JsonType) -> spec::Children {
         match self {
-            Draft::Draft4 => draft4::children(key, value),
-            Draft::Draft6 => draft6::children(key, value),
-            Draft::Draft7 => draft7::children(key, value),
-            Draft::Draft201909 => draft201909::children(key, value),
-            Draft::Draft202012 | Draft::Unknown => draft202012::children(key, value),
+            Draft::Draft4 => draft4::children(key),
+            Draft::Draft6 => draft6::children(key),
+            Draft::Draft7 => draft7::children(key),
+            Draft::Draft201909 => draft201909::children(key),
+            Draft::Draft202012 | Draft::Unknown => draft202012::children(key),
         }
+        .of(value)
     }
-    pub(crate) fn anchors(self, contents: &Value) -> impl Iterator<Item = Anchor<'_>> {
+    /// Whether a node at `segments` below a schema in this draft, an object if `is_object`, is a
+    /// subschema.
+    pub(crate) fn is_subschema(self, segments: &Segments, is_object: bool) -> bool {
         match self {
-            Draft::Draft4 => anchor::legacy_anchor_in_id(self, contents),
-            Draft::Draft6 | Draft::Draft7 => anchor::legacy_anchor_in_dollar_id(self, contents),
-            Draft::Draft201909 => anchor::anchor_2019(self, contents),
-            Draft::Draft202012 | Draft::Unknown => anchor::anchor(self, contents),
-        }
-    }
-    /// Whether `contents`, at `segments` below a schema in this draft, is a subschema.
-    pub(crate) fn is_subschema(self, segments: &Segments, contents: &Value) -> bool {
-        match self {
-            Draft::Draft4 => draft4::is_subschema(segments, contents),
-            Draft::Draft6 => draft6::is_subschema(segments, contents),
-            Draft::Draft7 => draft7::is_subschema(segments, contents),
-            Draft::Draft201909 => draft201909::is_subschema(segments, contents),
+            Draft::Draft4 => draft4::is_subschema(segments, is_object),
+            Draft::Draft6 => draft6::is_subschema(segments, is_object),
+            Draft::Draft7 => draft7::is_subschema(segments, is_object),
+            Draft::Draft201909 => draft201909::is_subschema(segments, is_object),
             Draft::Draft202012 | Draft::Unknown => draft202012::is_subschema(segments),
         }
     }

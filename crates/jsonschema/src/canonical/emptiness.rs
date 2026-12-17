@@ -7,13 +7,12 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 
-use referencing::Resolver;
-use serde_json::Value;
+use referencing::{DocumentNode, Resolver};
 
 use crate::canonical::{
     context::CanonicalizationContext,
     ir::{BoundCardinality, ObjectViolation, Schema, SchemaKind},
-    parse::{self, Assumptions, ParseOutput},
+    parse::{self, Assumptions, InputIn, ParseOutput},
     schema::DefinitionMap,
     CanonicalizationError, ROOT_DEFINITION_KEY,
 };
@@ -500,11 +499,12 @@ fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
 /// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
 /// round missed, so this repeats until nothing new is resolved and re-canonicalizing the result
 /// simplifies nothing further.
-pub(crate) fn simplify_definitions<'a>(
+#[allow(clippy::needless_pass_by_value)] // By value, as every entry point taking a node.
+pub(crate) fn simplify_definitions<'a, N: DocumentNode + 'a>(
     mut parsed: ParseOutput,
-    value: &'a Value,
+    value: InputIn<'a, N>,
     ctx: &CanonicalizationContext,
-    resolver: &Resolver<'a>,
+    resolver: &Resolver<'a, N>,
 ) -> Result<ParseOutput, CanonicalizationError> {
     // Terminates because both sets only grow, into the document's finite set of keys.
     let mut assumptions = Assumptions::default();
@@ -525,14 +525,16 @@ pub(crate) fn simplify_definitions<'a>(
         for uri in unconstrained_members(&parsed, &edges) {
             grew |= assumptions.accepts_all.insert(uri);
         }
-        for uri in resolve_empty_definitions(&parsed, &edges, value, ctx, resolver, &assumptions)? {
+        for uri in
+            resolve_empty_definitions(&parsed, &edges, value.clone(), ctx, resolver, &assumptions)?
+        {
             grew |= assumptions.empty.insert(uri);
         }
         if !grew {
             return Ok(parsed);
         }
         // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
-        let Some(reparsed) = parse::parse_with(value, ctx, resolver, &assumptions)? else {
+        let Some(reparsed) = parse::parse_with(value.clone(), ctx, resolver, &assumptions)? else {
             return Ok(parsed);
         };
         parsed = reparsed;
@@ -669,12 +671,13 @@ fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
 ///
 /// `proven` holds earlier rounds' results. `parsed` reflects them, `value` does not, so every
 /// hypothesis includes `proven` beside the assumptions under test.
-fn resolve_empty_definitions<'a>(
+#[allow(clippy::needless_pass_by_value)] // By value, as every entry point taking a node.
+fn resolve_empty_definitions<'a, N: DocumentNode + 'a>(
     parsed: &ParseOutput,
     edges: &ReferenceEdges,
-    value: &'a Value,
+    value: InputIn<'a, N>,
     ctx: &CanonicalizationContext,
-    resolver: &Resolver<'a>,
+    resolver: &Resolver<'a, N>,
     proven: &Assumptions,
 ) -> Result<AHashSet<Arc<str>>, CanonicalizationError> {
     // `reference_to_definition` is the only producer of `Reference`, so without one there is no
@@ -696,7 +699,9 @@ fn resolve_empty_definitions<'a>(
         };
         // A hypothesis that keeps the document `Raw` proves nothing; giving up reports less but is
         // safe.
-        let Some(hypothetical) = parse::parse_hypothesis(value, ctx, resolver, &hypothesis)? else {
+        let Some(hypothetical) =
+            parse::parse_hypothesis(value.clone(), ctx, resolver, &hypothesis)?
+        else {
             return Ok(AHashSet::default());
         };
         let survivors: AHashSet<Arc<str>> = assumed

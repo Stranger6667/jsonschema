@@ -3667,5 +3667,16 @@
       {"data": {"b": 1}, "valid": true},
       {"data": [1], "valid": true}
     ]
+  },
+  {
+    "description": "ir: an unevaluatedProperties accepting everything beside an unresolved applicator is dropped",
+    "schema": {"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "type": "object", "properties": {"a": {"$recursiveRef": "#", "unevaluatedProperties": true}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2019-09/schema", "type": "object", "properties": {"a": {"$ref": "#"}}},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": {"b": 1}}, "valid": true},
+      {"data": {"a": 1}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]

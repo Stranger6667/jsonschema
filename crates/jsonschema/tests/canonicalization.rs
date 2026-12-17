@@ -854,21 +854,48 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
 )]
 #[test_case(
     &json!({"properties": {"a": {"type": "object", "required": ["x"], "unevaluatedProperties": false}}}),
-    &[("/properties/a", UnsatisfiableReason::Conflict(vec![
-        cause("/properties/a", &["type"]),
-        cause("/properties/a", &["required", "unevaluatedProperties"]),
-    ]))];
+    &[
+        ("/properties/a", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/a", &["type"]),
+            cause("/properties/a", &["required", "unevaluatedProperties"]),
+        ])),
+        ("/properties/a/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a required key nothing evaluates"
 )]
-// The rewritten object's branches are clones the document does not hold, so the branch is named
-// by the keyword holding it.
+// The rewritten object holds the document's own branches, so the branch is named where it sits.
 #[test_case(
     &json!({"type": "string", "unevaluatedProperties": true, "allOf": [{"type": "integer"}]}),
     &[("", UnsatisfiableReason::Conflict(vec![
         cause("", &["type"]),
-        cause("", &["allOf"]),
+        cause("/allOf/0", &["type"]),
     ]))];
     "a branch inside a node the parse rewrites"
+)]
+#[test_case(
+    &json!({"type": "object", "allOf": [
+        {"if": {"properties": {"k": {"const": "a"}}, "required": ["k"]}, "then": false},
+        {"if": {"properties": {"k": {"const": "b"}}, "required": ["k"]}, "then": {"properties": {"x": {"type": "integer"}}}}
+    ]}),
+    &[("/allOf/0/then", UnsatisfiableReason::Literal)];
+    "a consequent of cases told apart by a key"
+)]
+#[test_case(
+    &json!({
+        "allOf": [{"type": "string", "minLength": 2, "maxLength": 1}],
+        "if": {"required": ["a"]},
+        "then": {"properties": {"b": true}},
+        "unevaluatedProperties": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &[]))),
+        ("/allOf/0", UnsatisfiableReason::Conflict(vec![
+            cause("/allOf/0", &["type"]),
+            cause("/allOf/0", &["minLength", "maxLength"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
+    "a branch every case of a conditional shares"
 )]
 #[test_case(
     &json!({"properties": {"a": {"enum": [], "unevaluatedProperties": true}}}),
@@ -9630,17 +9657,27 @@ fn negate_declines(schema: &Value) {
 
 // A definition whose `if` reads it back is for the validator to decide, not the algebra, so
 // negation excludes the pointer whole - as it does for a choice reading its own target.
-#[test]
-fn a_condition_reading_its_own_definition_is_excluded_whole() {
-    let ill_founded = canonicalize(&json!({
-        "$defs": {"t": {
-            "if": {"$ref": "#/$defs/t"},
+#[test_case(&json!({
+    "$defs": {"t": {
+        "if": {"$ref": "#/$defs/t"},
+        "then": {"type": "array"},
+        "else": {"type": "null"}
+    }},
+    "$ref": "#/$defs/t"
+}); "directly")]
+#[test_case(&json!({
+    "$defs": {
+        "t": {
+            "if": {"$ref": "#/$defs/u"},
             "then": {"type": "array"},
             "else": {"type": "null"}
-        }},
-        "$ref": "#/$defs/t"
-    }))
-    .expect("canonicalizes");
+        },
+        "u": {"anyOf": [{"$ref": "#/$defs/t"}, {"type": "string"}]}
+    },
+    "$ref": "#/$defs/t"
+}); "through another definition")]
+fn a_condition_reading_its_own_definition_is_excluded_whole(schema: &Value) {
+    let ill_founded = canonicalize(schema).expect("canonicalizes");
     let negated = ill_founded.negate().expect("negates");
     let (whole, negation) = (
         validator_for(&ill_founded.to_json_schema()).expect("builds"),

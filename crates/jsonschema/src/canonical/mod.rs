@@ -203,6 +203,7 @@
 pub mod json;
 
 pub(crate) mod algebra;
+pub(crate) mod built;
 mod candidates;
 pub(crate) mod containment;
 pub(crate) mod context;

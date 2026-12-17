@@ -1,8 +1,12 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, fmt};
 
+use jsonschema_value::{types::JsonType, Array, Json, Node, SerdeJson};
 use serde_json::Value;
 
-use crate::{Draft, Error, Resolved, Resolver, Segments};
+use crate::{
+    node::{member, DocumentNode, NodeOf},
+    Draft, Error, Resolved, Resolver, Segments,
+};
 
 /// An owned document with a concrete interpretation under a JSON Schema specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,10 +47,29 @@ impl Resource {
 }
 
 /// A borrowed document with a concrete interpretation under a JSON Schema specification.
-#[derive(Debug, Clone, Copy)]
-pub struct ResourceRef<'a> {
-    contents: &'a Value,
+pub struct ResourceRef<'a, J: Json = SerdeJson> {
+    contents: NodeOf<'a, J>,
     draft: Draft,
+}
+
+impl<J: Json> Clone for ResourceRef<'_, J> {
+    fn clone(&self) -> Self {
+        Self {
+            contents: self.contents.clone(),
+            draft: self.draft,
+        }
+    }
+}
+
+impl Copy for ResourceRef<'_, SerdeJson> {}
+
+impl<J: Json> fmt::Debug for ResourceRef<'_, J> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResourceRef")
+            .field("contents", &self.contents.to_value())
+            .field("draft", &self.draft)
+            .finish()
+    }
 }
 
 impl<'a> ResourceRef<'a> {
@@ -54,16 +77,6 @@ impl<'a> ResourceRef<'a> {
     #[inline]
     pub fn new(contents: &'a Value, draft: Draft) -> Self {
         Self { contents, draft }
-    }
-    #[must_use]
-    #[inline]
-    pub fn contents(&self) -> &'a Value {
-        self.contents
-    }
-    #[must_use]
-    #[inline]
-    pub fn draft(&self) -> Draft {
-        self.draft
     }
 
     /// Create a resource reference whose draft comes from `$schema`, Draft 2020-12 without one.
@@ -80,17 +93,46 @@ impl<'a> ResourceRef<'a> {
     #[inline]
     pub fn id(&self) -> Option<&'a str> {
         self.draft
-            .id_of(self.contents)
-            .map(|id| id.trim_end_matches('#'))
+            .id_of::<SerdeJson>(&self.contents)
+            .map(|id| match id {
+                Cow::Borrowed(id) => id.trim_end_matches('#'),
+                Cow::Owned(_) => unreachable!("a `serde_json` string is borrowed"),
+            })
     }
 }
 
-impl<'r> ResourceRef<'r> {
-    pub(crate) fn pointer(
+impl<'a, J: Json> ResourceRef<'a, J> {
+    /// A resource reference to a node of `J`.
+    #[must_use]
+    #[inline]
+    pub fn from_node(contents: NodeOf<'a, J>, draft: Draft) -> Self {
+        Self { contents, draft }
+    }
+    #[must_use]
+    #[inline]
+    pub fn contents(&self) -> NodeOf<'a, J> {
+        self.contents.clone()
+    }
+    #[must_use]
+    #[inline]
+    pub fn draft(&self) -> Draft {
+        self.draft
+    }
+
+    /// [`ResourceRef::id`] for a node of `J`.
+    #[must_use]
+    #[inline]
+    pub fn node_id(&self) -> Option<Cow<'a, str>> {
+        self.draft
+            .id_of::<J>(&self.contents)
+            .map(|id| trim_end_hash(id))
+    }
+
+    pub(crate) fn pointer<N: DocumentNode<Json = J> + 'a>(
         self,
         pointer: &str,
-        mut resolver: Resolver<'r>,
-    ) -> Result<Resolved<'r>, Error> {
+        mut resolver: Resolver<'a, N>,
+    ) -> Result<Resolved<'a, N>, Error> {
         // INVARIANT: Pointer always starts with `/`
         let mut contents = self.contents;
         // The draft `contents` is in: a `$schema` on the way switches it, as it does when the
@@ -111,7 +153,7 @@ impl<'r> ResourceRef<'r> {
                 let idx = segment
                     .parse::<usize>()
                     .map_err(|err| Error::invalid_array_index(original_pointer, segment, err))?;
-                if let Some(next) = array.get(idx) {
+                if let Some(next) = array.elements().nth(idx) {
                     contents = next;
                 } else {
                     return Err(Error::pointer_to_nowhere(original_pointer));
@@ -119,16 +161,17 @@ impl<'r> ResourceRef<'r> {
                 segments.push(idx);
             } else {
                 let segment = unescape_segment(segment);
-                if let Some(next) = contents.get(segment.as_ref()) {
+                if let Some(next) = member::<J>(&contents, &segment) {
                     contents = next;
                 } else {
                     return Err(Error::pointer_to_nowhere(original_pointer));
                 }
                 segments.push(segment);
             }
-            if draft.is_subschema(&segments, contents) {
-                let own = draft.detect(contents);
-                let new_resolver = resolver.in_subresource(ResourceRef::new(contents, own))?;
+            if draft.is_subschema(&segments, contents.json_type() == JsonType::Object) {
+                let own = draft.detect_node::<J>(&contents);
+                let new_resolver =
+                    resolver.in_subresource(ResourceRef::<J>::from_node(contents.clone(), own))?;
                 // Keyword positions count from the innermost resource or `$schema`, in its draft.
                 if new_resolver != resolver || own != draft {
                     segments = Segments::new();
@@ -138,6 +181,17 @@ impl<'r> ResourceRef<'r> {
             }
         }
         Ok(Resolved::new(contents, resolver, draft))
+    }
+}
+
+/// `id` without a trailing `#`.
+pub(crate) fn trim_end_hash(id: Cow<'_, str>) -> Cow<'_, str> {
+    match id {
+        Cow::Borrowed(id) => Cow::Borrowed(id.trim_end_matches('#')),
+        Cow::Owned(mut id) => {
+            id.truncate(id.trim_end_matches('#').len());
+            Cow::Owned(id)
+        }
     }
 }
 

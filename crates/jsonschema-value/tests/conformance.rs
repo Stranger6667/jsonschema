@@ -2,7 +2,9 @@
 
 use std::borrow::Cow;
 
-use jsonschema_value::{conformance, types::JsonType, Array, Json, Node, NodeIdentity, Object};
+use jsonschema_value::{
+    conformance, types::JsonType, Array, Json, Mixed, MixedNode, Node, NodeIdentity, Object,
+};
 use serde_json::{Number, Value};
 
 // A second representation, owning its data instead of borrowing `serde_json`. It implements only
@@ -470,4 +472,16 @@ fn simple_representation_conforms() {
 fn serde_json_representation_conforms() {
     let document = conformance::document();
     conformance::assert_conformance::<jsonschema_value::SerdeJson>(&&document);
+}
+
+#[test]
+fn mixed_representation_conforms_on_a_native_root() {
+    let document = Simple::from_value(&conformance::document());
+    conformance::assert_conformance::<Mixed<SimpleJson>>(&MixedNode::Native(&document));
+}
+
+#[test]
+fn mixed_representation_conforms_on_a_serde_json_root() {
+    let document = conformance::document();
+    conformance::assert_conformance::<Mixed<SimpleJson>>(&MixedNode::Value(&document));
 }

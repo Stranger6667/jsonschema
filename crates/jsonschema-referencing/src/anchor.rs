@@ -5,46 +5,54 @@
 //!   against the current base URI.
 //! - [`Anchor::Dynamic`]: a dynamic anchor (`$dynamicAnchor`), which `$dynamicRef` re-anchors to
 //!   the outermost matching dynamic anchor found in the dynamic scope.
-//!
-//! A schema object has at most two anchors, so [`AnchorIter`] needs no heap allocation.
 
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use fluent_uri::Uri;
-use serde_json::Value;
+use jsonschema_value::{Json, SerdeJson};
 
-use crate::{Draft, Error, Resolved, Resolver, ResourceRef};
+use crate::{
+    node::{string_member, DocumentNode, NodeOf},
+    Draft, Error, Resolved, Resolver, ResourceRef,
+};
 
 /// An anchor within a resource.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Anchor<'a> {
+pub(crate) enum Anchor<'a, J: Json = SerdeJson> {
     Default {
         name: &'a str,
-        resource: ResourceRef<'a>,
+        resource: ResourceRef<'a, J>,
     },
     Dynamic {
         name: &'a str,
-        resource: ResourceRef<'a>,
+        resource: ResourceRef<'a, J>,
     },
 }
 
-impl<'a> Anchor<'a> {
+/// Whether an anchor is a plain anchor (`$anchor`) or a dynamic anchor (`$dynamicAnchor`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AnchorKind {
+    Default,
+    Dynamic,
+}
+
+impl<'a, J: Json> Anchor<'a, J> {
     #[inline]
-    pub(crate) fn name(&self) -> &'a str {
-        match self {
-            Anchor::Default { name, .. } | Anchor::Dynamic { name, .. } => name,
+    pub(crate) fn new(kind: AnchorKind, name: &'a str, resource: ResourceRef<'a, J>) -> Self {
+        match kind {
+            AnchorKind::Default => Anchor::Default { name, resource },
+            AnchorKind::Dynamic => Anchor::Dynamic { name, resource },
         }
     }
 }
 
 /// The outermost resource with a `$dynamicAnchor` called `name` among the dynamic scope and the
 /// resource `caller` is based at; `resource`, in `document`, when none has one.
-pub(crate) fn resolve_dynamic<'r>(
+pub(crate) fn resolve_dynamic<'r, N: DocumentNode + 'r>(
     name: &str,
-    resource: ResourceRef<'r>,
+    resource: ResourceRef<'r, N::Json>,
     document: &Arc<Uri<String>>,
-    caller: &Resolver<'r>,
-) -> Result<Resolved<'r>, Error> {
+    caller: &Resolver<'r, N>,
+) -> Result<Resolved<'r, N>, Error> {
     let base_uri = caller.base_uri();
     let scope = caller.dynamic_scope();
     let mut last = resource;
@@ -67,106 +75,37 @@ pub(crate) fn resolve_dynamic<'r>(
         Some(uri) => caller.base_of(uri)?,
         None => Arc::clone(document),
     };
-    Ok(Resolved::new(
-        last.contents(),
-        caller.dynamic_ref_lands_in(landed).in_subresource(last)?,
-        last.draft(),
-    ))
+    let resolver = caller
+        .dynamic_ref_lands_in(landed)
+        .in_subresource(last.clone())?;
+    Ok(Resolved::new(last.contents(), resolver, last.draft()))
 }
 
-/// An iterator over the anchors of one schema object.
-pub(crate) enum AnchorIter<'a> {
-    Empty,
-    One(Anchor<'a>),
-    Two(Anchor<'a>, Anchor<'a>),
-}
-
-impl<'a> Iterator for AnchorIter<'a> {
-    type Item = Anchor<'a>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match std::mem::replace(self, AnchorIter::Empty) {
-            AnchorIter::Empty => None,
-            AnchorIter::One(anchor) => Some(anchor),
-            AnchorIter::Two(first, second) => {
-                *self = AnchorIter::One(second);
-                Some(first)
-            }
-        }
-    }
-}
-
-pub(crate) fn anchor(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    let Some(schema) = contents.as_object() else {
-        return AnchorIter::Empty;
+/// The anchors `contents` declares in `draft`: at most two, so no allocation.
+pub(crate) fn anchors<'a, J: Json>(
+    draft: Draft,
+    contents: &NodeOf<'a, J>,
+) -> impl Iterator<Item = (AnchorKind, Cow<'a, str>)> {
+    let (default, dynamic) = match draft {
+        Draft::Draft4 => (in_id::<J>(contents, "id"), None),
+        Draft::Draft6 | Draft::Draft7 => (in_id::<J>(contents, "$id"), None),
+        Draft::Draft201909 => (string_member::<J>(contents, "$anchor"), None),
+        Draft::Draft202012 | Draft::Unknown => (
+            string_member::<J>(contents, "$anchor"),
+            string_member::<J>(contents, "$dynamicAnchor"),
+        ),
     };
-
-    let default_anchor =
-        schema
-            .get("$anchor")
-            .and_then(Value::as_str)
-            .map(|name| Anchor::Default {
-                name,
-                resource: ResourceRef::new(contents, draft),
-            });
-
-    let dynamic_anchor = schema
-        .get("$dynamicAnchor")
-        .and_then(Value::as_str)
-        .map(|name| Anchor::Dynamic {
-            name,
-            resource: ResourceRef::new(contents, draft),
-        });
-
-    match (default_anchor, dynamic_anchor) {
-        (Some(default), Some(dynamic)) => AnchorIter::Two(default, dynamic),
-        (Some(default), None) => AnchorIter::One(default),
-        (None, Some(dynamic)) => AnchorIter::One(dynamic),
-        (None, None) => AnchorIter::Empty,
-    }
+    default
+        .map(|name| (AnchorKind::Default, name))
+        .into_iter()
+        .chain(dynamic.map(|name| (AnchorKind::Dynamic, name)))
 }
 
-pub(crate) fn anchor_2019(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    match contents
-        .as_object()
-        .and_then(|schema| schema.get("$anchor"))
-        .and_then(Value::as_str)
-    {
-        Some(name) => AnchorIter::One(Anchor::Default {
-            name,
-            resource: ResourceRef::new(contents, draft),
-        }),
-        None => AnchorIter::Empty,
-    }
-}
-
-pub(crate) fn legacy_anchor_in_dollar_id(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    match contents
-        .as_object()
-        .and_then(|schema| schema.get("$id"))
-        .and_then(Value::as_str)
-        .and_then(|id| id.strip_prefix('#'))
-    {
-        Some(id) => AnchorIter::One(Anchor::Default {
-            name: id,
-            resource: ResourceRef::new(contents, draft),
-        }),
-        None => AnchorIter::Empty,
-    }
-}
-
-pub(crate) fn legacy_anchor_in_id(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    match contents
-        .as_object()
-        .and_then(|schema| schema.get("id"))
-        .and_then(Value::as_str)
-        .and_then(|id| id.strip_prefix('#'))
-    {
-        Some(id) => AnchorIter::One(Anchor::Default {
-            name: id,
-            resource: ResourceRef::new(contents, draft),
-        }),
-        None => AnchorIter::Empty,
+/// An anchor written as a bare fragment in the id keyword, as drafts before 2019-09 do.
+fn in_id<'a, J: Json>(contents: &NodeOf<'a, J>, keyword: &str) -> Option<Cow<'a, str>> {
+    match string_member::<J>(contents, keyword)? {
+        Cow::Borrowed(id) => id.strip_prefix('#').map(Cow::Borrowed),
+        Cow::Owned(id) => id.strip_prefix('#').map(|name| Cow::Owned(name.to_owned())),
     }
 }
 

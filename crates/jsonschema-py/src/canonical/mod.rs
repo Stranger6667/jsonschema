@@ -5,13 +5,15 @@ use std::{
     hash::{Hash, Hasher},
 };
 
+use crate::ser::RECURSION_LIMIT;
 use jsonschema::canonical::{
     CanonicalKind, CanonicalSchema, CanonicalView, Cause, Containment, Distinctness,
     ObjectViolationView, RawReason, Satisfiability, UnknownContainmentReason,
     UnknownSatisfiabilityReason, UnsatisfiableReason,
 };
 
-use pyo3::prelude::*;
+use jsonschema::json::{Array, Node, Object, Pyo3};
+use pyo3::{exceptions::PyValueError, prelude::*};
 
 /// A Python enum mirroring a core one: the same variants, converting both ways, exposing the
 /// core's `snake_case` label as `.value`.
@@ -1143,7 +1145,7 @@ fn build_options<'r>(
 ) -> PyResult<jsonschema::canonical::CanonicalizeOptions<'r>> {
     let offline = offline.unwrap_or(false);
     if offline && retriever.is_some() {
-        return Err(pyo3::exceptions::PyValueError::new_err(
+        return Err(PyValueError::new_err(
             "`offline` cannot be used together with `retriever`",
         ));
     }
@@ -1246,6 +1248,8 @@ pub(crate) fn find_unsatisfiable(
 /// :class:`canonical.CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
 #[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+// The options are built anew on each run of the schema read, so `base_uri` is cloned into each.
+#[allow(clippy::needless_pass_by_value)]
 pub(crate) fn canonicalize(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
@@ -1257,22 +1261,45 @@ pub(crate) fn canonicalize(
     base_uri: Option<String>,
     offline: Option<bool>,
 ) -> PyResult<PyCanonicalSchema> {
-    let schema_value = crate::ser::to_value(schema)?;
-    let options = build_options(
-        schema.py(),
-        draft,
-        validate_formats,
-        ignore_unknown_formats,
-        pattern_options,
-        retriever,
-        registry,
-        base_uri,
-        offline,
-    )?;
-    options
-        .canonicalize(&schema_value)
-        .map(|inner| PyCanonicalSchema { inner })
-        .map_err(|error| canonicalization_error(schema.py(), error))
+    // A retriever is Python code, run while the schema is read.
+    crate::surface_pending_errors(schema, retriever.is_some(), || {
+        if !within_recursion_limit(schema.as_borrowed(), 0) {
+            return Err(PyValueError::new_err("Recursion limit reached"));
+        }
+        let options = build_options(
+            schema.py(),
+            draft,
+            validate_formats,
+            ignore_unknown_formats,
+            pattern_options,
+            retriever,
+            registry,
+            base_uri.clone(),
+            offline,
+        )?;
+        options
+            .canonicalize_for::<Pyo3>(schema.as_borrowed())
+            .map(|inner| PyCanonicalSchema { inner })
+            .map_err(|error| canonicalization_error(schema.py(), error))
+    })
+}
+
+/// Whether every array and object of `node` sits less than the recursion limit deep, which also
+/// rules out a container holding itself.
+fn within_recursion_limit(node: Borrowed<'_, '_, PyAny>, depth: u8) -> bool {
+    if let Some(members) = node.as_object() {
+        depth < RECURSION_LIMIT
+            && members
+                .values()
+                .all(|member| within_recursion_limit(member, depth + 1))
+    } else if let Some(elements) = node.as_array() {
+        depth < RECURSION_LIMIT
+            && elements
+                .elements()
+                .all(|element| within_recursion_limit(element, depth + 1))
+    } else {
+        true
+    }
 }
 
 /// Meta-validation failures surface as structured `ValidationError`; everything else maps to the

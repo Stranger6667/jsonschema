@@ -14,6 +14,7 @@ use std::{
 use ahash::{AHashMap, AHashSet};
 
 use jsonschema_regex::SearchLengths;
+use jsonschema_value::NodeIdentity;
 use referencing::Draft;
 
 use crate::{
@@ -165,7 +166,7 @@ pub(crate) struct CanonicalizationContext {
     outgrew_cases: Cell<bool>,
     /// Address of the first subschema whose parse declined, for the pointer naming it. Compared
     /// against the document's nodes, never read through.
-    declined_at: Cell<Option<usize>>,
+    declined_at: Cell<Option<NodeIdentity>>,
     /// Whether a search for candidate instances is running.
     searching_candidates: Cell<bool>,
 }
@@ -678,7 +679,7 @@ impl CanonicalizationContext {
 
     /// Remember the subschema whose parse declined, unless one is already remembered: the walk is
     /// depth first and every caller passes a decline on, so the first is the one that caused it.
-    pub(crate) fn note_declined(&self, address: usize) {
+    pub(crate) fn note_declined(&self, address: NodeIdentity) {
         if self.declined_at.get().is_none() {
             self.declined_at.set(Some(address));
         }
@@ -689,19 +690,19 @@ impl CanonicalizationContext {
         self.declined_at.set(None);
     }
 
-    pub(crate) fn declined_at(&self) -> Option<usize> {
+    pub(crate) fn declined_at(&self) -> Option<NodeIdentity> {
         self.declined_at.get()
     }
 
     /// Start parsing a schema this run wrote itself, keeping what it declines on off the record:
     /// those nodes are not the document's, and the node standing in for them is the one being
     /// rewritten. Hands back the decline noted so far, for [`Self::leave_rewritten`].
-    pub(crate) fn enter_rewritten(&self) -> Option<usize> {
+    pub(crate) fn enter_rewritten(&self) -> Option<NodeIdentity> {
         self.declined_at.replace(None)
     }
 
     /// The written schema is parsed: the decline noted before it stands again.
-    pub(crate) fn leave_rewritten(&self, declined: Option<usize>) {
+    pub(crate) fn leave_rewritten(&self, declined: Option<NodeIdentity>) {
         self.declined_at.set(declined);
     }
 

@@ -1,10 +1,13 @@
 use core::fmt;
 use std::str::FromStr;
 
-use crate::{uri, Error};
+use crate::{
+    node::{member, string_member, NodeOf},
+    uri, Error,
+};
 use ahash::AHashSet;
 use fluent_uri::Uri;
-use serde_json::Value;
+use jsonschema_value::{Json, Node, Object};
 
 /// A JSON Schema vocabulary identifier, representing standard vocabularies (Core, Applicator, etc.)
 /// or custom ones via URI.
@@ -162,8 +165,8 @@ impl VocabularySet {
 pub(crate) const DRAFT_2020_12_VOCABULARIES: u16 = 0b1101_1111;
 pub(crate) const DRAFT_2019_09_VOCABULARIES: u16 = 0b1001_1011;
 
-pub(crate) fn find(document: &Value) -> Result<Option<VocabularySet>, Error> {
-    match document.get("$id").and_then(Value::as_str) {
+pub(crate) fn find<J: Json>(document: &NodeOf<'_, J>) -> Result<Option<VocabularySet>, Error> {
+    match string_member::<J>(document, "$id").as_deref() {
         Some("https://json-schema.org/schema" | "https://json-schema.org/draft/2020-12/schema") => {
             return Ok(Some(VocabularySet::from_known(DRAFT_2020_12_VOCABULARIES)));
         }
@@ -178,15 +181,16 @@ pub(crate) fn find(document: &Value) -> Result<Option<VocabularySet>, Error> {
         _ => {}
     }
     // A meta-schema is identified by the URI it was retrieved under, so `$id` is optional here.
-    let Some(vocab_obj) = document.get("$vocabulary").and_then(Value::as_object) else {
+    let Some(vocab_obj) = member::<J>(document, "$vocabulary").and_then(|value| value.as_object())
+    else {
         return Ok(None);
     };
     let mut set = VocabularySet::new();
-    for (uri, enabled) in vocab_obj {
-        let vocabulary = Vocabulary::from_str(uri)?;
+    for (uri, enabled) in vocab_obj.members() {
+        let vocabulary = Vocabulary::from_str(uri.as_ref())?;
         // The Format-Assertion vocabulary asserts whenever it is declared; its boolean only
         // steers implementations that do not know it.
-        if enabled.as_bool().unwrap_or(false) || vocabulary == Vocabulary::FormatAssertion {
+        if enabled.as_boolean().unwrap_or(false) || vocabulary == Vocabulary::FormatAssertion {
             set.add(vocabulary);
         }
     }
@@ -196,6 +200,7 @@ pub(crate) fn find(document: &Value) -> Result<Option<VocabularySet>, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jsonschema_value::SerdeJson;
     use test_case::test_case;
 
     #[test_case(&Vocabulary::Core, 0b0000_0001, true)]
@@ -340,7 +345,7 @@ mod tests {
         ; "no $id keyword"
     )]
     fn test_find(schema: &serde_json::Value, expected: &str) {
-        let set = find(schema).expect("Invalid vocabulary");
+        let set = find::<SerdeJson>(&schema).expect("Invalid vocabulary");
         assert_eq!(format!("{set:?}"), expected);
     }
 }

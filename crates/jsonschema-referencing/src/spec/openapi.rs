@@ -2,9 +2,15 @@
 
 use std::collections::VecDeque;
 
+use jsonschema_value::{Array, Json, Node};
 use serde_json::Value;
 
-use crate::{draft::Draft, path::write_escaped_str, resource::unescape_segment};
+use crate::{
+    draft::Draft,
+    node::{member, string_member, NodeOf},
+    path::write_escaped_str,
+    resource::unescape_segment,
+};
 
 /// An Open API object that holds Schema Objects, directly or not.
 #[derive(Debug, Clone, Copy)]
@@ -86,9 +92,8 @@ fn document_field(name: &str) -> Option<Field> {
 }
 
 /// The Schema Object a JSON Pointer into an Open API document passes through.
-#[derive(Debug)]
-pub(crate) struct EnteredSchemaObject<'a, 'p> {
-    pub(crate) contents: &'a Value,
+pub(crate) struct EnteredSchemaObject<'a, 'p, J: Json> {
+    pub(crate) contents: NodeOf<'a, J>,
     /// The pointer inside the Schema Object, without the leading `/`. `None` at its root.
     pub(crate) rest: Option<&'p str>,
 }
@@ -103,18 +108,20 @@ enum Position {
 
 /// Follow `pointer`, percent-decoded and without the leading `/`, to the first Schema Object on its
 /// way.
-pub(crate) fn enter_schema_object<'a, 'p>(
-    document: &'a Value,
+pub(crate) fn enter_schema_object<'a, 'p, J: Json>(
+    document: NodeOf<'a, J>,
     pointer: &'p str,
-) -> Option<EnteredSchemaObject<'a, 'p>> {
+) -> Option<EnteredSchemaObject<'a, 'p, J>> {
     let mut position = Position::Document;
     let mut contents = document;
     let mut rest = Some(pointer);
     loop {
         if let Position::Held(Field::One(Object::Schema)) = position {
             // A pointer goes on only into a schema.
-            return (rest.is_none() || contents.is_object() || contents.is_boolean())
-                .then_some(EnteredSchemaObject { contents, rest });
+            return (rest.is_none()
+                || contents.as_object().is_some()
+                || contents.as_boolean().is_some())
+            .then_some(EnteredSchemaObject { contents, rest });
         }
         let (segment, after) = match rest?.split_once('/') {
             Some((segment, after)) => (segment, Some(after)),
@@ -127,18 +134,21 @@ pub(crate) fn enter_schema_object<'a, 'p>(
             Position::Held(Field::One(object)) => object.field(&name)?,
             Position::Held(Field::Each(object)) => {
                 // Read as the pointer walk reads an index, which takes `00` and `+0` too.
-                contents = contents.as_array()?.get(name.parse::<usize>().ok()?)?;
+                contents = contents
+                    .as_array()?
+                    .elements()
+                    .nth(name.parse::<usize>().ok()?)?;
                 position = Position::Held(Field::One(object));
                 continue;
             }
             Position::Held(Field::NamedOrExtension(_)) if is_extension(&name) => return None,
             Position::Held(Field::Named(object) | Field::NamedOrExtension(object)) => {
-                contents = contents.as_object()?.get(&*name)?;
+                contents = member::<J>(&contents, &name)?;
                 position = Position::Held(Field::One(object));
                 continue;
             }
         };
-        contents = contents.as_object()?.get(&*name)?;
+        contents = member::<J>(&contents, &name)?;
         position = Position::Held(field);
     }
 }
@@ -299,17 +309,20 @@ fn child_pointer(parent: &str, token_length: usize) -> String {
 
 /// The draft of Schema Objects that declare none, from the document's `jsonSchemaDialect`.
 pub(crate) fn default_draft(document: &Value) -> Draft {
-    dialect_draft(Draft::default(), document.get("jsonSchemaDialect"))
+    dialect_draft(
+        Draft::default(),
+        document.get("jsonSchemaDialect").and_then(Value::as_str),
+    )
 }
 
 /// The draft of a Schema Object in a document whose Schema Objects default to `default`.
-pub(crate) fn schema_draft(default: Draft, schema: &Value) -> Draft {
-    dialect_draft(default, schema.get("$schema"))
+pub(crate) fn schema_draft<J: Json>(default: Draft, schema: &NodeOf<'_, J>) -> Draft {
+    dialect_draft(default, string_member::<J>(schema, "$schema").as_deref())
 }
 
 /// The draft a dialect URI names. A dialect of its own extends `default`.
-fn dialect_draft(default: Draft, dialect: Option<&Value>) -> Draft {
-    match dialect.and_then(Value::as_str).map(Draft::from_schema_uri) {
+fn dialect_draft(default: Draft, dialect: Option<&str>) -> Draft {
+    match dialect.map(Draft::from_schema_uri) {
         None | Some(Draft::Unknown) => default,
         Some(known) => known,
     }

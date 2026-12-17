@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use jsonschema::{
     canonical::{
         CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizationError, Cause as CoreCause,
@@ -6,6 +8,7 @@ use jsonschema::{
         UnknownContainmentReason, UnknownSatisfiabilityReason,
         UnsatisfiableReason as CoreUnsatisfiableReason,
     },
+    json::{JsonText, Magnus},
     JsonType,
 };
 use strum::VariantArray;
@@ -13,11 +16,15 @@ use strum::VariantArray;
 use magnus::{
     function, method,
     prelude::*,
+    r_hash::ForEach,
+    rb_sys::AsRawValue,
     scan_args::{get_kwargs, scan_args},
     typed_data,
-    value::Lazy,
-    DataTypeFunctions, Error, ExceptionClass, RClass, RHash, RModule, Ruby, TryConvert, Value,
+    value::{Lazy, Opaque},
+    DataTypeFunctions, Error, ExceptionClass, RArray, RClass, RHash, RModule, RString, Ruby,
+    TryConvert, Value,
 };
+use rb_sys::VALUE;
 
 use crate::{
     options::{
@@ -26,7 +33,7 @@ use crate::{
     },
     registry::Registry,
     retriever::make_retriever,
-    ser::{to_schema_value, value_to_ruby},
+    ser::{to_schema_value, value_to_ruby, RECURSION_LIMIT},
     static_id::define_rb_intern,
 };
 
@@ -1632,15 +1639,166 @@ fn find_unsatisfiable(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
 }
 
 fn canonicalize(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
-    let parsed = scan_args::<(Value,), (), (), (), _, ()>(args)?;
+    let parsed = scan_args::<(Value,), (), (), (), RHash, ()>(args)?;
     let (schema_arg,) = parsed.required;
-    let schema_value = to_schema_value(ruby, schema_arg)?;
-    with_canonical_options(ruby, parsed.keywords, |options| {
-        options
-            .canonicalize(&schema_value)
-            .map(|inner| ruby.obj_wrap(RbCanonicalSchema { inner }).as_value())
-            .map_err(|error| canonicalization_error(ruby, error))
+    if let Some(string) = RString::from_value(schema_arg) {
+        // Copied so the retriever's Ruby code cannot change the text under the parse.
+        // SAFETY: the bytes are copied before any Ruby code runs.
+        #[allow(unsafe_code)]
+        let text = unsafe { string.as_slice() }.to_vec();
+        if let Ok(document) = JsonText::parse(&text) {
+            return with_canonical_options(ruby, parsed.keywords, |options| {
+                options
+                    .canonicalize_for::<JsonText>(document.root())
+                    .map(|inner| ruby.obj_wrap(RbCanonicalSchema { inner }).as_value())
+                    .map_err(|error| canonicalization_error(ruby, error))
+            });
+        }
+    }
+    if RString::from_value(schema_arg).is_some() {
+        let schema_value = to_schema_value(ruby, schema_arg)?;
+        return with_canonical_options(ruby, parsed.keywords, |options| {
+            options
+                .canonicalize(&schema_value)
+                .map(|inner| ruby.obj_wrap(RbCanonicalSchema { inner }).as_value())
+                .map_err(|error| canonicalization_error(ruby, error))
+        });
+    }
+    // Paused before collecting, so nothing moves between the walk and the pin.
+    let _paused = GarbageCollectionPaused::new();
+    let mut pinned = Vec::new();
+    if !collect_within_limit(schema_arg, 0, &mut HashSet::new(), &mut pinned) {
+        return Err(Error::new(
+            ruby.exception_arg_error(),
+            format!("Exceeded maximum nesting depth ({RECURSION_LIMIT})"),
+        ));
+    }
+    let _pinned = PinnedSchemaRoot::new(ruby, pinned);
+    crate::surface_pending_errors(schema_arg, |schema| {
+        with_canonical_options(ruby, parsed.keywords, |options| {
+            options
+                .canonicalize_for::<Magnus>(schema)
+                .map(|inner| ruby.obj_wrap(RbCanonicalSchema { inner }).as_value())
+                .map_err(|error| canonicalization_error(ruby, error))
+        })
     })
+}
+
+/// Ruby's garbage collector held off while canonicalization reads the schema in place: walks over
+/// larger hashes keep their members in Ruby arrays held on Rust's heap, which the collector never
+/// scans.
+struct GarbageCollectionPaused {
+    was_disabled: bool,
+}
+
+impl GarbageCollectionPaused {
+    #[allow(unsafe_code)]
+    fn new() -> Self {
+        // SAFETY: called on a Ruby thread holding the GVL.
+        let was_disabled = unsafe { rb_sys::rb_gc_disable() } == rb_sys::Qtrue as rb_sys::VALUE;
+        GarbageCollectionPaused { was_disabled }
+    }
+}
+
+impl Drop for GarbageCollectionPaused {
+    #[allow(unsafe_code)]
+    fn drop(&mut self) {
+        if !self.was_disabled {
+            // SAFETY: called on the Ruby thread that paused it.
+            unsafe { rb_sys::rb_gc_enable() };
+        }
+    }
+}
+
+/// Every hash, array, key and string of a schema read in place, pinned for the call: a retriever's
+/// Ruby code may start the garbage collector even while it is paused, and canonicalization keeps
+/// nodes on Rust's heap, where the collector would neither keep nor update them.
+#[derive(magnus::TypedData)]
+#[magnus(
+    class = "JSONSchema::Canonical::PinnedSchema",
+    free_immediately,
+    size,
+    mark
+)]
+struct PinnedSchema {
+    values: Vec<Opaque<Value>>,
+}
+
+impl DataTypeFunctions for PinnedSchema {
+    fn mark(&self, marker: &magnus::gc::Marker) {
+        for value in &self.values {
+            marker.mark(*value);
+        }
+    }
+}
+
+/// Keeps a [`PinnedSchema`] reachable until dropped.
+struct PinnedSchemaRoot {
+    root: Box<Value>,
+}
+
+impl PinnedSchemaRoot {
+    fn new(ruby: &Ruby, values: Vec<Opaque<Value>>) -> Self {
+        let root = Box::new(ruby.obj_wrap(PinnedSchema { values }).as_value());
+        ruby.gc_register_address(&*root);
+        PinnedSchemaRoot { root }
+    }
+}
+
+impl Drop for PinnedSchemaRoot {
+    fn drop(&mut self) {
+        let ruby = Ruby::get().expect("Ruby VM should be initialized");
+        ruby.gc_unregister_address(&*self.root);
+    }
+}
+
+/// Collect every value of `value` into `pinned`, or `false` when an array or hash sits at the
+/// nesting limit, which also rules out a container holding itself. A container reached again
+/// after its walk finished is not walked twice.
+fn collect_within_limit(
+    value: Value,
+    depth: u16,
+    walked: &mut HashSet<VALUE>,
+    pinned: &mut Vec<Opaque<Value>>,
+) -> bool {
+    pinned.push(Opaque::from(value));
+    let hash = RHash::from_value(value);
+    let array = RArray::from_value(value);
+    if hash.is_none() && array.is_none() {
+        return true;
+    }
+    if walked.contains(&value.as_raw()) {
+        return true;
+    }
+    if depth >= RECURSION_LIMIT {
+        return false;
+    }
+    let mut within = true;
+    if let Some(hash) = hash {
+        let _ = hash.foreach(|key: Value, member: Value| {
+            pinned.push(Opaque::from(key));
+            within = collect_within_limit(member, depth + 1, walked, pinned);
+            Ok(if within {
+                ForEach::Continue
+            } else {
+                ForEach::Stop
+            })
+        });
+    } else if let Some(array) = array {
+        // SAFETY: the walk runs no Ruby code and allocates no Ruby objects, so the array stays as is.
+        #[allow(unsafe_code)]
+        let elements = unsafe { array.as_slice() };
+        for element in elements {
+            if !collect_within_limit(*element, depth + 1, walked, pinned) {
+                within = false;
+                break;
+            }
+        }
+    }
+    if within {
+        walked.insert(value.as_raw());
+    }
+    within
 }
 
 fn define_labels<Label: Copy + Into<&'static str>>(
@@ -1706,6 +1864,9 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
     define_labels(ruby, &canonical_module, "Kind", CanonicalKind::VARIANTS)?;
     define_labels(ruby, &canonical_module, "RawReason", RawReason::VARIANTS)?;
 
+    let pinned_schema = canonical_module.define_class("PinnedSchema", ruby.class_object())?;
+    pinned_schema.undef_default_alloc_func();
+    let _: Value = canonical_module.funcall("private_constant", ("PinnedSchema",))?;
     let canonical_schema = canonical_module.define_class("CanonicalSchema", ruby.class_object())?;
     canonical_schema.define_method(
         "to_json_schema",

@@ -7,7 +7,7 @@ use crate::{segments::Segment, Segments};
 
 use super::Children;
 
-pub(crate) fn children(key: &str, _value: &Value) -> Children {
+pub(crate) fn children(key: &str) -> Children {
     match key {
         "additionalProperties"
         | "contains"
@@ -159,14 +159,14 @@ pub(crate) fn is_subschema(segments: &Segments) -> bool {
 #[inline]
 pub(crate) fn is_subschema_with_items_and_dependencies(
     segments: &Segments,
-    contents: &Value,
+    is_object: bool,
     in_value: &[&str],
     in_child: &[&str],
 ) -> bool {
     let mut iter = segments.iter();
     while let Some(segment) = iter.next() {
         if let Segment::Key(key) = segment {
-            if (*key == "items" || *key == "dependencies") && contents.is_object() {
+            if (*key == "items" || *key == "dependencies") && is_object {
                 return true;
             }
             if !in_value.contains(&key.as_ref())

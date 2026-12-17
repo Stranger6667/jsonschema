@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 use crate::{cmp, types::JsonType};
 
-use super::{Array, Json, Node, NodeIdentity, Object};
+use super::{Array, HoldsValues, Json, Node, NodeIdentity, Object, Reborrow};
 
 /// Whether `serde_json` keeps objects in insertion order (its `preserve_order` feature). Its map is then
 /// a hash index over a vector, and scanning the vector beats hashing the key for small objects.
@@ -14,6 +14,18 @@ const INSERTION_ORDERED: bool = std::mem::size_of::<Map<String, Value>>()
     != std::mem::size_of::<std::collections::BTreeMap<String, Value>>();
 
 pub struct SerdeJson;
+
+impl Reborrow for SerdeJson {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short> {
+        node
+    }
+}
+
+impl HoldsValues for SerdeJson {
+    fn value_node(value: &Value) -> &Value {
+        value
+    }
+}
 
 impl Json for SerdeJson {
     type Node<'a> = &'a Value;
@@ -165,6 +177,10 @@ impl<'a> Object<'a, SerdeJson> for &'a Map<String, Value> {
                 .map(|(_, value)| value);
         }
         (*self).get(key.as_str())
+    }
+
+    fn member(&self, name: &str) -> Option<&'a Value> {
+        (*self).get(name)
     }
 
     fn members(&self) -> SerdeMembersIter<'a> {

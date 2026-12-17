@@ -16,7 +16,9 @@ use std::{borrow::Cow, sync::OnceLock};
 
 use serde_json::{Number, Value};
 
-use crate::{cmp, types::JsonType, Array, Json, LazyInstance, Node, NodeIdentity, Object};
+use crate::{
+    cmp, types::JsonType, Array, Json, LazyInstance, Node, NodeIdentity, Object, Reborrow,
+};
 
 // `serde_json` rejects a document nested this deep.
 const RECURSION_LIMIT: usize = 128;
@@ -670,6 +672,12 @@ fn number_value(literal: &str) -> Number {
     literal.parse().expect("a checked number")
 }
 
+impl Reborrow for JsonText {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short> {
+        node
+    }
+}
+
 impl Json for JsonText {
     type Node<'a> = JsonTextNode<'a>;
     type PreparedKey = String;
@@ -1053,6 +1061,10 @@ impl<'a> Object<'a, JsonText> for JsonTextObject<'a> {
 
     fn get(&self, key: &String) -> Option<JsonTextNode<'a>> {
         self.find(key)
+    }
+
+    fn member(&self, name: &str) -> Option<JsonTextNode<'a>> {
+        self.find(name)
     }
 
     fn members(&self) -> JsonTextMembers<'a> {

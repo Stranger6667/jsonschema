@@ -17,6 +17,8 @@ pub mod json_text;
 pub mod jsonb;
 #[cfg(feature = "magnus")]
 mod magnus;
+#[cfg(feature = "serde_json")]
+mod mixed;
 #[cfg(feature = "pyo3")]
 mod pyo3;
 #[cfg(feature = "serde_json")]
@@ -34,6 +36,11 @@ pub use magnus::{
     probe_root as magnus_probe_root, string_node as magnus_string_node,
     take_pending_error as magnus_take_pending_error, Magnus, PendingError,
     PendingErrorScope as MagnusPendingErrorScope, RbNode,
+};
+#[cfg(feature = "serde_json")]
+pub use mixed::{
+    Mixed, MixedArray, MixedElements, MixedKey, MixedMemberName, MixedMembers, MixedNode,
+    MixedNumber, MixedObject,
 };
 #[cfg(feature = "pyo3")]
 pub use pyo3::{inspect, narrow_array, narrow_object, object_values, stock_enum_value, Pyo3};
@@ -148,6 +155,16 @@ pub trait Json: Sized + Send + Sync + 'static {
         string: &str,
         f: impl FnOnce(Self::Node<'_>) -> T,
     ) -> T;
+}
+
+/// A representation whose node lifetime can be shortened.
+pub trait Reborrow: Json {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short>;
+}
+
+/// A representation that can also hold `serde_json` values as nodes.
+pub trait HoldsValues: Reborrow {
+    fn value_node(value: &Value) -> Self::Node<'_>;
 }
 
 /// What tells one node from another within a validation call.
@@ -282,6 +299,16 @@ pub trait Object<'a, F: Json> {
     }
     fn get(&self, key: &F::PreparedKey) -> Option<Self::Node>;
     fn members(&self) -> Self::MembersIter;
+
+    /// The member values, for walks that never read the names.
+    fn values(&self) -> impl Iterator<Item = Self::Node> {
+        self.members().map(|(_, node)| node)
+    }
+
+    /// The member named `name`, for names known only at run time.
+    fn member(&self, name: &str) -> Option<Self::Node> {
+        self.get(&F::prepare_key(name))
+    }
 
     /// Call `f` with a node holding each member name until it breaks. Representations whose keys
     /// are already nodes can hand the keys over instead of building string nodes.

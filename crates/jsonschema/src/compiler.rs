@@ -23,8 +23,8 @@ use crate::{
 use ahash::{AHashMap, AHashSet};
 use jsonschema_graph::{Keyword as EdgeKeyword, MemoNode};
 use referencing::{
-    uri, write_escaped_str, Draft, List, OpenApi, Registry, RegistryBuilder, Resolved, Resolver,
-    ResourceRef, Target, Uri, Vocabulary, VocabularySet,
+    uri, write_escaped_str, DocumentNode, Draft, List, OpenApi, Registry, RegistryBuilder,
+    Resolved, Resolver, ResourceRef, Target, Uri, Vocabulary, VocabularySet,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -2065,7 +2065,10 @@ fn compile_deferred_targets<F: Json>(
     Ok(targets)
 }
 
-pub(crate) fn normalize_base_uri(registry: &Registry<'_>, base_uri: &Uri<String>) -> Uri<String> {
+pub(crate) fn normalize_base_uri<N: DocumentNode>(
+    registry: &Registry<'_, N>,
+    base_uri: &Uri<String>,
+) -> Uri<String> {
     if registry.contains_resource(base_uri.as_str()) {
         return base_uri.clone();
     }

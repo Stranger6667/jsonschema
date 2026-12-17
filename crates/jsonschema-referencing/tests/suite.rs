@@ -1,5 +1,6 @@
 #![allow(clippy::needless_pass_by_value)]
-use referencing::{Draft, Registry};
+use jsonschema_value::{Json, JsonText, Mixed, MixedNode, Node};
+use referencing::{DocumentNode, Draft, Registry};
 use referencing_testsuite::{suite, Test};
 
 #[suite(
@@ -62,9 +63,33 @@ fn test_suite(draft: &'static str, test: Test) {
             .expect("Invalid registry input");
     }
     run_assertions(&registry.prepare().expect("Invalid registry"), &test);
+
+    // Every document read in place, as JSON text
+    let texts: Vec<String> = test
+        .registry
+        .values()
+        .map(|content| serde_json::to_string(content).expect("Serializable"))
+        .collect();
+    let documents: Vec<_> = texts
+        .iter()
+        .map(|text| JsonText::parse(text.as_bytes()).expect("Valid JSON"))
+        .collect();
+    let registry = Registry::new()
+        .draft(draft)
+        .prepare_with::<Mixed<JsonText>>(
+            test.registry
+                .keys()
+                .zip(&documents)
+                .map(|(uri, document)| (uri.as_str(), MixedNode::Native(document.root()))),
+        )
+        .expect("Invalid registry");
+    run_assertions(&registry, &test);
 }
 
-fn run_assertions(registry: &Registry, test: &Test) {
+fn run_assertions<N: DocumentNode>(registry: &Registry<'_, N>, test: &Test)
+where
+    for<'r> <N::Json as Json>::Node<'r>: Node<'r, N::Json>,
+{
     let resolver = registry.resolver(
         referencing::uri::from_str(test.base_uri.unwrap_or_default()).expect("Invalid base URI"),
     );
@@ -73,7 +98,7 @@ fn run_assertions(registry: &Registry, test: &Test) {
     } else {
         let mut resolved = resolver.lookup(test.reference).expect("Invalid reference");
         assert_eq!(
-            resolved.contents(),
+            resolved.contents().to_value().as_ref(),
             test.target.as_ref().expect("Should be present")
         );
         let mut then = test.then.as_deref();
@@ -83,7 +108,7 @@ fn run_assertions(registry: &Registry, test: &Test) {
                 .lookup(then_.reference)
                 .expect("Invalid reference");
             assert_eq!(
-                resolved.contents(),
+                resolved.contents().to_value().as_ref(),
                 then_.target.as_ref().expect("Should be present")
             );
             then = then_.then.as_deref();

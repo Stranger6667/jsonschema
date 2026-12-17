@@ -652,7 +652,7 @@ fn handle_callback_panic(ruby: &Ruby, err: Box<dyn std::any::Any + Send>) -> Err
 /// Run `run` on `instance` read in place, then raise any read error the Magnus accessors recorded.
 ///
 /// Accessors cannot fail, so they stash what they cannot read for this function to raise.
-fn surface_pending_errors<T>(
+pub(crate) fn surface_pending_errors<T>(
     instance: Value,
     run: impl FnOnce(RbNode<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {

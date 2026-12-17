@@ -1,12 +1,19 @@
 // `tokio::test` needs a runtime unavailable on wasm targets.
 #![cfg(all(feature = "resolve-async", not(target_arch = "wasm32")))]
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::Cell};
 
 use jsonschema::{
-    json::{Array, Json, JsonNumber, Node, NodeIdentity, Object},
+    canonical,
+    json::{Array, Json, JsonNumber, Node, NodeIdentity, Object, Reborrow},
     AsyncRetrieve, JsonType, Keyword, Uri, ValidationError,
 };
 use serde_json::{json, Value};
+use test_case::test_case;
+
+thread_local! {
+    // Arrays and objects turned into `serde_json` values on this thread.
+    static MATERIALIZED_CONTAINERS: Cell<usize> = const { Cell::new(0) };
+}
 
 #[derive(Default)]
 enum ToyValue {
@@ -19,7 +26,33 @@ enum ToyValue {
     Object(Vec<(String, ToyValue)>),
 }
 
+impl ToyValue {
+    fn from_value(value: &Value) -> Self {
+        match value {
+            Value::Null => ToyValue::Null,
+            Value::Bool(boolean) => ToyValue::Boolean(*boolean),
+            Value::Number(number) => ToyValue::Number(number.as_f64().expect("finite")),
+            Value::String(string) => ToyValue::String(string.clone()),
+            Value::Array(items) => {
+                ToyValue::Array(items.iter().map(ToyValue::from_value).collect())
+            }
+            Value::Object(members) => ToyValue::Object(
+                members
+                    .iter()
+                    .map(|(name, value)| (name.clone(), ToyValue::from_value(value)))
+                    .collect(),
+            ),
+        }
+    }
+}
+
 struct ToyJson;
+
+impl Reborrow for ToyJson {
+    fn reborrow<'short, 'long: 'short>(node: &'long ToyValue) -> &'short ToyValue {
+        node
+    }
+}
 
 impl Json for ToyJson {
     type Node<'a> = &'a ToyValue;
@@ -112,6 +145,9 @@ impl<'a> Node<'a, ToyJson> for &'a ToyValue {
         }
     }
     fn to_value(&self) -> Cow<'a, Value> {
+        if matches!(self, ToyValue::Array(_) | ToyValue::Object(_)) {
+            MATERIALIZED_CONTAINERS.set(MATERIALIZED_CONTAINERS.get() + 1);
+        }
         Cow::Owned(match self {
             ToyValue::Null => Value::Null,
             ToyValue::Boolean(boolean) => Value::Bool(*boolean),
@@ -134,6 +170,10 @@ impl<'a> Node<'a, ToyJson> for &'a ToyValue {
         })
     }
     fn identity(&self) -> Option<NodeIdentity> {
+        // One object per boolean, as Python shares `True` and `False`.
+        if let ToyValue::Boolean(boolean) = self {
+            return Some(NodeIdentity::new(usize::from(*boolean) + 1));
+        }
         Some(NodeIdentity::new(
             std::ptr::from_ref::<ToyValue>(*self) as usize
         ))
@@ -358,4 +398,71 @@ async fn meta_schema_rejection_with_custom_representation() {
             )
         );
     }
+}
+
+// Canonicalization reads the schema where it is: no array or object of it becomes a `serde_json`
+// value.
+#[test_case(&json!({"type": "object", "properties": {"a": {"type": "integer", "minimum": 1}}, "required": ["a"]}) ; "properties")]
+#[test_case(&json!({"$defs": {"low": {"minimum": 1}}, "allOf": [{"$ref": "#/$defs/low"}, {"maximum": 5}]}) ; "reference into the document")]
+#[test_case(&json!({"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "array", "items": {"type": "boolean"}}]}) ; "union of branches")]
+#[test_case(&json!({"if": {"type": "object", "required": ["k"]}, "then": {"maxProperties": 2}, "else": {"type": "integer"}}) ; "conditional")]
+#[test_case(&json!({"$defs": {"node": {"$id": "https://example.com/node", "type": "object", "properties": {"next": {"$ref": "#"}}}}, "$ref": "https://example.com/node"}) ; "embedded resource")]
+#[test_case(&json!({"$defs": {"low": {"minimum": 1}}, "$ref": "#/$defs/low", "maximum": 5, "properties": {"a": {"type": "string"}}}) ; "reference beside keywords")]
+#[test_case(&json!({"type": "object", "properties": {"a": {"type": "integer"}}, "unevaluatedProperties": false}) ; "unevaluated properties")]
+#[test_case(&json!({"type": "object", "properties": {"$schema": {"type": "string"}}}) ; "property named like a keyword")]
+#[test_case(&json!({"$defs": {"a": true, "b": false, "c": true}, "properties": {"x": {"$ref": "#/$defs/a"}, "y": {"$ref": "#/$defs/b"}, "z": {"anyOf": [{"$ref": "#/$defs/c"}, false]}}, "additionalProperties": false}) ; "shared booleans")]
+#[test_case(&json!({
+    "$defs": {"base": {"properties": {"a": {"type": "integer"}, "b": {"properties": {"c": {"items": {"minimum": 1}}}}}}},
+    "properties": {
+        "p": {"allOf": [{"$ref": "#/$defs/base"}], "unevaluatedProperties": false},
+        "q": {"allOf": [{"$ref": "#/$defs/base"}], "unevaluatedProperties": false},
+        "r": {"allOf": [{"$ref": "#/$defs/base"}], "unevaluatedProperties": false}
+    }
+}) ; "rewrites sharing a target")]
+#[test_case(&json!({"type": "object", "allOf": [{"if": {"properties": {"kind": {"const": "a"}}, "required": ["kind"]}, "then": {"properties": {"x": {"type": "integer"}}}}, {"if": {"properties": {"kind": {"const": "b"}}, "required": ["kind"]}, "then": {"properties": {"y": {"type": "string"}}}}]}) ; "cases told apart by a key")]
+#[test_case(&json!({"type": "object", "allOf": [{"if": {"properties": {"kind": {"const": "a"}}}, "then": {"required": ["x"]}}, {"if": {"properties": {"kind": {"const": "b"}}}, "then": {"required": ["y"]}}]}) ; "cases told apart by a key that may be missing")]
+#[test_case(&json!({"if": {"required": ["a"]}, "then": {"properties": {"b": {"type": "integer"}}}, "unevaluatedProperties": false}) ; "unevaluated properties beside a conditional")]
+#[test_case(&json!({"dependentSchemas": {"a": {"properties": {"b": {"maximum": 3}}}}, "unevaluatedProperties": false}) ; "unevaluated properties beside a dependency")]
+#[test_case(&json!({"anyOf": [{"properties": {"a": true}}, {"properties": {"b": true}}], "unevaluatedProperties": {"type": "string"}}) ; "unevaluated properties beside disagreeing branches")]
+#[test_case(&json!({"type": "array", "contains": {"type": "integer"}, "allOf": [{"prefixItems": [true, {"type": "string"}]}], "unevaluatedItems": {"type": "boolean"}}) ; "unevaluated items beside contains")]
+#[test_case(&json!({"properties": {"x": {"allOf": [{"$ref": "#"}], "unevaluatedProperties": false}}, "unevaluatedProperties": false}) ; "rewrite reaching itself")]
+#[test_case(&json!({"$defs": {"old": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "string", "items": [{"type": "integer"}]}}, "properties": {"a": {"$ref": "#/$defs/old"}}}) ; "subschema of another draft")]
+#[test_case(&json!({"$defs": {"old": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [{"type": "integer"}], "minItems": 1, "maxItems": 3, "uniqueItems": true}}, "properties": {"a": {"$ref": "#/$defs/old"}}}) ; "subschema of another draft with many keywords")]
+#[test_case(&json!({"$defs": {"old": {"$id": "https://example.com/old", "$schema": "http://json-schema.org/draft-07/schema#", "properties": {"p": true, "q": false}}}, "properties": {"x": {"$ref": "https://example.com/old"}, "y": true, "z": false}}) ; "shared booleans in another draft")]
+fn canonicalize_reads_custom_representation_in_place(schema: &Value) {
+    let document = ToyValue::from_value(schema);
+    MATERIALIZED_CONTAINERS.set(0);
+    let canonical = canonical::options()
+        .canonicalize_for::<ToyJson>(&document)
+        .expect("canonicalizes");
+    assert_eq!(MATERIALIZED_CONTAINERS.get(), 0);
+    assert_eq!(
+        canonical.to_json_schema(),
+        jsonschema::canonicalize(schema)
+            .expect("canonicalizes")
+            .to_json_schema()
+    );
+}
+
+// A subschema written in another draft is checked against that draft's meta-schema.
+#[test_case(&json!({"$defs": {"old": {"$schema": "http://json-schema.org/draft-07/schema#", "minLength": -1}}}) ; "inside the subschema")]
+#[test_case(&json!({"$defs": {"old": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"}}, "maxLength": -1}) ; "beside the subschema")]
+#[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": 2}]}) ; "subschema in an array")]
+fn canonicalize_rejects_nested_dialect_like_serde(schema: &Value) {
+    let document = ToyValue::from_value(schema);
+    let paths = |error: canonical::CanonicalizationError| match error {
+        canonical::CanonicalizationError::ValidationError(error) => (
+            error.instance_path().as_str().to_owned(),
+            error.schema_path().as_str().to_owned(),
+        ),
+        other => panic!("not a meta-schema error: {other}"),
+    };
+    assert_eq!(
+        paths(
+            canonical::options()
+                .canonicalize_for::<ToyJson>(&document)
+                .expect_err("rejected")
+        ),
+        paths(jsonschema::canonicalize(schema).expect_err("rejected"))
+    );
 }

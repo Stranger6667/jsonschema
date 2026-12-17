@@ -1,5 +1,7 @@
 #![allow(clippy::needless_pass_by_value)]
 
+#[cfg(feature = "json-text")]
+use jsonschema::json::JsonText;
 use jsonschema::{
     canonical::{
         self, CanonicalSchema, CanonicalizationError, CanonicalizeOptions, Satisfiability,
@@ -13,6 +15,11 @@ use testsuite::canonical_suite;
 #[canonical_suite(path = "crates/jsonschema/tests/canonical-suite")]
 fn run_case(case: CanonicalCase) {
     let inputs = case.inputs();
+
+    #[cfg(feature = "json-text")]
+    for input in &inputs {
+        assert_json_text_agrees(&case, input);
+    }
 
     if let Some(expected_kind) = &case.error {
         assert!(
@@ -217,6 +224,55 @@ fn error_kind(error: &CanonicalizationError) -> &'static str {
         CanonicalizationError::ValidationError(_) => "ValidationError",
         CanonicalizationError::InvalidPattern { .. } => "InvalidPattern",
         _ => "Unknown",
+    }
+}
+
+// The same schema written as JSON text, members in reverse order, canonicalizes as the
+// `serde_json` value does.
+#[cfg(feature = "json-text")]
+fn assert_json_text_agrees(case: &CanonicalCase, input: &Value) {
+    let mut text = String::new();
+    write_reversed(input, &mut text);
+    let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
+    let outcome = |result: Result<CanonicalSchema, CanonicalizationError>| {
+        result
+            .map(|schema| schema.to_json_schema())
+            .map_err(|error| error_kind(&error))
+    };
+    assert_eq!(
+        outcome(case.options().canonicalize_for::<JsonText>(document.root())),
+        outcome(case.options().canonicalize(input)),
+        "case `{}`: JSON text disagrees for {input}",
+        case.description
+    );
+}
+
+#[cfg(feature = "json-text")]
+fn write_reversed(value: &Value, out: &mut String) {
+    match value {
+        Value::Array(items) => {
+            out.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                write_reversed(item, out);
+            }
+            out.push(']');
+        }
+        Value::Object(members) => {
+            out.push('{');
+            for (index, (name, member)) in members.iter().rev().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(name.clone()).to_string());
+                out.push(':');
+                write_reversed(member, out);
+            }
+            out.push('}');
+        }
+        scalar => out.push_str(&scalar.to_string()),
     }
 }
 

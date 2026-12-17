@@ -22,6 +22,7 @@ use serde_json::{Map, Value};
 
 use crate::{
     cmp, types::JsonType, Array, Json, JsonNumber, LazyInstance, Node, NodeIdentity, Object,
+    Reborrow,
 };
 
 const JB_CMASK: u32 = 0x0FFF_FFFF;
@@ -203,6 +204,12 @@ fn entry_length(container: &[u8], index: usize, offset: u32) -> u32 {
 impl JsonbNode<'_> {
     fn container_flags(&self) -> u32 {
         read_u32(self.data, 0)
+    }
+}
+
+impl Reborrow for Jsonb {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short> {
+        node
     }
 }
 

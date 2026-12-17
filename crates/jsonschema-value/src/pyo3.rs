@@ -22,7 +22,7 @@ use std::{
 #[cfg(not(Py_GIL_DISABLED))]
 use std::sync::atomic::AtomicUsize;
 
-use ahash::{AHashSet, AHasher};
+use ahash::{AHashMap, AHashSet, AHasher};
 
 use pyo3::{
     exceptions::PyValueError,
@@ -34,11 +34,17 @@ use pyo3::{
 };
 use serde_json::{Map, Number, Value};
 
-use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object};
+use crate::{cmp, types::JsonType, Array, Json, JsonNumber, Node, NodeIdentity, Object, Reborrow};
 
 type PyNode<'py> = Borrowed<'py, 'py, PyAny>;
 
 pub struct Pyo3;
+
+impl Reborrow for Pyo3 {
+    fn reborrow<'short, 'long: 'short>(node: Self::Node<'long>) -> Self::Node<'short> {
+        node
+    }
+}
 
 impl Json for Pyo3 {
     type Node<'py> = PyNode<'py>;
@@ -494,6 +500,103 @@ impl Drop for PendingErrorScope {
 // finishes, so a loop nested over the same dict ends the outer one. There each cursor walks its own.
 // The value under `key`, or null. A key comparison that raises counts as a miss.
 #[inline]
+/// `name` as a string interned once, for the JSON Schema keywords looked up on every schema object.
+fn keyword_name<'py>(py: Python<'py>, name: &str) -> Option<&'py Bound<'py, PyString>> {
+    Some(match name {
+        "$schema" => intern!(py, "$schema"),
+        "$id" => intern!(py, "$id"),
+        "id" => intern!(py, "id"),
+        "$ref" => intern!(py, "$ref"),
+        "$dynamicRef" => intern!(py, "$dynamicRef"),
+        "$recursiveRef" => intern!(py, "$recursiveRef"),
+        "$anchor" => intern!(py, "$anchor"),
+        "$dynamicAnchor" => intern!(py, "$dynamicAnchor"),
+        "$recursiveAnchor" => intern!(py, "$recursiveAnchor"),
+        "$defs" => intern!(py, "$defs"),
+        "definitions" => intern!(py, "definitions"),
+        "$vocabulary" => intern!(py, "$vocabulary"),
+        "$comment" => intern!(py, "$comment"),
+        "type" => intern!(py, "type"),
+        "enum" => intern!(py, "enum"),
+        "const" => intern!(py, "const"),
+        "multipleOf" => intern!(py, "multipleOf"),
+        "maximum" => intern!(py, "maximum"),
+        "exclusiveMaximum" => intern!(py, "exclusiveMaximum"),
+        "minimum" => intern!(py, "minimum"),
+        "exclusiveMinimum" => intern!(py, "exclusiveMinimum"),
+        "maxLength" => intern!(py, "maxLength"),
+        "minLength" => intern!(py, "minLength"),
+        "pattern" => intern!(py, "pattern"),
+        "format" => intern!(py, "format"),
+        "items" => intern!(py, "items"),
+        "prefixItems" => intern!(py, "prefixItems"),
+        "additionalItems" => intern!(py, "additionalItems"),
+        "contains" => intern!(py, "contains"),
+        "minContains" => intern!(py, "minContains"),
+        "maxContains" => intern!(py, "maxContains"),
+        "maxItems" => intern!(py, "maxItems"),
+        "minItems" => intern!(py, "minItems"),
+        "uniqueItems" => intern!(py, "uniqueItems"),
+        "unevaluatedItems" => intern!(py, "unevaluatedItems"),
+        "properties" => intern!(py, "properties"),
+        "patternProperties" => intern!(py, "patternProperties"),
+        "additionalProperties" => intern!(py, "additionalProperties"),
+        "propertyNames" => intern!(py, "propertyNames"),
+        "required" => intern!(py, "required"),
+        "dependentRequired" => intern!(py, "dependentRequired"),
+        "dependentSchemas" => intern!(py, "dependentSchemas"),
+        "dependencies" => intern!(py, "dependencies"),
+        "maxProperties" => intern!(py, "maxProperties"),
+        "minProperties" => intern!(py, "minProperties"),
+        "unevaluatedProperties" => intern!(py, "unevaluatedProperties"),
+        "allOf" => intern!(py, "allOf"),
+        "anyOf" => intern!(py, "anyOf"),
+        "oneOf" => intern!(py, "oneOf"),
+        "not" => intern!(py, "not"),
+        "if" => intern!(py, "if"),
+        "then" => intern!(py, "then"),
+        "else" => intern!(py, "else"),
+        "contentEncoding" => intern!(py, "contentEncoding"),
+        "contentMediaType" => intern!(py, "contentMediaType"),
+        "contentSchema" => intern!(py, "contentSchema"),
+        "title" => intern!(py, "title"),
+        "description" => intern!(py, "description"),
+        "default" => intern!(py, "default"),
+        "examples" => intern!(py, "examples"),
+        "readOnly" => intern!(py, "readOnly"),
+        "writeOnly" => intern!(py, "writeOnly"),
+        "deprecated" => intern!(py, "deprecated"),
+        "discriminator" => intern!(py, "discriminator"),
+        "nullable" => intern!(py, "nullable"),
+        _ => return None,
+    })
+}
+
+const MEMBER_NAMES_LIMIT: usize = 1024;
+
+thread_local! {
+    // Names `member` looks up outside the keyword table, such as the segments of a `$ref` read
+    // again for every reference to the same target. Each keeps the hash its string computed.
+    static MEMBER_NAMES: RefCell<AHashMap<Box<str>, Py<PyString>>> = RefCell::new(AHashMap::new());
+}
+
+// The returned string is held apart from the table, since comparing keys during the lookup may run
+// Python code that looks up names again.
+fn member_name<'py>(py: Python<'py>, name: &str) -> Bound<'py, PyString> {
+    MEMBER_NAMES.with(|names| {
+        let mut names = names.borrow_mut();
+        if let Some(known) = names.get(name) {
+            return known.bind(py).clone();
+        }
+        if names.len() == MEMBER_NAMES_LIMIT {
+            names.clear();
+        }
+        let string = PyString::new(py, name);
+        names.insert(name.into(), string.clone().unbind());
+        string
+    })
+}
+
 fn dict_get(dict: *mut ffi::PyObject, key: *mut ffi::PyObject) -> *mut ffi::PyObject {
     #[cfg(Py_GIL_DISABLED)]
     {
@@ -1116,6 +1219,23 @@ impl<'py> Object<'py, Pyo3> for Borrowed<'py, 'py, PyDict> {
 
     fn members(&self) -> PyMembers<'py> {
         PyMembers(DictCursor::new(*self))
+    }
+
+    fn values(&self) -> impl Iterator<Item = PyNode<'py>> {
+        PyValues(DictCursor::new(*self))
+    }
+
+    fn member(&self, name: &str) -> Option<PyNode<'py>> {
+        let py = self.py();
+        let value = match keyword_name(py, name) {
+            Some(key) => dict_get(self.as_ptr(), key.as_ptr()),
+            None => dict_get(self.as_ptr(), member_name(py, name).as_ptr()),
+        };
+        if value.is_null() {
+            None
+        } else {
+            Some(unsafe { Borrowed::from_ptr(py, value) })
+        }
     }
 
     fn try_for_each_name_node<B>(

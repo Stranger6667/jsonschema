@@ -1,6 +1,8 @@
+use jsonschema_value::{Json, Node, Object, SerdeJson};
 use serde_json::Value;
 
 use crate::{
+    node::{element, NodeOf},
     path::{JsonPointerNode, JsonPointerSegment},
     resource::unescape_segment,
 };
@@ -51,7 +53,7 @@ impl ParsedPointer {
     pub(crate) fn lookup<'a>(&self, document: &'a Value) -> Option<&'a Value> {
         self.segments
             .iter()
-            .try_fold(document, |target, token| token.step(target))
+            .try_fold(document, |target, token| token.step::<SerdeJson>(&target))
     }
 }
 
@@ -64,15 +66,14 @@ pub(crate) enum ParsedPointerSegment {
 impl ParsedPointerSegment {
     /// The child of `target` this segment names.
     #[inline]
-    pub(crate) fn step<'a>(&self, target: &'a Value) -> Option<&'a Value> {
-        match (self, target) {
-            (ParsedPointerSegment::Key(key), Value::Object(map)) => map.get(&**key),
-            (ParsedPointerSegment::Index(index), Value::Array(list)) => list.get(*index),
-            // A numeric token also names an object member, e.g. `/responses/200`
-            (ParsedPointerSegment::Index(index), Value::Object(map)) => {
-                map.get(index.to_string().as_str())
-            }
-            _ => None,
+    pub(crate) fn step<'a, J: Json>(&self, target: &NodeOf<'a, J>) -> Option<NodeOf<'a, J>> {
+        match self {
+            ParsedPointerSegment::Key(key) => target.as_object()?.member(key),
+            ParsedPointerSegment::Index(index) => match target.as_object() {
+                // A numeric token also names an object member, e.g. `/responses/200`
+                Some(object) => object.member(itoa::Buffer::new().format(*index)),
+                None => element::<J>(target, *index),
+            },
         }
     }
 }
@@ -80,7 +81,16 @@ impl ParsedPointerSegment {
 /// Look up a value by a JSON Pointer.
 ///
 /// Same lookup as `serde_json::Value::pointer`.
+#[must_use]
 pub fn pointer<'a>(document: &'a Value, pointer: &str) -> Option<&'a Value> {
+    pointer_node::<SerdeJson>(document, pointer)
+}
+
+/// [`pointer`] for a node of `J`.
+pub(crate) fn pointer_node<'a, J: Json>(
+    document: NodeOf<'a, J>,
+    pointer: &str,
+) -> Option<NodeOf<'a, J>> {
     if pointer.is_empty() {
         return Some(document);
     }
@@ -89,10 +99,9 @@ pub fn pointer<'a>(document: &'a Value, pointer: &str) -> Option<&'a Value> {
     }
     pointer.split('/').skip(1).map(unescape_segment).try_fold(
         document,
-        |target, token| match target {
-            Value::Object(map) => map.get(&*token),
-            Value::Array(list) => parse_index(&token).and_then(|x| list.get(x)),
-            _ => None,
+        |target, token| match target.as_object() {
+            Some(object) => object.member(&token),
+            None => parse_index(&token).and_then(|index| element::<J>(&target, index)),
         },
     )
 }

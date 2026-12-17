@@ -7,6 +7,7 @@ mod draft;
 mod error;
 mod list;
 pub mod meta;
+mod node;
 mod path;
 mod pointer;
 mod registry;
@@ -24,6 +25,7 @@ pub use draft::Draft;
 pub use error::{Error, UriError};
 pub use fluent_uri::{Iri, IriRef, Uri, UriRef};
 pub use list::List;
+pub use node::DocumentNode;
 #[doc(hidden)]
 pub use path::{write_escaped_str, write_index};
 pub use path::{JsonPointerNode, JsonPointerSegment};

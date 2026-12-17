@@ -5,6 +5,8 @@
 ### Added
 
 - **SQLite**: `jsonschema-sqlite` package on PyPI for loading the extension from Python.
+- `CanonicalizeOptions::canonicalize_for` for canonicalizing schemas held in a custom JSON representation.
+- `Registry::prepare_with`, `Draft::detect_node` and `Draft::subresource_nodes` for schemas held in a custom JSON representation.
 - **SQLite**: `jsonschema-sqlite`, a SQLite extension for validating JSON in queries and `CHECK` constraints.
 - `referencing::OpenApi` for adding an Open API document to a `Registry`, which resolves references to an `$id` or `$anchor` declared in its Schema Objects and to its `$self`.
 - `canonical::CanonicalizeOptions::prepare_openapi` for canonicalizing the Schema Objects of an Open API document.

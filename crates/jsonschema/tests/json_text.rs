@@ -3,7 +3,7 @@ use jsonschema::{
     json::{JsonText, JsonTextNode, Node, Object},
     Keyword, ValidationError,
 };
-use serde_json::{json, Number};
+use serde_json::{json, Number, Value};
 use test_case::test_case;
 
 struct EvenLength;
@@ -64,4 +64,25 @@ fn number_formats_read_json_text(text: &str, valid: bool) {
     let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
     assert_eq!(validator.is_valid(document.root()), valid);
     assert_eq!(validator.validate(document.root()).is_ok(), valid);
+}
+
+#[test_case(
+    r##"{"$defs": {"low": {"minimum": 1}}, "allOf": [{"$ref": "#/$defs/low"}, {"maximum": 5}]}"##,
+    &Ok(json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+            {"type": ["null", "boolean", "string", "array", "object"]},
+            {"type": "number", "minimum": 1, "maximum": 5}
+        ]
+    }))
+    ; "reference into the document"
+)]
+#[test_case(r#"{"type": 1}"#, &Err("schema validation failed: 1 is not valid under any of the schemas listed in the 'anyOf' keyword".to_string()) ; "invalid schema")]
+fn canonicalize_reads_json_text(text: &str, expected: &Result<Value, String>) {
+    let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
+    let canonical = jsonschema::canonical::options()
+        .canonicalize_for::<JsonText>(document.root())
+        .map(|schema| schema.to_json_schema())
+        .map_err(|error| error.to_string());
+    assert_eq!(&canonical, expected);
 }

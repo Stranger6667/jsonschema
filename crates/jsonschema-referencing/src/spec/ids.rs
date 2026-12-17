@@ -1,28 +1,29 @@
 //! Extracting schema ID.
-use serde_json::Value;
+use std::borrow::Cow;
 
-pub(crate) fn dollar_id(contents: &Value) -> Option<&str> {
-    contents
-        .as_object()
-        .and_then(|obj| obj.get("$id"))
-        .and_then(|id| id.as_str())
+use jsonschema_value::{Json, Node, Object};
+
+use crate::node::{string_member, NodeOf};
+
+pub(crate) fn dollar_id<'a, J: Json>(contents: &NodeOf<'a, J>) -> Option<Cow<'a, str>> {
+    string_member::<J>(contents, "$id")
 }
 
-pub(crate) fn legacy_dollar_id(contents: &Value) -> Option<&str> {
-    legacy(contents, "$id")
+pub(crate) fn legacy_dollar_id<'a, J: Json>(contents: &NodeOf<'a, J>) -> Option<Cow<'a, str>> {
+    legacy::<J>(contents, "$id")
 }
 
-pub(crate) fn legacy_id(contents: &Value) -> Option<&str> {
-    legacy(contents, "id")
+pub(crate) fn legacy_id<'a, J: Json>(contents: &NodeOf<'a, J>) -> Option<Cow<'a, str>> {
+    legacy::<J>(contents, "id")
 }
 
 /// The identifier under `keyword`, which a sibling `$ref` overrides.
-fn legacy<'a>(contents: &'a Value, keyword: &str) -> Option<&'a str> {
+fn legacy<'a, J: Json>(contents: &NodeOf<'a, J>, keyword: &str) -> Option<Cow<'a, str>> {
     let object = contents.as_object()?;
     // Most objects have no identifier, which one lookup tells.
-    let id = object.get(keyword)?;
-    if object.contains_key("$ref") {
+    let id = object.member(keyword)?;
+    if object.member("$ref").is_some() {
         return None;
     }
-    id.as_str().filter(|id| !id.starts_with('#'))
+    id.as_string().filter(|id| !id.starts_with('#'))
 }

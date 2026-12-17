@@ -1,15 +1,19 @@
 use std::{
+    borrow::Cow,
     fmt,
     sync::{Arc, LazyLock},
 };
 
 use ahash::AHashMap;
 use fluent_uri::Uri;
+use jsonschema_value::{HoldsValues, NodeIdentity, SerdeJson};
 use serde_json::Value;
 
 use crate::{
     cache::{SharedUriCache, UriCache},
-    meta, uri,
+    meta,
+    node::{identity, string_member, DocumentNode, NodeOf},
+    uri,
     vocabularies::{self, VocabularySet},
     Anchor, DefaultRetriever, Draft, Error, Resolver, ResourceRef, Retrieve,
 };
@@ -79,14 +83,23 @@ impl fmt::Debug for RegistryBuilder<'_> {
 /// # Ok(())
 /// # }
 /// ```
-#[derive(Debug, Clone)]
-pub struct Registry<'a> {
+#[derive(Clone)]
+pub struct Registry<'a, N = &'a Value> {
     baseline: Option<&'a Registry<'a>>,
     resolution_cache: SharedUriCache,
     known_resources: KnownResources,
-    index: Index<'a>,
+    index: Index<N>,
     /// Whether this registry or one below it holds an Open API document.
     has_openapi_documents: bool,
+}
+
+impl<N> fmt::Debug for Registry<'_, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Registry")
+            .field("has_baseline", &self.baseline.is_some())
+            .field("known_resources", &self.known_resources)
+            .finish_non_exhaustive()
+    }
 }
 
 impl<'a> RegistryBuilder<'a> {
@@ -239,8 +252,9 @@ impl<'a> RegistryBuilder<'a> {
             .unwrap_or_default();
         let mut documents = ResourceStore::new();
         let mut resolution_cache = UriCache::new();
-        let (custom_metaschemas, index_data) = build::index_resources(
+        let (custom_metaschemas, index_data) = build::index_resources::<SerdeJson>(
             self.pending,
+            [],
             self.references,
             self.baseline,
             &*self.retriever,
@@ -310,6 +324,56 @@ impl<'a> RegistryBuilder<'a> {
     }
 }
 
+impl<'a> RegistryBuilder<'a> {
+    /// Build the registry with `documents`, held in another JSON representation, each at its URI.
+    ///
+    /// # Errors
+    ///
+    /// As [`RegistryBuilder::prepare`], and if a URI is invalid.
+    pub fn prepare_with<J: HoldsValues>(
+        self,
+        documents: impl IntoIterator<Item = (impl AsRef<str>, NodeOf<'a, J>)>,
+    ) -> Result<Registry<'a, NodeOf<'a, J>>, Error>
+    where
+        NodeOf<'a, J>: DocumentNode<Json = J>,
+    {
+        let roots = documents
+            .into_iter()
+            .map(|(uri, root)| Ok((uri::from_str(uri.as_ref().trim_end_matches('#'))?, root)))
+            .collect::<Result<Vec<_>, Error>>()?;
+        let mut known_resources = self
+            .baseline
+            .map(|b| b.known_resources.clone())
+            .unwrap_or_default();
+        let mut documents = ResourceStore::new();
+        let mut resolution_cache = UriCache::new();
+        let (custom_metaschemas, index_data) = build::index_resources::<J>(
+            self.pending,
+            roots,
+            self.references,
+            self.baseline,
+            &*self.retriever,
+            &mut documents,
+            &mut known_resources,
+            &mut resolution_cache,
+            self.draft,
+            self.retrieve_known_draft_meta_schemas,
+            self.skip_ignored_conditionals,
+        )?;
+        build::validate_custom_metaschemas(&custom_metaschemas, &known_resources)?;
+        Ok(Registry {
+            baseline: self.baseline,
+            resolution_cache: resolution_cache.into_shared(),
+            known_resources,
+            has_openapi_documents: !index_data.openapi_documents.is_empty()
+                || self
+                    .baseline
+                    .is_some_and(|baseline| baseline.has_openapi_documents),
+            index: index_data,
+        })
+    }
+}
+
 impl<'a> Registry<'a> {
     #[allow(clippy::new_ret_no_self)]
     #[must_use]
@@ -359,7 +423,7 @@ impl<'a> Registry<'a> {
             let key = Arc::new(parsed);
             let draft = Draft::default().detect(schema);
             known_resources.insert((*key).clone());
-            documents.insert(key, Arc::new(StoredResource::borrowed(schema, draft)));
+            documents.insert(key, Arc::new(StoredResource::borrowed(*schema, draft)));
         }
 
         let mut resolution_cache = UriCache::with_capacity(35);
@@ -374,6 +438,9 @@ impl<'a> Registry<'a> {
             has_openapi_documents: false,
         }
     }
+}
+
+impl<'a, N: DocumentNode + 'a> Registry<'a, N> {
     /// Returns `true` if the registry contains a resource at the given URI.
     ///
     /// Returns `false` if the URI is malformed.
@@ -389,7 +456,7 @@ impl<'a> Registry<'a> {
     ///
     /// The returned resolver borrows from this registry and cannot outlive it.
     #[must_use]
-    pub fn resolver(&self, base_uri: Uri<String>) -> Resolver<'_> {
+    pub fn resolver(&self, base_uri: Uri<String>) -> Resolver<'_, N> {
         Resolver::new(self, Arc::new(base_uri))
     }
 
@@ -398,12 +465,11 @@ impl<'a> Registry<'a> {
     /// A `$schema` naming a custom meta-schema is the one case where `contents` decides: its
     /// `$vocabulary` is read from the registry.
     #[must_use]
-    pub fn find_vocabularies(&self, draft: Draft, contents: &Value) -> VocabularySet {
-        let declared = contents
-            .as_object()
-            .and_then(|obj| obj.get("$schema"))
-            .and_then(Value::as_str);
-        self.vocabularies_declared(draft, declared)
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn find_vocabularies(&self, draft: Draft, contents: NodeOf<'_, N::Json>) -> VocabularySet {
+        let declared = string_member::<N::Json>(&contents, "$schema");
+        self.vocabularies_declared(draft, declared.as_deref())
     }
 
     /// The vocabulary set `draft` puts in effect under a `$schema` of `declared`.
@@ -420,7 +486,8 @@ impl<'a> Registry<'a> {
                     if let Ok(mut uri) = uri::from_str(specification) {
                         uri.set_fragment(None);
                         if let Some(resource) = self.resource_by_uri(&uri) {
-                            if let Ok(Some(vocabularies)) = vocabularies::find(resource.contents())
+                            if let Ok(Some(vocabularies)) =
+                                vocabularies::find::<N::Json>(&resource.contents())
                             {
                                 return vocabularies;
                             }
@@ -450,24 +517,29 @@ impl<'a> Registry<'a> {
     pub(crate) fn id_of<'s>(
         &'s self,
         uri: &Uri<String>,
-        resource: ResourceRef<'s>,
-    ) -> Option<&'s str> {
+        resource: &ResourceRef<'s, N::Json>,
+    ) -> Option<Cow<'s, str>> {
         if self.has_openapi_documents {
             return self.id_among_openapi_documents(uri, resource);
         }
-        resource.id()
+        resource.node_id()
     }
 
     #[cold]
     fn id_among_openapi_documents<'s>(
         &'s self,
         uri: &Uri<String>,
-        resource: ResourceRef<'s>,
-    ) -> Option<&'s str> {
-        if self.openapi_documents_contain(resource.contents()) {
-            return self.openapi_base(uri).filter(|base| *base != uri.as_str());
+        resource: &ResourceRef<'s, N::Json>,
+    ) -> Option<Cow<'s, str>> {
+        if identity::<N::Json>(&resource.contents())
+            .is_some_and(|contents| self.openapi_documents_contain(contents))
+        {
+            return self
+                .openapi_base(uri)
+                .filter(|base| *base != uri.as_str())
+                .map(Cow::Borrowed);
         }
-        resource.id()
+        resource.node_id()
     }
 
     fn openapi_base(&self, uri: &Uri<String>) -> Option<&str> {
@@ -483,15 +555,15 @@ impl<'a> Registry<'a> {
 
     /// Whether `contents` is an Open API document added to this registry or one below it.
     #[inline]
-    pub(crate) fn is_openapi_document(&self, contents: &Value) -> bool {
-        self.has_openapi_documents && self.openapi_documents_contain(contents)
+    pub(crate) fn is_openapi_document(&self, contents: &NodeOf<'_, N::Json>) -> bool {
+        self.has_openapi_documents
+            && identity::<N::Json>(contents)
+                .is_some_and(|contents| self.openapi_documents_contain(contents))
     }
 
     #[cold]
-    fn openapi_documents_contain(&self, contents: &Value) -> bool {
-        self.index
-            .openapi_documents
-            .contains(&build::schema_ptr(contents))
+    fn openapi_documents_contain(&self, contents: NodeIdentity) -> bool {
+        self.index.openapi_documents.contains(&contents)
             || self
                 .baseline
                 .is_some_and(|baseline| baseline.openapi_documents_contain(contents))
@@ -500,9 +572,9 @@ impl<'a> Registry<'a> {
     #[inline]
     /// The `$schema` above `contents` its vocabularies come from, when its resource root does not
     /// decide them.
-    pub(crate) fn nested_dialect(&self, contents: &Value) -> Option<&str> {
+    pub(crate) fn nested_dialect(&self, contents: NodeIdentity) -> Option<&str> {
         if !self.index.nested_dialects.is_empty() {
-            if let Some(dialect) = self.index.nested_dialects.get(&build::schema_ptr(contents)) {
+            if let Some(dialect) = self.index.nested_dialects.get(&contents) {
                 return Some(dialect);
             }
         }
@@ -510,25 +582,32 @@ impl<'a> Registry<'a> {
             .and_then(|baseline| baseline.nested_dialect(contents))
     }
 
-    pub(crate) fn resource_by_uri(&self, uri: &Uri<String>) -> Option<ResourceRef<'_>> {
+    pub(crate) fn resource_by_uri(&self, uri: &Uri<String>) -> Option<ResourceRef<'_, N::Json>> {
         self.index
             .resources
             .get(uri)
             .and_then(IndexedResource::resolve)
             .or_else(|| {
-                self.baseline
-                    .and_then(|baseline| baseline.resource_by_uri(uri))
+                let resource = self.baseline?.resource_by_uri(uri)?;
+                Some(ResourceRef::from_node(
+                    N::Json::value_node(resource.contents()),
+                    resource.draft(),
+                ))
             })
     }
 
-    pub(crate) fn anchor(&self, uri: &Uri<String>, name: &str) -> Result<Anchor<'_>, Error> {
+    pub(crate) fn anchor(
+        &self,
+        uri: &Uri<String>,
+        name: &str,
+    ) -> Result<Anchor<'_, N::Json>, Error> {
         if let Some(anchor) = self.anchor_exact(uri, name) {
             return Ok(anchor);
         }
 
         if let Some(resource) = self.resource_by_uri(uri) {
-            if let Some(id) = self.id_of(uri, resource) {
-                let canonical = uri::from_str(id)?;
+            if let Some(id) = self.id_of(uri, &resource) {
+                let canonical = uri::from_str(&id)?;
                 if let Some(anchor) = self.anchor_exact(&canonical, name) {
                     return Ok(anchor);
                 }
@@ -557,9 +636,9 @@ impl<'a> Registry<'a> {
         if let Some(resource) = self.resource_by_uri(uri) {
             // An `$id` equal to `uri` indexes no other anchors
             if let Some(Ok(canonical)) = self
-                .id_of(uri, resource)
+                .id_of(uri, &resource)
                 .filter(|id| *id != uri.as_str())
-                .map(uri::from_str)
+                .map(|id| uri::from_str(&id))
             {
                 self.for_each_anchor_name(&canonical, &mut visit_dynamic);
             }
@@ -577,7 +656,7 @@ impl<'a> Registry<'a> {
         }
     }
 
-    fn local_anchor_by_uri(&self, uri: &Uri<String>, name: &str) -> Option<Anchor<'_>> {
+    fn local_anchor_by_uri(&self, uri: &Uri<String>, name: &str) -> Option<Anchor<'_, N::Json>> {
         self.index
             .anchors
             .get(uri)
@@ -585,10 +664,25 @@ impl<'a> Registry<'a> {
             .and_then(IndexedAnchor::resolve)
     }
 
-    fn anchor_exact(&self, uri: &Uri<String>, name: &str) -> Option<Anchor<'_>> {
+    fn anchor_exact(&self, uri: &Uri<String>, name: &str) -> Option<Anchor<'_, N::Json>> {
         self.local_anchor_by_uri(uri, name).or_else(|| {
-            self.baseline_holding(uri)
-                .and_then(|baseline| baseline.anchor_exact(uri, name))
+            let anchor = self.baseline_holding(uri)?.anchor_exact(uri, name)?;
+            Some(match anchor {
+                Anchor::Default { name, resource } => Anchor::Default {
+                    name,
+                    resource: ResourceRef::from_node(
+                        N::Json::value_node(resource.contents()),
+                        resource.draft(),
+                    ),
+                },
+                Anchor::Dynamic { name, resource } => Anchor::Dynamic {
+                    name,
+                    resource: ResourceRef::from_node(
+                        N::Json::value_node(resource.contents()),
+                        resource.draft(),
+                    ),
+                },
+            })
         })
     }
 

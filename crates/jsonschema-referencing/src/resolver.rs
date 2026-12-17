@@ -2,30 +2,46 @@ use core::fmt;
 use std::{borrow::Cow, sync::Arc};
 
 use fluent_uri::Uri;
+use jsonschema_value::{Json, Node};
 use serde_json::Value;
 
 use crate::{
-    list::List, spec::openapi, Anchor, Draft, Error, Registry, ResourceRef, VocabularySet,
+    list::List,
+    node::{has_member, identity, member, DocumentNode, NodeOf},
+    spec::openapi,
+    Anchor, Draft, Error, Registry, ResourceRef, VocabularySet,
 };
+
+type JsonOf<N> = <N as DocumentNode>::Json;
+type ContentsOf<'r, N> = NodeOf<'r, JsonOf<N>>;
 
 /// A reference resolver.
 ///
 /// Resolves references against the base URI and looks up the result in the registry.
-#[derive(Clone)]
-pub struct Resolver<'r> {
-    pub(crate) registry: &'r Registry<'r>,
+pub struct Resolver<'r, N = &'r Value> {
+    pub(crate) registry: &'r Registry<'r, N>,
     base_uri: Arc<Uri<String>>,
     scopes: List<Uri<String>>,
 }
 
-impl PartialEq for Resolver<'_> {
+impl<N> Clone for Resolver<'_, N> {
+    fn clone(&self) -> Self {
+        Self {
+            registry: self.registry,
+            base_uri: Arc::clone(&self.base_uri),
+            scopes: self.scopes.clone(),
+        }
+    }
+}
+
+impl<N> PartialEq for Resolver<'_, N> {
     fn eq(&self, other: &Self) -> bool {
         self.base_uri == other.base_uri
     }
 }
-impl Eq for Resolver<'_> {}
+impl<N> Eq for Resolver<'_, N> {}
 
-impl fmt::Debug for Resolver<'_> {
+impl<N> fmt::Debug for Resolver<'_, N> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Resolver")
             .field("base_uri", &self.base_uri.as_str())
@@ -46,9 +62,9 @@ impl fmt::Debug for Resolver<'_> {
     }
 }
 
-impl<'r> Resolver<'r> {
+impl<'r, N: DocumentNode + 'r> Resolver<'r, N> {
     #[inline]
-    pub(crate) fn new(registry: &'r Registry<'r>, base_uri: Arc<Uri<String>>) -> Self {
+    pub(crate) fn new(registry: &'r Registry<'r, N>, base_uri: Arc<Uri<String>>) -> Self {
         Self {
             registry,
             base_uri,
@@ -66,7 +82,7 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// If the reference cannot be resolved or is invalid.
-    pub fn lookup(&self, reference: &str) -> Result<Resolved<'r>, Error> {
+    pub fn lookup(&self, reference: &str) -> Result<Resolved<'r, N>, Error> {
         let target = self.lookup_target(reference)?;
         Ok(self.enter(&target))
     }
@@ -81,7 +97,7 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// If the reference cannot be resolved or is invalid.
-    pub fn lookup_dynamic_ref(&self, reference: &str) -> Result<Resolved<'r>, Error> {
+    pub fn lookup_dynamic_ref(&self, reference: &str) -> Result<Resolved<'r, N>, Error> {
         let target = self.lookup_target(reference)?;
         self.enter_dynamic_ref(&target)
     }
@@ -96,7 +112,7 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// If the reference cannot be resolved or is invalid.
-    pub fn lookup_target(&self, reference: &str) -> Result<Target<'r>, Error> {
+    pub fn lookup_target(&self, reference: &str) -> Result<Target<'r, N>, Error> {
         let (uri, fragment) = if let Some(reference) = reference.strip_prefix('#') {
             (self.base_uri.clone(), reference)
         } else {
@@ -118,13 +134,15 @@ impl<'r> Resolver<'r> {
         };
         // Under its retrieval URI, a resource is based at its `$id`. Under its `$id` URI it already
         // is, and resolving a relative `$id` again would not lead back to the same resource.
-        let uri = match self.registry.id_of(&uri, retrieved) {
+        let uri = match self.registry.id_of(&uri, &retrieved) {
             Some(id) => {
-                let canonical = self.registry.resolve_uri(&uri.borrow(), id)?;
+                let canonical = self.registry.resolve_uri(&uri.borrow(), &id)?;
                 if self
                     .registry
                     .resource_by_uri(&canonical)
-                    .is_some_and(|resource| std::ptr::eq(resource.contents(), retrieved.contents()))
+                    .is_some_and(|resource| {
+                        resource.contents().identity() == retrieved.contents().identity()
+                    })
                 {
                     canonical
                 } else {
@@ -141,9 +159,9 @@ impl<'r> Resolver<'r> {
             let mut pointer = fragment;
             let inside;
             let mut entered = false;
-            if self.registry.is_openapi_document(retrieved.contents()) {
+            if self.registry.is_openapi_document(&resource.contents()) {
                 if let Some(schema_object) =
-                    enter_openapi_schema_object(retrieved, fragment, &resolver)?
+                    enter_openapi_schema_object(resource.clone(), fragment, &resolver)?
                 {
                     if schema_object.pointer.is_empty() {
                         return Ok(Target {
@@ -214,7 +232,7 @@ impl<'r> Resolver<'r> {
     /// Enter a target returned by [`Resolver::lookup_target`] on a resolver with this base URI.
     #[doc(hidden)]
     #[must_use]
-    pub fn enter(&self, target: &Target<'r>) -> Resolved<'r> {
+    pub fn enter(&self, target: &Target<'r, N>) -> Resolved<'r, N> {
         #[cfg(debug_assertions)]
         assert_eq!(
             target.origin, self.base_uri,
@@ -229,7 +247,7 @@ impl<'r> Resolver<'r> {
                 // A pointer that lands in an embedded resource also leaves the current one.
                 let leaves = target.document != self.base_uri || *base_uri != target.document;
                 let resolver = self.moved(Arc::clone(base_uri), leaves);
-                Resolved::new(contents, resolver, *draft)
+                Resolved::new(contents.clone(), resolver, *draft)
             }
             TargetKind::DynamicAnchor { resource, .. } => Resolved::new(
                 resource.contents(),
@@ -244,7 +262,7 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// If the target is a dynamic anchor that cannot be resolved in this dynamic scope.
-    pub fn enter_dynamic_ref(&self, target: &Target<'r>) -> Result<Resolved<'r>, Error> {
+    pub fn enter_dynamic_ref(&self, target: &Target<'r, N>) -> Result<Resolved<'r, N>, Error> {
         match &target.kind {
             TargetKind::Resolved { .. } => Ok(self.enter(target)),
             TargetKind::DynamicAnchor { name, resource } => {
@@ -253,7 +271,7 @@ impl<'r> Resolver<'r> {
                     target.origin, self.base_uri,
                     "a target is entered on a resolver with the base URI it was resolved from"
                 );
-                crate::anchor::resolve_dynamic(name, *resource, &target.document, self)
+                crate::anchor::resolve_dynamic(name, resource.clone(), &target.document, self)
             }
         }
     }
@@ -269,12 +287,12 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// This method can return any error that [`Resolver::lookup`] can return.
-    pub fn lookup_recursive_ref(&self) -> Result<Resolved<'r>, Error> {
+    pub fn lookup_recursive_ref(&self) -> Result<Resolved<'r, N>, Error> {
         let mut resolved = self.lookup("#")?;
-        if self.has_recursive_anchor(resolved.contents) {
+        if self.has_recursive_anchor(resolved.contents.clone()) {
             for uri in &self.dynamic_scope() {
                 let next = self.lookup(uri.as_str())?;
-                if self.has_recursive_anchor(next.contents) {
+                if self.has_recursive_anchor(next.contents.clone()) {
                     resolved = next;
                 }
             }
@@ -285,17 +303,22 @@ impl<'r> Resolver<'r> {
     /// Whether `contents` is an Open API document of the registry.
     #[doc(hidden)]
     #[must_use]
-    pub fn is_openapi_document(&self, contents: &Value) -> bool {
-        self.registry.is_openapi_document(contents)
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn is_openapi_document(&self, contents: ContentsOf<'_, N>) -> bool {
+        self.registry.is_openapi_document(&contents)
     }
 
     /// Whether `contents`, the root of a resource, has `$recursiveAnchor: true`. An Open API
     /// document is not a schema, so it has none.
     #[doc(hidden)]
     #[must_use]
-    pub fn has_recursive_anchor(&self, contents: &Value) -> bool {
-        contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
-            && !self.registry.is_openapi_document(contents)
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn has_recursive_anchor(&self, contents: ContentsOf<'_, N>) -> bool {
+        member::<JsonOf<N>>(&contents, "$recursiveAnchor").and_then(|anchor| anchor.as_boolean())
+            == Some(true)
+            && !self.registry.is_openapi_document(&contents)
     }
 
     #[inline]
@@ -303,7 +326,7 @@ impl<'r> Resolver<'r> {
         &self,
         uri: &'a Uri<String>,
         name: &'a str,
-    ) -> Result<Anchor<'r>, Error> {
+    ) -> Result<Anchor<'r, JsonOf<N>>, Error> {
         self.registry.anchor(uri, name)
     }
 
@@ -313,9 +336,11 @@ impl<'r> Resolver<'r> {
     ///
     /// Returns an error if the resource id cannot be resolved against the base URI of this resolver.
     #[inline]
-    pub fn in_subresource(&self, subresource: ResourceRef<'_>) -> Result<Self, Error> {
-        if let Some(id) = subresource.id() {
-            let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), id)?;
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn in_subresource<J: Json>(&self, subresource: ResourceRef<'_, J>) -> Result<Self, Error> {
+        if let Some(id) = subresource.node_id() {
+            let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), &id)?;
             Ok(Resolver {
                 registry: self.registry,
                 base_uri,
@@ -333,11 +358,13 @@ impl<'r> Resolver<'r> {
     /// # Errors
     ///
     /// Returns an error if the resource id cannot be resolved against the base URI of this resolver.
-    pub fn descend_into(&self, subresource: ResourceRef<'_>) -> Result<Self, Error> {
-        let Some(id) = subresource.id() else {
+    // By value, as every entry point taking a node.
+    #[allow(clippy::needless_pass_by_value)]
+    pub fn descend_into<J: Json>(&self, subresource: ResourceRef<'_, J>) -> Result<Self, Error> {
+        let Some(id) = subresource.node_id() else {
             return Ok(self.clone());
         };
-        let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), id)?;
+        let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), &id)?;
         // `moved` pushes this resource onto an empty scope for a reference that stays in it.
         let scopes = if base_uri == self.base_uri
             || self.scopes.iter().next() == Some(self.base_uri.as_ref())
@@ -362,12 +389,14 @@ impl<'r> Resolver<'r> {
     /// The base URI of the resource found under `uri`: its `$id`, when the resource is there too.
     pub(crate) fn base_of(&self, uri: &Arc<Uri<String>>) -> Result<Arc<Uri<String>>, Error> {
         if let Some(resource) = self.registry.resource_by_uri(uri) {
-            if let Some(id) = self.registry.id_of(uri, resource) {
-                let canonical = self.registry.resolve_uri(&uri.borrow(), id)?;
+            if let Some(id) = self.registry.id_of(uri, &resource) {
+                let canonical = self.registry.resolve_uri(&uri.borrow(), &id)?;
                 if self
                     .registry
                     .resource_by_uri(&canonical)
-                    .is_some_and(|found| std::ptr::eq(found.contents(), resource.contents()))
+                    .is_some_and(|found| {
+                        found.contents().identity() == resource.contents().identity()
+                    })
                 {
                     return Ok(canonical);
                 }
@@ -431,14 +460,14 @@ impl<'r> Resolver<'r> {
             .any(|uri| matches!(self.registry.anchor(uri, name), Ok(Anchor::Dynamic { .. })))
     }
     #[inline]
-    fn evolve(&self, base_uri: Arc<Uri<String>>) -> Resolver<'r> {
+    fn evolve(&self, base_uri: Arc<Uri<String>>) -> Resolver<'r, N> {
         let leaves = base_uri != self.base_uri;
         self.moved(base_uri, leaves)
     }
     /// This resolver based at `base_uri`; the current resource joins the dynamic scope when the
     /// scope is empty or `leaves` is set.
     #[inline]
-    fn moved(&self, base_uri: Arc<Uri<String>>, leaves: bool) -> Resolver<'r> {
+    fn moved(&self, base_uri: Arc<Uri<String>>, leaves: bool) -> Resolver<'r, N> {
         if !self.base_uri.as_str().is_empty() && (self.scopes.is_empty() || leaves) {
             Resolver {
                 registry: self.registry,
@@ -467,18 +496,20 @@ impl<'r> Resolver<'r> {
     /// that its resource root does not decide, or of the containing resource root (the resolver's
     /// base URI), so a `$schema`-less subschema inherits it.
     #[must_use]
-    pub fn find_vocabularies(&self, draft: Draft, contents: &Value) -> VocabularySet {
-        if contents.get("$schema").is_some() {
+    pub fn find_vocabularies(&self, draft: Draft, contents: ContentsOf<'_, N>) -> VocabularySet {
+        if has_member::<JsonOf<N>>(&contents, "$schema") {
             return self.registry.find_vocabularies(draft, contents);
         }
-        if let Some(declared) = self.registry.nested_dialect(contents) {
+        if let Some(declared) =
+            identity::<JsonOf<N>>(&contents).and_then(|schema| self.registry.nested_dialect(schema))
+        {
             return self.registry.vocabularies_declared(draft, Some(declared));
         }
         // An Open API document is not a schema, so it declares no `$schema`.
         if let Some(resource) = self
             .registry
             .resource_by_uri(self.base_uri.as_ref())
-            .filter(|resource| !self.registry.is_openapi_document(resource.contents()))
+            .filter(|resource| !self.registry.is_openapi_document(&resource.contents()))
         {
             return self.registry.find_vocabularies(draft, resource.contents());
         }
@@ -487,10 +518,10 @@ impl<'r> Resolver<'r> {
 }
 
 /// A JSON Pointer into an Open API document, split at the Schema Object on its way.
-struct PointerInSchemaObject<'r, 'f> {
-    schema: ResourceRef<'r>,
+struct PointerInSchemaObject<'r, 'f, N: DocumentNode> {
+    schema: ResourceRef<'r, JsonOf<N>>,
     /// Based at the Schema Object.
-    resolver: Resolver<'r>,
+    resolver: Resolver<'r, N>,
     /// The pointer inside the Schema Object, as a URI fragment. Empty at its root.
     pointer: Cow<'f, str>,
 }
@@ -498,24 +529,27 @@ struct PointerInSchemaObject<'r, 'f> {
 /// Split `fragment`, a JSON Pointer into an Open API document, at the Schema Object on its way.
 /// The Schema Object is a schema, while the objects around it are not.
 #[cold]
-fn enter_openapi_schema_object<'r, 'f>(
-    document: ResourceRef<'r>,
+// By value, as every entry point taking a node.
+#[allow(clippy::needless_pass_by_value)]
+fn enter_openapi_schema_object<'r, 'f, N: DocumentNode + 'r>(
+    document: ResourceRef<'r, JsonOf<N>>,
     fragment: &'f str,
-    resolver: &Resolver<'r>,
-) -> Result<Option<PointerInSchemaObject<'r, 'f>>, Error> {
+    resolver: &Resolver<'r, N>,
+) -> Result<Option<PointerInSchemaObject<'r, 'f, N>>, Error> {
     let decoded = percent_encoding::percent_decode_str(&fragment[1..])
         .decode_utf8()
         .map_err(|error| Error::invalid_percent_encoding(fragment, error))?;
-    let Some(entered) = openapi::enter_schema_object(document.contents(), &decoded) else {
+    let Some(entered) = openapi::enter_schema_object::<JsonOf<N>>(document.contents(), &decoded)
+    else {
         return Ok(None);
     };
-    let draft = openapi::schema_draft(document.draft(), entered.contents);
-    let schema = ResourceRef::new(entered.contents, draft);
+    let draft = openapi::schema_draft::<JsonOf<N>>(document.draft(), &entered.contents);
+    let schema = ResourceRef::from_node(entered.contents, draft);
     // A call of `Resolver::in_subresource` here would stop its inlining at its other call site.
-    let base_uri = match schema.id() {
+    let base_uri = match schema.node_id() {
         Some(id) => resolver
             .registry
-            .resolve_uri(&resolver.base_uri.borrow(), id)?,
+            .resolve_uri(&resolver.base_uri.borrow(), &id)?,
         None => Arc::clone(&resolver.base_uri),
     };
     Ok(Some(PointerInSchemaObject {
@@ -538,17 +572,35 @@ fn enter_openapi_schema_object<'r, 'f>(
 
 /// A reference resolved by [`Resolver::lookup_target`], before entering the dynamic scope.
 #[doc(hidden)]
-#[derive(Debug, Clone)]
-pub struct Target<'r> {
+pub struct Target<'r, N: DocumentNode + 'r = &'r Value> {
     /// The base URI the reference was resolved from.
     #[cfg(debug_assertions)]
     origin: Arc<Uri<String>>,
     /// The document the reference names.
     document: Arc<Uri<String>>,
-    kind: TargetKind<'r>,
+    kind: TargetKind<'r, N>,
 }
 
-impl Target<'_> {
+impl<'r, N: DocumentNode + 'r> Clone for Target<'r, N> {
+    fn clone(&self) -> Self {
+        Self {
+            #[cfg(debug_assertions)]
+            origin: Arc::clone(&self.origin),
+            document: Arc::clone(&self.document),
+            kind: self.kind.clone(),
+        }
+    }
+}
+
+impl<'r, N: DocumentNode + 'r> fmt::Debug for Target<'r, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Target")
+            .field("document", &self.document.as_str())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'r, N: DocumentNode + 'r> Target<'r, N> {
     /// The document the reference names, before a JSON Pointer fragment enters any resource
     /// embedded in it.
     #[must_use]
@@ -557,32 +609,64 @@ impl Target<'_> {
     }
 }
 
-#[derive(Debug, Clone)]
-enum TargetKind<'r> {
+enum TargetKind<'r, N: DocumentNode + 'r> {
     Resolved {
-        contents: &'r Value,
+        contents: ContentsOf<'r, N>,
         base_uri: Arc<Uri<String>>,
         draft: Draft,
     },
     /// `$dynamicRef` resolves it in the dynamic scope it is entered in.
     DynamicAnchor {
         name: &'r str,
-        resource: ResourceRef<'r>,
+        resource: ResourceRef<'r, JsonOf<N>>,
     },
 }
 
+impl<'r, N: DocumentNode + 'r> Clone for TargetKind<'r, N> {
+    fn clone(&self) -> Self {
+        match self {
+            TargetKind::Resolved {
+                contents,
+                base_uri,
+                draft,
+            } => TargetKind::Resolved {
+                contents: contents.clone(),
+                base_uri: Arc::clone(base_uri),
+                draft: *draft,
+            },
+            TargetKind::DynamicAnchor { name, resource } => TargetKind::DynamicAnchor {
+                name,
+                resource: resource.clone(),
+            },
+        }
+    }
+}
+
 /// A reference resolved to its contents by a [`Resolver`].
-#[derive(Debug)]
-pub struct Resolved<'r> {
+pub struct Resolved<'r, N: DocumentNode + 'r = &'r Value> {
     /// The contents of the resolved reference.
-    contents: &'r Value,
+    contents: ContentsOf<'r, N>,
     /// Resolver for references inside `contents`.
-    resolver: Resolver<'r>,
+    resolver: Resolver<'r, N>,
     draft: Draft,
 }
 
-impl<'r> Resolved<'r> {
-    pub(crate) fn new(contents: &'r Value, resolver: Resolver<'r>, draft: Draft) -> Self {
+impl<'r, N: DocumentNode + 'r> fmt::Debug for Resolved<'r, N> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Resolved")
+            .field("contents", &self.contents.to_value())
+            .field("resolver", &self.resolver)
+            .field("draft", &self.draft)
+            .finish()
+    }
+}
+
+impl<'r, N: DocumentNode + 'r> Resolved<'r, N> {
+    pub(crate) fn new(
+        contents: ContentsOf<'r, N>,
+        resolver: Resolver<'r, N>,
+        draft: Draft,
+    ) -> Self {
         Self {
             contents,
             resolver,
@@ -591,16 +675,16 @@ impl<'r> Resolved<'r> {
     }
     /// Resolved contents.
     #[must_use]
-    pub fn contents(&self) -> &'r Value {
-        self.contents
+    pub fn contents(&self) -> ContentsOf<'r, N> {
+        self.contents.clone()
     }
     /// Resolver for references inside the resolved contents.
     #[must_use]
-    pub fn resolver(&self) -> &Resolver<'r> {
+    pub fn resolver(&self) -> &Resolver<'r, N> {
         &self.resolver
     }
     #[must_use]
-    pub fn into_inner(self) -> (&'r Value, Resolver<'r>, Draft) {
+    pub fn into_inner(self) -> (ContentsOf<'r, N>, Resolver<'r, N>, Draft) {
         (self.contents, self.resolver, self.draft)
     }
 }

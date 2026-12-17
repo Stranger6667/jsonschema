@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require "json"
 require "spec_helper"
 
 DRAFT202012 = "https://json-schema.org/draft/2020-12/schema"
@@ -858,6 +859,55 @@ RSpec.describe "JSONSchema.canonicalize" do
     it "raises InvalidSchemaType for #{schema.inspect}" do
       expect { JSONSchema.canonicalize(schema) }.to raise_error(JSONSchema::Canonical::InvalidSchemaType)
     end
+  end
+
+  it "raises ArgumentError for a schema holding itself" do
+    schema = { "properties" => {} }
+    schema["properties"]["next"] = schema
+    expect { JSONSchema.canonicalize(schema) }.to raise_error(ArgumentError, "Exceeded maximum nesting depth (255)")
+  end
+
+  it "reads a schema in place while the garbage collector compacts" do
+    text = File.read(File.expand_path("../../benchmark/data/swagger.json", __dir__))
+    schema = JSON.parse(text)
+    expected = JSONSchema.canonicalize(text).to_json_schema
+    auto_compact = GC.auto_compact
+    begin
+      GC.auto_compact = true
+      GC.stress = true
+      result = JSONSchema.canonicalize(schema).to_json_schema
+    ensure
+      GC.stress = false
+      GC.auto_compact = auto_compact
+    end
+    expect(result).to eq(expected)
+  end
+
+  it "reads a schema in place while the retriever replaces part of it and compacts" do
+    build = lambda do
+      resources = (0...30).to_h do |index|
+        ["d#{index}", { "$id" => "https://example.com/d#{index}", "type" => "string", "minLength" => index }]
+      end
+      properties = (0...30).to_h { |index| ["p#{index}", { "$ref" => "https://example.com/d#{index}" }] }
+      {
+        "$defs" => { "wrap" => { "$defs" => resources } },
+        "properties" => properties.merge("y" => { "$ref" => "https://example.com/other" })
+      }
+    end
+    schema = build.call
+    filler = []
+    retriever = lambda do |_uri|
+      # Equal copies, so the original hashes are freed unless canonicalization holds them.
+      resources = schema["$defs"]["wrap"]["$defs"]
+      schema["$defs"]["wrap"]["$defs"] = resources.transform_values(&:dup)
+      # Moves every object that is not pinned.
+      GC.verify_compaction_references(expand_heap: true, toward: :empty)
+      # Takes over freed slots, so a dangling read sees another schema.
+      filler.concat(Array.new(100_000) { { "type" => "null" } })
+      { "type" => "integer" }
+    end
+    expected = JSONSchema.canonicalize(build.call, retriever: ->(_uri) { { "type" => "integer" } }).to_json_schema
+    expect(JSONSchema.canonicalize(schema, retriever: retriever).to_json_schema).to eq(expected)
   end
 
   it "exception hierarchy is rooted in StandardError" do

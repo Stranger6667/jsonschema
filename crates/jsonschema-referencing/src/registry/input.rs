@@ -3,9 +3,10 @@ use std::sync::Arc;
 
 use ahash::AHashMap;
 use fluent_uri::Uri;
+use jsonschema_value::SerdeJson;
 use serde_json::Value;
 
-use crate::{spec::openapi, Resource, ResourceRef, Retrieve};
+use crate::{spec::openapi, Draft, Resource, ResourceRef, Retrieve};
 
 /// A resource waiting to enter the registry.
 #[derive(Clone)]
@@ -14,7 +15,7 @@ pub(crate) enum PendingResource<'a> {
     ValueRef(&'a Value),
     SharedValue(Arc<Value>),
     Resource(Resource),
-    ResourceRef(ResourceRef<'a>),
+    ResourceRef(&'a Value, Draft),
     OpenApi(OpenApi<Value>),
     OpenApiRef(OpenApi<&'a Value>),
     SharedOpenApi(OpenApi<Arc<Value>>),
@@ -58,7 +59,7 @@ impl<'a> private::Sealed<'a> for &'a Resource {
     ) {
         pending.insert(
             uri,
-            PendingResource::ResourceRef(ResourceRef::new(self.contents(), self.draft())),
+            PendingResource::ResourceRef(self.contents(), self.draft()),
         );
     }
 }
@@ -79,7 +80,10 @@ impl<'a> private::Sealed<'a> for ResourceRef<'a> {
         pending: &mut AHashMap<Uri<String>, PendingResource<'a>>,
         uri: Uri<String>,
     ) {
-        pending.insert(uri, PendingResource::ResourceRef(self));
+        pending.insert(
+            uri,
+            PendingResource::ResourceRef(self.contents(), self.draft()),
+        );
     }
 }
 
@@ -158,9 +162,9 @@ impl OpenApi<&Value> {
     #[doc(hidden)]
     #[must_use]
     pub fn has_schema_object_at(&self, pointer: &str) -> bool {
-        pointer
-            .strip_prefix('/')
-            .is_some_and(|pointer| openapi::enter_schema_object(self.document, pointer).is_some())
+        pointer.strip_prefix('/').is_some_and(|pointer| {
+            openapi::enter_schema_object::<SerdeJson>(self.document, pointer).is_some()
+        })
     }
 }
 
