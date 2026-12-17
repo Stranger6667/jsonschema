@@ -30,7 +30,7 @@
 ### Performance
 
 - `JsonTextValidator` faster on instances with non-ASCII characters.
-- `canonicalize()` up to 10% faster for unions of object branches.
+- `canonicalize()` up to 3x faster for unions of object branches, and 10-20% faster on the benchmarked API schemas.
 - Lower peak memory in `canonicalize()` for unions of object branches.
 
 ## [0.66.1] - 2026-12-14
