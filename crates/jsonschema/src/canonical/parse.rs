@@ -663,7 +663,7 @@ fn parse_once<'a>(
     if pruning == Pruning::Prune {
         prune_unreachable_definitions(&root, &mut state.definitions);
     }
-    let local_definitions = local_definitions(&state);
+    let local_definitions = local_definitions(&state, ctx);
     let sources = if recording == Recording::Record {
         state.sources.clone()
     } else {
@@ -4987,12 +4987,10 @@ fn canonical_reference_uri(reference: &str, location: &str, root_base_uri: &str)
     Arc::from(uri.as_str())
 }
 
-/// The keys whose body was written inside the document, found by walking it once and asking which
-/// targets it holds. A nested `$id` puts a body under a generated URI rather than a `#/$defs/` name,
-/// so the name alone cannot tell a private body from a retrieved one.
-fn local_definitions(state: &ParseState<'_, '_>) -> BTreeSet<Arc<str>> {
+/// The address of every node of `document`.
+pub(crate) fn node_addresses(document: &Value) -> AHashSet<usize> {
     let mut held = AHashSet::new();
-    let mut stack = vec![state.root];
+    let mut stack = vec![document];
     while let Some(value) = stack.pop() {
         held.insert(std::ptr::from_ref(value) as usize);
         match value {
@@ -5001,6 +4999,25 @@ fn local_definitions(state: &ParseState<'_, '_>) -> BTreeSet<Arc<str>> {
             Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
         }
     }
+    held
+}
+
+/// The keys whose body was written inside the document, found by asking which targets it holds.
+/// A nested `$id` puts a body under a generated URI rather than a `#/$defs/` name, so the name
+/// alone cannot tell a private body from a retrieved one. A schema selected out of a document
+/// reaches bodies written outside itself, so the document's nodes decide, not the nodes of the
+/// root this parse reads.
+fn local_definitions(
+    state: &ParseState<'_, '_>,
+    ctx: &CanonicalizationContext,
+) -> BTreeSet<Arc<str>> {
+    let walked;
+    let held = if let Some(nodes) = ctx.document_nodes() {
+        nodes
+    } else {
+        walked = node_addresses(state.root);
+        &walked
+    };
     state
         .sources
         .iter()

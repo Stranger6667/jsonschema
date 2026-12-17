@@ -3,7 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     iter,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use ahash::{AHashMap, AHashSet};
@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
-        context::{CanonicalizationContext, IntegerRule, SharedRegexes},
+        context::{CanonicalizationContext, DocumentNodes, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{self, Seed},
@@ -196,13 +196,20 @@ pub struct PreparedDocument<'a> {
     /// The definition bodies the reads of this document have parsed so far, which its later reads
     /// reuse. Grown out of those reads, so a document read once pays nothing for it.
     seed: Mutex<Option<Arc<Seed>>>,
+    /// The address of every node of the document, which tells a definition written inside it from
+    /// a retrieved one whatever subschema a read selects.
+    nodes: OnceLock<DocumentNodes>,
 }
 
 impl PreparedDocument<'_> {
     fn context(&self) -> CanonicalizationContext {
+        let nodes = self
+            .nodes
+            .get_or_init(|| Arc::new(parse::node_addresses(self.document)));
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .asserting_formats_as_told(self.format_assertion)
             .sharing_regexes(Arc::clone(&self.regexes))
+            .within_document(Arc::clone(nodes))
     }
 
     /// A context for reading a schema of this document out of a resource written in `draft`.
@@ -489,6 +496,7 @@ fn prepare<'a, 'r: 'a>(
             resolution: None,
             regexes: SharedRegexes::default(),
             seed: Mutex::new(None),
+            nodes: OnceLock::new(),
         });
     }
     let validate_formats = options
@@ -515,6 +523,7 @@ fn prepare<'a, 'r: 'a>(
         resolution: Some((registry, base_uri)),
         regexes: SharedRegexes::default(),
         seed: Mutex::new(None),
+        nodes: OnceLock::new(),
     })
 }
 

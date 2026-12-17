@@ -17,6 +17,7 @@
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `CanonicalSchema::intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.
 - `bundle`, `dereference` and validator maps failing on an external `$ref` in `then` or `else` without `if`.
+- `CanonicalSchema::covers`, `intersect`, `union` and `subtract` failing on subschemas selected with `PreparedDocument::canonicalize_at` from two documents that embed a resource with the same `$id` and different contents.
 - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
 - `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
 - `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
