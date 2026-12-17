@@ -255,6 +255,42 @@ fn prepared_document_rejects_the_same_pointers() {
     ));
 }
 
+fn document_with_embedded_resource(min_length: u64) -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {
+            "pet": {"$ref": "https://example.com/schemas/pet"},
+            "name": {"$ref": "https://example.com/schemas/pet#/$defs/name"}
+        },
+        "$defs": {"Pet": {
+            "$id": "https://example.com/schemas/pet",
+            "$defs": {"name": {"type": "string", "minLength": min_length}},
+            "properties": {"name": {"$ref": "#/$defs/name"}}
+        }}
+    })
+}
+
+#[test_case("/properties/pet"; "reference to the resource")]
+#[test_case("/properties/name"; "reference into the resource")]
+fn selections_compare_across_documents_that_embed_one_resource_differently(pointer: &str) {
+    let old = document_with_embedded_resource(1);
+    let new = document_with_embedded_resource(5);
+    let old = options()
+        .with_base_uri("https://example.com/old.json")
+        .prepare(&old)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    let new = options()
+        .with_base_uri("https://example.com/new.json")
+        .prepare(&new)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    assert!(matches!(old.covers(&new), Ok(Containment::Yes)));
+    assert!(matches!(new.covers(&old), Ok(Containment::No)));
+}
+
 /// Every pointer in `document`, deepest first.
 fn every_pointer(document: &Value) -> Vec<String> {
     fn walk(value: &Value, pointer: &str, out: &mut Vec<String>) {
