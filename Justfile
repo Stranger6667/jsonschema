@@ -32,9 +32,14 @@ test-py *FLAGS:
 
 sqlite-library := if os() == "windows" { "jsonschema_sqlite.dll" } else if os() == "macos" { "libjsonschema_sqlite.dylib" } else { "libjsonschema_sqlite.so" }
 
+sqlite-target := env_var_or_default("CARGO_TARGET_DIR", justfile_directory() / "target")
+
+# A fresh wheel each run: uv reuses its build of a local directory after the sources change.
 test-sqlite *FLAGS:
   cargo build -p jsonschema-sqlite
-  JSONSCHEMA_SQLITE_LIBRARY="${CARGO_TARGET_DIR:-$PWD/target}/debug/{{sqlite-library}}" uvx --with pytest --with ./crates/jsonschema-sqlite --refresh-package jsonschema-sqlite pytest crates/jsonschema-sqlite/tests-py {{FLAGS}}
+  rm -rf "{{sqlite-target}}/sqlite-wheel"
+  JSONSCHEMA_SQLITE_LIBRARY="{{sqlite-target}}/debug/{{sqlite-library}}" uv build -q --wheel --out-dir "{{sqlite-target}}/sqlite-wheel" crates/jsonschema-sqlite
+  uvx --with pytest --with "{{sqlite-target}}"/sqlite-wheel/jsonschema_sqlite-*.whl pytest crates/jsonschema-sqlite/tests-py {{FLAGS}}
 
 test-py-no-rebuild *FLAGS:
   uvx --with="crates/jsonschema-py[tests]" --with=crates/jsonschema-testsuite-pyo3 pytest crates/jsonschema-py/tests-py -rs {{FLAGS}}
