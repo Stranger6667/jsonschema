@@ -175,7 +175,8 @@
 //!   [Ruby Extension Modules](#ruby-extension-modules))
 //! - `draft = Draft202012` (or another variant) -> [`ValidationOptions::with_draft`]
 //! - `base_uri = "..."` -> [`ValidationOptions::with_base_uri`]
-//! - `resources = { "<uri>" => { schema = r#"..."# } | { path = "..." } }`
+//! - `resources = { "<uri>" => { schema = r#"..."# } | { path = "..." } }`; `openapi` and
+//!   `openapi_path` in place of `schema` and `path` add an Open API document, see [`OpenApi`]
 //! - `vocabularies = ["<uri>"]` -> [`ValidationOptions::with_vocabulary`]
 //! - `validate_formats = true|false` -> [`ValidationOptions::should_validate_formats`]
 //! - `ignore_unknown_formats = true|false` -> [`ValidationOptions::should_ignore_unknown_formats`]
@@ -1327,7 +1328,8 @@ pub use options::{
     EmailOptions, FancyRegex, PatternCache, PatternOptions, PatternSyntax, Regex, ValidationOptions,
 };
 pub use referencing::{
-    uri, Draft, Error as ReferencingError, Registry, RegistryBuilder, Resource, Retrieve, Uri,
+    uri, Draft, Error as ReferencingError, OpenApi, Registry, RegistryBuilder, Resource, Retrieve,
+    Uri,
 };
 #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
 pub use retriever::{HttpRetriever, HttpRetrieverError};
@@ -5424,7 +5426,9 @@ pub(crate) mod tests_util {
 
 #[cfg(test)]
 mod tests {
-    use crate::{validator_for, CanonicalizationError, Registry, SerdeJson, ValidationError};
+    use crate::{
+        validator_for, CanonicalizationError, OpenApi, Registry, SerdeJson, ValidationError,
+    };
 
     use super::Draft;
     use serde_json::{json, Value};
@@ -7186,6 +7190,67 @@ mod tests {
             .expect("Should build validator");
 
         assert!(!validator.is_valid(&json!("not-an-ipv4")));
+    }
+
+    #[test]
+    fn openapi_document_root_declares_no_dialect() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "$schema": "https://example.com/dialect",
+            "components": {"schemas": {"Name": {"type": "string"}}}
+        });
+        let dialects = dialect_registry(&json!({
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+        }));
+        let registry = dialects
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Should accept document")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&json!({"$ref": "https://example.com/openapi.json#/components/schemas/Name"}))
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!("name")));
+        assert!(!validator.is_valid(&json!(1)));
+    }
+
+    #[test]
+    fn openapi_document_root_declares_no_recursive_anchor() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "$recursiveAnchor": true,
+            "components": {"schemas": {
+                "Node": {
+                    "$schema": "https://json-schema.org/draft/2019-09/schema",
+                    "$id": "https://example.com/node",
+                    "$recursiveAnchor": true,
+                    "type": "object",
+                    "properties": {"child": {"$recursiveRef": "#"}}
+                },
+                "Tree": {"$ref": "https://example.com/node"}
+            }}
+        });
+        let registry = Registry::new()
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Should accept document")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&json!({"$ref": "https://example.com/openapi.json#/components/schemas/Tree"}))
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!({"child": {}})));
+        assert!(!validator.is_valid(&json!({"child": 1})));
     }
 
     #[test]

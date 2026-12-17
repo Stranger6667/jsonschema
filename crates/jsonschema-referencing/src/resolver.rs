@@ -1,10 +1,12 @@
 use core::fmt;
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 use fluent_uri::Uri;
 use serde_json::Value;
 
-use crate::{list::List, Anchor, Draft, Error, Registry, ResourceRef, VocabularySet};
+use crate::{
+    list::List, spec::openapi, Anchor, Draft, Error, Registry, ResourceRef, VocabularySet,
+};
 
 /// A reference resolver.
 ///
@@ -116,7 +118,7 @@ impl<'r> Resolver<'r> {
         };
         // Under its retrieval URI, a resource is based at its `$id`. Under its `$id` URI it already
         // is, and resolving a relative `$id` again would not lead back to the same resource.
-        let uri = match retrieved.id() {
+        let uri = match self.registry.id_of(&uri, retrieved) {
             Some(id) => {
                 let canonical = self.registry.resolve_uri(&uri.borrow(), id)?;
                 if self
@@ -133,7 +135,42 @@ impl<'r> Resolver<'r> {
         };
 
         if fragment.starts_with('/') {
-            let resolved = retrieved.pointer(fragment, self.evolve(Arc::clone(&uri)))?;
+            // One call of `ResourceRef::pointer` below, so that it stays inlined.
+            let mut resolver = self.evolve(Arc::clone(&uri));
+            let mut resource = retrieved;
+            let mut pointer = fragment;
+            let inside;
+            let mut entered = false;
+            if self.registry.is_openapi_document(retrieved.contents()) {
+                if let Some(schema_object) =
+                    enter_openapi_schema_object(retrieved, fragment, &resolver)?
+                {
+                    if schema_object.pointer.is_empty() {
+                        return Ok(Target {
+                            #[cfg(debug_assertions)]
+                            origin: Arc::clone(&self.base_uri),
+                            document: uri,
+                            kind: TargetKind::Resolved {
+                                contents: schema_object.schema.contents(),
+                                base_uri: schema_object.resolver.base_uri,
+                                draft: schema_object.schema.draft(),
+                            },
+                        });
+                    }
+                    resource = schema_object.schema;
+                    resolver = schema_object.resolver;
+                    inside = schema_object.pointer;
+                    pointer = &inside;
+                    entered = true;
+                }
+            }
+            let resolved = resource.pointer(pointer, resolver).map_err(|error| {
+                if entered {
+                    error.with_pointer(fragment)
+                } else {
+                    error
+                }
+            })?;
             return Ok(Target {
                 #[cfg(debug_assertions)]
                 origin: Arc::clone(&self.base_uri),
@@ -234,15 +271,31 @@ impl<'r> Resolver<'r> {
     /// This method can return any error that [`Resolver::lookup`] can return.
     pub fn lookup_recursive_ref(&self) -> Result<Resolved<'r>, Error> {
         let mut resolved = self.lookup("#")?;
-        if has_recursive_anchor(resolved.contents) {
+        if self.has_recursive_anchor(resolved.contents) {
             for uri in &self.dynamic_scope() {
                 let next = self.lookup(uri.as_str())?;
-                if has_recursive_anchor(next.contents) {
+                if self.has_recursive_anchor(next.contents) {
                     resolved = next;
                 }
             }
         }
         Ok(resolved)
+    }
+
+    /// Whether `contents` is an Open API document of the registry.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_openapi_document(&self, contents: &Value) -> bool {
+        self.registry.is_openapi_document(contents)
+    }
+
+    /// Whether `contents`, the root of a resource, has `$recursiveAnchor: true`. An Open API
+    /// document is not a schema, so it has none.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_recursive_anchor(&self, contents: &Value) -> bool {
+        contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
+            && !self.registry.is_openapi_document(contents)
     }
 
     #[inline]
@@ -405,15 +458,66 @@ impl<'r> Resolver<'r> {
         if let Some(declared) = self.registry.nested_dialect(contents) {
             return self.registry.vocabularies_declared(draft, Some(declared));
         }
-        if let Some(resource) = self.registry.resource_by_uri(self.base_uri.as_ref()) {
+        // An Open API document is not a schema, so it declares no `$schema`.
+        if let Some(resource) = self
+            .registry
+            .resource_by_uri(self.base_uri.as_ref())
+            .filter(|resource| !self.registry.is_openapi_document(resource.contents()))
+        {
             return self.registry.find_vocabularies(draft, resource.contents());
         }
         self.registry.find_vocabularies(draft, contents)
     }
 }
 
-fn has_recursive_anchor(contents: &Value) -> bool {
-    contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
+/// A JSON Pointer into an Open API document, split at the Schema Object on its way.
+struct PointerInSchemaObject<'r, 'f> {
+    schema: ResourceRef<'r>,
+    /// Based at the Schema Object.
+    resolver: Resolver<'r>,
+    /// The pointer inside the Schema Object, as a URI fragment. Empty at its root.
+    pointer: Cow<'f, str>,
+}
+
+/// Split `fragment`, a JSON Pointer into an Open API document, at the Schema Object on its way.
+/// The Schema Object is a schema, while the objects around it are not.
+#[cold]
+fn enter_openapi_schema_object<'r, 'f>(
+    document: ResourceRef<'r>,
+    fragment: &'f str,
+    resolver: &Resolver<'r>,
+) -> Result<Option<PointerInSchemaObject<'r, 'f>>, Error> {
+    let decoded = percent_encoding::percent_decode_str(&fragment[1..])
+        .decode_utf8()
+        .map_err(|error| Error::invalid_percent_encoding(fragment, error))?;
+    let Some(entered) = openapi::enter_schema_object(document.contents(), &decoded) else {
+        return Ok(None);
+    };
+    let draft = openapi::schema_draft(document.draft(), entered.contents);
+    let schema = ResourceRef::new(entered.contents, draft);
+    // A call of `Resolver::in_subresource` here would stop its inlining at its other call site.
+    let base_uri = match schema.id() {
+        Some(id) => resolver
+            .registry
+            .resolve_uri(&resolver.base_uri.borrow(), id)?,
+        None => Arc::clone(&resolver.base_uri),
+    };
+    Ok(Some(PointerInSchemaObject {
+        schema,
+        resolver: Resolver {
+            registry: resolver.registry,
+            base_uri,
+            scopes: resolver.scopes.clone(),
+        },
+        pointer: match (entered.rest, &decoded) {
+            (None, _) => Cow::Borrowed(""),
+            // Nothing was decoded, so the rest is the end of the fragment.
+            (Some(rest), Cow::Borrowed(_)) => {
+                Cow::Borrowed(&fragment[fragment.len() - rest.len() - 1..])
+            }
+            (Some(rest), Cow::Owned(_)) => Cow::Owned(format!("/{}", rest.replace('%', "%25"))),
+        },
+    }))
 }
 
 /// A reference resolved by [`Resolver::lookup_target`], before entering the dynamic scope.

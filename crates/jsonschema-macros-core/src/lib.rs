@@ -16,7 +16,7 @@ mod codegen;
 mod context;
 #[cfg(test)]
 mod tests;
-use referencing::{uri, Draft, Registry};
+use referencing::{uri, Draft, OpenApi, Registry};
 
 /// Expand `#[jsonschema::validator(...)]`. `attr` is the attribute arguments, `item` the annotated
 /// struct; returns the struct with its generated impl (or a `compile_error!`).
@@ -99,6 +99,14 @@ pub mod bench {
     }
 }
 
+#[allow(clippy::needless_pass_by_value)]
+fn registry_error(error: referencing::Error) -> syn::Error {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        format!("Registry error: {error}"),
+    )
+}
+
 struct Config {
     source: SchemaSource,
     draft: Option<syn::Expr>,
@@ -139,6 +147,8 @@ enum ResourceContent {
 struct ResourceEntry {
     uri: String,
     content: ResourceContent,
+    /// An Open API document, not a schema.
+    openapi: bool,
 }
 
 struct FormatEntry {
@@ -660,25 +670,28 @@ impl Parse for Config {
                         syn::braced!(entry_content_tokens in content);
                         let entry_key: Ident = entry_content_tokens.parse()?;
                         entry_content_tokens.parse::<Token![=]>()?;
-                        let resource_content = match entry_key.to_string().as_str() {
-                            "schema" => {
+                        let (resource_content, openapi) = match entry_key.to_string().as_str() {
+                            key @ ("schema" | "openapi") => {
                                 let v: LitStr = entry_content_tokens.parse()?;
-                                ResourceContent::Schema(v.value())
+                                (ResourceContent::Schema(v.value()), key == "openapi")
                             }
-                            "path" => {
+                            key @ ("path" | "openapi_path") => {
                                 let v: LitStr = entry_content_tokens.parse()?;
-                                ResourceContent::Path(v)
+                                (ResourceContent::Path(v), key == "openapi_path")
                             }
                             other => {
                                 return Err(syn::Error::new_spanned(
                                     entry_key,
-                                    format!("Expected `schema` or `path`, got `{other}`"),
+                                    format!(
+                                        "Expected `schema`, `path`, `openapi` or `openapi_path`, got `{other}`"
+                                    ),
                                 ));
                             }
                         };
                         local_resources.push(ResourceEntry {
                             uri: uri.value(),
                             content: resource_content,
+                            openapi,
                         });
                         if entry_content_tokens.peek(Token![,]) {
                             entry_content_tokens.parse::<Token![,]>()?;
@@ -850,8 +863,18 @@ so the generated methods cannot depend on type parameters",
         Cow::Owned(format!("json-schema:///{name}"))
     };
 
-    let mut resource_pairs: Vec<(String, referencing::Resource)> =
-        vec![(base_uri.to_string(), draft.create_resource(schema.clone()))];
+    // Validate the base URI first so a malformed one gives a clear error, not an opaque registry one.
+    let base_uri_uri = uri::from_str(&base_uri).map_err(|err| {
+        syn::Error::new(
+            proc_macro2::Span::call_site(),
+            format!("Invalid base URI: {err}"),
+        )
+    })?;
+
+    // Each resource is in its own draft, an Open API document in its `jsonSchemaDialect`.
+    let mut builder = Registry::new()
+        .add(base_uri.as_ref(), draft.create_resource(schema.clone()))
+        .map_err(registry_error)?;
 
     for entry in &attr.resources {
         let schema_value: serde_json::Value = match &entry.content {
@@ -884,37 +907,20 @@ so the generated methods cannot depend on type parameters",
                     })?
             }
         };
-        // Like a retrieved document, a resource is in the draft its own `$schema` names.
-        let resource_draft = draft.detect(&schema_value);
-        resource_pairs.push((
-            entry.uri.clone(),
-            resource_draft.create_resource(schema_value),
-        ));
+        builder = if entry.openapi {
+            builder.add(&entry.uri, OpenApi::document(schema_value))
+        } else {
+            // Like a retrieved document, a resource is in the draft its own `$schema` names.
+            let resource_draft = draft.detect(&schema_value);
+            builder.add(&entry.uri, resource_draft.create_resource(schema_value))
+        }
+        .map_err(registry_error)?;
     }
 
-    // Validate the base URI first so a malformed one gives a clear error, not an opaque registry one.
-    let base_uri_uri = uri::from_str(&base_uri).map_err(|err| {
-        syn::Error::new(
-            proc_macro2::Span::call_site(),
-            format!("Invalid base URI: {err}"),
-        )
-    })?;
-
-    let registry = Registry::new()
-        .draft(draft)
-        .extend(
-            resource_pairs
-                .iter()
-                .map(|(uri, r)| (uri.as_str(), r.clone())),
-        )
-        .map(referencing::RegistryBuilder::skip_ignored_conditionals)
-        .and_then(referencing::RegistryBuilder::prepare)
-        .map_err(|err| {
-            syn::Error::new(
-                proc_macro2::Span::call_site(),
-                format!("Registry error: {err}"),
-            )
-        })?;
+    let registry = builder
+        .skip_ignored_conditionals()
+        .prepare()
+        .map_err(registry_error)?;
 
     let config = context::CodegenConfig {
         schema,

@@ -184,6 +184,107 @@ RSpec.describe JSONSchema::Registry do
     end
   end
 
+  describe "with an Open API document" do
+    let(:user) do
+      {
+        "$id" => "https://example.com/schemas/user",
+        "type" => "object",
+        "properties" => { "name" => { "$anchor" => "name", "type" => "string" } }
+      }
+    end
+    let(:document) do
+      {
+        "openapi" => "3.1.0",
+        "paths" => {
+          "/users" => {
+            "get" => {
+              "parameters" => [
+                { "name" => "limit", "in" => "query", "schema" => { "$anchor" => "limit", "type" => "integer" } }
+              ]
+            }
+          }
+        },
+        "components" => {
+          "schemas" => { "User" => user },
+          "examples" => {
+            "user" => { "value" => { "$id" => "https://example.com/examples/user", "$anchor" => "example" } }
+          }
+        }
+      }
+    end
+    let(:resolver) do
+      described_class.new([], openapi: [["https://example.com/openapi.json", document]])
+                     .resolver("https://example.com/openapi.json")
+    end
+
+    it "resolves an anchor in a Schema Object" do
+      expect(resolver.lookup("#limit").contents).to eq({ "$anchor" => "limit", "type" => "integer" })
+    end
+
+    it "resolves the id of a Schema Object" do
+      expect(resolver.lookup("https://example.com/schemas/user").contents).to eq(user)
+    end
+
+    it "resolves an anchor inside a Schema Object with an id" do
+      expect(resolver.lookup("https://example.com/schemas/user#name").contents)
+        .to eq({ "$anchor" => "name", "type" => "string" })
+    end
+
+    it "does not resolve an anchor in an example" do
+      expect { resolver.lookup("#example") }.to raise_error(JSONSchema::ReferencingError)
+    end
+
+    it "does not resolve an id in an example" do
+      expect { resolver.lookup("https://example.com/examples/user") }.to raise_error(JSONSchema::ReferencingError)
+    end
+
+    it "raises ArgumentError for a document that is not a pair" do
+      expect { described_class.new([], openapi: [["https://example.com/openapi.json"]]) }
+        .to raise_error(ArgumentError, "Each Open API document must be a [uri, document] pair")
+    end
+
+    it "raises ArgumentError for an invalid URI" do
+      expect { described_class.new([], openapi: [["not a uri", document]]) }
+        .to raise_error(ArgumentError, /Invalid URI reference 'not a uri'/)
+    end
+
+    it "raises TypeError for a document entry that is not an array" do
+      expect { described_class.new([], openapi: [5]) }.to raise_error(TypeError)
+    end
+
+    it "takes nil for no documents" do
+      registry = described_class.new([["https://example.com/name.json", { "type" => "string" }]], openapi: nil)
+      expect(registry.resolver("https://example.com/name.json").lookup("").contents).to eq({ "type" => "string" })
+    end
+  end
+
+  describe "Open API documents with $self" do
+    let(:document) do
+      {
+        "openapi" => "3.2.0",
+        "$self" => "https://example.com/api/openapi",
+        "components" => { "schemas" => { "Limit" => { "$anchor" => "limit", "type" => "integer" } } }
+      }
+    end
+    let(:documents) { [["https://example.com/openapi.json", document]] }
+
+    it "resolves from the registered URI" do
+      resolver = described_class.new([], openapi: documents).resolver("https://example.com/openapi.json")
+      expect(resolver.lookup("#limit").contents).to eq({ "$anchor" => "limit", "type" => "integer" })
+    end
+
+    it "resolves from $self" do
+      resolver = described_class.new([], openapi: documents).resolver("https://example.com/api/openapi")
+      expect(resolver.lookup("#limit").contents).to eq({ "$anchor" => "limit", "type" => "integer" })
+    end
+
+    it "raises ArgumentError when $self names another resource" do
+      resources = [["https://example.com/api/openapi", { "type" => "string" }]]
+      expect { described_class.new(resources, openapi: documents) }
+        .to raise_error(ArgumentError, "Two resources are registered under 'https://example.com/api/openapi'")
+    end
+  end
+
   it "raises ArgumentError for a malformed resolver base URI" do
     expect { described_class.new([]).resolver("http://[::1") }
       .to raise_error(ArgumentError, "Invalid URI reference 'http://[::1': unexpected character at index 11")

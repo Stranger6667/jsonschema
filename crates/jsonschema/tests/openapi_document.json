@@ -1,0 +1,10 @@
+{
+  "openapi": "3.1.0",
+  "info": {"title": "Users", "version": "1.0.0"},
+  "paths": {},
+  "components": {
+    "schemas": {
+      "User": {"$anchor": "user", "type": "object", "required": ["name"]}
+    }
+  }
+}

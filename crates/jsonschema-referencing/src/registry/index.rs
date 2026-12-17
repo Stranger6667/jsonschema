@@ -1,7 +1,7 @@
 //! Lookup structures produced by the build pass.
 use std::{num::NonZeroUsize, sync::Arc};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use fluent_uri::Uri;
 
 use serde_json::Value;
@@ -10,7 +10,7 @@ use crate::{
     anchor::Anchor, draft::Draft, pointer::ParsedPointer, small_map::SmallMap, ResourceRef,
 };
 
-use super::build::StoredResource;
+use super::build::{schema_ptr, StoredResource};
 
 /// Lookup tables mapping canonical URIs to resources and anchors.
 #[derive(Debug, Clone, Default)]
@@ -20,6 +20,10 @@ pub(super) struct Index<'a> {
     /// For each subschema whose vocabularies its resource root does not decide, by address, the
     /// `$schema` above it they come from.
     pub(super) nested_dialects: AHashMap<NonZeroUsize, Arc<str>>,
+    /// Open API documents, by address. Their roots are not schemas.
+    pub(super) openapi_documents: AHashSet<NonZeroUsize>,
+    /// For each URI of an Open API document, its base URI there.
+    pub(super) openapi_bases: AHashMap<Arc<Uri<String>>, Arc<Uri<String>>>,
 }
 
 impl<'a> Index<'a> {
@@ -42,6 +46,31 @@ impl<'a> Index<'a> {
                 document.contents(),
             );
         }
+    }
+
+    /// Register an Open API document based at `base_uri`: its resource entry only, since its
+    /// root is not a schema.
+    pub(super) fn register_openapi_document(
+        &mut self,
+        key: &Arc<Uri<String>>,
+        document: &Arc<StoredResource<'a>>,
+        base_uri: &Arc<Uri<String>>,
+    ) {
+        let resource = match document.borrowed_contents() {
+            Some(contents) => {
+                IndexedResource::Borrowed(ResourceRef::new(contents, document.draft()))
+            }
+            None => IndexedResource::Owned {
+                document: Arc::clone(document),
+                pointer: ParsedPointer::default(),
+                draft: document.draft(),
+            },
+        };
+        self.resources.insert(Arc::clone(key), resource);
+        self.openapi_bases
+            .insert(Arc::clone(key), Arc::clone(base_uri));
+        self.openapi_documents
+            .insert(schema_ptr(document.contents()));
     }
 
     /// Register a subresource discovered during BFS traversal of a borrowed document.

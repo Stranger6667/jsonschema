@@ -790,7 +790,8 @@ module JSONSchema
     # @param resources Array of [uri, schema] pairs
     # @param draft Default draft symbol, such as :draft7
     # @param retriever Proc that fetches schemas for URIs not in `resources`
-    def initialize: (Array[[String, untyped]] resources, ?draft: draft?, ?retriever: (^(String) -> untyped)?) -> void
+    # @param openapi Array of [uri, document] pairs of Open API documents
+    def initialize: (Array[[String, untyped]] resources, ?draft: draft?, ?retriever: (^(String) -> untyped)?, ?openapi: Array[[String, untyped]]?) -> void
 
     # Resolver for references against `base_uri`.
     def resolver: (String base_uri) -> Resolver

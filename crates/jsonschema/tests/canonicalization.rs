@@ -291,6 +291,284 @@ fn selections_compare_across_documents_that_embed_one_resource_differently(point
     assert!(matches!(new.covers(&old), Ok(Containment::No)));
 }
 
+fn openapi_document() -> Value {
+    json!({
+        "openapi": "3.1.0",
+        "type": 5,
+        "paths": {"/users": {"get": {"responses": {"200": {"content": {"application/json": {
+            "schema": {"$ref": "#user"}
+        }}}}},
+        "post": {"requestBody": {"content": {"application/json": {
+            "schema": {"$ref": "https://example.com/schemas/pet"}
+        }}}},
+        "put": {"requestBody": {"content": {"application/json": {
+            "schema": {"$ref": "https://example.com/schemas/pet#/$defs/name"}
+        }}}}}},
+        "components": {"schemas": {
+            "User": {"$anchor": "user", "type": "object", "required": ["name"]},
+            "Pet": {
+                "$id": "https://example.com/schemas/pet",
+                "$defs": {"name": {"type": "string", "minLength": 1}},
+                "type": "object",
+                "properties": {"name": {"$ref": "#/$defs/name"}}
+            },
+            "Broken": {"type": 5},
+            "Number": 5,
+            "List": [{"type": "string"}]
+        }}
+    })
+}
+
+#[test_case("/paths/~1users/get/responses/200/content/application~1json/schema", &json!({"type": "object", "required": ["name"]}); "reference by anchor")]
+#[test_case("/paths/~1users/post/requestBody/content/application~1json/schema", &json!({"type": "object", "properties": {"name": {"type": "string", "minLength": 1}}}); "reference by id")]
+#[test_case("/paths/~1users/put/requestBody/content/application~1json/schema", &json!({"type": "string", "minLength": 1}); "reference by id and pointer")]
+#[test_case("/components/schemas/Pet", &json!({"type": "object", "properties": {"name": {"type": "string", "minLength": 1}}}); "pointer to a schema object with id")]
+#[test_case("/components/schemas/Pet/properties/name", &json!({"type": "string", "minLength": 1}); "pointer inside a schema object with id")]
+fn prepared_openapi_document_canonicalizes_schema_objects(pointer: &str, expected: &Value) {
+    let document = openapi_document();
+    let selected = options()
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    let expected = canonicalize(expected).expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test_case(&json!(true); "with root recursive anchor")]
+#[test_case(&json!(false); "without root recursive anchor")]
+fn prepared_openapi_document_ignores_root_recursive_anchor(anchor: &Value) {
+    let document = json!({
+        "openapi": "3.1.0",
+        "$recursiveAnchor": anchor,
+        "components": {"schemas": {
+            "Node": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/node",
+                "$recursiveAnchor": true,
+                "type": "object",
+                "properties": {"child": {"$recursiveRef": "#"}}
+            }
+        }}
+    });
+    let selected = options()
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Node")
+        .expect("canonicalizes");
+    let validator = jsonschema::validator_for(&selected.to_json_schema()).expect("builds");
+    assert!(validator.is_valid(&json!({"child": {}})));
+    assert!(!validator.is_valid(&json!({"child": 1})));
+}
+
+#[test]
+fn prepared_openapi_document_takes_base_uri_with_empty_fragment() {
+    let document = openapi_document();
+    let selected = options()
+        .with_base_uri("https://example.com/openapi.json#")
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/paths/~1users/get/responses/200/content/application~1json/schema")
+        .expect("canonicalizes");
+    let expected =
+        canonicalize(&json!({"type": "object", "required": ["name"]})).expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test_case("https://example.com/api/openapi#/components/schemas/Name"; "pointer by self")]
+#[test_case("openapi#/components/schemas/Name"; "relative to self")]
+#[test_case("schemas/name"; "relative id against self")]
+#[test_case("#/components/schemas/Name"; "pointer in the document")]
+fn prepared_openapi_document_resolves_against_self(reference: &str) {
+    let document = json!({
+        "openapi": "3.2.0",
+        "$self": "/api/openapi",
+        "components": {"schemas": {
+            "Name": {"$id": "schemas/name", "type": "string", "minLength": 1},
+            "User": {"properties": {"name": {"$ref": reference}}}
+        }}
+    });
+    let selected = options()
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/User")
+        .expect("canonicalizes");
+    let expected =
+        canonicalize(&json!({"properties": {"name": {"type": "string", "minLength": 1}}}))
+            .expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test_case(""; "document")]
+#[test_case("/openapi"; "version")]
+#[test_case("/components/schemas"; "map of schema objects")]
+#[test_case("/components/schemas/List/0"; "item of an array in place of a schema object")]
+#[test_case("/paths/~1users/get"; "operation")]
+#[test_case("/paths/~1users/get/responses/200/content/application~1json"; "media type")]
+fn prepared_openapi_document_rejects_pointer_outside_schema_objects(pointer: &str) {
+    let document = openapi_document();
+    let prepared = options().prepare_openapi(&document).expect("prepares");
+    let error = prepared
+        .canonicalize_at(pointer)
+        .expect_err("No Schema Object");
+    assert!(matches!(
+        &error,
+        CanonicalizationError::OutsideSchemaObjects(rejected) if rejected == pointer
+    ));
+    assert_eq!(
+        error.to_string(),
+        format!("no Schema Object at pointer: {pointer}")
+    );
+}
+
+#[test_case(true; "validated")]
+#[test_case(false; "not validated")]
+fn prepared_openapi_document_validates_formats_when_asked(validate: bool) {
+    let schema = json!({"enum": ["abc", "1.1.1.1"], "format": "ipv4"});
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {"Address": schema}}});
+    let selected = options()
+        .should_validate_formats(validate)
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Address")
+        .expect("canonicalizes");
+    let expected = options()
+        .should_validate_formats(validate)
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+    assert_eq!(selected.to_json_schema(), expected.to_json_schema());
+}
+
+#[test]
+fn prepared_openapi_document_reads_patterns_with_the_given_engine() {
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+        "Suffix": {"type": "string", "pattern": "(?<=a)b"}
+    }}});
+    let error = options()
+        .with_pattern_options(PatternOptions::regex())
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Suffix")
+        .expect_err("No lookbehind in this engine");
+    assert!(
+        matches!(error, CanonicalizationError::InvalidPattern { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn prepared_openapi_document_resolves_into_the_registry() {
+    let registry = Registry::new()
+        .add("https://example.com/name.json", json!({"type": "string"}))
+        .expect("accepts")
+        .prepare()
+        .expect("prepares");
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+        "Name": {"$ref": "name.json", "minLength": 1}
+    }}});
+    let selected = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Name")
+        .expect("canonicalizes");
+    let expected = canonicalize(&json!({"type": "string", "minLength": 1})).expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test]
+fn prepared_openapi_document_retrieves_a_reference() {
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+        "Name": {"$ref": "https://example.com/remote", "minLength": 1}
+    }}});
+    let selected = options()
+        .with_retriever(StaticRetriever)
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Name")
+        .expect("canonicalizes");
+    let expected = canonicalize(&json!({"type": "string", "minLength": 1})).expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+// In draft 7 the keywords beside `$ref` are ignored.
+#[test_case(Draft::Draft7, &json!({"type": "number"}); "draft 7")]
+#[test_case(Draft::Draft202012, &json!({"type": "number", "minimum": 5}); "draft 2020-12")]
+fn prepared_openapi_document_reads_schema_objects_in_the_given_draft(
+    draft: Draft,
+    expected: &Value,
+) {
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+        "Sized": {"$ref": "#/components/schemas/Number", "minimum": 5},
+        "Number": {"type": "number"}
+    }}});
+    let selected = options()
+        .with_draft(draft)
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Sized")
+        .expect("canonicalizes");
+    let expected = options()
+        .with_draft(draft)
+        .canonicalize(expected)
+        .expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test]
+fn prepared_openapi_document_rejects_what_is_not_a_schema() {
+    let document = openapi_document();
+    let prepared = options().prepare_openapi(&document).expect("prepares");
+    assert!(matches!(
+        prepared.canonicalize_at("/components/schemas/Missing"),
+        Err(CanonicalizationError::PointerNotFound(_))
+    ));
+    assert!(matches!(
+        prepared.canonicalize_at("/components/schemas/Number"),
+        Err(CanonicalizationError::InvalidSchemaType(_))
+    ));
+    assert!(matches!(
+        prepared.canonicalize_at("/components/schemas/Broken"),
+        Err(CanonicalizationError::ValidationError(_))
+    ));
+    assert!(matches!(
+        options().prepare_openapi(&json!([])),
+        Err(CanonicalizationError::InvalidSchemaType(_))
+    ));
+}
+
+#[test]
+fn prepared_openapi_documents_compare_schema_objects() {
+    let old = openapi_document();
+    let mut new = openapi_document();
+    new["components"]["schemas"]["User"]["required"] = json!(["name", "email"]);
+    let pointer = "/paths/~1users/get/responses/200/content/application~1json/schema";
+    let old = options()
+        .with_base_uri("https://example.com/old.json")
+        .prepare_openapi(&old)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    let new = options()
+        .with_base_uri("https://example.com/new.json")
+        .prepare_openapi(&new)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    assert!(matches!(old.covers(&new), Ok(Containment::Yes)));
+    assert!(matches!(new.covers(&old), Ok(Containment::No)));
+}
+
 /// Every pointer in `document`, deepest first.
 fn every_pointer(document: &Value) -> Vec<String> {
     fn walk(value: &Value, pointer: &str, out: &mut Vec<String>) {

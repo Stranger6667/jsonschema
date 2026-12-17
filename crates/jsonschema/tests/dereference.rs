@@ -1,4 +1,4 @@
-use jsonschema::ReferencingError;
+use jsonschema::{OpenApi, ReferencingError, Registry};
 use serde_json::{json, Value};
 use test_case::test_case;
 
@@ -816,4 +816,43 @@ mod async_tests {
             "expected Unretrievable, got: {result:?}"
         );
     }
+}
+
+#[test_case(
+    "https://example.com/openapi.json#/components/schemas/User",
+    &json!({"type": "object", "properties": {"name": {"$anchor": "name", "type": "string"}}});
+    "pointer into the document"
+)]
+#[test_case(
+    "https://example.com/openapi.json#name",
+    &json!({"$anchor": "name", "type": "string"});
+    "anchor of a schema object"
+)]
+#[test_case(
+    "https://example.com/pet",
+    &json!({"$id": "https://example.com/pet", "type": "object", "properties": {"name": {"$anchor": "name", "type": "string"}}});
+    "id of a schema object"
+)]
+fn test_dereference_inlines_openapi_schema_objects(reference: &str, expected: &Value) {
+    let document = json!({
+        "openapi": "3.1.0",
+        "components": {"schemas": {
+            "Name": {"$anchor": "name", "type": "string"},
+            "User": {"type": "object", "properties": {"name": {"$ref": "#name"}}},
+            "Pet": {"$id": "https://example.com/pet", "type": "object", "properties": {"name": {"$ref": "openapi.json#name"}}}
+        }}
+    });
+    let registry = Registry::new()
+        .add(
+            "https://example.com/openapi.json",
+            OpenApi::document(&document),
+        )
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let dereferenced = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(&json!({"$ref": reference}))
+        .expect("dereferences");
+    assert_eq!(&dereferenced, expected);
 }

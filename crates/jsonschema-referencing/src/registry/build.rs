@@ -18,11 +18,14 @@ use crate::{
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
     resource::unescape_segment,
-    spec::{self, Children, ObjectAnalysis},
+    spec::{self, openapi, Children, ObjectAnalysis},
     uri, Draft, Error, JsonPointerNode, Registry, Retrieve,
 };
 
-use super::{index::Index, input::PendingResource};
+use super::{
+    index::{Index, IndexedResource},
+    input::PendingResource,
+};
 
 #[derive(Debug)]
 enum StoredValue<'a> {
@@ -36,6 +39,8 @@ enum StoredValue<'a> {
 pub(super) struct StoredResource<'a> {
     value: StoredValue<'a>,
     draft: Draft,
+    /// An Open API document, whose root is not a schema.
+    openapi: bool,
 }
 
 impl<'a> StoredResource<'a> {
@@ -44,6 +49,7 @@ impl<'a> StoredResource<'a> {
         Self {
             value: StoredValue::Owned(value),
             draft,
+            openapi: false,
         }
     }
 
@@ -52,6 +58,7 @@ impl<'a> StoredResource<'a> {
         Self {
             value: StoredValue::Borrowed(value),
             draft,
+            openapi: false,
         }
     }
 
@@ -60,7 +67,19 @@ impl<'a> StoredResource<'a> {
         Self {
             value: StoredValue::Shared(value),
             draft,
+            openapi: false,
         }
+    }
+
+    #[inline]
+    pub(super) fn into_openapi(mut self) -> Self {
+        self.openapi = true;
+        self
+    }
+
+    #[inline]
+    pub(super) fn is_openapi(&self) -> bool {
+        self.openapi
     }
 
     #[inline]
@@ -220,7 +239,7 @@ pub(super) fn index_resources<'a>(
         known_resources,
         &mut state,
         draft_override,
-    );
+    )?;
     fetch_and_index(
         &mut state,
         documents,
@@ -229,6 +248,7 @@ pub(super) fn index_resources<'a>(
         draft_override.unwrap_or_default(),
         retriever,
     )?;
+    reject_replaced_openapi_documents(&state.index, documents)?;
     Ok((state.custom_metaschemas, state.index))
 }
 
@@ -250,7 +270,7 @@ pub(super) async fn index_resources_async<'a>(
         known_resources,
         &mut state,
         draft_override,
-    );
+    )?;
     fetch_and_index_async(
         &mut state,
         documents,
@@ -260,6 +280,7 @@ pub(super) async fn index_resources_async<'a>(
         retriever,
     )
     .await?;
+    reject_replaced_openapi_documents(&state.index, documents)?;
     Ok((state.custom_metaschemas, state.index))
 }
 
@@ -357,7 +378,7 @@ async fn fetch_and_index_async<'a>(
 /// index, and enqueue them as the starting set for BFS traversal.
 ///
 /// `draft` replaces detection for `Value`, `&Value` and `Arc<Value>` inputs; a `Resource` keeps
-/// its own draft.
+/// its own draft. In an Open API document it applies to Schema Objects that declare none.
 /// Resources are added to `known_resources` here so the retriever does not re-fetch them
 /// during the BFS loop.
 fn enqueue_resources<'a>(
@@ -366,9 +387,16 @@ fn enqueue_resources<'a>(
     known_resources: &mut KnownResources,
     state: &mut BuildState<'a>,
     draft: Option<Draft>,
-) {
+) -> Result<(), Error> {
+    let mut added = Vec::new();
+    // The error for the smallest URI is the one returned.
+    let mut invalid: Option<(Arc<Uri<String>>, Error)> = None;
+    let mut has_openapi = false;
+    let mut has_self = false;
     for (uri, resource) in pairs {
         let key = Arc::new(uri);
+        let openapi_draft =
+            |document: &Value| draft.unwrap_or_else(|| openapi::default_draft(document));
         let (draft, document) = match resource {
             PendingResource::Value(value) => {
                 let draft = draft.unwrap_or_else(|| Draft::default().detect(&value));
@@ -390,11 +418,100 @@ fn enqueue_resources<'a>(
                 let draft = resource.draft();
                 (draft, StoredResource::borrowed(resource.contents(), draft))
             }
+            PendingResource::OpenApi(document) => {
+                let document = document.into_inner();
+                let draft = openapi_draft(&document);
+                (draft, StoredResource::owned(document, draft).into_openapi())
+            }
+            PendingResource::OpenApiRef(document) => {
+                let document = document.into_inner();
+                let draft = openapi_draft(document);
+                (
+                    draft,
+                    StoredResource::borrowed(document, draft).into_openapi(),
+                )
+            }
+            PendingResource::SharedOpenApi(document) => {
+                let document = document.into_inner();
+                let draft = openapi_draft(&document);
+                (
+                    draft,
+                    StoredResource::shared(document, draft).into_openapi(),
+                )
+            }
         };
         let document = Arc::new(document);
-
+        // The base URI of an Open API document.
+        let base_uri = if document.is_openapi() {
+            has_openapi = true;
+            match openapi::self_uri(document.contents())
+                .map(|self_uri| uri::resolve_against(&key.borrow(), self_uri))
+            {
+                Some(Ok(base_uri)) if base_uri != *key => {
+                    has_self = true;
+                    Some(Arc::new(base_uri))
+                }
+                Some(Ok(_)) | None => Some(Arc::clone(&key)),
+                Some(Err(error)) => {
+                    if invalid.as_ref().is_none_or(|(uri, _)| key < *uri) {
+                        invalid = Some((key, error));
+                    }
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        added.push(Added {
+            key,
+            draft,
+            document,
+            base_uri,
+        });
+    }
+    if let Some((_, error)) = invalid {
+        return Err(error);
+    }
+    if has_self {
+        settle_self_uris(&mut added)?;
+    }
+    if has_openapi {
+        // Schema Objects of two documents may declare one `$id`, so they are indexed in the order
+        // of their URIs.
+        added.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    }
+    for Added {
+        key,
+        draft,
+        document,
+        base_uri,
+    } in added
+    {
         documents.insert(Arc::clone(&key), Arc::clone(&document));
         known_resources.insert((*key).clone());
+
+        if let Some(base_uri) = base_uri {
+            // The document is not a schema: only its Schema Objects are crawled.
+            state
+                .index
+                .register_openapi_document(&key, &document, &base_uri);
+            if base_uri != key {
+                known_resources.insert((*base_uri).clone());
+                state
+                    .index
+                    .register_openapi_document(&base_uri, &document, &base_uri);
+                documents.insert(Arc::clone(&base_uri), Arc::clone(&document));
+            }
+            for schema in openapi::schema_objects(document.contents()) {
+                state.queue.push_back(CrawlTask {
+                    base_uri: Arc::clone(&base_uri),
+                    document_root_uri: Arc::clone(&key),
+                    draft: openapi::schema_draft(draft, schema.contents),
+                    pointer_path: schema.pointer,
+                });
+            }
+            continue;
+        }
         state.index.register_document(&key, &document);
 
         // Draft::Unknown means the resource declared a custom $schema; collect its URI
@@ -416,6 +533,114 @@ fn enqueue_resources<'a>(
             pointer_path: String::new(),
             draft,
         });
+    }
+    Ok(())
+}
+
+/// A resource added to the registry, before it is indexed.
+struct Added<'a> {
+    key: Arc<Uri<String>>,
+    draft: Draft,
+    document: Arc<StoredResource<'a>>,
+    /// The base URI of an Open API document, `None` for any other resource.
+    base_uri: Option<Arc<Uri<String>>>,
+}
+
+/// Give each Open API document added under several URIs one base URI at each, or an error when
+/// its `$self` names a different resource. Resources are added in no particular order, so two of
+/// them under one URI are not a choice between them.
+///
+/// One document may be added under several URIs: it is the same document by address. Added under
+/// the URI its `$self` gives it too, it is based there, as a relative `$self` resolved once more
+/// would name yet another URI.
+fn settle_self_uris(added: &mut [Added<'_>]) -> Result<(), Error> {
+    // Each `$self` with the document it names, by address.
+    let self_named: AHashSet<_> = added
+        .iter()
+        .filter_map(|resource| {
+            let base_uri = resource.base_uri.as_ref()?;
+            (*base_uri != resource.key).then(|| {
+                (
+                    Arc::clone(base_uri),
+                    schema_ptr(resource.document.contents()),
+                )
+            })
+        })
+        .collect();
+    for resource in added.iter_mut() {
+        let named = (
+            Arc::clone(&resource.key),
+            schema_ptr(resource.document.contents()),
+        );
+        if self_named.contains(&named) {
+            resource.base_uri = Some(named.0);
+        }
+    }
+    // The Open API document each URI names, by address, `None` for any other resource.
+    let mut named: AHashMap<_, _> = added
+        .iter()
+        .map(|resource| {
+            (
+                &resource.key,
+                resource
+                    .base_uri
+                    .is_some()
+                    .then(|| schema_ptr(resource.document.contents())),
+            )
+        })
+        .collect();
+    let mut duplicate: Option<&Arc<Uri<String>>> = None;
+    for resource in added.iter() {
+        let Some(base_uri) = resource
+            .base_uri
+            .as_ref()
+            .filter(|base_uri| **base_uri != resource.key)
+        else {
+            continue;
+        };
+        let address = schema_ptr(resource.document.contents());
+        match named.get(base_uri) {
+            Some(Some(other)) if *other == address => {}
+            Some(_) => {
+                if duplicate.is_none_or(|uri| base_uri < uri) {
+                    duplicate = Some(base_uri);
+                }
+            }
+            None => {
+                named.insert(base_uri, Some(address));
+            }
+        }
+    }
+    match duplicate {
+        Some(uri) => Err(Error::duplicate_uri(uri.as_str())),
+        None => Ok(()),
+    }
+}
+
+/// An error when an `$id` took the URI of an Open API document, which is crawled after every
+/// document is registered.
+fn reject_replaced_openapi_documents(
+    index: &Index<'_>,
+    documents: &ResourceStore<'_>,
+) -> Result<(), Error> {
+    if index.openapi_documents.is_empty() {
+        return Ok(());
+    }
+    let replaced = documents
+        .iter()
+        .filter(|(uri, document)| {
+            document.is_openapi()
+                && !index
+                    .resources
+                    .get(*uri)
+                    .and_then(IndexedResource::resolve)
+                    .is_some_and(|resource| std::ptr::eq(resource.contents(), document.contents()))
+        })
+        .map(|(uri, _)| uri.as_str())
+        .min();
+    match replaced {
+        Some(uri) => Err(Error::duplicate_uri(uri)),
+        None => Ok(()),
     }
 }
 
@@ -497,6 +722,7 @@ fn activate_referenced_branches(
         baseline: None,
         resolution_cache: UriCache::new().into_shared(),
         known_resources: KnownResources::new(),
+        has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
     };
     let mut unresolved = Vec::new();
@@ -574,7 +800,7 @@ fn process_deferred_refs<'a>(
             let root = document.contents();
             // A target under subschema keywords only (e.g. `#/definitions/Foo`) was walked by
             // the crawl of the document root, which already recorded its references.
-            if is_crawled_path(root, document.draft(), &pointer_path) {
+            if !document.is_openapi() && is_crawled_path(root, document.draft(), &pointer_path) {
                 continue;
             }
             let Some(DeferredTarget {
@@ -586,6 +812,9 @@ fn process_deferred_refs<'a>(
                 root,
                 &pointer_path,
                 document.draft(),
+                document
+                    .is_openapi()
+                    .then(|| state.index.openapi_bases.get(&doc_key).unwrap_or(&doc_key)),
                 resolution_cache,
             )?
             else {
@@ -1629,13 +1858,17 @@ fn resolve_deferred_target<'a>(
     document_root: &'a Value,
     pointer_path: &str,
     document_draft: Draft,
+    openapi_base_uri: Option<&Arc<Uri<String>>>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<DeferredTarget<'a>>, Error> {
     let mut current = document_root;
     let mut current_draft = document_draft;
     let mut current_base = Arc::clone(document_root_uri);
 
-    if let Some(id) = current_draft.id_of(current) {
+    // An Open API document is not a schema, so it has a base URI and no `$id`.
+    if let Some(base_uri) = openapi_base_uri {
+        current_base = Arc::clone(base_uri);
+    } else if let Some(id) = current_draft.id_of(current) {
         current_base = resolve_id(&current_base, id, resolution_cache)?;
     }
 
@@ -1789,7 +2022,8 @@ mod tests {
     use test_case::test_case;
 
     use crate::{
-        registry::SPECIFICATIONS, uri::from_str, Anchor, Draft, Registry, Resource, Retrieve,
+        registry::SPECIFICATIONS, uri::from_str, Anchor, Draft, OpenApi, Registry, RegistryBuilder,
+        Resource, Retrieve,
     };
 
     #[test]
@@ -2139,6 +2373,1039 @@ mod tests {
             ),
             Anchor::Dynamic { .. } => panic!("Expected a default anchor"),
         }
+    }
+
+    const OPENAPI_URI: &str = "https://example.com/openapi.json";
+
+    fn target() -> Value {
+        json!({"$anchor": "target", "type": "string"})
+    }
+
+    fn lookup_in_openapi(document: &Value, reference: &str) -> Result<Value, crate::Error> {
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(document))?
+            .prepare()?;
+        let resolver = registry.resolver(from_str(OPENAPI_URI)?);
+        Ok(resolver.lookup(reference)?.contents().clone())
+    }
+
+    #[test_case(json!({"components": {"schemas": {"User": target()}}}); "component schema")]
+    #[test_case(json!({"components": {"schemas": {"User": {"properties": {"name": target()}}}}}); "inside a component schema")]
+    #[test_case(json!({"paths": {"/users/{id}": {"get": {"responses": {"200": {"content": {"application/json": {"schema": target()}}}}}}}}); "response media type")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"application/json": {"schema": target()}}}}}}}); "request media type")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"200": {"content": {"application/jsonl": {"itemSchema": target()}}}}}}}}); "media type item schema")]
+    #[test_case(json!({"paths": {"/users": {"get": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "operation parameter")]
+    #[test_case(json!({"paths": {"/users": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}); "path item parameter")]
+    #[test_case(json!({"paths": {"/users": {"get": {"parameters": [{"name": "q", "in": "query", "content": {"application/json": {"schema": target()}}}]}}}}); "parameter media type")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"200": {"headers": {"X-Total": {"schema": target()}}}}}}}}); "response header")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/form-data": {"encoding": {"file": {"headers": {"X-Kind": {"schema": target()}}}}}}}}}}}); "encoding header")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/mixed": {"prefixEncoding": [{"headers": {"X-Kind": {"schema": target()}}}]}}}}}}}); "prefix encoding header")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/mixed": {"itemEncoding": {"headers": {"X-Kind": {"schema": target()}}}}}}}}}}); "item encoding header")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/form-data": {"encoding": {"file": {"encoding": {"part": {"headers": {"X-Kind": {"schema": target()}}}}}}}}}}}}}); "nested encoding header")]
+    #[test_case(json!({"paths": {"/users": {"post": {"callbacks": {"created": {"{$request.body#/url}": {"post": {"requestBody": {"content": {"application/json": {"schema": target()}}}}}}}}}}}); "callback")]
+    #[test_case(json!({"webhooks": {"created": {"post": {"requestBody": {"content": {"application/json": {"schema": target()}}}}}}}); "webhook")]
+    #[test_case(json!({"components": {"parameters": {"Query": {"name": "q", "in": "query", "schema": target()}}}}); "component parameter")]
+    #[test_case(json!({"components": {"headers": {"Total": {"schema": target()}}}}); "component header")]
+    #[test_case(json!({"components": {"requestBodies": {"User": {"content": {"application/json": {"schema": target()}}}}}}); "component request body")]
+    #[test_case(json!({"components": {"responses": {"User": {"content": {"application/json": {"schema": target()}}}}}}); "component response")]
+    #[test_case(json!({"components": {"mediaTypes": {"User": {"schema": target()}}}}); "component media type")]
+    #[test_case(json!({"components": {"pathItems": {"Users": {"get": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}}); "component path item")]
+    #[test_case(json!({"components": {"callbacks": {"created": {"{$request.body#/url}": {"post": {"requestBody": {"content": {"application/json": {"schema": target()}}}}}}}}}); "component callback")]
+    #[test_case(json!({"paths": {"/users": {"query": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "query operation")]
+    #[test_case(json!({"paths": {"/users": {"put": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "put operation")]
+    #[test_case(json!({"paths": {"/users": {"delete": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "delete operation")]
+    #[test_case(json!({"paths": {"/users": {"options": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "options operation")]
+    #[test_case(json!({"paths": {"/users": {"head": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "head operation")]
+    #[test_case(json!({"paths": {"/users": {"patch": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "patch operation")]
+    #[test_case(json!({"paths": {"/users": {"trace": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}); "trace operation")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/form-data": {"encoding": {"file": {"prefixEncoding": [{"headers": {"X-Kind": {"schema": target()}}}]}}}}}}}}}); "prefix encoding header in an encoding")]
+    #[test_case(json!({"paths": {"/users": {"post": {"requestBody": {"content": {"multipart/form-data": {"encoding": {"file": {"itemEncoding": {"headers": {"X-Kind": {"schema": target()}}}}}}}}}}}}); "item encoding header in an encoding")]
+    #[test_case(json!({"components": {"schemas": {"x-user": target()}}}); "component schema named as an extension")]
+    #[test_case(json!({"components": {"headers": {"x-total": {"schema": target()}}}}); "header named as an extension")]
+    #[test_case(json!({"paths": {"/users": {"additionalOperations": {"COPY": {"parameters": [{"name": "q", "in": "query", "schema": target()}]}}}}}); "additional operation")]
+    fn test_openapi_anchor_resolves_in_schema_object(mut document: Value) {
+        document["openapi"] = json!("3.2.0");
+        assert_eq!(
+            lookup_in_openapi(&document, "#target").expect("Unresolved anchor"),
+            target()
+        );
+    }
+
+    #[test_case(json!({"components": {"schemas": {"User": {"example": target()}}}}); "schema example")]
+    #[test_case(json!({"components": {"examples": {"User": {"value": target()}}}}); "component example")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"200": {"content": {"application/json": {"example": {"schema": target()}}}}}}}}}); "media type example")]
+    #[test_case(json!({"paths": {"/users": {"get": {"parameters": [{"name": "q", "in": "query", "example": {"schema": target()}}]}}}}); "parameter example")]
+    #[test_case(json!({"x-internal": {"schema": target()}}); "extension")]
+    #[test_case(json!({"components": {"schemas": {"User": {"default": target()}}}}); "schema default")]
+    #[test_case(json!({"components": {"schemas": {"User": {"enum": [target()]}}}}); "schema enum")]
+    #[test_case(json!({"components": {"schemas": {"User": {"const": target()}}}}); "schema const")]
+    #[test_case(json!({"components": {"schemas": {"User": {"examples": [target()]}}}}); "schema examples")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"200": {"content": {"application/json": {"examples": {"one": {"value": {"schema": target()}}}}}}}}}}}); "media type examples")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"200": {"links": {"next": {"parameters": {"schema": target()}}}}}}}}}); "link parameters")]
+    #[test_case(json!({"paths": {"/users": {"x-internal": {"parameters": [{"schema": target()}]}}}}); "path item extension")]
+    #[test_case(json!({"paths": {"x-internal": {"parameters": [{"schema": target()}]}}}); "paths extension")]
+    #[test_case(json!({"paths": {"/users": {"get": {"responses": {"x-internal": {"content": {"application/json": {"schema": target()}}}}}}}}); "responses extension")]
+    #[test_case(json!({"components": {"callbacks": {"created": {"x-internal": {"parameters": [{"schema": target()}]}}}}}); "callback extension")]
+    #[test_case(json!({"components": {"schemas": {"User": {"x-internal": target()}}}}); "schema extension")]
+    fn test_openapi_anchor_outside_schema_objects_is_unresolved(mut document: Value) {
+        document["openapi"] = json!("3.2.0");
+        assert!(matches!(
+            lookup_in_openapi(&document, "#target"),
+            Err(crate::Error::NoSuchAnchor { .. })
+        ));
+    }
+
+    #[test_case("https://example.com/schemas/user", &json!({"$id": "https://example.com/schemas/user", "properties": {"name": {"$anchor": "name", "type": "string"}}}); "absolute id")]
+    #[test_case("schemas/user", &json!({"$id": "https://example.com/schemas/user", "properties": {"name": {"$anchor": "name", "type": "string"}}}); "relative reference to id")]
+    #[test_case("https://example.com/schemas/user#/properties/name", &json!({"$anchor": "name", "type": "string"}); "pointer inside id")]
+    #[test_case("https://example.com/schemas/user#name", &json!({"$anchor": "name", "type": "string"}); "anchor inside id")]
+    #[test_case("#/components/schemas/User/properties/name", &json!({"$anchor": "name", "type": "string"}); "pointer from document root")]
+    fn test_openapi_schema_object_with_id(reference: &str, expected: &Value) {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {"User": {
+            "$id": "https://example.com/schemas/user",
+            "properties": {"name": {"$anchor": "name", "type": "string"}}
+        }}}});
+        assert_eq!(
+            lookup_in_openapi(&document, reference).expect("Unresolved reference"),
+            *expected
+        );
+    }
+
+    #[test]
+    fn test_openapi_anchor_belongs_to_schema_object_with_id() {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {"User": {
+            "$id": "https://example.com/schemas/user",
+            "$anchor": "target"
+        }}}});
+        assert!(matches!(
+            lookup_in_openapi(&document, "#target"),
+            Err(crate::Error::NoSuchAnchor { .. })
+        ));
+    }
+
+    #[test]
+    fn test_openapi_document_root_is_not_a_schema() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "$id": "https://example.com/root",
+            "$anchor": "target",
+            "$ref": "https://example.com/missing.json",
+            "$schema": "https://example.com/dialect"
+        });
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        assert!(matches!(
+            resolver.lookup("#target"),
+            Err(crate::Error::NoSuchAnchor { .. })
+        ));
+        assert!(matches!(
+            resolver.lookup("https://example.com/root"),
+            Err(crate::Error::Unretrievable { .. })
+        ));
+    }
+
+    #[test_case(json!({
+        "x-shared": {"Name": {"$ref": "name.json"}},
+        "components": {"schemas": {"User": {"$ref": "#/x-shared/Name"}}}
+    }); "target outside schema objects")]
+    #[test_case(json!({
+        "$defs": {"Name": {"$ref": "name.json"}},
+        "components": {"schemas": {"User": {"$ref": "#/$defs/Name"}}}
+    }); "target under a schema keyword at the document root")]
+    #[test_case(json!({
+        "$id": "https://example.com/other/root",
+        "components": {"schemas": {
+            "User": {"$ref": "#/components/schemas/Name"},
+            "Name": {"$ref": "name.json"}
+        }}
+    }); "document root with id")]
+    fn test_openapi_external_reference_behind_local_reference_is_retrieved(mut document: Value) {
+        document["openapi"] = json!("3.1.0");
+        let retriever =
+            create_test_retriever(&[("https://example.com/name.json", json!({"type": "string"}))]);
+        let registry = Registry::new()
+            .retriever(retriever)
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        assert!(registry.contains_resource("https://example.com/name.json"));
+    }
+
+    fn openapi_document_with_root_id(id: &str) -> Value {
+        json!({"openapi": "3.1.0", "$id": id, "components": {"schemas": {"User": {
+            "$id": "https://example.com/schemas/user",
+            "$anchor": "target"
+        }}}})
+    }
+
+    #[test_case("https://example.com/schemas/user", Registry::new().add(OPENAPI_URI, OpenApi::document(openapi_document_with_root_id("https://example.com/schemas/user"))); "id of a schema object, owned")]
+    #[test_case("https://example.com/schemas/user", Registry::new().add(OPENAPI_URI, OpenApi::document(Arc::new(openapi_document_with_root_id("https://example.com/schemas/user")))); "id of a schema object, shared")]
+    #[test_case("not a uri", Registry::new().add(OPENAPI_URI, OpenApi::document(openapi_document_with_root_id("not a uri"))); "invalid id, owned")]
+    fn test_openapi_document_root_id_is_not_read_on_lookup(
+        id: &str,
+        builder: Result<RegistryBuilder<'static>, crate::Error>,
+    ) {
+        let registry = builder
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        assert!(matches!(
+            resolver.lookup("#target"),
+            Err(crate::Error::NoSuchAnchor { .. })
+        ));
+        assert_eq!(
+            resolver
+                .lookup("#/components/schemas/User")
+                .expect("Unresolved reference")
+                .contents(),
+            &openapi_document_with_root_id(id)["components"]["schemas"]["User"]
+        );
+    }
+
+    #[test_case("https://example.com/schemas/user"; "id of a schema object")]
+    #[test_case("not a uri"; "invalid id")]
+    fn test_openapi_borrowed_document_root_id_is_not_read_on_lookup(id: &str) {
+        let document = openapi_document_with_root_id(id);
+        assert!(matches!(
+            lookup_in_openapi(&document, "#target"),
+            Err(crate::Error::NoSuchAnchor { .. })
+        ));
+        assert_eq!(
+            lookup_in_openapi(&document, "#/components/schemas/User")
+                .expect("Unresolved reference"),
+            document["components"]["schemas"]["User"]
+        );
+    }
+
+    const SELF_URI: &str = "https://example.com/api/openapi";
+
+    fn openapi_document_with_self(self_uri: &Value) -> Value {
+        json!({
+            "openapi": "3.2.0",
+            "$self": self_uri,
+            "components": {"schemas": {
+                "Owner": {
+                    "$anchor": "owner",
+                    "properties": {"pet": {"$ref": "#/components/schemas/Pet"}}
+                },
+                "Pet": {"type": "string"},
+                "User": {"$id": "schemas/user", "type": "integer"}
+            }}
+        })
+    }
+
+    #[test_case(&json!("https://example.com/api/openapi"), "https://example.com/api/openapi#/components/schemas/Pet", "Pet"; "pointer by self")]
+    #[test_case(&json!("https://example.com/api/openapi"), "https://example.com/api/openapi#owner", "Owner"; "anchor by self")]
+    #[test_case(&json!("https://example.com/api/openapi"), "https://example.com/api/schemas/user", "User"; "relative id against self")]
+    #[test_case(&json!("https://example.com/api/openapi"), "#/components/schemas/Pet", "Pet"; "pointer by the registered uri")]
+    #[test_case(&json!("https://example.com/api/openapi"), "#owner", "Owner"; "anchor by the registered uri")]
+    #[test_case(&json!("https://example.com/api/openapi#"), "https://example.com/api/openapi#owner", "Owner"; "self with an empty fragment")]
+    #[test_case(&json!("/api/openapi"), "https://example.com/api/openapi#/components/schemas/Pet", "Pet"; "self as an absolute path")]
+    #[test_case(&json!("/api/openapi"), "https://example.com/api/schemas/user", "User"; "relative id against self as an absolute path")]
+    #[test_case(&json!("api/openapi"), "https://example.com/api/openapi#owner", "Owner"; "self as a relative path")]
+    #[test_case(&json!(5), "https://example.com/schemas/user", "User"; "self that is not a string")]
+    #[test_case(&json!(5), "#owner", "Owner"; "anchor beside a self that is not a string")]
+    fn test_openapi_self_is_the_base_uri(self_uri: &Value, reference: &str, expected: &str) {
+        let document = openapi_document_with_self(self_uri);
+        assert_eq!(
+            lookup_in_openapi(&document, reference).expect("Unresolved reference"),
+            document["components"]["schemas"][expected]
+        );
+    }
+
+    #[test]
+    fn test_openapi_relative_id_is_not_resolved_against_the_registered_uri() {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        assert!(lookup_in_openapi(&document, "https://example.com/schemas/user").is_err());
+    }
+
+    #[test_case("#/components/schemas/Owner"; "by the registered uri")]
+    #[test_case("https://example.com/api/openapi#/components/schemas/Owner"; "by self")]
+    fn test_openapi_reference_in_schema_object_resolves_against_self(owner: &str) {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let owner = resolver.lookup(owner).expect("Unresolved reference");
+        assert_eq!(
+            owner
+                .resolver()
+                .lookup("#/components/schemas/Pet")
+                .expect("Unresolved reference")
+                .contents(),
+            &document["components"]["schemas"]["Pet"]
+        );
+    }
+
+    #[test]
+    fn test_openapi_reference_to_another_document_by_its_self() {
+        let shared = json!({
+            "openapi": "3.2.0",
+            "$self": "https://example.com/api/shared",
+            "components": {"schemas": {"Pet": {"type": "string"}}}
+        });
+        let document = json!({
+            "openapi": "3.2.0",
+            "$self": SELF_URI,
+            "components": {"schemas": {"Owner": {
+                "properties": {"pet": {"$ref": "shared#/components/schemas/Pet"}}
+            }}}
+        });
+        let registry = Registry::new()
+            .add(
+                "https://cdn.example.com/shared.json",
+                OpenApi::document(&shared),
+            )
+            .expect("Invalid resources")
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let owner = resolver
+            .lookup("#/components/schemas/Owner")
+            .expect("Unresolved reference");
+        assert_eq!(
+            owner
+                .resolver()
+                .lookup("shared#/components/schemas/Pet")
+                .expect("Unresolved reference")
+                .contents(),
+            &shared["components"]["schemas"]["Pet"]
+        );
+    }
+
+    fn plain_schema() -> Value {
+        json!({"type": "string"})
+    }
+
+    fn openapi_document_without_self() -> Value {
+        json!({"openapi": "3.2.0"})
+    }
+
+    fn another_openapi_document_with_self() -> Value {
+        json!({"openapi": "3.2.0", "$self": SELF_URI})
+    }
+
+    #[test_case(SELF_URI, &plain_schema(), false; "a schema registered under it")]
+    #[test_case(SELF_URI, &openapi_document_without_self(), true; "an Open API document registered under it")]
+    #[test_case("https://example.com/other.json", &another_openapi_document_with_self(), true; "an Open API document with the same self")]
+    fn test_openapi_self_names_another_resource(uri: &str, other: &Value, is_openapi: bool) {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        let builder = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources");
+        let builder = if is_openapi {
+            builder.add(uri, OpenApi::document(other))
+        } else {
+            builder.add(uri, other)
+        }
+        .expect("Invalid resources");
+        let error = builder.prepare().expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'https://example.com/api/openapi'"
+        );
+    }
+
+    const COPY_URI: &str = "https://example.com/copies/openapi.json";
+
+    #[test_case(SELF_URI; "under its self too")]
+    #[test_case(COPY_URI; "under two uris")]
+    fn test_openapi_equal_copies_with_one_self(second: &str) {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        let error = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(document.clone()))
+            .expect("Invalid resources")
+            .add(second, OpenApi::document(document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'https://example.com/api/openapi'"
+        );
+    }
+
+    #[test_case("https://example.com/openapi.json", "https://example.com/sub/openapi.json"; "first")]
+    #[test_case("https://example.com/sub/openapi.json", "https://example.com/sub/openapi.json"; "second")]
+    #[test_case("https://example.com/sub/sub/openapi.json", "https://example.com/sub/sub/openapi.json"; "third")]
+    fn test_openapi_shared_document_under_uris_its_relative_self_names(
+        base_uri: &str,
+        expected: &str,
+    ) {
+        let document = Arc::new(openapi_document_with_self(&json!("sub/openapi.json")));
+        let registry = Registry::new()
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(Arc::clone(&document)),
+            )
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/sub/openapi.json",
+                OpenApi::document(Arc::clone(&document)),
+            )
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/sub/sub/openapi.json",
+                OpenApi::document(Arc::clone(&document)),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(base_uri).expect("Invalid URI"));
+        let owner = resolver.lookup("#owner").expect("Unresolved reference");
+        let pet = owner
+            .resolver()
+            .lookup("#/components/schemas/Pet")
+            .expect("Unresolved reference");
+        assert_eq!(pet.contents(), &document["components"]["schemas"]["Pet"]);
+        assert_eq!(pet.resolver().base_uri().as_str(), expected);
+    }
+
+    #[test]
+    fn test_openapi_document_under_its_relative_self_keeps_one_base() {
+        let document = openapi_document_with_self(&json!("v2/openapi.json"));
+        let registry = Registry::new()
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/v2/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver =
+            registry.resolver(from_str("https://example.com/openapi.json").expect("Invalid URI"));
+        let owner = resolver.lookup("#owner").expect("Unresolved reference");
+        let pet = owner
+            .resolver()
+            .lookup("#/components/schemas/Pet")
+            .expect("Unresolved reference");
+        assert_eq!(
+            pet.resolver().base_uri().as_str(),
+            "https://example.com/v2/openapi.json"
+        );
+    }
+
+    #[test_case(None; "alone")]
+    #[test_case(Some("https://example.com/v2/v2/openapi.json"); "next to a schema one level deeper")]
+    fn test_openapi_document_under_its_relative_self_resolves_references_once(other: Option<&str>) {
+        let document = json!({
+            "openapi": "3.2.0",
+            "$self": "v2/openapi.json",
+            "components": {"schemas": {
+                "Owner": {"$ref": "#/components/schemas/Pet"},
+                "Pet": {"$ref": "name.json"}
+            }}
+        });
+        let mut builder = Registry::new()
+            .add(
+                "https://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/v2/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/v2/name.json",
+                json!({"type": "string"}),
+            )
+            .expect("Invalid resources");
+        if let Some(other) = other {
+            builder = builder
+                .add(other, json!({"type": "null"}))
+                .expect("Invalid resources");
+        }
+        let registry = builder.prepare().expect("Invalid resources");
+        let resolver = registry
+            .resolver(from_str("https://example.com/v2/openapi.json").expect("Invalid URI"));
+        let pet = resolver
+            .lookup("#/components/schemas/Pet")
+            .expect("Unresolved reference");
+        assert_eq!(
+            pet.resolver()
+                .lookup("name.json")
+                .expect("Unresolved reference")
+                .contents(),
+            &json!({"type": "string"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_self_of_two_documents_where_one_is_added_under_it() {
+        let first = json!({"openapi": "3.2.0", "$self": "a/z.json", "info": {"title": "first"}});
+        let second = json!({"openapi": "3.2.0", "$self": "a/z.json", "info": {"title": "second"}});
+        let error = Registry::new()
+            .add("https://example.com/x.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .add("https://example.com/a/z.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .add("https://example.com/y.json", OpenApi::document(&second))
+            .expect("Invalid resources")
+            .add("https://example.com/a/a/z.json", json!({"type": "string"}))
+            .expect("Invalid resources")
+            .prepare()
+            .expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'https://example.com/a/z.json'"
+        );
+    }
+
+    #[test]
+    fn test_openapi_documents_that_declare_one_id() {
+        let first = json!({"openapi": "3.1.0", "components": {"schemas": {"Shared": {
+            "$id": "https://example.com/shared",
+            "title": "first"
+        }}}});
+        let second = json!({"openapi": "3.1.0", "components": {"schemas": {"Shared": {
+            "$id": "https://example.com/shared",
+            "title": "second"
+        }}}});
+        let registry = Registry::new()
+            .add("https://example.com/b.json", OpenApi::document(&second))
+            .expect("Invalid resources")
+            .add("https://example.com/a.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver =
+            registry.resolver(from_str("https://example.com/a.json").expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("https://example.com/shared")
+                .expect("Unresolved reference")
+                .contents()["title"],
+            json!("second")
+        );
+    }
+
+    #[test]
+    fn test_openapi_error_names_the_first_invalid_self() {
+        let first = json!({"openapi": "3.2.0", "$self": "http://[first"});
+        let second = json!({"openapi": "3.2.0", "$self": "http://[second"});
+        let error = Registry::new()
+            .add("https://example.com/b.json", OpenApi::document(&second))
+            .expect("Invalid resources")
+            .add("https://example.com/a.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .prepare()
+            .expect_err("Invalid `$self`");
+        assert!(error.to_string().contains("http://[first"), "{error}");
+    }
+
+    #[test_case(&json!({"$id": SELF_URI, "type": "string"}); "root")]
+    #[test_case(&json!({"$defs": {"name": {"$id": SELF_URI, "type": "string"}}}); "subschema")]
+    fn test_openapi_self_names_a_schema_by_its_id(schema: &Value) {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        let error = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .add("https://example.com/schema.json", schema)
+            .expect("Invalid resources")
+            .prepare()
+            .expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'https://example.com/api/openapi'"
+        );
+    }
+
+    #[test]
+    fn test_openapi_documents_that_name_each_other() {
+        let first = json!({"openapi": "3.2.0", "$self": "https://example.com/b.json"});
+        let second = json!({"openapi": "3.2.0", "$self": "https://example.com/a.json"});
+        let error = Registry::new()
+            .add("https://example.com/a.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .add("https://example.com/b.json", OpenApi::document(&second))
+            .expect("Invalid resources")
+            .prepare()
+            .expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'https://example.com/a.json'"
+        );
+    }
+
+    #[test_case(OPENAPI_URI; "from the registered uri")]
+    #[test_case(SELF_URI; "from self")]
+    fn test_openapi_document_registered_under_its_self_too(base_uri: &str) {
+        let document = openapi_document_with_self(&json!(SELF_URI));
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .add(SELF_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(base_uri).expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("#owner")
+                .expect("Unresolved reference")
+                .contents(),
+            &document["components"]["schemas"]["Owner"]
+        );
+    }
+
+    #[test_case("https://example.com/api/openapi#owner"; "by self")]
+    #[test_case("#owner"; "by the registered uri")]
+    fn test_openapi_owned_document_with_self(reference: &str) {
+        let registry = Registry::new()
+            .add(
+                OPENAPI_URI,
+                OpenApi::document(openapi_document_with_self(&json!("/api/openapi"))),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup(reference)
+                .expect("Unresolved reference")
+                .contents(),
+            &openapi_document_with_self(&json!(SELF_URI))["components"]["schemas"]["Owner"]
+        );
+    }
+
+    #[test_case(json!("3.1.0"); "3.1")]
+    #[test_case(json!("3.1.2"); "3.1 patch")]
+    #[test_case(json!("3.0.4"); "3.0")]
+    #[test_case(json!("2.9.0"); "older major")]
+    #[test_case(json!("3"); "no minor")]
+    #[test_case(json!("latest"); "not a version")]
+    #[test_case(json!(3.2); "not a string")]
+    #[test_case(Value::Null; "no version")]
+    fn test_openapi_self_is_not_read_before_3_2(version: Value) {
+        let mut document = openapi_document_with_self(&json!(SELF_URI));
+        document["openapi"] = version;
+        assert_eq!(
+            lookup_in_openapi(&document, "https://example.com/schemas/user")
+                .expect("Unresolved reference"),
+            document["components"]["schemas"]["User"]
+        );
+        assert!(lookup_in_openapi(&document, "https://example.com/api/openapi#owner").is_err());
+    }
+
+    #[test_case("3.2.1"; "3.2 patch")]
+    #[test_case("3.3.0"; "later minor")]
+    #[test_case("3.10.0"; "two digit minor")]
+    #[test_case("4.0.0"; "later major")]
+    fn test_openapi_self_is_read_from_3_2(version: &str) {
+        let mut document = openapi_document_with_self(&json!(SELF_URI));
+        document["openapi"] = json!(version);
+        assert_eq!(
+            lookup_in_openapi(&document, "https://example.com/api/openapi#owner")
+                .expect("Unresolved reference"),
+            document["components"]["schemas"]["Owner"]
+        );
+    }
+
+    #[test]
+    fn test_openapi_self_that_is_not_a_uri_reference() {
+        let document = openapi_document_with_self(&json!("https://exa mple.com/%"));
+        let error = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .and_then(RegistryBuilder::prepare)
+            .expect_err("Invalid URI reference");
+        assert!(matches!(error, crate::Error::InvalidUri(_)), "{error:?}");
+    }
+
+    fn openapi_document_with_id_in_schema_objects() -> Value {
+        json!({
+            "openapi": "3.1.0",
+            "paths": {"/users/{id}": {"get": {"responses": {"200": {"content": {"application/json": {
+                "schema": {
+                    "$id": "https://example.com/schemas/response",
+                    "$defs": {"name": {"type": "integer"}},
+                    "properties": {"name": {"$ref": "#/$defs/name"}}
+                }
+            }}}}}}},
+            "components": {"schemas": {
+                "User": {
+                    "$id": "https://example.com/schemas/user",
+                    "$defs": {"name": {"type": "string"}},
+                    "properties": {
+                        "name": {"$ref": "#/$defs/name"},
+                        "pet": {"$id": "pet", "$defs": {"name": {"type": "null"}}}
+                    }
+                },
+                "Legacy": {
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "$id": "https://example.com/schemas/legacy",
+                    "definitions": {"name": {"type": "boolean"}}
+                }
+            }}
+        })
+    }
+
+    #[test_case("#/components/schemas/User", "#/$defs/name", &json!({"type": "string"}); "schema object")]
+    #[test_case("#/components/schemas/User/properties/name", "#/$defs/name", &json!({"type": "string"}); "inside a schema object")]
+    #[test_case("#/components/schemas/User/properties/pet", "#/$defs/name", &json!({"type": "null"}); "nested id")]
+    #[test_case("#/components/schemas/User", "pet#/$defs/name", &json!({"type": "null"}); "relative reference")]
+    #[test_case("#/components/schemas/Legacy", "#/definitions/name", &json!({"type": "boolean"}); "older draft")]
+    #[test_case("#/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", "#/$defs/name", &json!({"type": "integer"}); "escaped pointer")]
+    #[test_case("#/paths/~1users~1%7Bid%7D/get/responses/200/content/application~1json/schema/properties/name", "#/$defs/name", &json!({"type": "integer"}); "percent-encoded pointer")]
+    fn test_openapi_pointer_into_schema_object_with_id_uses_its_base(
+        pointer: &str,
+        reference: &str,
+        expected: &Value,
+    ) {
+        let document = openapi_document_with_id_in_schema_objects();
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let schema = resolver.lookup(pointer).expect("Unresolved pointer");
+        assert_eq!(
+            schema
+                .resolver()
+                .lookup(reference)
+                .expect("Unresolved reference")
+                .contents(),
+            expected
+        );
+    }
+
+    #[test_case("0"; "plain")]
+    #[test_case("00"; "leading zero")]
+    #[test_case("+0"; "plus sign")]
+    fn test_openapi_pointer_through_array_index_uses_the_base_of_the_schema_object(index: &str) {
+        let document = json!({"openapi": "3.1.0", "paths": {"/users": {"parameters": [{
+            "name": "id",
+            "in": "query",
+            "schema": {
+                "$id": "https://example.com/schemas/id",
+                "$defs": {"name": {"type": "integer"}}
+            }
+        }]}}});
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let schema = resolver
+            .lookup(&format!("#/paths/~1users/parameters/{index}/schema"))
+            .expect("Unresolved pointer");
+        assert_eq!(
+            schema
+                .resolver()
+                .lookup("#/$defs/name")
+                .expect("Unresolved reference")
+                .contents(),
+            &json!({"type": "integer"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_pointer_into_schema_object_of_owned_document() {
+        let registry = Registry::new()
+            .add(
+                OPENAPI_URI,
+                OpenApi::document(openapi_document_with_id_in_schema_objects()),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let schema = resolver
+            .lookup("#/components/schemas/User/properties/name")
+            .expect("Unresolved pointer");
+        assert_eq!(
+            schema
+                .resolver()
+                .lookup("#/$defs/name")
+                .expect("Unresolved reference")
+                .contents(),
+            &json!({"type": "string"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_pointer_into_schema_object_reports_its_draft() {
+        let document = openapi_document_with_id_in_schema_objects();
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let (_, _, draft) = resolver
+            .lookup("#/components/schemas/Legacy")
+            .expect("Unresolved pointer")
+            .into_inner();
+        assert_eq!(draft, Draft::Draft7);
+    }
+
+    #[test_case("#/components/schemas", &json!({"User": {"type": "string"}}); "map of schema objects")]
+    #[test_case("#/info/title", &json!("Users"); "outside schema objects")]
+    #[test_case("#/components/schemas/User/type", &json!("string"); "keyword value")]
+    fn test_openapi_pointer_to_what_is_not_a_schema(pointer: &str, expected: &Value) {
+        let document = json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Users"},
+            "components": {"schemas": {"User": {"type": "string"}}}
+        });
+        assert_eq!(
+            lookup_in_openapi(&document, pointer).expect("Unresolved pointer"),
+            *expected
+        );
+    }
+
+    #[test_case("#/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist"; "missing schema object")]
+    #[test_case("#/components/schemas/User/properties/missing", "Pointer '/components/schemas/User/properties/missing' does not exist"; "missing inside a schema object")]
+    #[test_case("#/components/schemas/Either/anyOf/first", "Failed to parse array index 'first' in pointer '/components/schemas/Either/anyOf/first'"; "invalid array index inside a schema object")]
+    fn test_openapi_pointer_error_names_the_whole_pointer(pointer: &str, expected: &str) {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+            "User": {"properties": {"name": {"type": "string"}}},
+            "Either": {"anyOf": [{"type": "string"}]}
+        }}});
+        let error = lookup_in_openapi(&document, pointer).expect_err("Unresolved pointer");
+        assert_eq!(error.to_string(), expected);
+    }
+
+    #[test_case("#/components/schemas/User/properties/first%20name/type"; "space")]
+    #[test_case("#/components/schemas/User/properties/100%25/type"; "percent sign")]
+    #[test_case("#/components/schemas/User/properties/a%2520b/type"; "percent sign before two digits")]
+    #[test_case("#/components/schemas/Us%65r/properties/first%20name/type"; "in the name of the schema object too")]
+    fn test_openapi_pointer_with_percent_encoding_inside_schema_object(pointer: &str) {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+            "User": {"properties": {
+                "first name": {"type": "string"},
+                "100%": {"type": "string"},
+                "a%20b": {"type": "string"}
+            }}
+        }}});
+        assert_eq!(
+            lookup_in_openapi(&document, pointer).expect("Unresolved pointer"),
+            json!("string")
+        );
+    }
+
+    #[test]
+    fn test_openapi_pointer_with_invalid_percent_encoding() {
+        let document = openapi_document_with_id_in_schema_objects();
+        assert!(matches!(
+            lookup_in_openapi(&document, "#/components/schemas/%FF"),
+            Err(crate::Error::InvalidPercentEncoding { .. })
+        ));
+    }
+
+    #[test_case(&json!({"paths": 5, "components": {"schemas": {"User": {"$anchor": "target"}}}}); "number for path items")]
+    #[test_case(&json!({"components": {"schemas": 5, "parameters": {"Id": {"schema": {"$anchor": "target"}}}}}); "number for a map of schema objects")]
+    #[test_case(&json!({"components": {"parameters": {"Broken": 5, "Id": {"schema": {"$anchor": "target"}}}}}); "number for a parameter")]
+    #[test_case(&json!({"components": {"parameters": {"Broken": {"schema": 5}, "Id": {"schema": {"$anchor": "target"}}}}}); "number for a schema object")]
+    #[test_case(&json!({"paths": {"/users": {"parameters": [5, {"schema": {"$anchor": "target"}}]}}}); "number among parameters")]
+    #[test_case(&json!({"paths": {"/users": {"parameters": {"schema": {}}, "get": {"parameters": [{"schema": {"$anchor": "target"}}]}}}}); "object for a list of parameters")]
+    fn test_openapi_field_of_unexpected_type_is_skipped(document: &Value) {
+        let mut document = document.clone();
+        document["openapi"] = json!("3.1.0");
+        assert_eq!(
+            lookup_in_openapi(&document, "#target").expect("Unresolved anchor"),
+            json!({"$anchor": "target"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_duplicate_anchor_resolves_to_last_schema_object() {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+            "First": {"$anchor": "target", "title": "first"},
+            "Second": {"$anchor": "target", "title": "second"}
+        }}});
+        assert_eq!(
+            lookup_in_openapi(&document, "#target").expect("Unresolved anchor"),
+            json!({"$anchor": "target", "title": "second"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_document_added_to_prepared_registry() {
+        let prepared = Registry::new()
+            .add("https://example.com/name.json", json!({"type": "string"}))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {"User": {
+            "$anchor": "target",
+            "$ref": "https://example.com/name.json"
+        }}}});
+        let registry = prepared
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let found = resolver.lookup("#target").expect("Unresolved anchor");
+        assert_eq!(
+            found
+                .resolver()
+                .lookup("https://example.com/name.json")
+                .expect("Unresolved reference")
+                .contents(),
+            &json!({"type": "string"})
+        );
+    }
+
+    #[test]
+    fn test_openapi_schema_object_with_own_dialect() {
+        let schema = json!({"$schema": "https://example.com/dialect", "$anchor": "target"});
+        let document =
+            json!({"openapi": "3.1.0", "components": {"schemas": {"User": schema.clone()}}});
+        assert_eq!(
+            lookup_in_openapi(&document, "#target").expect("Unresolved anchor"),
+            schema
+        );
+    }
+
+    #[test_case(Draft::Draft202012, &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "#target"}); "declared draft wins")]
+    #[test_case(Draft::Draft7, &json!({"$id": "#target"}); "builder draft applies to a schema that declares none")]
+    fn test_openapi_schema_object_draft_with_builder_draft(draft: Draft, schema: &Value) {
+        let document =
+            json!({"openapi": "3.1.0", "components": {"schemas": {"User": schema.clone()}}});
+        let registry = Registry::new()
+            .draft(draft)
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("#target")
+                .expect("Unresolved anchor")
+                .contents(),
+            schema
+        );
+    }
+
+    #[test]
+    fn test_openapi_relative_id_resolves_against_document_uri() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "components": {"schemas": {"User": {"$id": "schemas/user", "type": "object"}}}
+        });
+        assert_eq!(
+            lookup_in_openapi(&document, "https://example.com/schemas/user")
+                .expect("Unresolved reference"),
+            json!({"$id": "schemas/user", "type": "object"})
+        );
+    }
+
+    fn draft_of_target(document: &Value) -> Draft {
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        let (_, _, draft) = resolver
+            .lookup("#target")
+            .expect("Unresolved anchor")
+            .into_inner();
+        draft
+    }
+
+    #[test_case("https://spec.openapis.org/oas/3.1/dialect/base"; "3.1 base dialect")]
+    #[test_case("https://spec.openapis.org/oas/3.1/dialect/2024-11-10"; "3.1 dated dialect")]
+    #[test_case("https://example.com/dialect"; "dialect of its own")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema"; "2020-12")]
+    fn test_openapi_schema_dialect_declared_by_document(dialect: &str) {
+        let document = json!({
+            "openapi": "3.1.0",
+            "jsonSchemaDialect": dialect,
+            "components": {"schemas": {"User": target()}}
+        });
+        assert_eq!(draft_of_target(&document), Draft::Draft202012);
+    }
+
+    #[test_case("https://spec.openapis.org/oas/3.1/dialect/base"; "3.1 base dialect")]
+    #[test_case("https://spec.openapis.org/oas/3.1/dialect/2024-11-10"; "3.1 dated dialect")]
+    #[test_case("https://example.com/dialect"; "dialect of its own")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema"; "2020-12")]
+    fn test_openapi_schema_dialect_declared_by_schema_object(dialect: &str) {
+        let mut schema = target();
+        schema["$schema"] = json!(dialect);
+        let document = json!({
+            "openapi": "3.1.0",
+            "components": {"schemas": {"User": schema}}
+        });
+        assert_eq!(draft_of_target(&document), Draft::Draft202012);
+    }
+
+    #[test]
+    fn test_openapi_schema_object_in_older_draft() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "jsonSchemaDialect": "http://json-schema.org/draft-07/schema#",
+            "components": {"schemas": {"User": {"$id": "#target", "type": "string"}}}
+        });
+        assert_eq!(
+            lookup_in_openapi(&document, "#target").expect("Unresolved anchor"),
+            json!({"$id": "#target", "type": "string"})
+        );
+    }
+
+    fn openapi_document() -> Value {
+        json!({"openapi": "3.1.0", "components": {"schemas": {"User": target()}}})
+    }
+
+    #[test_case(Registry::new().add(OPENAPI_URI, OpenApi::document(openapi_document())); "owned")]
+    #[test_case(Registry::new().add(OPENAPI_URI, OpenApi::document(Arc::new(openapi_document()))); "shared")]
+    fn test_openapi_document_not_borrowed(builder: Result<RegistryBuilder<'static>, crate::Error>) {
+        let registry = builder
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("#target")
+                .expect("Unresolved anchor")
+                .contents(),
+            &target()
+        );
+    }
+
+    #[test]
+    fn test_openapi_external_reference_in_schema_object_is_retrieved() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "components": {"schemas": {"User": {"$ref": "https://example.com/name.json"}}}
+        });
+        let retriever =
+            create_test_retriever(&[("https://example.com/name.json", json!({"type": "string"}))]);
+        let registry = Registry::new()
+            .retriever(retriever)
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        assert!(registry.contains_resource("https://example.com/name.json"));
     }
 
     #[test]
@@ -2661,7 +3928,7 @@ mod tests {
 
 #[cfg(all(test, feature = "retrieve-async"))]
 mod async_tests {
-    use crate::{uri, DefaultRetriever, Draft, Registry, Resource, Uri};
+    use crate::{uri, DefaultRetriever, Draft, OpenApi, Registry, Resource, Uri};
     use ahash::AHashMap;
     use serde_json::{json, Value};
     use std::{
@@ -2764,6 +4031,106 @@ mod async_tests {
             "Registry should replace the earlier explicit input resource"
         );
         assert!(properties.contains_key("bar"));
+    }
+
+    #[tokio::test]
+    async fn test_async_prepare_rejects_id_equal_to_openapi_self() {
+        let document = json!({"openapi": "3.2.0", "$self": "http://example.com/api/openapi"});
+        let error = Registry::new()
+            .async_retriever(DefaultRetriever)
+            .add(
+                "http://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .add(
+                "http://example.com/schema.json",
+                json!({"$id": "http://example.com/api/openapi", "type": "string"}),
+            )
+            .expect("Invalid resources")
+            .async_prepare()
+            .await
+            .expect_err("Two resources under one URI");
+        assert_eq!(
+            error.to_string(),
+            "Two resources are registered under 'http://example.com/api/openapi'"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_async_prepare_over_registry_with_openapi_document() {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+            "Pet": {"$id": "http://example.com/pet", "properties": {"name": {}}}
+        }}});
+        let original = Registry::new()
+            .add(
+                "http://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let registry = original
+            .add("http://example.com/schema.json", json!({"type": "string"}))
+            .expect("Invalid resources")
+            .async_retriever(DefaultRetriever)
+            .async_prepare()
+            .await
+            .expect("Invalid resources");
+        let resolver = registry
+            .resolver(uri::from_str("http://example.com/openapi.json").expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("#/components/schemas/Pet/properties/name")
+                .expect("Unresolved pointer")
+                .resolver()
+                .base_uri()
+                .as_str(),
+            "http://example.com/pet"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_async_prepare_resolves_anchor_in_openapi_schema_object() {
+        let document = json!({
+            "openapi": "3.1.0",
+            "components": {"schemas": {
+                "User": {"$anchor": "target", "$ref": "http://example.com/schema2"},
+                "Pet": {"$id": "http://example.com/pet", "properties": {"name": {}}}
+            }}
+        });
+        let registry = Registry::new()
+            .async_retriever(TestAsyncRetriever::with_schema(
+                "http://example.com/schema2",
+                json!({"type": "object"}),
+            ))
+            .add(
+                "http://example.com/openapi.json",
+                OpenApi::document(&document),
+            )
+            .expect("Invalid resources")
+            .async_prepare()
+            .await
+            .expect("Invalid resources");
+        let resolver = registry
+            .resolver(uri::from_str("http://example.com/openapi.json").expect("Invalid URI"));
+        assert_eq!(
+            resolver
+                .lookup("#target")
+                .expect("Unresolved anchor")
+                .contents(),
+            &document["components"]["schemas"]["User"]
+        );
+        assert_eq!(
+            resolver
+                .lookup("#/components/schemas/Pet/properties/name")
+                .expect("Unresolved pointer")
+                .resolver()
+                .base_uri()
+                .as_str(),
+            "http://example.com/pet"
+        );
+        assert!(registry.contains_resource("http://example.com/schema2"));
     }
 
     #[tokio::test]

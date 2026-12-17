@@ -10,6 +10,7 @@ pub(crate) mod draft4;
 pub(crate) mod draft6;
 pub(crate) mod draft7;
 pub(crate) mod ids;
+pub(crate) mod openapi;
 
 use serde_json::{Map, Value};
 
