@@ -1378,6 +1378,12 @@ fn record_refs_from_object<'doc>(
     Ok(())
 }
 
+struct DeferredRefs<'doc> {
+    base: Arc<Uri<String>>,
+    contents: &'doc Value,
+    draft: Draft,
+}
+
 fn record_refs_recursive<'doc>(
     base: &Arc<Uri<String>>,
     contents: &'doc Value,
@@ -1387,6 +1393,53 @@ fn record_refs_recursive<'doc>(
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
     skip_urn_bases: bool,
+) -> Result<(), Error> {
+    let mut deferred = Vec::new();
+    record_refs_in_schema(
+        base,
+        contents,
+        crawl,
+        resolution_cache,
+        draft,
+        doc_key,
+        visited_refs,
+        skip_urn_bases,
+        0,
+        &mut deferred,
+    )?;
+    while let Some(DeferredRefs {
+        base,
+        contents,
+        draft,
+    }) = deferred.pop()
+    {
+        record_refs_in_schema(
+            &base,
+            contents,
+            crawl,
+            resolution_cache,
+            draft,
+            doc_key,
+            visited_refs,
+            skip_urn_bases,
+            0,
+            &mut deferred,
+        )?;
+    }
+    Ok(())
+}
+
+fn record_refs_in_schema<'doc>(
+    base: &Arc<Uri<String>>,
+    contents: &'doc Value,
+    crawl: &mut CrawlState,
+    resolution_cache: &mut UriCache,
+    draft: Draft,
+    doc_key: &Arc<Uri<String>>,
+    visited_refs: &mut VisitedLocalRefs<'doc>,
+    skip_urn_bases: bool,
+    depth: usize,
+    deferred: &mut Vec<DeferredRefs<'doc>>,
 ) -> Result<(), Error> {
     if !crawl
         .visited_schemas
@@ -1418,7 +1471,15 @@ fn record_refs_recursive<'doc>(
             Some(id) => resolve_id(base, id, resolution_cache)?,
             None => Arc::clone(base),
         };
-        record_refs_recursive(
+        if depth + 1 >= RECURSION_DEPTH_CAP {
+            deferred.push(DeferredRefs {
+                base: child_base,
+                contents: child,
+                draft: child_draft,
+            });
+            return Ok(());
+        }
+        record_refs_in_schema(
             &child_base,
             child,
             crawl,
@@ -1427,6 +1488,8 @@ fn record_refs_recursive<'doc>(
             doc_key,
             visited_refs,
             skip_urn_bases,
+            depth + 1,
+            deferred,
         )
     })
 }
@@ -1843,6 +1906,44 @@ mod tests {
     #[test]
     fn deeply_nested_borrowed_resource_does_not_overflow() {
         let schema = nested_all_of(5000);
+        let registry = Registry::new()
+            .add("https://example.com/deep", &schema)
+            .expect("valid resource")
+            .prepare()
+            .expect("prepare should not overflow");
+        assert!(registry.contains_resource("https://example.com/deep"));
+        drop(registry);
+        std::mem::forget(schema);
+    }
+
+    fn reference_to_nested_all_of_outside_subschema_keywords(depth: usize) -> Value {
+        let mut document = json!({
+            "$ref": "#/components/schemas/Deep",
+            "components": {"schemas": {}}
+        });
+        document["components"]["schemas"]["Deep"] = nested_all_of(depth);
+        document
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn deeply_nested_owned_reference_target_does_not_overflow() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/deep",
+                reference_to_nested_all_of_outside_subschema_keywords(5000),
+            )
+            .expect("valid resource")
+            .prepare()
+            .expect("prepare should not overflow");
+        assert!(registry.contains_resource("https://example.com/deep"));
+        std::mem::forget(registry);
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test]
+    fn deeply_nested_borrowed_reference_target_does_not_overflow() {
+        let schema = reference_to_nested_all_of_outside_subschema_keywords(5000);
         let registry = Registry::new()
             .add("https://example.com/deep", &schema)
             .expect("valid resource")
