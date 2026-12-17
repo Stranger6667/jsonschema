@@ -631,7 +631,8 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved.
+    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,
+    /// or if the bundle would embed an Open API document, which is not a schema.
     ///
     /// # Panics
     ///
@@ -869,7 +870,8 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved.
+    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,
+    /// or if the bundle would embed an Open API document, which is not a schema.
     pub async fn bundle(&self, schema: &Value) -> Result<Value, referencing::Error> {
         crate::bundler::bundle_with_options_async(self, schema).await
     }

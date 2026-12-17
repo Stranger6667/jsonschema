@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use jsonschema::OpenApi;
 use magnus::{
     function, method,
     prelude::*,
@@ -123,10 +124,18 @@ impl Registry {
         let parsed_args = scan_args::<(RArray,), (), (), (), _, ()>(args)?;
         let (resources,) = parsed_args.required;
         #[allow(clippy::type_complexity)]
-        let kw: magnus::scan_args::KwArgs<(), (Option<Option<Value>>, Option<Value>), ()> =
-            get_kwargs(parsed_args.keywords, &[], &["draft", "retriever"])?;
+        let kw: magnus::scan_args::KwArgs<
+            (),
+            (Option<Option<Value>>, Option<Value>, Option<Option<RArray>>),
+            (),
+        > = get_kwargs(
+            parsed_args.keywords,
+            &[],
+            &["draft", "retriever", "openapi"],
+        )?;
         let draft_val = kw.optional.0.flatten();
         let retriever_val = kw.optional.1;
+        let openapi_val = kw.optional.2.flatten();
 
         let mut builder = jsonschema::Registry::new();
         let mut retriever_root = None;
@@ -161,6 +170,20 @@ impl Registry {
             let schema = to_value(ruby, schema_val)?;
             builder = builder
                 .add(uri, schema)
+                .map_err(|e| Error::new(ruby.exception_arg_error(), format!("{e}")))?;
+        }
+        for item in openapi_val.into_iter().flatten() {
+            let pair: RArray = TryConvert::try_convert(item)?;
+            if pair.len() != 2 {
+                return Err(Error::new(
+                    ruby.exception_arg_error(),
+                    "Each Open API document must be a [uri, document] pair",
+                ));
+            }
+            let uri: String = pair.entry(0)?;
+            let document = to_value(ruby, pair.entry(1)?)?;
+            builder = builder
+                .add(uri, OpenApi::document(document))
                 .map_err(|e| Error::new(ruby.exception_arg_error(), format!("{e}")))?;
         }
         let registry = builder

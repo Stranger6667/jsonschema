@@ -661,6 +661,114 @@ struct EmbeddedResourceInDraft4;
 struct SubschemaInDraft4BelowRefTarget;
 
 #[jsonschema::validator(
+    schema = r##"{"anyOf":[{"$ref":"https://example.com/openapi.json#pet"},{"$ref":"https://example.com/api/openapi#/components/schemas/Name"}]}"##,
+    resources = { "https://example.com/openapi.json" => { openapi = r##"{"openapi":"3.2.0","$self":"https://example.com/api/openapi","components":{"schemas":{"Pet":{"$anchor":"pet","type":"object","properties":{"name":{"$ref":"schemas/name"}},"required":["name"]},"Name":{"$id":"schemas/name","type":"string","minLength":1}}}}"## } }
+)]
+struct OpenApiDocumentResourceValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$ref":"https://example.com/openapi.json#user"}"##,
+    resources = { "https://example.com/openapi.json" => { openapi_path = "tests/openapi_document.json" } }
+)]
+struct OpenApiDocumentResourceFromPathValidator;
+
+#[test_case(serde_json::json!({"name": "Rex"}) ; "pet")]
+#[test_case(serde_json::json!({"name": ""}) ; "pet with empty name")]
+#[test_case(serde_json::json!("Rex") ; "name")]
+#[test_case(serde_json::json!(1) ; "neither")]
+fn test_openapi_document_resource_matches_runtime(instance: serde_json::Value) {
+    let document = serde_json::json!({"openapi":"3.2.0","$self":"https://example.com/api/openapi","components":{"schemas":{"Pet":{"$anchor":"pet","type":"object","properties":{"name":{"$ref":"schemas/name"}},"required":["name"]},"Name":{"$id":"schemas/name","type":"string","minLength":1}}}});
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://example.com/openapi.json",
+            jsonschema::OpenApi::document(&document),
+        )
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build(&serde_json::json!({"anyOf": [
+            {"$ref": "https://example.com/openapi.json#pet"},
+            {"$ref": "https://example.com/api/openapi#/components/schemas/Name"}
+        ]}))
+        .expect("valid schema");
+    assert_validate_parity(
+        OpenApiDocumentResourceValidator::is_valid(&instance),
+        OpenApiDocumentResourceValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
+#[jsonschema::validator(
+    schema = r##"{"anyOf":[{"$ref":"https://example.com/openapi.json#/components/schemas/Tree"},{"$ref":"https://example.com/openapi.json#/components/schemas/Name"}]}"##,
+    resources = {
+        "https://example.com/openapi.json" => { openapi = r##"{"openapi":"3.1.0","$schema":"json-schema:///meta/no-validation","$recursiveAnchor":true,"components":{"schemas":{"Node":{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/node","$recursiveAnchor":true,"type":"object","properties":{"child":{"$recursiveRef":"#"}}},"Tree":{"$ref":"https://example.com/node"},"Name":{"type":"string"}}}}"## },
+        "json-schema:///meta/no-validation" => { schema = r##"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true}}"## },
+    }
+)]
+struct OpenApiDocumentWithSchemaKeywordsAtRootValidator;
+
+#[test_case(serde_json::json!({"child": {}}), true ; "tree")]
+#[test_case(serde_json::json!({"child": 1}), false ; "tree with a number for a node")]
+#[test_case(serde_json::json!("Rex"), true ; "name")]
+#[test_case(serde_json::json!(1), false ; "neither")]
+fn test_openapi_document_root_is_not_a_schema(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        OpenApiDocumentWithSchemaKeywordsAtRootValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        OpenApiDocumentWithSchemaKeywordsAtRootValidator::validate(&instance).is_ok(),
+        expected
+    );
+}
+
+// In draft 7 the keywords beside `$ref` are ignored.
+#[jsonschema::validator(
+    schema = r##"{"$ref":"https://example.com/openapi.json#/components/schemas/Sized"}"##,
+    resources = { "https://example.com/openapi.json" => { openapi = r##"{"openapi":"3.1.0","jsonSchemaDialect":"http://json-schema.org/draft-07/schema#","components":{"schemas":{"Sized":{"$ref":"#/components/schemas/Number","minimum":5},"Number":{"type":"number"}}}}"## } }
+)]
+struct OpenApiDocumentDialectValidator;
+
+#[test_case(serde_json::json!(1) ; "number below the ignored minimum")]
+#[test_case(serde_json::json!(7) ; "number")]
+#[test_case(serde_json::json!("a") ; "string")]
+fn test_openapi_document_dialect_matches_runtime(instance: serde_json::Value) {
+    let document = serde_json::json!({"openapi":"3.1.0","jsonSchemaDialect":"http://json-schema.org/draft-07/schema#","components":{"schemas":{"Sized":{"$ref":"#/components/schemas/Number","minimum":5},"Number":{"type":"number"}}}});
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://example.com/openapi.json",
+            jsonschema::OpenApi::document(&document),
+        )
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build(&serde_json::json!({
+            "$ref": "https://example.com/openapi.json#/components/schemas/Sized"
+        }))
+        .expect("valid schema");
+    assert_validate_parity(
+        OpenApiDocumentDialectValidator::is_valid(&instance),
+        OpenApiDocumentDialectValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
+#[test_case(serde_json::json!({"name": "Ann"}), true ; "user")]
+#[test_case(serde_json::json!({}), false ; "user without name")]
+fn test_openapi_document_resource_from_path(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        OpenApiDocumentResourceFromPathValidator::is_valid(&instance),
+        expected
+    );
+}
+
+#[jsonschema::validator(
     schema = r#"{"properties":{"a":{"$schema":"json-schema:///meta/no-validation","minimum":5}}}"#,
     resources = {
         "json-schema:///meta/no-validation" => { schema = r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}"# },

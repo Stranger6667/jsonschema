@@ -809,6 +809,34 @@ registry = jsonschema_rs.Registry(
 )
 ```
 
+Pass Open API documents as `openapi`. References to an `$id` or `$anchor` in their Schema Objects then resolve:
+
+```python
+import jsonschema_rs
+
+registry = jsonschema_rs.Registry(
+    [],
+    openapi=[
+        (
+            "https://example.com/openapi.json",
+            {
+                "openapi": "3.1.0",
+                "components": {
+                    "schemas": {"User": {"$anchor": "user", "type": "object"}}
+                },
+            },
+        )
+    ],
+)
+
+validator = jsonschema_rs.validator_for(
+    {"$ref": "https://example.com/openapi.json#user"},
+    registry=registry,
+)
+assert validator.is_valid({"name": "John"})
+assert not validator.is_valid("John")
+```
+
 ## Error Handling
 
 A `ValidationError` holds the message, the instance and schema paths, and a `kind` with keyword-specific details:

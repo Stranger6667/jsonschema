@@ -589,6 +589,31 @@ registry = JSONSchema::Registry.new(
 )
 ```
 
+Pass Open API documents as `openapi:`. References to an `$id` or `$anchor` in their Schema Objects then resolve:
+
+```ruby
+registry = JSONSchema::Registry.new(
+  [],
+  openapi: [[
+    "https://example.com/openapi.json",
+    {
+      "openapi" => "3.1.0",
+      "components" => {
+        "schemas" => { "User" => { "$anchor" => "user", "type" => "object" } }
+      }
+    }
+  ]]
+)
+
+validator = JSONSchema.validator_for(
+  { "$ref" => "https://example.com/openapi.json#user" },
+  registry: registry
+)
+
+validator.valid?({ "name" => "John" })  # => true
+validator.valid?("John")                # => false
+```
+
 ## Regular Expression Configuration
 
 `pattern_options:` picks the regex engine for `pattern` and `patternProperties` and sets its limits:

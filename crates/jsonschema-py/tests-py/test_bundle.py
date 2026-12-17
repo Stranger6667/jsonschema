@@ -211,3 +211,31 @@ def test_bundle_mixed_draft_const_semantics_are_preserved():
     assert bundled_validator.is_valid(1)
     assert not distributed.is_valid(2)
     assert not bundled_validator.is_valid(2)
+
+
+OPENAPI_DOCUMENT = {
+    "openapi": "3.1.0",
+    "components": {
+        "schemas": {
+            "Name": {"$anchor": "name", "type": "string"},
+            "Pet": {"$id": "https://example.com/pet", "type": "object"},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "reference",
+    ["https://example.com/openapi.json#/components/schemas/Name", "https://example.com/openapi.json#name"],
+    ids=["pointer", "anchor"],
+)
+def test_bundle_rejects_reference_into_openapi_document(reference):
+    registry = jsonschema_rs.Registry([], openapi=[("https://example.com/openapi.json", OPENAPI_DOCUMENT)])
+    with pytest.raises(ValueError, match="is not a schema to embed in a bundle"):
+        jsonschema_rs.bundle({"$ref": reference}, registry=registry)
+
+
+def test_bundle_embeds_openapi_schema_object_with_id():
+    registry = jsonschema_rs.Registry([], openapi=[("https://example.com/openapi.json", OPENAPI_DOCUMENT)])
+    bundled = jsonschema_rs.bundle({"$ref": "https://example.com/pet"}, registry=registry)
+    assert bundled["$defs"] == {"https://example.com/pet": OPENAPI_DOCUMENT["components"]["schemas"]["Pet"]}

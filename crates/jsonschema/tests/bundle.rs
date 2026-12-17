@@ -1,4 +1,4 @@
-use jsonschema::{ReferencingError, Registry};
+use jsonschema::{OpenApi, ReferencingError, Registry};
 use serde_json::{json, Value};
 use test_case::test_case;
 
@@ -932,5 +932,91 @@ fn test_bundle_error_invalid_schema() {
     assert!(
         !matches!(err, ReferencingError::Unretrievable { .. }),
         "unexpected Unretrievable, got: {err:?}"
+    );
+}
+
+const OPENAPI_URI: &str = "https://example.com/openapi.json";
+
+fn openapi_document() -> Value {
+    json!({
+        "openapi": "3.1.0",
+        "components": {"schemas": {
+            "Name": {"$anchor": "name", "type": "string"},
+            "Pet": {"$id": "https://example.com/pet", "type": "object", "properties": {"name": {"type": "string"}}},
+            "Owner": {"$id": "https://example.com/owner", "type": "object", "properties": {"name": {"$ref": "openapi.json#name"}}}
+        }}
+    })
+}
+
+#[test_case(&json!({"$ref": "https://example.com/openapi.json#/components/schemas/Name"}); "pointer into the document")]
+#[test_case(&json!({"$ref": "https://example.com/openapi.json#name"}); "anchor of a schema object")]
+#[test_case(&json!({"$ref": "https://example.com/owner"}); "schema object that references the document")]
+#[test_case(&json!({"then": {"$ref": "https://example.com/openapi.json#name"}}); "ignored branch")]
+#[test_case(&json!({"then": {"$ref": "https://example.com/owner"}}); "schema object in an ignored branch")]
+#[test_case(
+    &json!({"allOf": [{"then": {"$ref": "https://example.com/owner"}}, {"$ref": "https://example.com/owner"}]});
+    "schema object in an ignored branch first"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "https://example.com/owner"}, {"then": {"$ref": "https://example.com/owner"}}]});
+    "schema object in an ignored branch last"
+)]
+fn test_bundle_rejects_reference_into_openapi_document(schema: &Value) {
+    let document = openapi_document();
+    let registry = Registry::new()
+        .add(OPENAPI_URI, OpenApi::document(&document))
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let error = jsonschema::options()
+        .with_registry(&registry)
+        .bundle(schema)
+        .expect_err("an Open API document is not a schema to embed");
+    assert_eq!(
+        error.to_string(),
+        "Open API document 'https://example.com/openapi.json' is not a schema to embed in a bundle"
+    );
+}
+
+#[test]
+fn test_bundle_names_openapi_document_by_its_base_uri() {
+    let document = json!({
+        "openapi": "3.2.0",
+        "$self": "https://example.com/api/openapi",
+        "components": {"schemas": {"Name": {"type": "string"}}}
+    });
+    let registry = Registry::new()
+        .add(OPENAPI_URI, OpenApi::document(&document))
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let error = jsonschema::options()
+        .with_registry(&registry)
+        .bundle(&json!({"$ref": "https://example.com/openapi.json#/components/schemas/Name"}))
+        .expect_err("an Open API document is not a schema to embed");
+    assert!(matches!(
+        error,
+        ReferencingError::OpenApiDocumentInBundle { uri } if uri == "https://example.com/api/openapi"
+    ));
+}
+
+#[test]
+fn test_bundle_embeds_openapi_schema_object_with_id() {
+    let document = openapi_document();
+    let registry = Registry::new()
+        .add(OPENAPI_URI, OpenApi::document(&document))
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let bundled = jsonschema::options()
+        .with_registry(&registry)
+        .bundle(&json!({"$ref": "https://example.com/pet"}))
+        .expect("bundles");
+    assert_eq!(
+        bundled,
+        json!({
+            "$ref": "https://example.com/pet",
+            "$defs": {"https://example.com/pet": document["components"]["schemas"]["Pet"]}
+        })
     );
 }

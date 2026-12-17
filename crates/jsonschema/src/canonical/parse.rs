@@ -979,7 +979,7 @@ fn dynamic_scope_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, Canonical
         let resource: Arc<str> = Arc::from(uri.as_str());
         resolver.for_each_dynamic_anchor(uri, |name| bind(name, &resource));
         let (contents, _, _) = resolver.lookup(uri.as_str())?.into_inner();
-        if resource_root_has_recursive_anchor(contents) {
+        if resolver.has_recursive_anchor(contents) {
             bind(RECURSIVE_ANCHOR_NAME, &resource);
         }
     }
@@ -988,14 +988,6 @@ fn dynamic_scope_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, Canonical
     }
     bindings.sort_by(|left, right| left.0.cmp(&right.0));
     Ok(Arc::from(bindings))
-}
-
-fn resource_root_has_recursive_anchor(contents: &Value) -> bool {
-    contents
-        .as_object()
-        .and_then(|map| map.get("$recursiveAnchor"))
-        .and_then(Value::as_bool)
-        == Some(true)
 }
 
 /// Whether this schema object has a reference whose resolver consults the dynamic scope.

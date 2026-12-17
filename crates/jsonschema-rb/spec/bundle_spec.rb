@@ -186,4 +186,37 @@ RSpec.describe "JSONSchema.bundle" do
     expect(distributed.valid?(2)).to be false
     expect(bundled_validator.valid?(2)).to be false
   end
+
+  context "with an Open API document in the registry" do
+    let(:registry) do
+      JSONSchema::Registry.new(
+        [],
+        openapi: [[
+          "https://example.com/openapi.json",
+          {
+            "openapi" => "3.1.0",
+            "components" => {
+              "schemas" => {
+                "Name" => { "$anchor" => "name", "type" => "string" },
+                "Pet" => { "$id" => "https://example.com/pet", "type" => "object" }
+              }
+            }
+          }
+        ]]
+      )
+    end
+
+    it "rejects a reference into the document" do
+      root = { "$ref" => "https://example.com/openapi.json#name" }
+      expect { JSONSchema.bundle(root, registry: registry) }
+        .to raise_error(RuntimeError, /is not a schema to embed in a bundle/)
+    end
+
+    it "embeds a Schema Object with its own $id" do
+      bundled = JSONSchema.bundle({ "$ref" => "https://example.com/pet" }, registry: registry)
+      expect(bundled["$defs"]).to eq(
+        "https://example.com/pet" => { "$id" => "https://example.com/pet", "type" => "object" }
+      )
+    end
+  end
 end

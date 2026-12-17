@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+use jsonschema::OpenApi;
+
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyTuple};
 
 use crate::{
@@ -46,11 +48,12 @@ fn parse_uri(uri: &str) -> PyResult<jsonschema::Uri<String>> {
 #[pymethods]
 impl Registry {
     #[new]
-    #[pyo3(signature = (resources, draft=None, retriever=None))]
+    #[pyo3(signature = (resources, draft=None, retriever=None, openapi=None))]
     fn new(
         resources: &Bound<'_, PyAny>,
         draft: Option<u8>,
         retriever: Option<&Bound<'_, PyAny>>,
+        openapi: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let mut builder = jsonschema::Registry::new();
 
@@ -73,6 +76,15 @@ impl Registry {
             builder = builder
                 .add(uri, schema)
                 .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+        }
+
+        if let Some(openapi) = openapi {
+            for item in openapi.try_iter()? {
+                let (uri, document) = item?.extract::<(String, Bound<PyAny>)>()?;
+                builder = builder
+                    .add(uri, OpenApi::document(to_value(&document)?))
+                    .map_err(|e| PyValueError::new_err(format!("{e}")))?;
+            }
         }
 
         let registry = builder

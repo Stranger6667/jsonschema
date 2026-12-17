@@ -1,6 +1,15 @@
 import pytest
 
-from jsonschema_rs import Draft4, Draft6, Draft7, Draft201909, Draft202012, ReferencingError, Registry
+from jsonschema_rs import (
+    Draft4,
+    Draft6,
+    Draft7,
+    Draft201909,
+    Draft202012,
+    ReferencingError,
+    Registry,
+    validator_for,
+)
 
 NESTED_RESOURCES = [
     (
@@ -167,3 +176,100 @@ def test_lookup_reports_the_draft_of_the_resource(dialect, draft):
 def test_malformed_uri(build):
     with pytest.raises(ValueError, match=r"^Invalid URI reference 'http://\[::1': unexpected character at index 11$"):
         build()
+
+
+OPENAPI_URI = "https://example.com/openapi.json"
+OPENAPI_USER = {
+    "$id": "https://example.com/schemas/user",
+    "type": "object",
+    "properties": {"name": {"$anchor": "name", "type": "string"}},
+}
+OPENAPI_DOCUMENT = {
+    "openapi": "3.1.0",
+    "paths": {
+        "/users": {
+            "get": {"parameters": [{"name": "limit", "in": "query", "schema": {"$anchor": "limit", "type": "integer"}}]}
+        }
+    },
+    "components": {
+        "schemas": {"User": OPENAPI_USER},
+        "examples": {"user": {"value": {"$id": "https://example.com/examples/user", "$anchor": "example"}}},
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ("#limit", {"$anchor": "limit", "type": "integer"}),
+        ("https://example.com/schemas/user", OPENAPI_USER),
+        ("https://example.com/schemas/user#name", {"$anchor": "name", "type": "string"}),
+        ("#/components/schemas/User/type", "object"),
+    ],
+    ids=["anchor", "id", "anchor-inside-id", "pointer"],
+)
+def test_openapi_document_reference_into_schema_object(reference, expected):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    assert registry.resolver(OPENAPI_URI).lookup(reference).contents == expected
+
+
+@pytest.mark.parametrize("reference", ["#example", "https://example.com/examples/user"], ids=["anchor", "id"])
+def test_openapi_document_reference_into_example_is_unresolved(reference):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    with pytest.raises(ReferencingError):
+        registry.resolver(OPENAPI_URI).lookup(reference)
+
+
+def test_openapi_document_next_to_schema_resources():
+    registry = Registry(
+        [("https://example.com/pet.json", {"properties": {"owner": {"$ref": "schemas/user"}}})],
+        openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)],
+    )
+    validator = validator_for({"$ref": "https://example.com/pet.json"}, registry=registry)
+    assert validator.is_valid({"owner": {"name": "Ann"}})
+    assert not validator.is_valid({"owner": {"name": 1}})
+
+
+def test_openapi_document_with_invalid_uri():
+    with pytest.raises(ValueError):
+        Registry([], openapi=[("not a uri", OPENAPI_DOCUMENT)])
+
+
+@pytest.mark.parametrize(
+    ("openapi", "error"),
+    [
+        (5, TypeError),
+        ([5], TypeError),
+        ([(OPENAPI_URI,)], ValueError),
+        ([(OPENAPI_URI, OPENAPI_DOCUMENT, OPENAPI_DOCUMENT)], ValueError),
+        ([(5, OPENAPI_DOCUMENT)], TypeError),
+    ],
+    ids=["not iterable", "item is not a pair", "pair of one", "pair of three", "uri is not a string"],
+)
+def test_openapi_documents_of_unexpected_shape(openapi, error):
+    with pytest.raises(error):
+        Registry([], openapi=openapi)
+
+
+def test_openapi_documents_as_none():
+    registry = Registry([("https://example.com/name.json", {"type": "string"})], openapi=None)
+    assert registry.resolver("https://example.com/name.json").lookup("").contents == {"type": "string"}
+
+
+OPENAPI_SELF_URI = "https://example.com/api/openapi"
+OPENAPI_DOCUMENT_WITH_SELF = {
+    "openapi": "3.2.0",
+    "$self": OPENAPI_SELF_URI,
+    "components": {"schemas": {"Limit": {"$anchor": "limit", "type": "integer"}}},
+}
+
+
+@pytest.mark.parametrize("base_uri", [OPENAPI_URI, OPENAPI_SELF_URI], ids=["registered-uri", "self"])
+def test_openapi_document_is_registered_under_its_self(base_uri):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT_WITH_SELF)])
+    assert registry.resolver(base_uri).lookup("#limit").contents == {"$anchor": "limit", "type": "integer"}
+
+
+def test_openapi_document_self_names_another_resource():
+    with pytest.raises(ValueError, match="Two resources are registered under 'https://example.com/api/openapi'"):
+        Registry([(OPENAPI_SELF_URI, {"type": "string"})], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT_WITH_SELF)])

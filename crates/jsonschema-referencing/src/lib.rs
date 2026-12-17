@@ -28,7 +28,7 @@ pub use list::List;
 pub use path::{write_escaped_str, write_index};
 pub use path::{JsonPointerNode, JsonPointerSegment};
 pub use pointer::{parse_index, pointer};
-pub use registry::{IntoRegistryResource, Registry, RegistryBuilder, SPECIFICATIONS};
+pub use registry::{IntoRegistryResource, OpenApi, Registry, RegistryBuilder, SPECIFICATIONS};
 #[doc(hidden)]
 pub use resolver::Target;
 pub use resolver::{Resolved, Resolver};

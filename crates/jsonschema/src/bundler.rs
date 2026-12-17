@@ -206,6 +206,11 @@ fn walk(
                 let (contents, inner_resolver, inner_draft) = resolved.into_inner();
                 let base_uri = inner_resolver.base_uri();
 
+                if inner_resolver.is_openapi_document(contents) {
+                    return Err(referencing::Error::OpenApiDocumentInBundle {
+                        uri: base_uri.as_str().to_owned(),
+                    });
+                }
                 if !visited.contains(base_uri.as_str()) {
                     let uri = base_uri.as_str().to_owned();
                     visited.insert(uri.clone());

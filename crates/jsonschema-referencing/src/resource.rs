@@ -78,7 +78,7 @@ impl<'a> ResourceRef<'a> {
 
     #[must_use]
     #[inline]
-    pub fn id(&self) -> Option<&str> {
+    pub fn id(&self) -> Option<&'a str> {
         self.draft
             .id_of(self.contents)
             .map(|id| id.trim_end_matches('#'))

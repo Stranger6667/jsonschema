@@ -25,7 +25,8 @@ use proc_macro::TokenStream;
 /// - `draft = Draft4|Draft6|Draft7|Draft201909|Draft202012` (a qualified path like
 ///   `jsonschema::Draft::Draft7` is accepted; only the final segment is inspected)
 /// - `base_uri = "json-schema:///root/main.json"`
-/// - `resources = { "uri" => { schema = r#"..."# }, "uri2" => { path = "..." } }`
+/// - `resources = { "uri" => { schema = r#"..."# }, "uri2" => { path = "..." } }` (`openapi` and
+///   `openapi_path` in place of `schema` and `path` for an Open API document)
 /// - `vocabularies = ["uri", ...]` (same as `ValidationOptions::with_vocabulary`)
 /// - `validate_formats = true|false`
 /// - `ignore_unknown_formats = true|false` (default: `true`)

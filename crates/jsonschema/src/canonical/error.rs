@@ -51,6 +51,9 @@ pub enum CanonicalizationError {
     InvalidSchemaType(String),
     /// No value lives at the JSON Pointer a subschema was selected by.
     PointerNotFound(String),
+    /// The JSON Pointer a subschema was selected by leads outside the Schema Objects of an Open API
+    /// document.
+    OutsideSchemaObjects(String),
     /// A schema reference could not be resolved.
     ReferenceResolution(referencing::Error),
     /// Meta-schema validation failed.
@@ -78,6 +81,9 @@ impl std::fmt::Display for CanonicalizationError {
             Self::PointerNotFound(pointer) => {
                 write!(f, "no value at pointer: {pointer}")
             }
+            Self::OutsideSchemaObjects(pointer) => {
+                write!(f, "no Schema Object at pointer: {pointer}")
+            }
             Self::ReferenceResolution(error) => error.fmt(f),
             Self::ValidationError(error) => write!(f, "schema validation failed: {error}"),
             Self::InvalidPattern { pattern } => {
@@ -97,6 +103,7 @@ impl std::error::Error for CanonicalizationError {
             Self::ValidationError(error) => Some(error),
             Self::InvalidSchemaType(_)
             | Self::PointerNotFound(_)
+            | Self::OutsideSchemaObjects(_)
             | Self::InvalidPattern { .. }
             | Self::IncompatibleOperands(_)
             | Self::UnsupportedOperand

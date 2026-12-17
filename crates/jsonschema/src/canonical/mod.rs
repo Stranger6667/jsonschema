@@ -215,7 +215,9 @@ pub(crate) mod schema;
 pub(crate) mod view;
 
 pub use error::{CanonicalizationError, OperandMismatch};
-pub use options::{options, CanonicalizeOptions, Cause, PreparedDocument, UnsatisfiableReason};
+pub use options::{
+    options, CanonicalizeOptions, Cause, PreparedDocument, PreparedOpenApi, UnsatisfiableReason,
+};
 pub use schema::{
     CanonicalSchema, Containment, Satisfiability, UnknownContainmentReason,
     UnknownSatisfiabilityReason,
