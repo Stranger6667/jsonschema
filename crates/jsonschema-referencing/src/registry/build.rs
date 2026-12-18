@@ -2425,6 +2425,37 @@ mod tests {
         assert!(registry.contains_resource("urn:two"));
     }
 
+    #[test_case("#name"; "anchor")]
+    #[test_case("#node"; "dynamic anchor")]
+    fn test_resource_added_over_a_prepared_one_replaces_its_anchors(reference: &str) {
+        let original = Registry::new()
+            .add(
+                "https://example.com/schema.json",
+                json!({"$defs": {
+                    "name": {"$anchor": "name", "type": "string"},
+                    "node": {"$dynamicAnchor": "node", "type": "object"}
+                }}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let registry = original
+            .add(
+                "https://example.com/schema.json",
+                json!({"type": "integer"}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let resolver =
+            registry.resolver(from_str("https://example.com/schema.json").expect("Invalid URI"));
+        let error = resolver.lookup(reference).expect_err("No such anchor");
+        assert_eq!(
+            error.to_string(),
+            format!("Anchor '{}' does not exist", &reference[1..])
+        );
+    }
+
     #[test]
     fn test_prepared_registry_can_be_extended_via_extend() {
         let original = Registry::new()

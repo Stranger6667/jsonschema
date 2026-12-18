@@ -489,7 +489,7 @@ impl<'a> Registry<'a> {
                 visit(name);
             }
         }
-        if let Some(baseline) = self.baseline {
+        if let Some(baseline) = self.baseline_holding(uri) {
             baseline.for_each_anchor_name(uri, visit);
         }
     }
@@ -504,8 +504,14 @@ impl<'a> Registry<'a> {
 
     fn anchor_exact(&self, uri: &Uri<String>, name: &str) -> Option<Anchor<'_>> {
         self.local_anchor_by_uri(uri, name).or_else(|| {
-            self.baseline
+            self.baseline_holding(uri)
                 .and_then(|baseline| baseline.anchor_exact(uri, name))
         })
+    }
+
+    /// The registry this one extends, unless a resource added here replaces the one at `uri`.
+    fn baseline_holding(&self, uri: &Uri<String>) -> Option<&'a Registry<'a>> {
+        self.baseline
+            .filter(|_| self.index.resources.get(uri).is_none())
     }
 }
