@@ -10,6 +10,11 @@ mod tests {
         serde_json::from_str(text).expect("valid JSON")
     }
 
+    // Deep enough that `uniqueItems` compares `leaf` from the heap.
+    fn nested(leaf: &str) -> String {
+        format!("{}{leaf}{}", "[".repeat(100), "]".repeat(100))
+    }
+
     // `serde_json` keeps numbers past `f64` here, so checking JSON text must accept them too.
     #[test_case("1e400")]
     #[test_case("[-1e400]")]
@@ -91,6 +96,31 @@ mod tests {
         r#"{"uniqueItems": true}"#,
         r#"[{"a": 1, "b": 2}, {"b": 1, "a": 2}]"#,
         true
+    )]
+    #[test_case(
+        r#"{"uniqueItems": true}"#,
+        &format!("[{}, {}]", nested(r#"{"a": 1, "b": [2]}"#), nested(r#"{"b": [2], "a": 1}"#)),
+        false
+    )]
+    #[test_case(
+        r#"{"uniqueItems": true}"#,
+        &format!("[{}, {}]", nested(r#"{"a": 1, "b": [2]}"#), nested(r#"{"b": [3], "a": 1}"#)),
+        true
+    )]
+    #[test_case(
+        r#"{"uniqueItems": true}"#,
+        &format!("[{}, {}]", nested(r#"{"a": 1, "b": 2}"#), nested(r#"{"c": 2, "a": 1}"#)),
+        true
+    )]
+    // More than 15 items are compared by hash.
+    #[test_case(
+        r#"{"uniqueItems": true}"#,
+        &format!(
+            "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, {}, {}]",
+            nested(r#"{"a": 1, "b": [2]}"#),
+            nested(r#"{"b": [2], "a": 1}"#)
+        ),
+        false
     )]
     fn object_key_order(schema: &str, instance: &str, expected: bool) {
         let validator = jsonschema::validator_for(&parse(schema)).expect("valid schema");
