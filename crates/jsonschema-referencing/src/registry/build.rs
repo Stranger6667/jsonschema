@@ -161,7 +161,8 @@ struct CrawlState {
     external: AHashSet<(String, Uri<String>, ReferenceKind)>,
     /// Drafts whose bundled meta-schemas a reference names.
     referenced_meta_schema_drafts: BTreeSet<Draft>,
-    /// Schema/base/draft contexts already walked by `record_refs_recursive`.
+    /// Schema/base/draft contexts already walked by `record_refs_recursive`, or by the crawl of a
+    /// Schema Object of an Open API document.
     visited_schemas: AHashSet<VisitedSchemaContext>,
     deferred_refs: Vec<PendingLocalRef>,
     /// Whether a resource whose draft is known has its `$schema` retrieved.
@@ -685,6 +686,13 @@ fn drain_queue<'r>(
         let pointer_path = match target {
             CrawlTarget::Pointer(pointer_path) => pointer_path,
             CrawlTarget::Borrowed(subschema) => {
+                mark_schema_object_visited(
+                    &base,
+                    subschema,
+                    draft,
+                    &mut state.crawl,
+                    resolution_cache,
+                )?;
                 let mut visited_local_refs = VisitedLocalRefs::new();
                 crawl_borrowed_at(
                     base,
@@ -1214,6 +1222,15 @@ fn crawl_owned_at<'r>(
     let Some(subschema) = subschema else {
         return Ok(());
     };
+    if document.is_openapi() {
+        mark_schema_object_visited(
+            &current_base_uri,
+            subschema,
+            draft,
+            &mut state.crawl,
+            resolution_cache,
+        )?;
+    }
     let root_pointer = ParsedPointer::from_json_pointer(pointer_path).unwrap_or_default();
     let mut visited_local_refs = VisitedLocalRefs::new();
     let mut deferred = Vec::new();
@@ -1980,6 +1997,23 @@ fn is_crawled_path(root: &Value, root_draft: Draft, pointer_path: &str) -> bool 
         }
     }
     pending == Children::None
+}
+
+/// Mark a Schema Object of an Open API document as walked: its crawl records every reference
+/// `record_refs_recursive` finds below it with the same base URI and draft.
+fn mark_schema_object_visited(
+    base: &Arc<Uri<String>>,
+    schema: &Value,
+    draft: Draft,
+    crawl: &mut CrawlState,
+    resolution_cache: &mut UriCache,
+) -> Result<(), Error> {
+    let context = match draft.id_of(schema) {
+        Some(id) => visited_schema_context(&resolve_id(base, id, resolution_cache)?, draft, schema),
+        None => visited_schema_context(base, draft, schema),
+    };
+    crawl.visited_schemas.insert(context);
+    Ok(())
 }
 
 fn visited_schema_context(
