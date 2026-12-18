@@ -1825,8 +1825,13 @@ mod tests {
                                 "type": "integer"
                             }
                         }
+                    },
+                    "paths": {
+                        "/users/{id}": {"schema": {"$ref": "other.yaml"}},
+                        "/café": {"schema": {"$ref": "other.yaml"}}
                     }
                 })),
+                "file:///other.yaml" => Ok(json!({"type": "integer"})),
                 _ => Err(format!("Unexpected URI: {uri}").into()),
             }
         }
@@ -1905,6 +1910,7 @@ mod tests {
     #[test_case("#/paths/~1x/responses/0", json!({"/x": {"responses": {"0": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "zero key")]
     #[test_case("ext.yaml#/responses/200", json!({}); "external numeric key")]
     #[test_case("#/paths/~1x/responses/ok", json!({"/x": {"responses": {"ok": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "string key")]
+    #[test_case("#/paths/~1x~1%7Bid%7D/responses/200", json!({"/x/{id}": {"responses": {"200": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "percent-encoded key")]
     #[allow(clippy::needless_pass_by_value)]
     fn test_ref_through_numeric_object_key(reference: &str, paths: Value) {
         let schema = json!({
@@ -1912,6 +1918,22 @@ mod tests {
             "$ref": reference,
             "paths": paths
         });
+
+        let validator = crate::options()
+            .with_retriever(IndirectExternalRetrieve)
+            .build(&schema)
+            .expect("Failed to build validator - external resource was not discovered");
+
+        assert!(validator.is_valid(&json!(42)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
+    // A `$ref` with a percent-encoded fragment into a retrieved resource reaches the references
+    // nested under its target
+    #[test_case("ext.yaml#/paths/~1users~1%7Bid%7D/schema"; "braces")]
+    #[test_case("ext.yaml#/paths/~1caf%C3%A9/schema"; "non-ASCII")]
+    fn test_ref_with_percent_encoded_fragment_into_retrieved_resource(reference: &str) {
+        let schema = json!({"$id": "file:///tmp", "$ref": reference});
 
         let validator = crate::options()
             .with_retriever(IndirectExternalRetrieve)
