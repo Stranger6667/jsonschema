@@ -14,7 +14,7 @@ pub static WIDE_OBJECT_SCHEMA: &[u8] = include_bytes!("../data/wide_object_schem
 /// Parameter, property and branch schemas of the size a data generator canonicalizes.
 pub static SMALL_SCHEMAS: &[u8] = include_bytes!("../data/small_schemas.json");
 
-static ZUORA: &[u8] = include_bytes!("../data/zuora.json");
+pub static ZUORA: &[u8] = include_bytes!("../data/zuora.json");
 pub static KUBERNETES: &[u8] = include_bytes!("../data/kubernetes.json");
 static CANADA: &[u8] = include_bytes!("../data/canada.json");
 static CITM: &[u8] = include_bytes!("../data/citm_catalog.json");
@@ -22,7 +22,7 @@ static FAST_VALID: &[u8] = include_bytes!("../data/fast_valid.json");
 static FAST_INVALID: &[u8] = include_bytes!("../data/fast_invalid.json");
 static FHIR: &[u8] = include_bytes!("../data/patient-example-d.json");
 static RECURSIVE_INSTANCE: &[u8] = include_bytes!("../data/recursive_instance.json");
-static PETSTORE_31: &[u8] = include_bytes!("../data/petstore31.json");
+pub static PETSTORE_31: &[u8] = include_bytes!("../data/petstore31.json");
 static WIDE_OBJECT_VALID: &[u8] = include_bytes!("../data/wide_object_valid.json");
 static WIDE_OBJECT_INVALID: &[u8] = include_bytes!("../data/wide_object_invalid.json");
 
