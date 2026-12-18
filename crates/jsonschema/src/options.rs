@@ -564,6 +564,68 @@ impl<'i, R, F: Json> ValidationOptions<'i, R, F> {
 }
 
 impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
+    /// Build a validator for the schema at the JSON Pointer `pointer` of the resource at `uri`.
+    ///
+    /// The resource comes from the registry set via [`with_registry`](Self::with_registry), or
+    /// from the retriever when no registry holds it, as for an external `$ref`. A relative `uri`
+    /// is resolved against [`with_base_uri`](Self::with_base_uri).
+    ///
+    /// A retrieved Open API document is read as a plain schema. Add it to a registry with
+    /// [`OpenApi::document`](crate::OpenApi::document) to have its Schema Objects read as such.
+    ///
+    /// The schema resolves its references as it does in place, so a Schema Object of an Open API
+    /// document is validated against without taking it out of the document. An empty `pointer`
+    /// is the whole resource. Errors of the validator report schema locations in the resource,
+    /// such as `/components/schemas/User/required`, and evaluation paths from the schema, such as
+    /// `/required`.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use jsonschema::{OpenApi, Registry};
+    /// use serde_json::json;
+    ///
+    /// let document = json!({
+    ///     "openapi": "3.1.0",
+    ///     "paths": {"/users/{id}": {"get": {"responses": {"200": {
+    ///         "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}
+    ///     }}}}},
+    ///     "components": {"schemas": {"User": {"type": "object", "required": ["name"]}}}
+    /// });
+    /// let registry = Registry::new()
+    ///     .add("https://example.com/openapi.json", OpenApi::document(&document))?
+    ///     .prepare()?;
+    /// let validator = jsonschema::options()
+    ///     .with_registry(&registry)
+    ///     .build_at(
+    ///         "https://example.com/openapi.json",
+    ///         "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema",
+    ///     )?;
+    ///
+    /// assert!(validator.is_valid(&json!({"name": "Alice"})));
+    /// assert!(!validator.is_valid(&json!({})));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the resource at `uri` cannot be retrieved, if `pointer` names nothing
+    /// or what is not in a Schema Object of an Open API document, or if the schema is invalid for
+    /// its draft.
+    ///
+    /// # Panics
+    ///
+    /// This method **must not** be called from within an async runtime if the resource or its
+    /// references require network requests, or it will panic when attempting to block. Use
+    /// `async_options` and its async `build_at` method for async contexts.
+    pub fn build_at(
+        &self,
+        uri: &str,
+        pointer: &str,
+    ) -> Result<Validator<F>, ValidationError<'static>> {
+        compiler::build_validator_at(self, uri, pointer)
+    }
+
     /// Build a JSON Schema validator using the current options.
     ///
     /// If no draft is set via [`with_draft`](Self::with_draft), the draft is auto-detected
@@ -844,6 +906,28 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F> {
     /// cannot be retrieved or resolved.
     pub async fn build(&self, schema: &Value) -> Result<Validator<F>, ValidationError<'static>> {
         compiler::build_validator_async(self, schema).await
+    }
+
+    /// Build a validator for the schema at the JSON Pointer `pointer` of the resource at `uri`.
+    ///
+    /// The resource comes from the registry set via [`with_registry`](Self::with_registry), or
+    /// from the retriever when no registry holds it, as for an external `$ref`. A relative `uri`
+    /// is resolved against [`with_base_uri`](Self::with_base_uri).
+    ///
+    /// A retrieved Open API document is read as a plain schema. Add it to a registry with
+    /// [`OpenApi::document`](crate::OpenApi::document) to have its Schema Objects read as such.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the resource at `uri` cannot be retrieved, if `pointer` names nothing
+    /// or what is not in a Schema Object of an Open API document, or if the schema is invalid for
+    /// its draft.
+    pub async fn build_at(
+        &self,
+        uri: &str,
+        pointer: &str,
+    ) -> Result<Validator<F>, ValidationError<'static>> {
+        compiler::build_validator_at_async(self, uri, pointer).await
     }
 
     /// Refuse to fetch any reference that is not already in the registry.

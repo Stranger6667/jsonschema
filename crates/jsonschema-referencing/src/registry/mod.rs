@@ -34,6 +34,7 @@ pub static SPECIFICATIONS: LazyLock<Registry<'static>> =
 pub struct RegistryBuilder<'a> {
     baseline: Option<&'a Registry<'a>>,
     pending: AHashMap<Uri<String>, PendingResource<'a>>,
+    references: Vec<Uri<String>>,
     skip_ignored_conditionals: bool,
     retriever: Arc<dyn Retrieve>,
     #[cfg(feature = "retrieve-async")]
@@ -93,6 +94,7 @@ impl<'a> RegistryBuilder<'a> {
         Self {
             baseline: None,
             pending: AHashMap::new(),
+            references: Vec::new(),
             skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
             #[cfg(feature = "retrieve-async")]
@@ -106,6 +108,7 @@ impl<'a> RegistryBuilder<'a> {
         Self {
             baseline: Some(registry),
             pending: AHashMap::new(),
+            references: Vec::new(),
             skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
             #[cfg(feature = "retrieve-async")]
@@ -118,6 +121,14 @@ impl<'a> RegistryBuilder<'a> {
     #[must_use]
     pub fn draft(mut self, draft: Draft) -> Self {
         self.draft = Some(draft);
+        self
+    }
+
+    /// Resolve `reference` while preparing, as a `$ref` in an added resource is.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn reference(mut self, reference: Uri<String>) -> Self {
+        self.references.push(reference);
         self
     }
 
@@ -173,6 +184,7 @@ impl<'a> RegistryBuilder<'a> {
         Ok(RegistryBuilder {
             baseline: self.baseline,
             pending,
+            references: self.references,
             retriever: self.retriever,
             #[cfg(feature = "retrieve-async")]
             async_retriever: self.async_retriever,
@@ -197,6 +209,7 @@ impl<'a> RegistryBuilder<'a> {
         let mut builder = RegistryBuilder {
             baseline: self.baseline,
             pending: self.pending.into_iter().collect(),
+            references: self.references,
             retriever: self.retriever,
             #[cfg(feature = "retrieve-async")]
             async_retriever: self.async_retriever,
@@ -228,6 +241,7 @@ impl<'a> RegistryBuilder<'a> {
         let mut resolution_cache = UriCache::new();
         let (custom_metaschemas, index_data) = build::index_resources(
             self.pending,
+            self.references,
             self.baseline,
             &*self.retriever,
             &mut documents,
@@ -271,6 +285,7 @@ impl<'a> RegistryBuilder<'a> {
         let mut resolution_cache = UriCache::new();
         let (custom_metaschemas, index_data) = build::index_resources_async(
             self.pending,
+            self.references,
             self.baseline,
             &*retriever,
             &mut documents,

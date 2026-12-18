@@ -188,6 +188,14 @@ struct IgnoredBranches {
 }
 
 impl CrawlState {
+    /// Queue `references` to be resolved as `$ref`s of added resources are.
+    fn record_references(&mut self, references: Vec<Uri<String>>) {
+        for reference in references {
+            self.external
+                .insert((reference.to_string(), reference, ReferenceKind::DollarRef));
+        }
+    }
+
     fn record_ignored(&mut self, schema: &Value, document_root_uri: &Arc<Uri<String>>) {
         self.ignored
             .get_or_insert_with(Box::default)
@@ -253,6 +261,7 @@ struct ResolvedId {
 
 pub(super) fn index_resources<'a>(
     pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
+    references: Vec<Uri<String>>,
     baseline: Option<&'a Registry<'a>>,
     retriever: &dyn Retrieve,
     documents: &mut ResourceStore<'a>,
@@ -274,6 +283,7 @@ pub(super) fn index_resources<'a>(
         &mut state,
         draft_override,
     )?;
+    state.crawl.record_references(references);
     fetch_and_index(
         &mut state,
         documents,
@@ -289,6 +299,7 @@ pub(super) fn index_resources<'a>(
 #[cfg(feature = "retrieve-async")]
 pub(super) async fn index_resources_async<'a>(
     pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
+    references: Vec<Uri<String>>,
     baseline: Option<&'a Registry<'a>>,
     retriever: &dyn crate::AsyncRetrieve,
     documents: &mut ResourceStore<'a>,
@@ -310,6 +321,7 @@ pub(super) async fn index_resources_async<'a>(
         &mut state,
         draft_override,
     )?;
+    state.crawl.record_references(references);
     fetch_and_index_async(
         &mut state,
         documents,

@@ -464,15 +464,20 @@ fn compile_reference_validator<'a, F: Json>(
     )
 }
 
+/// The `$ref` value that names the escaped JSON Pointer `pointer` in the same document.
+pub(crate) fn pointer_reference(pointer: &str) -> String {
+    let mut fragment = uri::EncodedBuffer::new();
+    fragment.encode_str::<uri::Path>(pointer);
+    format!("#{}", fragment.as_str())
+}
+
 /// Compile the subschema at the escaped JSON Pointer `pointer` as a `$ref` to it from the document
 /// root `ctx` is at compiles it, so the `$ref`s in it that name it share its node.
 pub(crate) fn compile_pointer_target<F: Json>(
     ctx: &compiler::Context<F>,
     pointer: &str,
 ) -> Result<SchemaNode<F>, ValidationError<'static>> {
-    let mut fragment = uri::EncodedBuffer::new();
-    fragment.encode_str::<uri::Path>(pointer);
-    let reference = format!("#{}", fragment.as_str());
+    let reference = pointer_reference(pointer);
     let ((alias, target_base), resolved) =
         ctx.resolve_ref_target(&reference, false, extract_ref_target_base)?;
     let resource_start = embedded_resource_start(ctx, &alias, &target_base, &resolved)?;
