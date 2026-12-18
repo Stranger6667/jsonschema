@@ -115,17 +115,44 @@ pub fn equal_numbers<L: crate::JsonNumber>(left: &L, right: &serde_json::Number)
     }
 }
 
+/// Levels of nesting compared on the call stack, where each takes a few hundred bytes; containers
+/// below are compared from the heap.
+pub(crate) const RECURSION_DEPTH: u32 = 64;
+
 /// Tests for two JSON values to be equal using the JSON Schema semantic.
 #[must_use]
 #[allow(clippy::missing_panics_doc)]
 pub fn equal(left: &Value, right: &Value) -> bool {
+    equal_at(left, right, 0)
+}
+
+fn equal_nested(left: &Value, right: &Value, depth: u32) -> bool {
+    equal_at(left, right, depth)
+}
+
+// Inlined into `equal` with a constant depth, so comparing top-level values carries no counter.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn equal_at(left: &Value, right: &Value, depth: u32) -> bool {
     match (left, right) {
         (Value::String(left), Value::String(right)) => left == right,
         (Value::Bool(left), Value::Bool(right)) => left == right,
         (Value::Null, Value::Null) => true,
         (Value::Number(left), Value::Number(right)) => equal_numbers(left, right),
-        (Value::Array(left), Value::Array(right)) => equal_arrays(left, right),
-        (Value::Object(left), Value::Object(right)) => equal_objects(left, right),
+        (Value::Array(left), Value::Array(right)) => {
+            if depth == RECURSION_DEPTH {
+                equal_on_heap(Containers::Arrays(left, right))
+            } else {
+                equal_arrays_nested(left, right, depth + 1)
+            }
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            if depth == RECURSION_DEPTH {
+                equal_on_heap(Containers::Objects(left, right))
+            } else {
+                equal_objects_nested(left, right, depth + 1)
+            }
+        }
         (_, _) => false,
     }
 }
@@ -133,14 +160,14 @@ pub fn equal(left: &Value, right: &Value) -> bool {
 // Scalars compare in place; only nested containers pay for a call.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn equal_member(left: &Value, right: &Value) -> bool {
+fn equal_member(left: &Value, right: &Value, depth: u32) -> bool {
     match (left, right) {
         (Value::String(left), Value::String(right)) => left == right,
         (Value::Number(left), Value::Number(right)) => equal_numbers(left, right),
         (Value::Bool(left), Value::Bool(right)) => left == right,
         (Value::Null, Value::Null) => true,
         (Value::Array(_), Value::Array(_)) | (Value::Object(_), Value::Object(_)) => {
-            equal(left, right)
+            equal_nested(left, right, depth)
         }
         (_, _) => false,
     }
@@ -149,10 +176,15 @@ fn equal_member(left: &Value, right: &Value) -> bool {
 #[inline]
 #[must_use]
 pub fn equal_arrays(left: &[Value], right: &[Value]) -> bool {
+    equal_arrays_nested(left, right, 1)
+}
+
+#[inline]
+fn equal_arrays_nested(left: &[Value], right: &[Value], depth: u32) -> bool {
     left.len() == right.len() && {
         let mut idx = 0_usize;
         while idx < left.len() {
-            if !equal_member(&left[idx], &right[idx]) {
+            if !equal_member(&left[idx], &right[idx], depth) {
                 return false;
             }
             idx += 1;
@@ -164,6 +196,11 @@ pub fn equal_arrays(left: &[Value], right: &[Value]) -> bool {
 #[inline]
 #[must_use]
 pub fn equal_objects(left: &Map<String, Value>, right: &Map<String, Value>) -> bool {
+    equal_objects_nested(left, right, 1)
+}
+
+#[inline]
+fn equal_objects_nested(left: &Map<String, Value>, right: &Map<String, Value>, depth: u32) -> bool {
     if left.len() != right.len() {
         return false;
     }
@@ -171,15 +208,89 @@ pub fn equal_objects(left: &Map<String, Value>, right: &Map<String, Value>) -> b
         if left_key != right_key {
             // With `serde_json/preserve_order` the maps keep insertion order, so the same keys
             // may come in a different order.
-            return left
-                .iter()
-                .all(|(key, value)| right.get(key).is_some_and(|other| equal(value, other)));
+            return left.iter().all(|(key, value)| {
+                right
+                    .get(key)
+                    .is_some_and(|other| equal_nested(value, other, depth))
+            });
         }
-        if !equal_member(left_value, right_value) {
+        if !equal_member(left_value, right_value, depth) {
             return false;
         }
     }
     true
+}
+
+/// Two containers of one type whose members are still to compare.
+enum Containers<'a> {
+    Arrays(&'a [Value], &'a [Value]),
+    Objects(&'a Map<String, Value>, &'a Map<String, Value>),
+}
+
+// Scalar members compare while their container is scanned, so only nested containers wait on
+// the heap.
+#[cold]
+#[inline(never)]
+fn equal_on_heap(containers: Containers<'_>) -> bool {
+    let mut pending = vec![containers];
+    while let Some(containers) = pending.pop() {
+        match containers {
+            Containers::Arrays(left, right) => {
+                if left.len() != right.len() {
+                    return false;
+                }
+                for (left, right) in left.iter().zip(right) {
+                    if !equal_or_defer(left, right, &mut pending) {
+                        return false;
+                    }
+                }
+            }
+            Containers::Objects(left, right) => {
+                if left.len() != right.len() {
+                    return false;
+                }
+                for ((left_key, left_value), (right_key, right_value)) in left.iter().zip(right) {
+                    // With `serde_json/preserve_order` the maps keep insertion order, so the
+                    // same keys may come in a different order.
+                    let right_value = if left_key == right_key {
+                        right_value
+                    } else if let Some(right_value) = right.get(left_key) {
+                        right_value
+                    } else {
+                        return false;
+                    };
+                    if !equal_or_defer(left_value, right_value, &mut pending) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether two members can still be equal: scalars are compared, containers go to `pending`.
+#[inline]
+fn equal_or_defer<'a>(
+    left: &'a Value,
+    right: &'a Value,
+    pending: &mut Vec<Containers<'a>>,
+) -> bool {
+    match (left, right) {
+        (Value::String(left), Value::String(right)) => left == right,
+        (Value::Number(left), Value::Number(right)) => equal_numbers(left, right),
+        (Value::Bool(left), Value::Bool(right)) => left == right,
+        (Value::Null, Value::Null) => true,
+        (Value::Array(left), Value::Array(right)) => {
+            pending.push(Containers::Arrays(left, right));
+            true
+        }
+        (Value::Object(left), Value::Object(right)) => {
+            pending.push(Containers::Objects(left, right));
+            true
+        }
+        (_, _) => false,
+    }
 }
 
 #[cfg(test)]

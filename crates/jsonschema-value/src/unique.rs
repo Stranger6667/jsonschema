@@ -1,9 +1,10 @@
 use crate::cmp;
 use ahash::{AHashSet, AHasher};
-use serde_json::Value;
+use serde_json::{map, Map, Value};
 use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
+    slice,
 };
 
 // Based on implementation proposed by Sven Marnach:
@@ -20,35 +21,136 @@ impl Eq for HashedValue<'_> {}
 
 impl Hash for HashedValue<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        match self.0 {
-            Value::Null => state.write_u32(3_221_225_473), // chosen randomly
-            Value::Bool(ref item) => item.hash(state),
-            Value::Number(ref item) => {
-                if let Some(number) = item.as_f64() {
-                    number_bits(number).hash(state);
-                } else if let Some(number) = item.as_u64() {
-                    number.hash(state);
-                } else if let Some(number) = item.as_i64() {
-                    number.hash(state);
-                }
+        hash_nested(self.0, state, 0);
+    }
+}
+
+fn hash_nested<H: Hasher>(value: &Value, state: &mut H, depth: u32) {
+    match value {
+        Value::Null => state.write_u32(3_221_225_473), // chosen randomly
+        Value::Bool(item) => item.hash(state),
+        Value::Number(item) => {
+            if let Some(number) = item.as_f64() {
+                number_bits(number).hash(state);
+            } else if let Some(number) = item.as_u64() {
+                number.hash(state);
+            } else if let Some(number) = item.as_i64() {
+                number.hash(state);
             }
-            Value::String(ref item) => item.hash(state),
-            Value::Array(ref items) => {
+        }
+        Value::String(item) => item.hash(state),
+        Value::Array(items) => {
+            if depth == cmp::RECURSION_DEPTH {
+                state.write_u64(hash_on_heap(Hashing::items(items)));
+            } else {
                 for item in items {
-                    HashedValue(item).hash(state);
+                    hash_nested(item, state, depth + 1);
                 }
             }
-            Value::Object(ref items) => {
+        }
+        Value::Object(members) => {
+            if depth == cmp::RECURSION_DEPTH {
+                state.write_u64(hash_on_heap(Hashing::members(members)));
+            } else {
                 let mut hash = 0;
-                for (key, value) in items {
+                for (key, value) in members {
                     // We have no way of building a new hasher of type `H`, so we
                     // hardcode using the default hasher of a hash map.
                     let mut item_hasher = AHasher::default();
                     key.hash(&mut item_hasher);
-                    HashedValue(value).hash(&mut item_hasher);
+                    hash_nested(value, &mut item_hasher, depth + 1);
                     hash ^= item_hasher.finish();
                 }
                 state.write_u64(hash);
+            }
+        }
+    }
+}
+
+/// A container being hashed, with the members still to visit.
+enum Hashing<'a> {
+    Items(slice::Iter<'a, Value>, AHasher),
+    /// Member hashes combine with `^`, so key order does not matter.
+    Members {
+        members: map::Iter<'a>,
+        combined: u64,
+        /// Hasher of the member whose value is the container being hashed next.
+        member: Option<AHasher>,
+    },
+}
+
+impl<'a> Hashing<'a> {
+    fn items(items: &'a [Value]) -> Self {
+        Hashing::Items(items.iter(), AHasher::default())
+    }
+
+    fn members(members: &'a Map<String, Value>) -> Self {
+        Hashing::Members {
+            members: members.iter(),
+            combined: 0,
+            member: None,
+        }
+    }
+
+    fn container(value: &'a Value) -> Option<Self> {
+        match value {
+            Value::Array(items) => Some(Hashing::items(items)),
+            Value::Object(members) => Some(Hashing::members(members)),
+            _ => None,
+        }
+    }
+}
+
+// One entry per open container, so memory grows with nesting and the call stack does not.
+#[cold]
+#[inline(never)]
+fn hash_on_heap(container: Hashing<'_>) -> u64 {
+    let mut open = vec![container];
+    loop {
+        let nested = match open.last_mut().expect("an open container") {
+            Hashing::Items(items, hasher) => items.next().map(|item| {
+                let nested = Hashing::container(item);
+                if nested.is_none() {
+                    hash_nested(item, hasher, 0);
+                }
+                nested
+            }),
+            Hashing::Members {
+                members,
+                combined,
+                member,
+            } => members.next().map(|(key, value)| {
+                let mut hasher = AHasher::default();
+                key.hash(&mut hasher);
+                let nested = Hashing::container(value);
+                if nested.is_some() {
+                    *member = Some(hasher);
+                } else {
+                    hash_nested(value, &mut hasher, 0);
+                    *combined ^= hasher.finish();
+                }
+                nested
+            }),
+        };
+        match nested {
+            Some(Some(container)) => open.push(container),
+            Some(None) => {}
+            None => {
+                let finished = match open.pop().expect("an open container") {
+                    Hashing::Items(_, hasher) => hasher.finish(),
+                    Hashing::Members { combined, .. } => combined,
+                };
+                match open.last_mut() {
+                    None => return finished,
+                    Some(Hashing::Items(_, hasher)) => hasher.write_u64(finished),
+                    Some(Hashing::Members {
+                        combined, member, ..
+                    }) => {
+                        let mut hasher = member.take().expect("a member being hashed");
+                        hasher.write_u64(finished);
+                        *combined ^= hasher.finish();
+                    }
+                }
             }
         }
     }
