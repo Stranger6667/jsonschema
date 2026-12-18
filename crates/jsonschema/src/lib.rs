@@ -1514,7 +1514,8 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
 /// Embed all external `$ref` targets into a draft-appropriate container,
 /// producing a Compound Schema Document that validates identically to the original.
 /// Draft 4/6/7 use `definitions`; Draft 2019-09/2020-12 use `$defs`.
-/// `$ref` values are preserved unchanged.
+/// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`: it
+/// points at that `$id`.
 /// An embedded resource of another draft gets both `id` and `$id`, so the root's draft finds
 /// it too.
 ///

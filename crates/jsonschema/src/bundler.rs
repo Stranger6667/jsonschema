@@ -1,7 +1,7 @@
 use std::{ptr, sync::Arc};
 
 use crate::{compiler, options::ValidationOptions};
-use ahash::AHashSet;
+use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
@@ -20,16 +20,20 @@ fn bundle_from_registry(
     mark_document_resources(schema, draft, &resolver, &mut visited)?;
     // Seed visited with the root URI so back-references to root are not re-embedded
     visited.insert(base_uri.to_string());
+    let mut root = schema.clone();
+    let mut references = References::new();
     walk(
-        schema,
+        &root,
         draft,
         draft,
         &resolver,
         &mut defs,
         &mut visited,
+        &mut references,
         true,
     )?;
-    Ok(merge_defs(schema.clone(), defs, draft))
+    point_at_embedded_resources(&mut root, &references);
+    Ok(merge_defs(root, defs, draft))
 }
 
 pub(crate) fn bundle_with_options<F: Json>(
@@ -159,6 +163,33 @@ fn ensure_embedded_ids(
     }
 }
 
+/// The `$ref` values of one document that name a resource by a URI other than the one it is
+/// embedded under, each with the reference to that URI.
+type References = AHashMap<*const Value, String>;
+
+fn point_at_embedded_resources(value: &mut Value, references: &References) {
+    if references.is_empty() {
+        return;
+    }
+    if let Some(reference) = references.get(&ptr::from_ref(value)) {
+        *value = Value::String(reference.clone());
+        return;
+    }
+    match value {
+        Value::Object(object) => {
+            for value in object.values_mut() {
+                point_at_embedded_resources(value, references);
+            }
+        }
+        Value::Array(items) => {
+            for value in items {
+                point_at_embedded_resources(value, references);
+            }
+        }
+        _ => {}
+    }
+}
+
 // Resources the document already holds are referenced in place, never embedded again
 fn mark_document_resources(
     schema: &Value,
@@ -186,12 +217,13 @@ fn walk(
     resolver: &Resolver<'_>,
     defs: &mut Map<String, Value>,
     visited: &mut AHashSet<String>,
+    references: &mut References,
     required: bool,
 ) -> Result<(), referencing::Error> {
     if let Value::Object(obj) = schema {
         let resolver = resolver.in_subresource(draft.create_resource_ref(schema))?;
 
-        if let Some(Value::String(ref_str)) = obj.get("$ref") {
+        if let Some(reference @ Value::String(ref_str)) = obj.get("$ref") {
             // Fragment-only refs (e.g. "#/$defs/Foo") are local — skip
             let resolved = if ref_str.starts_with('#') {
                 None
@@ -211,6 +243,15 @@ fn walk(
                 // Embed the whole resource so the fragment still resolves inside it
                 let (contents, inner_resolver, inner_draft) = resolved.into_inner();
                 let base_uri = inner_resolver.base_uri();
+                // The bundle holds the resource under its base URI only
+                let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+                if named.as_str().split('#').next() != Some(base_uri.as_str()) {
+                    let fragment = ref_str.find('#').map_or("", |start| &ref_str[start..]);
+                    references.insert(
+                        ptr::from_ref(reference),
+                        format!("{}{fragment}", base_uri.as_str()),
+                    );
+                }
 
                 if inner_resolver.is_openapi_document(contents) {
                     return Err(referencing::Error::OpenApiDocumentInBundle {
@@ -235,6 +276,7 @@ fn walk(
 
                     // Walk before inserting: `walk` reads `embedded` while adding its dependencies
                     // to `defs`
+                    let mut embedded_references = References::new();
                     walk(
                         &embedded,
                         root_draft,
@@ -242,8 +284,10 @@ fn walk(
                         &inner_resolver,
                         defs,
                         visited,
+                        &mut embedded_references,
                         required,
                     )?;
+                    point_at_embedded_resources(&mut embedded, &embedded_references);
 
                     defs.insert(uri, embedded);
                 }
@@ -261,6 +305,7 @@ fn walk(
                 &resolver,
                 defs,
                 visited,
+                references,
                 required,
             )?;
         }

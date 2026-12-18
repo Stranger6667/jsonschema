@@ -531,6 +531,122 @@ fn test_bundle_embeds_resource_with_relative_id_under_its_absolute_uri(
     assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
 }
 
+fn named_schema() -> Value {
+    json!({
+        "$id": "https://example.com/api/root",
+        "minLength": 1,
+        "$defs": {"name": {"$anchor": "name", "minLength": 1}}
+    })
+}
+
+#[test_case("https://example.com/schema.json", "https://example.com/api/root"; "whole resource")]
+#[test_case("https://example.com/schema.json#/$defs/name", "https://example.com/api/root#/$defs/name"; "json pointer")]
+#[test_case("https://example.com/schema.json#name", "https://example.com/api/root#name"; "anchor")]
+#[test_case("schema.json#name", "https://example.com/api/root#name"; "relative")]
+fn test_bundle_points_reference_by_another_uri_at_the_id_of_its_resource(
+    reference: &str,
+    expected: &str,
+) {
+    let root = json!({"$id": "https://example.com/main.json", "type": "string", "$ref": reference});
+    let resources = [("https://example.com/schema.json", named_schema())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$id": "https://example.com/main.json",
+            "type": "string",
+            "$ref": expected,
+            "$defs": {"https://example.com/api/root": named_schema()}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!("a")], &[json!(""), json!(1)]);
+}
+
+// Only a `$ref` keyword is a reference; the same text in a keyword value is data
+#[test]
+fn test_bundle_points_every_reference_by_another_uri_at_the_id_of_its_resource() {
+    let root = json!({
+        "allOf": [
+            {"$ref": "https://example.com/schema.json#name"},
+            {"$ref": "https://example.com/schema.json"}
+        ],
+        "default": {"$ref": "https://example.com/schema.json"}
+    });
+    let resources = [("https://example.com/schema.json", named_schema())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "allOf": [
+                {"$ref": "https://example.com/api/root#name"},
+                {"$ref": "https://example.com/api/root"}
+            ],
+            "default": {"$ref": "https://example.com/schema.json"},
+            "$defs": {"https://example.com/api/root": named_schema()}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!("a")], &[json!("")]);
+}
+
+#[test]
+fn test_bundle_points_reference_by_another_uri_inside_embedded_resource_at_its_id() {
+    let root = json!({"$ref": "https://example.com/api/tree"});
+    let tree = |child: &str| {
+        json!({
+            "$id": "https://example.com/api/tree",
+            "type": "object",
+            "properties": {"child": {"$ref": child}}
+        })
+    };
+    let resources = [(
+        "https://example.com/tree.json",
+        tree("https://example.com/tree.json"),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$ref": "https://example.com/api/tree",
+            "$defs": {"https://example.com/api/tree": tree("https://example.com/api/tree")}
+        })
+    );
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"child": {"child": {}}})],
+        &[json!({"child": 1}), json!({"child": {"child": 1}})],
+    );
+}
+
+#[test]
+fn test_bundle_points_reference_at_the_absolute_form_of_a_relative_id() {
+    let root = json!({"$ref": "https://example.com/schemas/schema.json"});
+    let resources = [(
+        "https://example.com/schemas/schema.json",
+        json!({"$id": "api/root", "type": "string"}),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$ref": "https://example.com/schemas/api/root",
+            "$defs": {"https://example.com/schemas/api/root": {
+                "$id": "https://example.com/schemas/api/root",
+                "type": "string"
+            }}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!("a")], &[json!(1)]);
+}
+
 // A resource that already lives in the root document is referenced in place, not copied
 #[test_case("child/" ; "relative")]
 #[test_case("https://example.com/root/child/" ; "absolute")]

@@ -623,8 +623,9 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     ///
     /// All externally-referenced schemas reachable via `$ref` are embedded in a
     /// draft-appropriate container (`definitions` for Draft 4/6/7, `$defs` for
-    /// Draft 2019-09/2020-12). Original `$ref` values are preserved, and the bundled
-    /// document validates identically.
+    /// Draft 2019-09/2020-12). The bundled document validates identically.
+    /// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`:
+    /// it points at that `$id`.
     ///
     /// An embedded resource of another draft has both `id` and `$id`, so its own draft and
     /// the root's both find it.
