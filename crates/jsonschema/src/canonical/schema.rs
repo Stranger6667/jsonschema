@@ -23,8 +23,9 @@ use crate::{
             ArrayLeaf, BoundCardinality, Distinctness, ObjectLeaf, PropertyMap, Schema, SchemaKind,
             UncheckableKeyword, Verdict,
         },
-        negate, parse, rename, CanonicalizationError, CANONICAL_REFERENCE_PREFIX,
-        ROOT_DEFINITION_KEY,
+        negate, parse,
+        refutation::{self, Operands},
+        rename, CanonicalizationError, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
     },
     options::PatternEngineOptions,
 };
@@ -187,6 +188,10 @@ fn pointers_read_by(
 const COVERS_DIFFERENCE_BUDGET: u64 = 20_000;
 /// Intersections `covers` may spend on the difference with one restriction of the covering schema.
 const COVERS_RESTRICTION_BUDGET: u64 = 2_000;
+/// Intersections `covers` may spend looking for a value that refutes the coverage: what one
+/// restriction may spend, a tenth of the difference it runs ahead of, so a search that finds
+/// nothing adds little to a comparison that ends undecided.
+const COVERS_REFUTING_VALUE_BUDGET: u64 = 2_000;
 /// How many properties deep `covers` looks for a single restriction to refute with.
 const RESTRICTION_DEPTH: usize = 4;
 /// How many objects deep `satisfiability` looks for the values required keys need.
@@ -1112,7 +1117,7 @@ impl CanonicalSchema {
     /// `self \ other` against a context and map the caller already built, or `None` where the
     /// canonical form cannot express it. The body of [`Self::subtract`], reached directly by the
     /// operations that have the frame in hand and would otherwise build a second one.
-    fn difference(
+    pub(crate) fn difference(
         taken: &Schema,
         removed: &Schema,
         ctx: &CanonicalizationContext,
@@ -1341,6 +1346,24 @@ impl CanonicalSchema {
             if let Some(result) = decided(refuted, Containment::No) {
                 return Ok(result);
             }
+        }
+        // A value built where the two sides differ refutes the coverage before any difference is
+        // taken. On a context of its own, so what the search approximates or spends is not
+        // remembered for the walks after it.
+        let searching = self.context_over(definitions, cyclic.clone());
+        let (refuting, _) = searching.capped(COVERS_REFUTING_VALUE_BUDGET, || {
+            refutation::refuting_value(
+                &Operands {
+                    covering: &merged.left,
+                    covered: &merged.right,
+                    definitions,
+                    same_document,
+                },
+                &searching,
+            )
+        });
+        if refuting.is_some() {
+            return Ok(Containment::No);
         }
         // `other \ self` on the frame already built here: `subtract` would merge the maps and
         // re-walk the graph.

@@ -3526,8 +3526,12 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
 }
 
 #[test_case(
-    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}}}),
     &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": {"oneOf": [
+        {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
+        {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
+        {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
+    ]}}}),
+    &json!({"type": "object", "maxProperties": 3, "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": {"oneOf": [
         {"properties": {"a": {"type": "string"}, "kind": {"enum": ["first"]}}},
         {"properties": {"b": {"maxLength": 10}, "kind": {"enum": ["second"]}}},
         {"properties": {"b": {"maxLength": 12}, "c": {"type": "string"}, "kind": {"enum": ["third"]}}, "required": ["kind", "b", "d", "e"]}
@@ -3536,7 +3540,7 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
     "a difference too large to work out"
 )]
 #[test_case(
-    &json!({"type": "array"}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "b"]}}),
     &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
     "compare_undecided_difference_not_expressible";
     "a difference that is not a schema"

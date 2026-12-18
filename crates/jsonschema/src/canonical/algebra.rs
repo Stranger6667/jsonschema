@@ -5239,9 +5239,9 @@ fn accepts_one_value(
         }
     }
     // Intersection reads a keyword no checker covers the way a validator without one does, so its
-    // "yes" is definite only when the schema has none.
+    // "yes" is definite only when the value reaches none.
     if matches!(uncheckable, UncheckableKeyword::Undecided)
-        && has_uncheckable_string_keyword(schema, ctx)
+        && value_reaches_uncheckable_keyword(schema, value, ctx)
     {
         return Verdict::Unknown;
     }
@@ -5573,6 +5573,122 @@ pub(crate) fn has_uncheckable_string_keyword(
     ctx: &CanonicalizationContext,
 ) -> bool {
     !uncheckable_string_keywords(schema, ctx).is_empty()
+}
+
+/// Whether checking `value` against `schema` reads a format, media type, or encoding this draft
+/// cannot check, on a string of the value or on one of its keys. A checker for such a keyword
+/// changes no verdict about a value that reaches none.
+pub(crate) fn value_reaches_uncheckable_keyword(
+    schema: &Schema,
+    value: &Value,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    has_uncheckable_string_keyword(schema, ctx)
+        && reaches_uncheckable_keyword(schema, value, ctx, &mut Vec::new())
+}
+
+/// `opened` holds the targets being read against this same value, so a cycle closing in place is
+/// read once.
+fn reaches_uncheckable_keyword<'a>(
+    schema: &'a Schema,
+    value: &Value,
+    ctx: &'a CanonicalizationContext,
+    opened: &mut Vec<&'a Arc<str>>,
+) -> bool {
+    // A part of the value starts a walk of its own: the targets opened on the whole say nothing
+    // about it.
+    let part = |schema: &'a Schema, part: &Value| {
+        reaches_uncheckable_keyword(schema, part, ctx, &mut Vec::new())
+    };
+    match schema.kind() {
+        SchemaKind::Reference(uri) => {
+            if opened.contains(&uri) {
+                return false;
+            }
+            // A target this run cannot read may hold any keyword.
+            let Some(target) = ctx.definitions().and_then(|targets| targets.get(uri)) else {
+                return true;
+            };
+            opened.push(uri);
+            let reached = reaches_uncheckable_keyword(target, value, ctx, opened);
+            opened.pop();
+            reached
+        }
+        SchemaKind::String(_) => value.is_string() && has_uncheckable_string_keyword(schema, ctx),
+        SchemaKind::Not(inner) => reaches_uncheckable_keyword(inner, value, ctx, opened),
+        SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => branches
+            .as_slice()
+            .iter()
+            .any(|branch| reaches_uncheckable_keyword(branch, value, ctx, opened)),
+        SchemaKind::OneOf(branches) => branches
+            .iter()
+            .any(|branch| reaches_uncheckable_keyword(branch, value, ctx, opened)),
+        SchemaKind::Object(leaf) => {
+            let Value::Object(map) = value else {
+                return false;
+            };
+            let leaf = leaf.get();
+            // More schemas than the validator applies to an entry: reading one too many only
+            // leaves a verdict undecided.
+            let key_schemas = || {
+                leaf.property_names
+                    .iter()
+                    .chain(
+                        leaf.violations
+                            .iter()
+                            .filter_map(|violation| match violation {
+                                ObjectViolation::NameFails(names) => Some(names),
+                                ObjectViolation::UndeclaredValueFails { .. }
+                                | ObjectViolation::PatternValueFails { .. } => None,
+                            }),
+                    )
+            };
+            let value_schemas = |key: &str| {
+                leaf.properties
+                    .get(key)
+                    .into_iter()
+                    .chain(leaf.pattern_properties.values())
+                    .chain(&leaf.additional)
+                    .chain(
+                        leaf.violations
+                            .iter()
+                            .filter_map(|violation| match violation {
+                                ObjectViolation::NameFails(_) => None,
+                                ObjectViolation::UndeclaredValueFails { additional, .. } => {
+                                    Some(additional)
+                                }
+                                ObjectViolation::PatternValueFails { schema, .. } => Some(schema),
+                            }),
+                    )
+            };
+            map.iter().any(|(key, entry)| {
+                key_schemas().any(|names| part(names, &Value::String(key.clone())))
+                    || value_schemas(key).any(|schema| part(schema, entry))
+            })
+        }
+        SchemaKind::Array(leaf) => {
+            let Value::Array(elements) = value else {
+                return false;
+            };
+            let leaf = leaf.get();
+            elements.iter().enumerate().any(|(index, element)| {
+                element_schema(leaf, index)
+                    .into_iter()
+                    .chain(leaf.contains.iter().map(|requirement| &requirement.schema))
+                    .any(|schema| part(schema, element))
+            })
+        }
+        // A typed group's body is a value set, which has no format or content check.
+        SchemaKind::TypedGroup { .. }
+        | SchemaKind::MultiType(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => false,
+    }
 }
 
 /// `walked` holds the targets already scanned, so a name reached twice is scanned once.
