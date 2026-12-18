@@ -603,7 +603,7 @@ pub(crate) fn compile_recursive_ref<'a, F: Json>(
 mod tests {
     use crate::{error::ValidationErrorKind, tests_util, ValidationError};
     use ahash::HashMap;
-    use referencing::{Retrieve, Uri};
+    use referencing::{Registry, Retrieve, Uri};
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -1939,6 +1939,56 @@ mod tests {
             .with_retriever(IndirectExternalRetrieve)
             .build(&schema)
             .expect("Failed to build validator - external resource was not discovered");
+
+        assert!(validator.is_valid(&json!(42)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
+    fn document_with_schemas_outside_keywords() -> Value {
+        json!({
+            "x-direct": {"schema": {"$ref": "ext.yaml#/components/schemas/c3"}},
+            "x-chained": {"schema": {"$ref": "#/x-direct/schema"}}
+        })
+    }
+
+    // A `$ref` into a resource the registry holds, to a location no keyword leads to, reaches
+    // the references nested under its target
+    #[test_case("file:///doc.yaml#/x-direct/schema"; "external reference")]
+    #[test_case("file:///doc.yaml#/x-chained/schema"; "local reference to an external one")]
+    fn test_ref_into_registry_resource_outside_keywords(reference: &str) {
+        let registry = Registry::new()
+            .add("file:///doc.yaml", document_with_schemas_outside_keywords())
+            .expect("Should accept the resource")
+            .prepare()
+            .expect("Should create registry");
+
+        let validator = crate::options()
+            .with_registry(&registry)
+            .with_retriever(IndirectExternalRetrieve)
+            .build(&json!({"$ref": reference}))
+            .expect("Failed to build validator - external resource was not discovered");
+
+        assert!(validator.is_valid(&json!(42)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
+    // The same reference between two resources added to one registry
+    #[test_case("doc.yaml#/x-direct/schema"; "external reference")]
+    #[test_case("doc.yaml#/x-chained/schema"; "local reference to an external one")]
+    fn test_ref_between_registry_resources_outside_keywords(reference: &str) {
+        let registry = Registry::new()
+            .retriever(IndirectExternalRetrieve)
+            .add("file:///doc.yaml", document_with_schemas_outside_keywords())
+            .expect("Should accept the resource")
+            .add("file:///root.yaml", json!({"$ref": reference}))
+            .expect("Should accept the resource")
+            .prepare()
+            .expect("Failed to prepare registry - external resource was not discovered");
+
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&json!({"$ref": "file:///root.yaml"}))
+            .expect("Should build validator");
 
         assert!(validator.is_valid(&json!(42)));
         assert!(!validator.is_valid(&json!("string")));

@@ -160,6 +160,8 @@ struct DeferredTarget<'a> {
 /// Lifetime-free traversal state passed to external-resource collection helpers.
 struct CrawlState {
     external: AHashSet<(String, Uri<String>, ReferenceKind)>,
+    /// References into documents that need no retrieval, whose targets are already deferred.
+    known_targets: AHashSet<Uri<String>>,
     /// Drafts whose bundled meta-schemas a reference names.
     referenced_meta_schema_drafts: BTreeSet<Draft>,
     /// Schema/base/draft contexts already walked by `record_refs_recursive`, or by the crawl of a
@@ -198,6 +200,7 @@ impl CrawlState {
     fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
         Self {
             external: AHashSet::new(),
+            known_targets: AHashSet::new(),
             referenced_meta_schema_drafts: BTreeSet::new(),
             visited_schemas: AHashSet::new(),
             deferred_refs: Vec::new(),
@@ -215,15 +218,28 @@ struct BuildState<'a> {
     custom_metaschemas: Vec<String>,
     index: Index<'a>,
     crawl: CrawlState,
+    /// The registry being extended, which holds documents this build does not.
+    baseline: Option<&'a Registry<'a>>,
 }
 
-impl BuildState<'_> {
-    fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
+impl<'a> BuildState<'a> {
+    fn has_pending_work(&self) -> bool {
+        !(self.queue.is_empty()
+            && self.crawl.external.is_empty()
+            && self.crawl.deferred_refs.is_empty())
+    }
+
+    fn new(
+        baseline: Option<&'a Registry<'a>>,
+        retrieve_known_draft_meta_schemas: bool,
+        skip_ignored_conditionals: bool,
+    ) -> Self {
         Self {
             queue: VecDeque::new(),
             custom_metaschemas: Vec::new(),
             index: Index::default(),
             crawl: CrawlState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals),
+            baseline,
         }
     }
 }
@@ -237,6 +253,7 @@ struct ResolvedId {
 
 pub(super) fn index_resources<'a>(
     pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
+    baseline: Option<&'a Registry<'a>>,
     retriever: &dyn Retrieve,
     documents: &mut ResourceStore<'a>,
     known_resources: &mut KnownResources,
@@ -245,7 +262,11 @@ pub(super) fn index_resources<'a>(
     retrieve_known_draft_meta_schemas: bool,
     skip_ignored_conditionals: bool,
 ) -> Result<(Vec<String>, Index<'a>), Error> {
-    let mut state = BuildState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals);
+    let mut state = BuildState::new(
+        baseline,
+        retrieve_known_draft_meta_schemas,
+        skip_ignored_conditionals,
+    );
     enqueue_resources(
         pairs,
         documents,
@@ -268,6 +289,7 @@ pub(super) fn index_resources<'a>(
 #[cfg(feature = "retrieve-async")]
 pub(super) async fn index_resources_async<'a>(
     pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
+    baseline: Option<&'a Registry<'a>>,
     retriever: &dyn crate::AsyncRetrieve,
     documents: &mut ResourceStore<'a>,
     known_resources: &mut KnownResources,
@@ -276,7 +298,11 @@ pub(super) async fn index_resources_async<'a>(
     retrieve_known_draft_meta_schemas: bool,
     skip_ignored_conditionals: bool,
 ) -> Result<(Vec<String>, Index<'a>), Error> {
-    let mut state = BuildState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals);
+    let mut state = BuildState::new(
+        baseline,
+        retrieve_known_draft_meta_schemas,
+        skip_ignored_conditionals,
+    );
     enqueue_resources(
         pairs,
         documents,
@@ -302,7 +328,7 @@ pub(super) fn build_index_from_stored<'a>(
     documents: &ResourceStore<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Index<'a>, Error> {
-    let mut state = BuildState::new(true, false);
+    let mut state = BuildState::new(None, true, false);
     let mut known_resources = KnownResources::default();
 
     for (doc_uri, document) in documents {
@@ -360,7 +386,7 @@ fn fetch_and_index<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
-    while !(state.queue.is_empty() && state.crawl.external.is_empty()) {
+    while state.has_pending_work() {
         flush_pending(state, documents, known_resources, resolution_cache)?;
         fetch_external_resources(state, documents, known_resources, default_draft, retriever)?;
     }
@@ -378,7 +404,7 @@ async fn fetch_and_index_async<'a>(
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
 ) -> Result<(), Error> {
-    while !(state.queue.is_empty() && state.crawl.external.is_empty()) {
+    while state.has_pending_work() {
         flush_pending(state, documents, known_resources, resolution_cache)?;
         fetch_external_resources_async(state, documents, known_resources, default_draft, retriever)
             .await?;
@@ -775,9 +801,16 @@ fn flush_pending<'a>(
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
     let mut visited_local_refs = VisitedLocalRefs::new();
+    let baseline = state.baseline;
     drain_queue(state, documents, known_resources, resolution_cache)?;
     loop {
-        process_deferred_refs(state, documents, resolution_cache, &mut visited_local_refs)?;
+        process_deferred_refs(
+            state,
+            documents,
+            baseline,
+            resolution_cache,
+            &mut visited_local_refs,
+        )?;
         if !activate_referenced_branches(state, resolution_cache)? {
             break;
         }
@@ -863,6 +896,7 @@ fn activate_referenced_branches(
 fn process_deferred_refs<'a>(
     state: &mut BuildState<'_>,
     documents: &'a ResourceStore<'a>,
+    baseline: Option<&'a Registry<'a>>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'a>,
 ) -> Result<(), Error> {
@@ -873,13 +907,38 @@ fn process_deferred_refs<'a>(
             pointer: pointer_path,
         } in batch
         {
-            let Some(document) = documents.get(&doc_key) else {
+            let baseline_base;
+            let (root, document_draft, openapi_base) = if let Some(document) =
+                documents.get(&doc_key)
+            {
+                (
+                    document.contents(),
+                    document.draft(),
+                    document
+                        .is_openapi()
+                        .then(|| state.index.openapi_bases.get(&doc_key).unwrap_or(&doc_key)),
+                )
+            } else if let Some(resource) =
+                baseline.and_then(|baseline| baseline.resource_by_uri(&doc_key))
+            {
+                baseline_base = match baseline.and_then(|baseline| baseline.openapi_base(&doc_key))
+                {
+                    Some(base) => Some(resolution_cache.resolve_against(&doc_key.borrow(), base)?),
+                    None => None,
+                };
+                let is_openapi = baseline
+                    .is_some_and(|baseline| baseline.is_openapi_document(resource.contents()));
+                (
+                    resource.contents(),
+                    resource.draft(),
+                    is_openapi.then(|| baseline_base.as_ref().unwrap_or(&doc_key)),
+                )
+            } else {
                 continue;
             };
-            let root = document.contents();
             // A target under subschema keywords only (e.g. `#/definitions/Foo`) was walked by
             // the crawl of the document root, which already recorded its references.
-            if !document.is_openapi() && is_crawled_path(root, document.draft(), &pointer_path) {
+            if openapi_base.is_none() && is_crawled_path(root, document_draft, &pointer_path) {
                 continue;
             }
             let Some(DeferredTarget {
@@ -890,10 +949,8 @@ fn process_deferred_refs<'a>(
                 &doc_key,
                 root,
                 &pointer_path,
-                document.draft(),
-                document
-                    .is_openapi()
-                    .then(|| state.index.openapi_bases.get(&doc_key).unwrap_or(&doc_key)),
+                document_draft,
+                openapi_base,
                 resolution_cache,
             )?
             else {
@@ -925,8 +982,15 @@ fn finalize_index<'a>(
 
     if !state.queue.is_empty() {
         let mut visited_local_refs = VisitedLocalRefs::new();
+        let baseline = state.baseline;
         drain_queue(state, documents, known_resources, resolution_cache)?;
-        process_deferred_refs(state, documents, resolution_cache, &mut visited_local_refs)?;
+        process_deferred_refs(
+            state,
+            documents,
+            baseline,
+            resolution_cache,
+            &mut visited_local_refs,
+        )?;
     }
 
     Ok(())
@@ -940,7 +1004,8 @@ fn fetch_external_resources<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
-    for (original, uri, kind) in state.crawl.external.drain() {
+    let external = std::mem::take(&mut state.crawl.external);
+    for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
         if !known_resources.contains(&fragmentless) {
@@ -967,9 +1032,42 @@ fn fetch_external_resources<'a>(
                 target: CrawlTarget::Pointer(String::new()),
                 draft,
             });
+        } else if kind == ReferenceKind::DollarRef {
+            defer_known_target(uri, fragmentless, documents, &mut state.crawl);
         }
     }
     Ok(())
+}
+
+/// Defer the walk of the JSON Pointer target of `uri`, a reference into a document that needs no
+/// retrieval: a target no keyword leads to was not walked with its document.
+fn defer_known_target(
+    uri: Uri<String>,
+    fragmentless: Uri<String>,
+    documents: &ResourceStore<'_>,
+    crawl: &mut CrawlState,
+) {
+    let Some(fragment) = uri.fragment() else {
+        return;
+    };
+    if !fragment.as_str().starts_with('/') {
+        return;
+    }
+    let Ok(pointer) = percent_decode_str(fragment.as_str()).decode_utf8() else {
+        return;
+    };
+    let pointer = pointer.into_owned();
+    if !crawl.known_targets.insert(uri) {
+        return;
+    }
+    let document_root_uri = match documents.get_key_value(&fragmentless) {
+        Some((key, _)) => Arc::clone(key),
+        None => Arc::new(fragmentless),
+    };
+    crawl.deferred_refs.push(PendingLocalRef {
+        document_root_uri,
+        pointer,
+    });
 }
 
 /// Fetch all pending external resources concurrently and enqueue the results.
@@ -989,7 +1087,8 @@ async fn fetch_external_resources_async<'a>(
     }
 
     let mut grouped = ExternalRefsByBase::new();
-    for (original, uri, kind) in state.crawl.external.drain() {
+    let external = std::mem::take(&mut state.crawl.external);
+    for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
         if !known_resources.contains(&fragmentless) {
@@ -997,6 +1096,8 @@ async fn fetch_external_resources_async<'a>(
                 .entry(fragmentless)
                 .or_default()
                 .push((original, uri, kind));
+        } else if kind == ReferenceKind::DollarRef {
+            defer_known_target(uri, fragmentless, documents, &mut state.crawl);
         }
     }
 

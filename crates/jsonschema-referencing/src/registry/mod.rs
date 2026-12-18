@@ -228,6 +228,7 @@ impl<'a> RegistryBuilder<'a> {
         let mut resolution_cache = UriCache::new();
         let (custom_metaschemas, index_data) = build::index_resources(
             self.pending,
+            self.baseline,
             &*self.retriever,
             &mut documents,
             &mut known_resources,
@@ -270,6 +271,7 @@ impl<'a> RegistryBuilder<'a> {
         let mut resolution_cache = UriCache::new();
         let (custom_metaschemas, index_data) = build::index_resources_async(
             self.pending,
+            self.baseline,
             &*retriever,
             &mut documents,
             &mut known_resources,
