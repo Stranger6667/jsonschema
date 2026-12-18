@@ -6868,6 +6868,24 @@ mod tests {
     }
 
     #[test]
+    fn anchor_of_replaced_registry_resource_does_not_resolve() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/schema.json",
+                json!({"$defs": {"name": {"$anchor": "name", "type": "string"}}}),
+            )
+            .expect("Should accept schema")
+            .prepare()
+            .expect("Should create registry");
+        let error = crate::options()
+            .with_registry(&registry)
+            .with_base_uri("https://example.com/schema.json")
+            .build(&json!({"$ref": "#name"}))
+            .expect_err("No such anchor");
+        assert_eq!(error.to_string(), "Anchor 'name' does not exist");
+    }
+
+    #[test]
     fn custom_meta_schema_support() {
         // Define a custom meta-schema that extends Draft 2020-12
         let meta_schema = json!({
