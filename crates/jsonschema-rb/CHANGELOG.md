@@ -30,6 +30,7 @@
 - `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 - `dereference` output moving `$anchor` or `$defs` beside a `$ref` into the resource of the referenced schema when that schema has `$id`.
 - `Resolver#lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
+- `CanonicalSchema#covers` returning `:unknown` instead of `:no` for two versions of a large schema that differ in a few places.
 
 ### Performance
 

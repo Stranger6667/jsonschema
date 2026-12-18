@@ -43,6 +43,7 @@
 - `#[jsonschema::validator]` failing to compile for `maxItems`, `maxLength` and other count keywords past `u64` or written with an exponent, such as `1e+30`.
 - `Registry` preparation overflowing the stack on a `$ref` to a deeply nested schema outside subschema keywords.
 - `Resolver::lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
+- `CanonicalSchema::covers` returning `Unknown` instead of `No` for two versions of a large schema that differ in a few places.
 
 ### Performance
 

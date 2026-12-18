@@ -5625,9 +5625,15 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
 )]
 #[test_case(
     &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
-    &json!({"type": "array"}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "b"]}}),
     UnknownContainmentReason::DifferenceNotExpressible;
     "a contains requirement to negate"
+)]
+#[test_case(
+    &json!({"type": "object", "maxProperties": 3, "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}}),
+    &json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}}),
+    UnknownContainmentReason::DifferenceTooLarge;
+    "a size limit next to a choice whose exclusion outgrows the allowance"
 )]
 #[test_case(
     &expression_tree_of_many_kinds(128, &["expr"]),
@@ -7339,6 +7345,48 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::No;
     "a target whose pattern overlaps a property beside additionalProperties"
 )]
+#[test_case(
+    &json!({
+        "$defs": {
+            "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}},
+            "menu": {"required": ["id", "label", "name", "style", "url"]}
+        },
+        "properties": {"accessory": {"oneOf": [{"$ref": "#/$defs/button"}, {}, {"$ref": "#/$defs/menu"}]}}
+    }),
+    &json!({
+        "$defs": {
+            "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}, "required": ["custom_id"]},
+            "menu": {"required": ["id", "label", "name", "style", "url"]}
+        },
+        "properties": {"accessory": {"oneOf": [{"$ref": "#/$defs/button"}, {}, {"$ref": "#/$defs/menu"}]}}
+    }),
+    Containment::No;
+    "a branch narrowed inside a oneOf whose branches overlap"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}},
+            "menu": {"required": ["id", "label", "name", "style", "url"]}
+        },
+        "items": {"oneOf": [{"$ref": "#/$defs/button"}, {}, {"$ref": "#/$defs/menu"}]}
+    }),
+    &json!({
+        "$defs": {
+            "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}, "required": ["custom_id"]},
+            "menu": {"required": ["id", "label", "name", "style", "url"]}
+        },
+        "items": {"oneOf": [{"$ref": "#/$defs/button"}, {}, {"$ref": "#/$defs/menu"}]}
+    }),
+    Containment::No;
+    "a branch narrowed inside a oneOf of the elements"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "minContains": 3, "items": {"enum": [1, 2, "a"]}}),
+    &json!({"type": "array"}),
+    Containment::No;
+    "an array short of a contains requirement"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
@@ -7497,16 +7545,43 @@ fn covers_refutes_through_one_restriction_of_a_property_holding_an_undecided_cho
     assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
 }
 
-// No single restriction is broken, so the undecided choice leaves `covers` undecided.
+// The argument leaves the key of the choice unrestricted, so a value the choice rejects under that
+// key refutes the coverage without the exclusion being worked out.
 #[test_case(&json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}}}); "the same restrictions")]
 #[test_case(&json!({"type": "object", "required": ["choice", "size"], "properties": {"size": {"const": 1}}}); "narrower restrictions")]
-fn covers_stays_open_where_only_an_undecided_choice_differs(inner: &Value) {
+fn covers_refutes_through_a_value_an_undecided_choice_rejects(inner: &Value) {
     let outer = json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}});
     let outer = canonicalize(&outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
+    assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
+}
+
+// `snowflake` has no checker, so a value holding a string under `id` proves nothing either way.
+#[test_case(&[], Containment::No; "a refuting value that leaves the key out")]
+#[test_case(&["id"], Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound); "every refuting value holds the key")]
+fn covers_refutes_only_with_a_value_that_reaches_no_format_without_a_checker(
+    required: &[&str],
+    expected: Containment,
+) {
+    let read = |button_required: &[&str]| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(&json!({
+                "$defs": {
+                    "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}, "required": button_required},
+                    "menu": {"required": ["id", "label", "name", "style", "url"]}
+                },
+                "required": required,
+                "properties": {
+                    "id": {"type": "string", "format": "snowflake"},
+                    "accessory": {"oneOf": [{"$ref": "#/$defs/button"}, {}, {"$ref": "#/$defs/menu"}]}
+                }
+            }))
+            .expect("canonicalizes")
+    };
     assert_eq!(
-        outer.covers(&inner).expect("compares"),
-        Containment::Unknown(UnknownContainmentReason::DifferenceTooLarge)
+        read(&[]).covers(&read(&["custom_id"])).expect("compares"),
+        expected
     );
 }
 
