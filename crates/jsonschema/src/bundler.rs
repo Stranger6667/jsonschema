@@ -146,8 +146,14 @@ fn ensure_embedded_ids(
     let embedded_keyword = embedded_draft.id_keyword();
     let uri_value = Value::String(uri.to_owned());
 
-    obj.entry(embedded_keyword.to_string())
-        .or_insert_with(|| uri_value.clone());
+    match obj.get_mut(embedded_keyword) {
+        // A fragment alone is an anchor, not the identifier of the resource
+        Some(Value::String(id)) if !id.starts_with('#') => uri.clone_into(id),
+        Some(_) => {}
+        None => {
+            obj.insert(embedded_keyword.to_string(), uri_value.clone());
+        }
+    }
     if root_keyword != embedded_keyword {
         obj.entry(root_keyword.to_string()).or_insert(uri_value);
     }

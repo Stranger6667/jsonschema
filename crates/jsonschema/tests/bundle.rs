@@ -500,6 +500,37 @@ fn test_bundle_resolves_ref_with_nested_id_scope() {
     );
 }
 
+#[test_case("http://json-schema.org/draft-04/schema#", "id", "definitions"; "draft 4")]
+#[test_case("http://json-schema.org/draft-07/schema#", "$id", "definitions"; "draft 7")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "$id", "$defs"; "draft 2020-12")]
+fn test_bundle_embeds_resource_with_relative_id_under_its_absolute_uri(
+    dialect: &str,
+    id_keyword: &str,
+    definitions: &str,
+) {
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": "https://example.com/api/count"}]});
+    let resources = [(
+        "https://example.com/api/root",
+        json!({
+            "$schema": dialect,
+            definitions: {"count": {id_keyword: "count", "type": "integer"}}
+        }),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled[definitions],
+        json!({
+            "https://example.com/api/count": {
+                id_keyword: "https://example.com/api/count",
+                "type": "integer"
+            }
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
+}
+
 // A resource that already lives in the root document is referenced in place, not copied
 #[test_case("child/" ; "relative")]
 #[test_case("https://example.com/root/child/" ; "absolute")]
