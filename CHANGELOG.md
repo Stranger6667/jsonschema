@@ -23,6 +23,7 @@
 - `CanonicalSchema::covers`, `intersect`, `union` and `subtract` failing on subschemas selected with `PreparedDocument::canonicalize_at` from two documents that embed a resource with the same `$id` and different contents.
 - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
 - `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
+- `bundle` output failing to build when a `$ref` names a resource by a URI other than its `$id`.
 - Panic when building a validator for a schema with a `$ref` to an anchor of the registry resource it replaces.
 - `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
 - `bundle` output failing to build when a `$ref` points to a subschema of another resource with a relative `$id`.
