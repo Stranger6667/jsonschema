@@ -500,6 +500,35 @@ fn prepared_openapi_document_retrieves_a_reference() {
     assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
 }
 
+#[test_case("https://example.com/openapi.json"; "uri it was added under")]
+#[test_case("https://example.com/sub/openapi.json"; "its self uri")]
+fn prepared_openapi_document_follows_a_dynamic_reference_from_its_base_uri(base_uri: &str) {
+    let document = json!({
+        "openapi": "3.2.0",
+        "$self": "https://example.com/sub/openapi.json",
+        "components": {"schemas": {
+            "Node": {"$dynamicAnchor": "node", "$ref": "name.json"},
+            "Tree": {"$dynamicRef": "#node"}
+        }}
+    });
+    let name = json!({"type": "string"});
+    let registry = Registry::new()
+        .add("https://example.com/sub/name.json", &name)
+        .expect("adds")
+        .prepare()
+        .expect("prepares");
+    let selected = options()
+        .with_registry(&registry)
+        .with_base_uri(base_uri)
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .canonicalize_at("/components/schemas/Tree")
+        .expect("canonicalizes");
+    let expected = canonicalize(&name).expect("canonicalizes");
+    assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
+    assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
 // In draft 7 the keywords beside `$ref` are ignored.
 #[test_case(Draft::Draft7, &json!({"type": "number"}); "draft 7")]
 #[test_case(Draft::Draft202012, &json!({"type": "number", "minimum": 5}); "draft 2020-12")]

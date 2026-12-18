@@ -63,7 +63,10 @@ pub(crate) fn resolve_dynamic<'r>(
         }
     }
     // The anchor's own document is the base for references inside it
-    let landed = Arc::clone(found_in.unwrap_or(document));
+    let landed = match found_in {
+        Some(uri) => caller.base_of(uri)?,
+        None => Arc::clone(document),
+    };
     Ok(Resolved::new(
         last.contents(),
         caller.dynamic_ref_lands_in(landed).in_subresource(last)?,
@@ -173,6 +176,45 @@ mod tests {
     use fluent_uri::Uri;
     use serde_json::{json, Value};
     use test_case::test_case;
+
+    #[test_case("https://example.com/root.json"; "uri it was added under")]
+    #[test_case("https://example.com/sub/root.json"; "its id")]
+    fn test_dynamic_ref_lands_at_the_id_of_its_resource(from: &str) {
+        let root = json!({
+            "$id": "https://example.com/sub/root.json",
+            "$defs": {
+                "node": {"$dynamicAnchor": "node", "$ref": "name.json"},
+                "tree": {"$dynamicRef": "#node"}
+            }
+        });
+        let name = json!({"type": "string"});
+        let registry = Registry::new()
+            .add("https://example.com/root.json", &root)
+            .expect("Invalid resources")
+            .add("https://example.com/sub/name.json", &name)
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(crate::uri::from_str(from).expect("Invalid base URI"));
+
+        let tree = resolver.lookup("#/$defs/tree").expect("Lookup failed");
+        let node = tree
+            .resolver()
+            .lookup_dynamic_ref("#node")
+            .expect("Lookup failed");
+
+        assert_eq!(
+            node.resolver().base_uri().as_str(),
+            "https://example.com/sub/root.json"
+        );
+        assert_eq!(
+            node.resolver()
+                .lookup("name.json")
+                .expect("Lookup failed")
+                .contents(),
+            &name
+        );
+    }
 
     #[test]
     fn test_lookup_trivial_dynamic_ref() {
