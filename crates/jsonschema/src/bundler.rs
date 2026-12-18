@@ -223,7 +223,13 @@ fn walk(
     if let Value::Object(obj) = schema {
         let resolver = resolver.in_subresource(draft.create_resource_ref(schema))?;
 
-        if let Some(reference @ Value::String(ref_str)) = obj.get("$ref") {
+        let dynamic_reference = obj
+            .get("$dynamicRef")
+            .filter(|_| draft.is_known_keyword("$dynamicRef"));
+        for reference in obj.get("$ref").into_iter().chain(dynamic_reference) {
+            let Value::String(ref_str) = reference else {
+                continue;
+            };
             // Fragment-only refs (e.g. "#/$defs/Foo") are local — skip
             let resolved = if ref_str.starts_with('#') {
                 None
