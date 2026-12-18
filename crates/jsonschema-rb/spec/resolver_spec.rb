@@ -102,6 +102,32 @@ RSpec.describe "JSONSchema::Resolver" do
     expect(anchor.resolver.base_uri).to eq("https://example.com/anchors.json")
   end
 
+  ["https://example.com/root.json", "https://example.com/sub/root.json"].each do |base_uri|
+    it "lands a dynamic reference at the $id of its resource from #{base_uri}" do
+      registry = JSONSchema::Registry.new(
+        [
+          [
+            "https://example.com/root.json",
+            {
+              "$id" => "https://example.com/sub/root.json",
+              "$defs" => {
+                "node" => { "$dynamicAnchor" => "node", "$ref" => "name.json" },
+                "tree" => { "$dynamicRef" => "#node" }
+              }
+            }
+          ],
+          ["https://example.com/sub/name.json", { "type" => "string" }]
+        ]
+      )
+
+      tree = registry.resolver(base_uri).lookup("#/$defs/tree")
+      node = tree.resolver.lookup_dynamic_ref("#node")
+
+      expect(node.resolver.base_uri).to eq("https://example.com/sub/root.json")
+      expect(node.resolver.lookup("name.json").contents).to eq({ "type" => "string" })
+    end
+  end
+
   [
     ["lookup", { "$id" => "inner", "$dynamicAnchor" => "item", "type" => "string" }, "https://example.com/inner"],
     ["lookup_dynamic_ref", { "$dynamicAnchor" => "item", "type" => "null" }, "https://example.com/root"]

@@ -98,6 +98,35 @@ def test_resolver_lookup_supports_retriever_backed_resources():
     assert resolved_dynamic.resolver.base_uri == "https://example.com/dynamic.json"
 
 
+@pytest.mark.parametrize(
+    "base_uri",
+    ["https://example.com/root.json", "https://example.com/sub/root.json"],
+    ids=["uri it was added under", "its id"],
+)
+def test_dynamic_ref_lands_at_the_id_of_its_resource(base_uri):
+    registry = Registry(
+        [
+            (
+                "https://example.com/root.json",
+                {
+                    "$id": "https://example.com/sub/root.json",
+                    "$defs": {
+                        "node": {"$dynamicAnchor": "node", "$ref": "name.json"},
+                        "tree": {"$dynamicRef": "#node"},
+                    },
+                },
+            ),
+            ("https://example.com/sub/name.json", {"type": "string"}),
+        ]
+    )
+
+    tree = registry.resolver(base_uri).lookup("#/$defs/tree")
+    node = tree.resolver.lookup_dynamic_ref("#node")
+
+    assert node.resolver.base_uri == "https://example.com/sub/root.json"
+    assert node.resolver.lookup("name.json").contents == {"type": "string"}
+
+
 def test_resolver_lookup_supports_pointers_and_anchors():
     registry = Registry(ANCHOR_RESOURCE)
     resolver = registry.resolver("https://example.com/anchors.json")

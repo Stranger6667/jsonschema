@@ -359,6 +359,22 @@ impl<'r> Resolver<'r> {
     pub fn in_dynamic_scope(&self) -> Self {
         self.evolve(Arc::clone(&self.base_uri))
     }
+    /// The base URI of the resource found under `uri`: its `$id`, when the resource is there too.
+    pub(crate) fn base_of(&self, uri: &Arc<Uri<String>>) -> Result<Arc<Uri<String>>, Error> {
+        if let Some(resource) = self.registry.resource_by_uri(uri) {
+            if let Some(id) = self.registry.id_of(uri, resource) {
+                let canonical = self.registry.resolve_uri(&uri.borrow(), id)?;
+                if self
+                    .registry
+                    .resource_by_uri(&canonical)
+                    .is_some_and(|found| std::ptr::eq(found.contents(), resource.contents()))
+                {
+                    return Ok(canonical);
+                }
+            }
+        }
+        Ok(Arc::clone(uri))
+    }
     /// The resolver for the target of a `$dynamicRef` in this resolver's resource, which landed in
     /// the resource at `landed`. Landing in another resource keeps this one in the dynamic scope,
     /// which matters only when it declares a `$dynamicAnchor` no resource in the scope declares.

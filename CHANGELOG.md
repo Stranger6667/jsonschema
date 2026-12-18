@@ -33,6 +33,7 @@
 - `#[jsonschema::validator]` code overflowing the stack on a `$ref` cycle when an `additionalItems` that does not apply, in draft 2020-12 or without an array of `items`, holds a `$ref` that does not resolve.
 - `#[jsonschema::validator]` failing to compile for `maxItems`, `maxLength` and other count keywords past `u64` or written with an exponent, such as `1e+30`.
 - `Registry` preparation overflowing the stack on a `$ref` to a deeply nested schema outside subschema keywords.
+- `Resolver::lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
 
 ### Performance
 
