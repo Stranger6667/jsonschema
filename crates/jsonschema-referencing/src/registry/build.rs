@@ -667,12 +667,20 @@ fn reject_replaced_openapi_documents(
     }
 }
 
+/// Local references seen in the Schema Objects of one Open API document, which share a base URI
+/// and reference the same targets.
+struct OpenApiLocalRefs<'a> {
+    document_root_uri: Arc<Uri<String>>,
+    visited: VisitedLocalRefs<'a>,
+}
+
 fn drain_queue<'r>(
     state: &mut BuildState<'r>,
     documents: &ResourceStore<'r>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
+    let mut openapi_local_refs: Option<OpenApiLocalRefs<'_>> = None;
     while let Some(CrawlTask {
         base_uri: base,
         document_root_uri: root_uri,
@@ -682,6 +690,22 @@ fn drain_queue<'r>(
     {
         let Some(document) = documents.get(&root_uri) else {
             continue;
+        };
+        let mut task_visited_local_refs;
+        let visited_local_refs = if document.is_openapi() {
+            let local_refs = openapi_local_refs.get_or_insert_with(|| OpenApiLocalRefs {
+                document_root_uri: Arc::clone(&root_uri),
+                visited: VisitedLocalRefs::new(),
+            });
+            // The key of a visited reference does not name its document.
+            if local_refs.document_root_uri != root_uri {
+                local_refs.document_root_uri = Arc::clone(&root_uri);
+                local_refs.visited.clear();
+            }
+            &mut local_refs.visited
+        } else {
+            task_visited_local_refs = VisitedLocalRefs::new();
+            &mut task_visited_local_refs
         };
         let pointer_path = match target {
             CrawlTarget::Pointer(pointer_path) => pointer_path,
@@ -693,7 +717,6 @@ fn drain_queue<'r>(
                     &mut state.crawl,
                     resolution_cache,
                 )?;
-                let mut visited_local_refs = VisitedLocalRefs::new();
                 crawl_borrowed_at(
                     base,
                     &root_uri,
@@ -703,7 +726,7 @@ fn drain_queue<'r>(
                     state,
                     known_resources,
                     resolution_cache,
-                    &mut visited_local_refs,
+                    visited_local_refs,
                 )?;
                 continue;
             }
@@ -716,7 +739,6 @@ fn drain_queue<'r>(
             } else {
                 continue;
             };
-            let mut visited_local_refs = VisitedLocalRefs::new();
             crawl_borrowed_at(
                 base,
                 &root_uri,
@@ -726,7 +748,7 @@ fn drain_queue<'r>(
                 state,
                 known_resources,
                 resolution_cache,
-                &mut visited_local_refs,
+                visited_local_refs,
             )?;
             continue;
         }
@@ -739,6 +761,7 @@ fn drain_queue<'r>(
             state,
             known_resources,
             resolution_cache,
+            visited_local_refs,
         )?;
     }
     Ok(())
@@ -1026,16 +1049,16 @@ struct DeferredBorrowed<'v> {
 }
 
 // Traversal state shared across the borrowed crawl, bundled so the hot recursive call stays small.
-struct BorrowedCrawl<'v, 'a> {
+struct BorrowedCrawl<'v, 'd, 'a> {
     document_root_uri: &'a Arc<Uri<String>>,
     state: &'a mut BuildState<'v>,
     known_resources: &'a mut KnownResources,
     resolution_cache: &'a mut UriCache,
-    visited_local_refs: &'a mut VisitedLocalRefs<'v>,
+    visited_local_refs: &'a mut VisitedLocalRefs<'d>,
     deferred: Vec<DeferredBorrowed<'v>>,
 }
 
-fn crawl_borrowed_at<'r>(
+fn crawl_borrowed_at<'r: 'd, 'd>(
     current_base_uri: Arc<Uri<String>>,
     document_root_uri: &Arc<Uri<String>>,
     subschema: &'r Value,
@@ -1044,7 +1067,7 @@ fn crawl_borrowed_at<'r>(
     state: &mut BuildState<'r>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
-    visited: &mut VisitedLocalRefs<'r>,
+    visited: &mut VisitedLocalRefs<'d>,
 ) -> Result<(), Error> {
     let mut crawl = BorrowedCrawl {
         document_root_uri,
@@ -1076,8 +1099,8 @@ fn crawl_borrowed_at<'r>(
     Ok(())
 }
 
-fn crawl_schema<'v>(
-    crawl: &mut BorrowedCrawl<'v, '_>,
+fn crawl_schema<'v: 'd, 'd>(
+    crawl: &mut BorrowedCrawl<'v, 'd, '_>,
     mut base: Arc<Uri<String>>,
     subschema: &'v Value,
     draft: Draft,
@@ -1203,15 +1226,16 @@ struct DeferredOwned<'doc> {
     pointer: ParsedPointer,
 }
 
-fn crawl_owned_at<'r>(
+fn crawl_owned_at<'r, 'doc>(
     current_base_uri: Arc<Uri<String>>,
     document_root_uri: &Arc<Uri<String>>,
-    document: &Arc<StoredResource<'r>>,
+    document: &'doc Arc<StoredResource<'r>>,
     pointer_path: &str,
     draft: Draft,
     state: &mut BuildState<'r>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
+    visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
     let document_root = document.contents();
     let subschema = if pointer_path.is_empty() {
@@ -1232,7 +1256,6 @@ fn crawl_owned_at<'r>(
         )?;
     }
     let root_pointer = ParsedPointer::from_json_pointer(pointer_path).unwrap_or_default();
-    let mut visited_local_refs = VisitedLocalRefs::new();
     let mut deferred = Vec::new();
 
     crawl_owned_schema(
@@ -1249,7 +1272,7 @@ fn crawl_owned_at<'r>(
         state,
         known_resources,
         resolution_cache,
-        &mut visited_local_refs,
+        visited_local_refs,
     )?;
 
     while let Some(DeferredOwned {
@@ -1275,7 +1298,7 @@ fn crawl_owned_at<'r>(
             state,
             known_resources,
             resolution_cache,
-            &mut visited_local_refs,
+            visited_local_refs,
         )?;
         state.crawl.ignored_depth = 0;
     }
@@ -2610,6 +2633,80 @@ mod tests {
             .prepare()
             .expect("Invalid resources");
         assert!(registry.contains_resource("https://example.com/name.json"));
+    }
+
+    #[test]
+    fn test_openapi_same_reference_in_schema_objects_with_different_ids() {
+        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
+            "Pet": {
+                "$id": "https://example.com/pet",
+                "$ref": "#/then",
+                "then": {"$ref": "pet-name.json"}
+            },
+            "User": {
+                "$id": "https://example.com/user",
+                "$ref": "#/then",
+                "then": {"$ref": "user-name.json"}
+            }
+        }}});
+        let retriever = create_test_retriever(&[
+            (
+                "https://example.com/pet-name.json",
+                json!({"type": "string"}),
+            ),
+            (
+                "https://example.com/user-name.json",
+                json!({"type": "string"}),
+            ),
+        ]);
+        let registry = Registry::new()
+            .skip_ignored_conditionals()
+            .retriever(retriever)
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        assert!(registry.contains_resource("https://example.com/pet-name.json"));
+        assert!(registry.contains_resource("https://example.com/user-name.json"));
+    }
+
+    #[test]
+    fn test_openapi_same_reference_under_one_id_in_two_documents() {
+        let document = |name: &str| {
+            json!({
+                "openapi": "3.1.0",
+                "x-shared": {"Name": {"$ref": name}},
+                "components": {"schemas": {"User": {
+                    "$id": "https://example.com/user",
+                    "properties": {"name": {"$id": "name", "$ref": "#/x-shared/Name"}}
+                }}}
+            })
+        };
+        let first = document("first-name.json");
+        let second = document("second-name.json");
+        let retriever = create_test_retriever(&[
+            (
+                "https://example.com/first-name.json",
+                json!({"type": "string"}),
+            ),
+            (
+                "https://example.com/second-name.json",
+                json!({"type": "string"}),
+            ),
+        ]);
+        let registry = Registry::new()
+            .retriever(retriever)
+            .add("https://example.com/first.json", OpenApi::document(&first))
+            .expect("Invalid resources")
+            .add(
+                "https://example.com/second.json",
+                OpenApi::document(&second),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        assert!(registry.contains_resource("https://example.com/first-name.json"));
+        assert!(registry.contains_resource("https://example.com/second-name.json"));
     }
 
     fn openapi_document_with_root_id(id: &str) -> Value {
