@@ -647,6 +647,73 @@ fn test_bundle_points_reference_at_the_absolute_form_of_a_relative_id() {
     assert_bundle_parity(&root, &resources, &[json!("a")], &[json!(1)]);
 }
 
+fn tree_schema() -> Value {
+    json!({
+        "$id": "https://example.com/api/tree",
+        "$dynamicAnchor": "node",
+        "type": "string",
+        "$defs": {"list": {"type": "array", "items": {"$dynamicRef": "#node"}}}
+    })
+}
+
+#[test_case("https://example.com/api/tree#node", &json!("a"), &json!(1); "dynamic anchor")]
+#[test_case("https://example.com/api/tree", &json!("a"), &json!(1); "whole resource")]
+#[test_case("https://example.com/api/tree#/$defs/list", &json!(["a"]), &json!([1]); "json pointer")]
+fn test_bundle_embeds_resource_of_dynamic_reference(
+    reference: &str,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let root = json!({"$dynamicRef": reference});
+    let resources = [("https://example.com/api/tree", tree_schema())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$dynamicRef": reference,
+            "$defs": {"https://example.com/api/tree": tree_schema()}
+        })
+    );
+    assert_bundle_parity(
+        &root,
+        &resources,
+        std::slice::from_ref(valid),
+        std::slice::from_ref(invalid),
+    );
+}
+
+#[test]
+fn test_bundle_points_dynamic_reference_by_another_uri_at_the_id_of_its_resource() {
+    let root = json!({"$dynamicRef": "https://example.com/tree.json#node"});
+    let resources = [("https://example.com/tree.json", tree_schema())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$dynamicRef": "https://example.com/api/tree#node",
+            "$defs": {"https://example.com/api/tree": tree_schema()}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!("a")], &[json!(1)]);
+}
+
+// Before draft 2020-12 `$dynamicRef` is not a keyword
+#[test]
+fn test_bundle_ignores_dynamic_reference_in_draft_2019_09() {
+    let root = json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$dynamicRef": "https://example.com/missing.json"
+    });
+
+    let bundled = try_bundle_with_resources(&root, &[]).expect("bundle failed");
+
+    assert_eq!(bundled, root);
+}
+
 // A resource that already lives in the root document is referenced in place, not copied
 #[test_case("child/" ; "relative")]
 #[test_case("https://example.com/root/child/" ; "absolute")]
