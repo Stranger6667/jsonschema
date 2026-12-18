@@ -251,6 +251,21 @@ impl PreparedOpenApi<'_> {
         validate_schema(draft, target)?;
         self.document.reduce(target, resource)
     }
+
+    /// A resolver for references written in the document, at its base URI.
+    ///
+    /// # Panics
+    ///
+    /// Never: an Open API document is always prepared with a registry.
+    #[must_use]
+    pub fn resolver(&self) -> Resolver<'_> {
+        let (registry, base_uri) = self
+            .document
+            .resolution
+            .as_ref()
+            .expect("an Open API document is prepared with a registry");
+        registry.resolver(base_uri.clone())
+    }
 }
 
 /// A document indexed once, ready to canonicalize any number of its subschemas.

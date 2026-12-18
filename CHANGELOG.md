@@ -8,6 +8,7 @@
 - **SQLite**: `jsonschema-sqlite`, a SQLite extension for validating JSON in queries and `CHECK` constraints.
 - `referencing::OpenApi` for adding an Open API document to a `Registry`, which resolves references to an `$id` or `$anchor` declared in its Schema Objects and to its `$self`.
 - `canonical::CanonicalizeOptions::prepare_openapi` for canonicalizing the Schema Objects of an Open API document.
+- `canonical::PreparedOpenApi::resolver` for resolving references written in a prepared Open API document.
 - `openapi` and `openapi_path` entries in `resources` of `#[jsonschema::validator]` for Open API documents.
 
 ### Fixed

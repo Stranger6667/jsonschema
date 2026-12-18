@@ -2,6 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{hash_map::DefaultHasher, BTreeMap, HashSet},
     hash::{Hash, Hasher},
+    ptr,
 };
 
 use jsonschema::{
@@ -527,6 +528,51 @@ fn prepared_openapi_document_follows_a_dynamic_reference_from_its_base_uri(base_
     let expected = canonicalize(&name).expect("canonicalizes");
     assert!(matches!(selected.covers(&expected), Ok(Containment::Yes)));
     assert!(matches!(expected.covers(&selected), Ok(Containment::Yes)));
+}
+
+#[test_case("#/components/schemas/User", "User"; "json pointer")]
+#[test_case("#name", "Name"; "anchor")]
+#[test_case("https://example.com/schemas/user", "User"; "identifier")]
+#[test_case("https://example.com/sub/openapi.json#/components/schemas/User", "User"; "self uri")]
+fn prepared_openapi_document_resolves_references_to_its_schema_objects(
+    reference: &str,
+    expected: &str,
+) {
+    let document = json!({
+        "openapi": "3.2.0",
+        "$self": "https://example.com/sub/openapi.json",
+        "components": {"schemas": {
+            "User": {"$id": "https://example.com/schemas/user", "type": "object"},
+            "Name": {"$anchor": "name", "type": "string"}
+        }}
+    });
+    let prepared = options()
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares");
+    let resolved = prepared.resolver().lookup(reference).expect("resolves");
+    assert!(ptr::eq(
+        resolved.contents(),
+        ptr::from_ref(&document["components"]["schemas"][expected])
+    ));
+}
+
+#[test]
+fn prepared_openapi_document_resolves_references_into_the_given_registry() {
+    let document = json!({"openapi": "3.1.0"});
+    let name = json!({"type": "string"});
+    let registry = Registry::new()
+        .add("https://example.com/name.json", &name)
+        .expect("adds")
+        .prepare()
+        .expect("prepares");
+    let prepared = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/openapi.json")
+        .prepare_openapi(&document)
+        .expect("prepares");
+    let resolved = prepared.resolver().lookup("name.json").expect("resolves");
+    assert!(ptr::eq(resolved.contents(), ptr::from_ref(&name)));
 }
 
 // In draft 7 the keywords beside `$ref` are ignored.
