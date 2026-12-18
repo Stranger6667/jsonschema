@@ -23,15 +23,15 @@ use crate::{
 use ahash::{AHashMap, AHashSet};
 use jsonschema_graph::{Keyword as EdgeKeyword, MemoNode};
 use referencing::{
-    uri, write_escaped_str, Draft, List, Registry, Resolved, Resolver, ResourceRef, Target, Uri,
-    Vocabulary, VocabularySet,
+    uri, write_escaped_str, Draft, List, OpenApi, Registry, RegistryBuilder, Resolved, Resolver,
+    ResourceRef, Target, Uri, Vocabulary, VocabularySet,
 };
 use serde_json::{Map, Value};
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::{hash_map::Entry, VecDeque},
-    fmt,
+    fmt, iter,
     rc::Rc,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -2453,6 +2453,124 @@ fn compile_entry<F: Json>(
         targets,
         draft,
     })
+}
+
+/// The `$ref` that names the JSON Pointer `pointer` of the resource at `uri`, which is resolved
+/// against the base URI of `config`.
+fn reference_at<R, F: Json>(
+    config: &ValidationOptions<'_, R, F>,
+    uri: &str,
+    pointer: &str,
+) -> Result<Uri<String>, ValidationError<'static>> {
+    let base = resolve_base_uri(config.base_uri.as_ref(), None)?;
+    let resource = uri::resolve_against(&base.borrow(), uri)?;
+    if resource.fragment().is_some() {
+        return Err(ValidationError::compile_error(
+            Location::new(),
+            Location::new(),
+            Location::new(),
+            LazyInstance::Ready(Cow::Owned(Value::String(uri.to_string()))),
+            format!("URI '{uri}' has a fragment. Pass the location within the resource as the JSON Pointer"),
+        ));
+    }
+    Ok(uri::resolve_against(
+        &resource.borrow(),
+        &keywords::ref_::pointer_reference(pointer),
+    )?)
+}
+
+/// A builder of the registry a validator for `reference` is compiled against.
+fn registry_builder_at<'a, R, F: Json>(
+    config: &ValidationOptions<'a, R, F>,
+    reference: Uri<String>,
+) -> Result<RegistryBuilder<'a>, referencing::Error> {
+    let builder = match config.registry {
+        Some(registry) => registry.extend(iter::empty::<(&str, &Value)>())?,
+        None => Registry::new(),
+    };
+    let builder = match config.draft {
+        Some(draft) => builder.draft(draft),
+        None => builder,
+    };
+    Ok(builder
+        .retrieve_known_draft_meta_schemas(config.draft.is_none())
+        .skip_ignored_conditionals()
+        .reference(reference))
+}
+
+/// Compile the schema at the JSON Pointer `pointer` of the resource at `uri`, which `config`'s
+/// registry holds or its retriever returns.
+pub(crate) fn build_validator_at<F: Json>(
+    config: &ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F>,
+    uri: &str,
+    pointer: &str,
+) -> Result<Validator<F>, ValidationError<'static>> {
+    let reference = reference_at(config, uri, pointer)?;
+    let registry = registry_builder_at(config, reference.clone())?
+        .retriever(config.retriever.clone())
+        .prepare()?;
+    build_validator_at_with_registry(config, reference, pointer, &registry)
+}
+
+#[cfg(feature = "resolve-async")]
+pub(crate) async fn build_validator_at_async<F: Json>(
+    config: &ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F>,
+    uri: &str,
+    pointer: &str,
+) -> Result<Validator<F>, ValidationError<'static>> {
+    let reference = reference_at(config, uri, pointer)?;
+    let registry = registry_builder_at(config, reference.clone())?
+        .async_retriever(config.retriever.clone())
+        .async_prepare()
+        .await?;
+    build_validator_at_with_registry(config, reference, pointer, &registry)
+}
+
+fn build_validator_at_with_registry<R, F: Json>(
+    config: &ValidationOptions<'_, R, F>,
+    mut uri: Uri<String>,
+    pointer: &str,
+    registry: &Registry<'_>,
+) -> Result<Validator<F>, ValidationError<'static>> {
+    uri.set_fragment(None);
+    let resolver = registry.resolver(uri);
+    let (document, _, document_draft) = resolver.lookup("")?.into_inner();
+    if referencing::pointer(document, pointer).is_none() {
+        return Err(referencing::Error::PointerToNowhere {
+            pointer: pointer.to_string(),
+        }
+        .into());
+    }
+    if resolver.is_openapi_document(document)
+        && !OpenApi::document(document).has_schema_object_at(pointer)
+    {
+        return Err(referencing::Error::OutsideSchemaObjects {
+            pointer: pointer.to_string(),
+        }
+        .into());
+    }
+    let (target, target_resolver, draft) = resolver
+        .lookup(&keywords::ref_::pointer_reference(pointer))?
+        .into_inner();
+    if config.validate_schema {
+        validate_schema(draft, target, config.validate_formats())?;
+    }
+    let vocabularies = target_resolver.find_vocabularies(draft, target);
+    ensure_vocabularies_supported(config, &vocabularies)?;
+    let ctx: Context<'_, F> = Context::new(
+        config,
+        resolver,
+        vocabularies,
+        document_draft,
+        Location::new(),
+        estimate_subschema_count(target),
+    );
+    compile_entry(
+        &ctx,
+        document_draft.create_resource_ref(document),
+        pointer,
+        draft,
+    )
 }
 
 fn build_validator_map_with_registry<R, F: Json>(

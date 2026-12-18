@@ -9,6 +9,7 @@
 - `referencing::OpenApi` for adding an Open API document to a `Registry`, which resolves references to an `$id` or `$anchor` declared in its Schema Objects and to its `$self`.
 - `canonical::CanonicalizeOptions::prepare_openapi` for canonicalizing the Schema Objects of an Open API document.
 - `canonical::PreparedOpenApi::resolver` for resolving references written in a prepared Open API document.
+- `ValidationOptions::build_at` for building a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document.
 - `openapi` and `openapi_path` entries in `resources` of `#[jsonschema::validator]` for Open API documents.
 - `canonical::CanonicalizeOptions::should_ignore_unknown_formats` for reading a `format` without a built-in check as an annotation.
 - **CLI**: `--ignore-unknown-formats` for `jsonschema-cli canonicalize` and `jsonschema-cli compare`.

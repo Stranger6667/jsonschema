@@ -5508,7 +5508,8 @@ pub(crate) mod tests_util {
 #[cfg(test)]
 mod tests {
     use crate::{
-        validator_for, CanonicalizationError, OpenApi, Registry, SerdeJson, ValidationError,
+        validator_for, CanonicalizationError, OpenApi, Registry, Retrieve, SerdeJson, Uri,
+        ValidationError,
     };
 
     use super::Draft;
@@ -7394,6 +7395,307 @@ mod tests {
         assert!(!validator.is_valid(&json!({"child": 1})));
     }
 
+    const OPENAPI_URI: &str = "https://example.com/openapi.json";
+
+    fn users_openapi_document() -> Value {
+        json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Users", "version": "1"},
+            "paths": {"/users/{id}": {"get": {
+                "parameters": [
+                    {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}
+                ],
+                "responses": {"200": {
+                    "description": "A user",
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}
+                }}
+            }}},
+            "components": {"schemas": {
+                "User": {
+                    "type": "object",
+                    "required": ["name"],
+                    "properties": {"name": {"type": "string"}}
+                },
+                "Tags": {"type": "array", "items": {"type": 1}}
+            }}
+        })
+    }
+
+    #[test_case("/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", &json!({"name": "Alice"}), &json!({}) ; "response schema with a local reference")]
+    #[test_case("/paths/~1users~1{id}/get/parameters/0/schema", &json!(1), &json!("1") ; "parameter schema")]
+    #[test_case("/components/schemas/User/properties/name", &json!("Alice"), &json!(1) ; "subschema of a schema object")]
+    fn build_at_openapi_schema_object(pointer: &str, valid: &Value, invalid: &Value) {
+        let document = users_openapi_document();
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Should accept document")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build_at(OPENAPI_URI, pointer)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+
+    #[test_case("", &json!({"user": {"name": "Alice"}}), &json!({"user": {"name": 1}}) ; "whole resource")]
+    #[test_case("/$defs/User", &json!({"name": "Alice"}), &json!({"name": 1}) ; "definition with a local reference")]
+    fn build_at_schema_resource(pointer: &str, valid: &Value, invalid: &Value) {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/schema.json",
+                json!({
+                    "properties": {"user": {"$ref": "#/$defs/User"}},
+                    "$defs": {
+                        "Name": {"type": "string"},
+                        "User": {"properties": {"name": {"$ref": "#/$defs/Name"}}}
+                    }
+                }),
+            )
+            .expect("Should accept schema")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build_at("https://example.com/schema.json", pointer)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+
+    #[test_case(OPENAPI_URI, "/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist" ; "missing pointer")]
+    #[test_case(OPENAPI_URI, "#/components/schemas/User", "Pointer '#/components/schemas/User' does not exist" ; "pointer written as a fragment")]
+    #[test_case(OPENAPI_URI, "/info", "Pointer '/info' is not in a Schema Object" ; "info object")]
+    #[test_case(OPENAPI_URI, "/paths/~1users~1{id}/get/parameters/0", "Pointer '/paths/~1users~1{id}/get/parameters/0' is not in a Schema Object" ; "parameter object")]
+    #[test_case(OPENAPI_URI, "", "Pointer '' is not in a Schema Object" ; "document root")]
+    #[test_case(OPENAPI_URI, "/components/schemas/User/required", "[\"name\"] is not of types \"boolean\", \"object\"" ; "keyword value that is not a schema")]
+    #[test_case(OPENAPI_URI, "/components/schemas/Tags", "1 is not valid under any of the schemas listed in the 'anyOf' keyword" ; "schema its meta-schema rejects")]
+    #[test_case("https://example.com/unknown.json", "/components/schemas/User", "Resource 'https://example.com/unknown.json' is not present in a registry and retrieving it failed: No resource at https://example.com/unknown.json" ; "unknown uri")]
+    fn build_at_error(uri: &str, pointer: &str, message: &str) {
+        let document = users_openapi_document();
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Should accept document")
+            .prepare()
+            .expect("Should create registry");
+        let error = crate::options()
+            .with_registry(&registry)
+            .with_retriever(ApiRetriever)
+            .build_at(uri, pointer)
+            .expect_err("Should not build validator");
+
+        assert_eq!(error.to_string(), message);
+    }
+
+    struct ApiRetriever;
+
+    impl Retrieve for ApiRetriever {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            match uri.as_str() {
+                "https://example.com/api.json" => Ok(json!({
+                    "openapi": "3.1.0",
+                    "info": {"title": "Users"},
+                    "paths": {"/users/{id}": {"schema": {"$ref": "#/x-schemas/User"}}},
+                    "x-schemas": {"User": {
+                        "required": ["id"],
+                        "properties": {
+                            "id": {"$ref": "common.json#/$defs/Id"},
+                            "name": {"$ref": "https://example.com/common.json#/$defs/Name"}
+                        }
+                    }}
+                })),
+                "https://example.com/common.json" => Ok(json!({
+                    "$defs": {"Id": {"type": "integer"}, "Name": {"type": "string"}}
+                })),
+                "https://example.com/name.json" => Ok(json!({"type": "string"})),
+                "https://example.com/draft4.json" => Ok(json!({
+                    "x-schemas": {"Positive": {"minimum": 0, "exclusiveMinimum": true}}
+                })),
+                _ => Err(format!("No resource at {uri}").into()),
+            }
+        }
+    }
+
+    #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1, "name": "Alice"}), &json!({"id": "1"}) ; "location no keyword leads to")]
+    #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1}), &json!({"id": 1, "name": 1}) ; "absolute reference to another resource")]
+    #[test_case("https://example.com/api.json", "/paths/~1users~1{id}/schema", &json!({"id": 1}), &json!({}) ; "templated path with a local reference")]
+    #[test_case("https://example.com/common.json", "/$defs/Id", &json!(1), &json!("1") ; "keyword location")]
+    #[test_case("https://example.com/name.json", "", &json!("Alice"), &json!(1) ; "whole resource")]
+    fn build_at_retrieved_resource(uri: &str, pointer: &str, valid: &Value, invalid: &Value) {
+        let validator = crate::options()
+            .with_retriever(ApiRetriever)
+            .build_at(uri, pointer)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+
+    // A retrieved Open API document reads as a schema, wherever the pointer leads
+    #[test]
+    fn build_at_retrieved_resource_outside_schemas() {
+        let validator = crate::options()
+            .with_retriever(ApiRetriever)
+            .build_at("https://example.com/api.json", "/info")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(1)));
+    }
+
+    #[test]
+    fn build_at_retrieved_resource_with_base_uri() {
+        let validator = crate::options()
+            .with_retriever(ApiRetriever)
+            .with_base_uri("https://example.com/")
+            .build_at("api.json", "/x-schemas/User")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!({"id": 1})));
+        assert!(!validator.is_valid(&json!({"id": "1"})));
+    }
+
+    // A retrieved resource without `$schema` reads as the draft the options name
+    #[test]
+    fn build_at_retrieved_resource_with_draft() {
+        let validator = crate::options()
+            .with_retriever(ApiRetriever)
+            .with_draft(Draft::Draft4)
+            .build_at("https://example.com/draft4.json", "/x-schemas/Positive")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(1)));
+        assert!(!validator.is_valid(&json!(0)));
+    }
+
+    // A registry resource reaches the references under a location no keyword leads to
+    #[test]
+    fn build_at_registry_resource_with_external_reference() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/doc.json",
+                json!({"x-id": {"schema": {"$ref": "common.json#/$defs/Id"}}}),
+            )
+            .expect("Should accept schema")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .with_retriever(ApiRetriever)
+            .build_at("https://example.com/doc.json", "/x-id/schema")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(1)));
+        assert!(!validator.is_valid(&json!("1")));
+    }
+
+    #[test]
+    fn build_at_retrieved_resource_beside_registry() {
+        let registry = Registry::new()
+            .add("https://example.com/other.json", json!({"type": "string"}))
+            .expect("Should accept schema")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .with_retriever(ApiRetriever)
+            .build_at("https://example.com/api.json", "/x-schemas/User")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!({"id": 1})));
+        assert!(!validator.is_valid(&json!({"id": "1"})));
+    }
+
+    #[test_case("https://example.com/missing.json", "/x-schemas/User", "Resource 'https://example.com/missing.json' is not present in a registry and retrieving it failed: No resource at https://example.com/missing.json" ; "resource the retriever does not have")]
+    #[test_case("https://example.com/api.json", "/x-schemas/Missing", "Pointer '/x-schemas/Missing' does not exist" ; "missing pointer")]
+    #[test_case("https://example.com/a b.json", "/x-schemas/User", "Invalid URI reference 'https://example.com/a b.json': unexpected character at index 21" ; "invalid uri")]
+    #[test_case("https://example.com/api.json#/x-schemas/User", "", "URI 'https://example.com/api.json#/x-schemas/User' has a fragment. Pass the location within the resource as the JSON Pointer" ; "uri with a fragment")]
+    fn build_at_retrieval_error(uri: &str, pointer: &str, message: &str) {
+        let error = crate::options()
+            .with_retriever(ApiRetriever)
+            .build_at(uri, pointer)
+            .expect_err("Should not build validator");
+
+        assert_eq!(error.to_string(), message);
+    }
+
+    #[test]
+    fn build_at_offline() {
+        let error = crate::options()
+            .offline()
+            .build_at("https://example.com/api.json", "/x-schemas/User")
+            .expect_err("Should not build validator");
+
+        assert_eq!(
+            error.to_string(),
+            "Resource 'https://example.com/api.json' is not present in a registry and retrieving it failed: Retrieval is disabled, cannot fetch https://example.com/api.json"
+        );
+    }
+
+    #[test]
+    fn build_at_retrieved_resource_error_locations() {
+        let validator = crate::options()
+            .with_retriever(ApiRetriever)
+            .build_at("https://example.com/api.json", "/x-schemas/User")
+            .expect("Should build validator");
+        let instance = json!({});
+        let error = validator
+            .validate(&instance)
+            .expect_err("Should reject the instance");
+
+        assert_eq!(
+            (
+                error.schema_path().as_str(),
+                error.evaluation_path().as_str(),
+                error.absolute_keyword_location().map(ToString::to_string),
+            ),
+            (
+                "/x-schemas/User/required",
+                "/required",
+                Some("https://example.com/api.json#/x-schemas/User/required".to_string())
+            )
+        );
+    }
+
+    #[test]
+    fn build_at_error_locations() {
+        let document = users_openapi_document();
+        let registry = Registry::new()
+            .add(OPENAPI_URI, OpenApi::document(&document))
+            .expect("Should accept document")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build_at(OPENAPI_URI, "/components/schemas/User")
+            .expect("Should build validator");
+        let instance = json!({});
+        let error = validator
+            .validate(&instance)
+            .expect_err("Should reject the instance");
+
+        assert_eq!(
+            (
+                error.schema_path().as_str(),
+                error.evaluation_path().as_str(),
+                error.absolute_keyword_location().map(ToString::to_string),
+            ),
+            (
+                "/components/schemas/User/required",
+                "/required",
+                Some(
+                    "https://example.com/openapi.json#/components/schemas/User/required"
+                        .to_string()
+                )
+            )
+        );
+    }
+
     #[test]
     fn nested_dialect_declares_vocabularies() {
         let registry = dialect_registry(&format_assertion_dialect(true));
@@ -8427,6 +8729,39 @@ mod async_tests {
             .await
             .expect_err("Draft 7 asserts formats by default");
         assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
+    }
+
+    #[tokio::test]
+    async fn test_async_build_at_retrieved_resource() {
+        let validator = crate::async_options()
+            .with_retriever(TestRetriever::new())
+            .build_at("https://example.com/user.json", "/properties/age")
+            .await
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(30)));
+        assert!(!validator.is_valid(&json!(-5)));
+    }
+
+    #[tokio::test]
+    async fn test_async_build_at_registry_resource() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/doc.json",
+                json!({"x-user": {"schema": {"$ref": "user.json"}}}),
+            )
+            .expect("Should accept the resource")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::async_options()
+            .with_registry(&registry)
+            .with_retriever(TestRetriever::new())
+            .build_at("https://example.com/doc.json", "/x-user/schema")
+            .await
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!({"name": "John Doe"})));
+        assert!(!validator.is_valid(&json!({"age": 30})));
     }
 
     #[tokio::test]

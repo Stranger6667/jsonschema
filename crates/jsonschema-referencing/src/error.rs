@@ -35,6 +35,8 @@ pub enum Error {
     DuplicateUri { uri: String },
     /// A bundle would embed an Open API document, which is not a schema.
     OpenApiDocumentInBundle { uri: String },
+    /// A JSON Pointer leads to a part of an Open API document that is not in a Schema Object.
+    OutsideSchemaObjects { pointer: String },
 }
 
 impl Error {
@@ -172,6 +174,9 @@ impl fmt::Display for Error {
                     f,
                     "Open API document '{uri}' is not a schema to embed in a bundle"
                 )
+            }
+            Error::OutsideSchemaObjects { pointer } => {
+                write!(f, "Pointer '{pointer}' is not in a Schema Object")
             }
         }
     }
