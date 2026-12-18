@@ -17,6 +17,7 @@
 - `$ref` with a percent-encoded JSON Pointer, such as one through an Open API path with `{id}`, failing to build when its target references an external resource.
 - `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
 - `bundle` embedding a second copy of a subschema with `$id` that a `$ref` points at, or failing when that `$id` is relative.
+- `$ref` into a resource of a registry failing to build when its target is at a location no keyword leads to and references an external resource.
 - `pattern` and `patternProperties` matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `CanonicalSchema.intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.

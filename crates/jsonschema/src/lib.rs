@@ -8209,7 +8209,7 @@ mod async_tests {
 
     use serde_json::json;
 
-    use crate::{AsyncRetrieve, Draft, Uri};
+    use crate::{AsyncRetrieve, Draft, Registry, Uri};
 
     #[derive(Clone)]
     struct TestRetriever {
@@ -8308,6 +8308,30 @@ mod async_tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Schema not found"));
+    }
+
+    // A `$ref` into a resource the registry holds, to a location no keyword leads to, reaches
+    // the references nested under its target
+    #[tokio::test]
+    async fn test_async_ref_into_registry_resource_outside_keywords() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/doc.json",
+                json!({"x-user": {"schema": {"$ref": "user.json"}}}),
+            )
+            .expect("Should accept the resource")
+            .prepare()
+            .expect("Should create registry");
+
+        let validator = crate::async_options()
+            .with_registry(&registry)
+            .with_retriever(TestRetriever::new())
+            .build(&json!({"$ref": "https://example.com/doc.json#/x-user/schema"}))
+            .await
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!({"name": "John Doe"})));
+        assert!(!validator.is_valid(&json!({"age": 30})));
     }
 
     #[tokio::test]
