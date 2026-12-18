@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use crate::{draft::Draft, path::write_escaped_str, resource::unescape_segment, write_index};
+use crate::{draft::Draft, path::write_escaped_str, resource::unescape_segment};
 
 /// An Open API object that holds Schema Objects, directly or not.
 #[derive(Debug, Clone, Copy)]
@@ -179,7 +179,7 @@ pub(crate) fn schema_objects(document: &Value) -> Vec<SchemaObject<'_>> {
         ("webhooks", "/webhooks"),
     ] {
         if let (Some(field), Some(value)) = (document_field(name), document.get(name)) {
-            enqueue(field, value, pointer, &mut pending);
+            enqueue(field, value, pointer.to_owned(), &mut pending);
         }
     }
     while let Some(Pending {
@@ -194,28 +194,34 @@ pub(crate) fn schema_objects(document: &Value) -> Vec<SchemaObject<'_>> {
         }
         for (name, value) in contents.as_object().into_iter().flatten() {
             if let Some(field) = object.field(name) {
-                let mut pointer = pointer.clone();
-                pointer.push('/');
+                let mut pointer = child_pointer(&pointer, name.len());
                 write_escaped_str(&mut pointer, name);
-                enqueue(field, value, &pointer, &mut pending);
+                enqueue(field, value, pointer, &mut pending);
             }
         }
     }
     schemas
 }
 
-fn enqueue<'a>(field: Field, value: &'a Value, pointer: &str, pending: &mut VecDeque<Pending<'a>>) {
+fn enqueue<'a>(
+    field: Field,
+    value: &'a Value,
+    pointer: String,
+    pending: &mut VecDeque<Pending<'a>>,
+) {
     match (field, value) {
         (Field::One(object), Value::Object(_)) => pending.push_back(Pending {
             object,
             contents: value,
-            pointer: pointer.to_owned(),
+            pointer,
         }),
         (Field::Each(object), Value::Array(items)) => {
             for (index, contents) in items.iter().enumerate() {
                 if contents.is_object() {
-                    let mut pointer = format!("{pointer}/");
-                    write_index(&mut pointer, index);
+                    let mut digits = itoa::Buffer::new();
+                    let index = digits.format(index);
+                    let mut pointer = child_pointer(&pointer, index.len());
+                    pointer.push_str(index);
                     pending.push_back(Pending {
                         object,
                         contents,
@@ -228,7 +234,7 @@ fn enqueue<'a>(field: Field, value: &'a Value, pointer: &str, pending: &mut VecD
             let has_extensions = matches!(field, Field::NamedOrExtension(_));
             for (name, contents) in members {
                 if contents.is_object() && !(has_extensions && is_extension(name)) {
-                    let mut pointer = format!("{pointer}/");
+                    let mut pointer = child_pointer(&pointer, name.len());
                     write_escaped_str(&mut pointer, name);
                     pending.push_back(Pending {
                         object,
@@ -240,6 +246,14 @@ fn enqueue<'a>(field: Field, value: &'a Value, pointer: &str, pending: &mut VecD
         }
         _ => {}
     }
+}
+
+/// `parent` with a `/`, and room for a token of `token_length` bytes.
+fn child_pointer(parent: &str, token_length: usize) -> String {
+    let mut pointer = String::with_capacity(parent.len() + 1 + token_length);
+    pointer.push_str(parent);
+    pointer.push('/');
+    pointer
 }
 
 /// The draft of Schema Objects that declare none, from the document's `jsonSchemaDialect`.
