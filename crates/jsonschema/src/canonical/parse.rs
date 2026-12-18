@@ -5097,7 +5097,16 @@ fn finish_definition(
 /// symbolic references survive canonical rewriting, so this is a linear liveness walk over already-resolved definition keys.
 pub(crate) fn prune_unreachable_definitions(root: &Schema, definitions: &mut DefinitionMap) {
     let reachable = emptiness::reachable_definition_keys(root, None, definitions);
-    definitions.retain(|uri, _| reachable.contains(uri));
+    if reachable.len() < definitions.len() / 2 {
+        // A read seeded with every body of its document keeps few of them: taking those out
+        // visits fewer entries than removing the rest.
+        *definitions = reachable
+            .iter()
+            .filter_map(|uri| definitions.remove_entry(uri))
+            .collect();
+    } else {
+        definitions.retain(|uri, _| reachable.contains(uri));
+    }
     #[cfg(debug_assertions)]
     {
         // Emit turns every surviving `Reference` into a `$ref` into the definition map, so a
