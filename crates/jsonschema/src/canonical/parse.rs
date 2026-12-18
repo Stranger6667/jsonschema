@@ -5011,10 +5011,15 @@ fn local_definitions(
         &walked
     };
     state
-        .sources
-        .iter()
-        .filter(|(_, target)| held.contains(*target))
-        .map(|(key, _)| Arc::clone(key))
+        .definitions
+        .keys()
+        .filter(|key| {
+            state
+                .sources
+                .get(*key)
+                .is_some_and(|target| held.contains(target))
+        })
+        .map(Arc::clone)
         .collect()
 }
 

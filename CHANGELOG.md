@@ -45,6 +45,7 @@
 - `minLength` and `maxLength` in `#[jsonschema::validator]` validators faster.
 - `canonicalize` up to 3x faster for unions of object branches, and 10-20% faster on the benchmarked API schemas.
 - Lower peak memory in `canonicalize` for unions of object branches.
+- `canonical::PreparedDocument::canonicalize_at` up to 25% faster for documents with many definitions.
 
 ## [0.66.1] - 2026-12-14
 
