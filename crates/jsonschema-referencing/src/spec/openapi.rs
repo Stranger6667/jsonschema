@@ -153,24 +153,73 @@ pub(crate) fn self_uri(document: &Value) -> Option<&str> {
     (version >= (3, 2)).then(|| self_uri.trim_end_matches('#'))
 }
 
-/// A Schema Object that is a JSON object, with its JSON Pointer in the document.
+/// Where an Open API object is in its document.
+pub(crate) trait Location: Sized {
+    /// The document field at the JSON Pointer.
+    fn document_field(pointer: &'static str) -> Self;
+    /// The member `name` of the object at `self`.
+    fn member(&self, name: &str) -> Self;
+    /// The item `index` of the array at `self`.
+    fn item(&self, index: usize) -> Self;
+}
+
+/// A JSON Pointer.
+impl Location for String {
+    fn document_field(pointer: &'static str) -> Self {
+        pointer.to_owned()
+    }
+
+    fn member(&self, name: &str) -> Self {
+        let mut pointer = child_pointer(self, name.len());
+        write_escaped_str(&mut pointer, name);
+        pointer
+    }
+
+    fn item(&self, index: usize) -> Self {
+        let mut digits = itoa::Buffer::new();
+        let index = digits.format(index);
+        let mut pointer = child_pointer(self, index.len());
+        pointer.push_str(index);
+        pointer
+    }
+}
+
+/// A location that is not kept.
 #[derive(Debug)]
-pub(crate) struct SchemaObject<'a> {
-    pub(crate) pointer: String,
+pub(crate) struct Untracked;
+
+impl Location for Untracked {
+    fn document_field(_: &'static str) -> Self {
+        Untracked
+    }
+
+    fn member(&self, _: &str) -> Self {
+        Untracked
+    }
+
+    fn item(&self, _: usize) -> Self {
+        Untracked
+    }
+}
+
+/// A Schema Object that is a JSON object, with its location in the document.
+#[derive(Debug)]
+pub(crate) struct SchemaObject<'a, L> {
+    pub(crate) location: L,
     pub(crate) contents: &'a Value,
 }
 
 /// An Open API object still to look into.
 #[derive(Debug)]
-struct Pending<'a> {
+struct Pending<'a, L> {
     object: Object,
     contents: &'a Value,
-    pointer: String,
+    location: L,
 }
 
 /// Schema Objects of an Open API document, those nearer its root first, without the schemas nested
 /// in them.
-pub(crate) fn schema_objects(document: &Value) -> Vec<SchemaObject<'_>> {
+pub(crate) fn schema_objects<L: Location>(document: &Value) -> Vec<SchemaObject<'_, L>> {
     let mut schemas = Vec::new();
     let mut pending = VecDeque::new();
     for (name, pointer) in [
@@ -179,53 +228,47 @@ pub(crate) fn schema_objects(document: &Value) -> Vec<SchemaObject<'_>> {
         ("webhooks", "/webhooks"),
     ] {
         if let (Some(field), Some(value)) = (document_field(name), document.get(name)) {
-            enqueue(field, value, pointer.to_owned(), &mut pending);
+            enqueue(field, value, L::document_field(pointer), &mut pending);
         }
     }
     while let Some(Pending {
         object,
         contents,
-        pointer,
+        location,
     }) = pending.pop_front()
     {
         if let Object::Schema = object {
-            schemas.push(SchemaObject { pointer, contents });
+            schemas.push(SchemaObject { location, contents });
             continue;
         }
         for (name, value) in contents.as_object().into_iter().flatten() {
             if let Some(field) = object.field(name) {
-                let mut pointer = child_pointer(&pointer, name.len());
-                write_escaped_str(&mut pointer, name);
-                enqueue(field, value, pointer, &mut pending);
+                enqueue(field, value, location.member(name), &mut pending);
             }
         }
     }
     schemas
 }
 
-fn enqueue<'a>(
+fn enqueue<'a, L: Location>(
     field: Field,
     value: &'a Value,
-    pointer: String,
-    pending: &mut VecDeque<Pending<'a>>,
+    location: L,
+    pending: &mut VecDeque<Pending<'a, L>>,
 ) {
     match (field, value) {
         (Field::One(object), Value::Object(_)) => pending.push_back(Pending {
             object,
             contents: value,
-            pointer,
+            location,
         }),
         (Field::Each(object), Value::Array(items)) => {
             for (index, contents) in items.iter().enumerate() {
                 if contents.is_object() {
-                    let mut digits = itoa::Buffer::new();
-                    let index = digits.format(index);
-                    let mut pointer = child_pointer(&pointer, index.len());
-                    pointer.push_str(index);
                     pending.push_back(Pending {
                         object,
                         contents,
-                        pointer,
+                        location: location.item(index),
                     });
                 }
             }
@@ -234,12 +277,10 @@ fn enqueue<'a>(
             let has_extensions = matches!(field, Field::NamedOrExtension(_));
             for (name, contents) in members {
                 if contents.is_object() && !(has_extensions && is_extension(name)) {
-                    let mut pointer = child_pointer(&pointer, name.len());
-                    write_escaped_str(&mut pointer, name);
                     pending.push_back(Pending {
                         object,
                         contents,
-                        pointer,
+                        location: location.member(name),
                     });
                 }
             }
