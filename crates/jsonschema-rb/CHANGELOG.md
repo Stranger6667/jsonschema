@@ -20,6 +20,7 @@
 - `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
 - Panic when building a validator for a schema with a `$ref` to an anchor of the registry resource it replaces.
 - `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
+- `bundle` output failing to build when a `$ref` points to a subschema of another resource with a relative `$id`.
 - `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
 - `dereference` output moving `$anchor` or `$defs` beside a `$ref` into the resource of the referenced schema when that schema has `$id`.
 
