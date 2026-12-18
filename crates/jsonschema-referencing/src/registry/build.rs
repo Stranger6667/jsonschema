@@ -10,6 +10,7 @@ use std::{
 
 use ahash::{AHashMap, AHashSet};
 use fluent_uri::Uri;
+use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 
 use crate::{
@@ -1577,10 +1578,14 @@ fn record_refs<'doc>(
                 if crawl.skip_ignored_conditionals {
                     record_local_target(crawl, resolution_cache, base, reference);
                 }
-                crawl.deferred_refs.push(PendingLocalRef {
-                    document_root_uri: Arc::clone(doc_key),
-                    pointer: reference.trim_start_matches('#').to_string(),
-                });
+                if let Ok(pointer) =
+                    percent_decode_str(reference.trim_start_matches('#')).decode_utf8()
+                {
+                    crawl.deferred_refs.push(PendingLocalRef {
+                        document_root_uri: Arc::clone(doc_key),
+                        pointer: pointer.into_owned(),
+                    });
+                }
             }
             continue;
         }
@@ -1813,12 +1818,15 @@ fn enqueue_fragment_entry(
         let Some(document) = documents.get(key) else {
             return;
         };
-        if let Some(resolved) = pointer(document.contents(), fragment.as_str()) {
+        let Ok(decoded) = percent_decode_str(fragment.as_str()).decode_utf8() else {
+            return;
+        };
+        if let Some(resolved) = pointer(document.contents(), &decoded) {
             let fragment_draft = default_draft.detect(resolved);
             queue.push_back(CrawlTask {
                 base_uri: Arc::clone(key),
                 document_root_uri: Arc::clone(key),
-                target: CrawlTarget::Pointer(fragment.as_str().to_string()),
+                target: CrawlTarget::Pointer(decoded.into_owned()),
                 draft: fragment_draft,
             });
         }

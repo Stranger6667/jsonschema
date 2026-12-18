@@ -10,6 +10,7 @@
 
 - `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
 - `pattern` and `patternProperties` failing to build on a quantified group that matches only the empty string, such as `(?:)?` or `(?:(?=a))*`.
+- `$ref` with a percent-encoded JSON Pointer, such as one through an Open API path with `{id}`, failing to build when its target references an external resource.
 - `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
 - `bundle` embedding a second copy of a subschema with `$id` that a `$ref` points at, or failing when that `$id` is relative.
 - `pattern` and `patternProperties` matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
