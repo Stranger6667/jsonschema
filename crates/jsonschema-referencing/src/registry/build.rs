@@ -18,7 +18,11 @@ use crate::{
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
     resource::unescape_segment,
-    spec::{self, openapi, Children, ObjectAnalysis},
+    spec::{
+        self,
+        openapi::{self, Untracked},
+        Children, ObjectAnalysis,
+    },
     uri, Draft, Error, JsonPointerNode, Registry, Retrieve,
 };
 
@@ -115,14 +119,21 @@ enum ReferenceKind {
     DollarSchema,
 }
 
+/// What a task crawls.
+enum CrawlTarget<'a> {
+    /// A JSON Pointer relative to the document root (`""` means root).
+    Pointer(String),
+    /// A Schema Object of a borrowed Open API document.
+    Borrowed(&'a Value),
+}
+
 /// An entry in the processing queue.
 ///
-/// `pointer_path` is a JSON Pointer relative to the document root (`""` means root).
 /// Local `$ref`s are always resolved against the document root.
-struct CrawlTask {
+struct CrawlTask<'a> {
     base_uri: Arc<Uri<String>>,
     document_root_uri: Arc<Uri<String>>,
-    pointer_path: String,
+    target: CrawlTarget<'a>,
     draft: Draft,
 }
 
@@ -198,7 +209,7 @@ impl CrawlState {
 }
 
 struct BuildState<'a> {
-    queue: VecDeque<CrawlTask>,
+    queue: VecDeque<CrawlTask<'a>>,
     custom_metaschemas: Vec<String>,
     index: Index<'a>,
     crawl: CrawlState,
@@ -306,7 +317,7 @@ pub(super) fn build_index_from_stored<'a>(
             Arc::clone(doc_uri),
             doc_uri,
             document_root,
-            "",
+            true,
             document.draft(),
             &mut state,
             &mut known_resources,
@@ -502,13 +513,24 @@ fn enqueue_resources<'a>(
                     .register_openapi_document(&base_uri, &document, &base_uri);
                 documents.insert(Arc::clone(&base_uri), Arc::clone(&document));
             }
-            for schema in openapi::schema_objects(document.contents()) {
-                state.queue.push_back(CrawlTask {
-                    base_uri: Arc::clone(&base_uri),
-                    document_root_uri: Arc::clone(&key),
-                    draft: openapi::schema_draft(draft, schema.contents),
-                    pointer_path: schema.pointer,
-                });
+            if let Some(document_root) = document.borrowed_contents() {
+                for schema in openapi::schema_objects::<Untracked>(document_root) {
+                    state.queue.push_back(CrawlTask {
+                        base_uri: Arc::clone(&base_uri),
+                        document_root_uri: Arc::clone(&key),
+                        draft: openapi::schema_draft(draft, schema.contents),
+                        target: CrawlTarget::Borrowed(schema.contents),
+                    });
+                }
+            } else {
+                for schema in openapi::schema_objects::<String>(document.contents()) {
+                    state.queue.push_back(CrawlTask {
+                        base_uri: Arc::clone(&base_uri),
+                        document_root_uri: Arc::clone(&key),
+                        draft: openapi::schema_draft(draft, schema.contents),
+                        target: CrawlTarget::Pointer(schema.location),
+                    });
+                }
             }
             continue;
         }
@@ -530,7 +552,7 @@ fn enqueue_resources<'a>(
         state.queue.push_back(CrawlTask {
             base_uri: Arc::clone(&key),
             document_root_uri: key,
-            pointer_path: String::new(),
+            target: CrawlTarget::Pointer(String::new()),
             draft,
         });
     }
@@ -653,20 +675,45 @@ fn drain_queue<'r>(
     while let Some(CrawlTask {
         base_uri: base,
         document_root_uri: root_uri,
-        pointer_path,
+        target,
         draft,
     }) = state.queue.pop_front()
     {
         let Some(document) = documents.get(&root_uri) else {
             continue;
         };
+        let pointer_path = match target {
+            CrawlTarget::Pointer(pointer_path) => pointer_path,
+            CrawlTarget::Borrowed(subschema) => {
+                let mut visited_local_refs = VisitedLocalRefs::new();
+                crawl_borrowed_at(
+                    base,
+                    &root_uri,
+                    subschema,
+                    false,
+                    draft,
+                    state,
+                    known_resources,
+                    resolution_cache,
+                    &mut visited_local_refs,
+                )?;
+                continue;
+            }
+        };
         if let Some(document_root) = document.borrowed_contents() {
+            let subschema = if pointer_path.is_empty() {
+                document_root
+            } else if let Some(subschema) = pointer(document_root, &pointer_path) {
+                subschema
+            } else {
+                continue;
+            };
             let mut visited_local_refs = VisitedLocalRefs::new();
             crawl_borrowed_at(
                 base,
                 &root_uri,
-                document_root,
-                &pointer_path,
+                subschema,
+                pointer_path.is_empty(),
                 draft,
                 state,
                 known_resources,
@@ -885,7 +932,7 @@ fn fetch_external_resources<'a>(
             state.queue.push_back(CrawlTask {
                 base_uri: Arc::clone(&key),
                 document_root_uri: key,
-                pointer_path: String::new(),
+                target: CrawlTarget::Pointer(String::new()),
                 draft,
             });
         }
@@ -950,7 +997,7 @@ async fn fetch_external_resources_async<'a>(
         state.queue.push_back(CrawlTask {
             base_uri: Arc::clone(&key),
             document_root_uri: key,
-            pointer_path: String::new(),
+            target: CrawlTarget::Pointer(String::new()),
             draft,
         });
     }
@@ -983,22 +1030,14 @@ struct BorrowedCrawl<'v, 'a> {
 fn crawl_borrowed_at<'r>(
     current_base_uri: Arc<Uri<String>>,
     document_root_uri: &Arc<Uri<String>>,
-    document_root: &'r Value,
-    pointer_path: &str,
+    subschema: &'r Value,
+    is_document_root: bool,
     draft: Draft,
     state: &mut BuildState<'r>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
     visited: &mut VisitedLocalRefs<'r>,
 ) -> Result<(), Error> {
-    let Some(subschema) = (if pointer_path.is_empty() {
-        Some(document_root)
-    } else {
-        pointer(document_root, pointer_path)
-    }) else {
-        return Ok(());
-    };
-
     let mut crawl = BorrowedCrawl {
         document_root_uri,
         state,
@@ -1012,7 +1051,7 @@ fn crawl_borrowed_at<'r>(
         current_base_uri,
         subschema,
         draft,
-        pointer_path.is_empty(),
+        is_document_root,
         0,
     )?;
     while let Some(DeferredBorrowed {
@@ -1728,7 +1767,7 @@ fn enqueue_fragment_entry(
     key: &Arc<Uri<String>>,
     default_draft: Draft,
     documents: &ResourceStore<'_>,
-    queue: &mut VecDeque<CrawlTask>,
+    queue: &mut VecDeque<CrawlTask<'_>>,
 ) {
     if let Some(fragment) = uri.fragment() {
         let Some(document) = documents.get(key) else {
@@ -1739,7 +1778,7 @@ fn enqueue_fragment_entry(
             queue.push_back(CrawlTask {
                 base_uri: Arc::clone(key),
                 document_root_uri: Arc::clone(key),
-                pointer_path: fragment.as_str().to_string(),
+                target: CrawlTarget::Pointer(fragment.as_str().to_string()),
                 draft: fragment_draft,
             });
         }
@@ -1797,7 +1836,7 @@ fn inject_bundled<'a>(
         state.queue.push_back(CrawlTask {
             base_uri: Arc::clone(&key),
             document_root_uri: Arc::clone(&key),
-            pointer_path: String::new(),
+            target: CrawlTarget::Pointer(String::new()),
             draft,
         });
     }
