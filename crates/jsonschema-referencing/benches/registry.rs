@@ -1,7 +1,7 @@
 use codspeed_criterion_compat::{
     criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion,
 };
-use referencing::{Draft, Registry, SPECIFICATIONS};
+use referencing::{Draft, OpenApi, Registry, SPECIFICATIONS};
 
 static DRAFT4: &[u8] = include_bytes!("../../benchmark/data/subresources/draft4.json");
 static DRAFT6: &[u8] = include_bytes!("../../benchmark/data/subresources/draft6.json");
@@ -95,6 +95,32 @@ fn bench_subresources(c: &mut Criterion) {
                     |(resource, registry)| {
                         registry
                             .add("http://example.com/schema.json", resource)
+                            .expect("Invalid registry input")
+                            .prepare()
+                    },
+                    BatchSize::SmallInput,
+                );
+            },
+        );
+    }
+
+    let documents = [
+        (benchmark::PETSTORE_31, "Petstore"),
+        (benchmark::ZUORA, "Zuora"),
+    ];
+
+    for (data, name) in &documents {
+        let document = benchmark::read_json(data);
+
+        group.bench_with_input(
+            BenchmarkId::new("prepare_borrowed_openapi_document", name),
+            &document,
+            |b, document| {
+                b.iter_batched(
+                    || OpenApi::document(document),
+                    |document| {
+                        Registry::new()
+                            .add("http://example.com/openapi.json", document)
                             .expect("Invalid registry input")
                             .prepare()
                     },
