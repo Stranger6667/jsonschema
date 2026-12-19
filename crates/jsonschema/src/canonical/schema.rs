@@ -295,6 +295,8 @@ fn restrictions_where_differing(
                 restrictions.extend(nested.into_iter().map(|nested| {
                     algebra::array_leaf(
                         ArrayLeaf {
+                            // `items` describes only the elements past the prefix.
+                            prefix: this.get().prefix.clone(),
                             items: Some(nested),
                             ..ArrayLeaf::default()
                         },

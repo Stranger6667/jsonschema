@@ -7538,6 +7538,12 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "elements narrowed in a branch of a union of pointers that opens the first element"
 )]
 #[test_case(
+    &json!({"type": "array", "prefixItems": [{}], "items": {"type": "string"}}),
+    &json!({"type": "array", "maxItems": 1, "items": {"type": "integer"}}),
+    Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
+    "elements past an open first element narrowed for arrays of at most one element"
+)]
+#[test_case(
     &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}, "unit": {"type": "string"}}})),
     &union_of_two_records(&json!({"properties": {"size": {"type": "number"}, "unit": {"const": "kg"}}})),
     Containment::No;
