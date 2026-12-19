@@ -1,7 +1,7 @@
 //! Containment queries over canonical IR nodes.
-use std::{cell::RefCell, sync::Arc};
+use std::{cell::RefCell, mem, sync::Arc};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 
 use crate::canonical::{
     algebra,
@@ -45,6 +45,13 @@ struct OpenedPair<'a> {
     passed: usize,
 }
 
+/// The names of two targets, the first proven to cover the second.
+#[derive(PartialEq, Eq, Hash)]
+struct ProvenPair<'a> {
+    outer: &'a Arc<str>,
+    inner: &'a Arc<str>,
+}
+
 /// A node with the name of the last target read to reach it.
 pub(crate) struct Followed<'a> {
     pub(crate) node: &'a Schema,
@@ -80,6 +87,11 @@ struct ProofInStep<'a> {
     definitions: &'a DefinitionMap,
     ctx: &'a CanonicalizationContext,
     opened: Vec<OpenedPair<'a>>,
+    /// The lowest position in `opened` of a pair assumed since the last pair in `opened` was
+    /// pushed.
+    lowest_assumed: usize,
+    /// Pairs proven without assuming a pair compared further up.
+    proven: AHashSet<ProvenPair<'a>>,
     passed: usize,
     left: usize,
     branch_pairs_left: usize,
@@ -102,6 +114,8 @@ pub(crate) fn covers_in_step(
         definitions,
         ctx,
         opened: Vec::new(),
+        lowest_assumed: usize::MAX,
+        proven: AHashSet::new(),
         passed: 0,
         left: PARTS_IN_STEP,
         branch_pairs_left: BRANCH_PAIRS_IN_STEP,
@@ -130,7 +144,8 @@ impl<'a> ProofInStep<'a> {
     }
 
     /// Compare the nodes the two name, assuming the containment of a pair of targets while the
-    /// proof is on a part of the value the pair was first asked about.
+    /// proof is on a part of the value the pair was first asked about, and taking a pair proven
+    /// earlier as proven.
     fn covers_below(&mut self, outer: &'a Schema, inner: &'a Schema) -> bool {
         let outer = follow(outer, self.definitions);
         let inner = follow(inner, self.definitions);
@@ -140,23 +155,42 @@ impl<'a> ProofInStep<'a> {
         let Some((outer_name, inner_name)) = outer.name.zip(inner.name) else {
             return self.covers_parts(outer.node, inner.node);
         };
+        let pair = ProvenPair {
+            outer: outer_name,
+            inner: inner_name,
+        };
+        if self.proven.contains(&pair) {
+            return true;
+        }
         // The pair is being compared further up. Reached again past a property or an element, it
         // is asked about a proper part of the value, where the containment holds by induction on
         // the value; reached in place, it would only justify itself.
-        if let Some(pair) = self
+        if let Some(position) = self
             .opened
             .iter()
-            .find(|pair| pair.outer == outer_name && pair.inner == inner_name)
+            .position(|opened| opened.outer == outer_name && opened.inner == inner_name)
         {
-            return pair.passed < self.passed;
+            if self.opened[position].passed < self.passed {
+                self.lowest_assumed = self.lowest_assumed.min(position);
+                return true;
+            }
+            return false;
         }
+        let position = self.opened.len();
         self.opened.push(OpenedPair {
             outer: outer_name,
             inner: inner_name,
             passed: self.passed,
         });
+        let assumed_before = mem::replace(&mut self.lowest_assumed, usize::MAX);
         let covers = self.covers_parts(outer.node, inner.node);
         self.opened.pop();
+        // A containment that assumed no pair compared further up holds wherever the pair is
+        // reached again; one that did holds only inside the comparison of that pair.
+        if covers && self.lowest_assumed >= position {
+            self.proven.insert(pair);
+        }
+        self.lowest_assumed = self.lowest_assumed.min(assumed_before);
         covers
     }
 
