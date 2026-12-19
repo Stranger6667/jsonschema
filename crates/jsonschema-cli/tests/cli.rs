@@ -3380,6 +3380,7 @@ const TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
 const EMAIL: &str = r#"{"type": "string", "format": "email"}"#;
+const SNOWFLAKE: &str = r#"{"type": "string", "format": "snowflake"}"#;
 
 const STRING_ONE_OF_SHORT: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"oneOf": [{"type": "string"}, {"maxLength": 3}]}}}"##;
 const STRING_ANY_OF_SHORT: &str = r##"{"$ref": "#/$defs/Value", "$defs": {"Value": {"anyOf": [{"type": "string"}, {"maxLength": 3}]}}}"##;
@@ -3449,6 +3450,7 @@ const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off
 #[test_case(TITLED_SETTINGS, TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS, &["--output", "json"], 1, "compare_json_titled_definitions"; "json report locating changes in definitions with titles")]
 #[test_case(ANY_STRING, EMAIL, &[], 0, "compare_equal"; "format as an annotation")]
 #[test_case(ANY_STRING, EMAIL, &["--assert-format"], 1, "compare_format_asserted"; "format as an assertion")]
+#[test_case(ANY_STRING, SNOWFLAKE, &["--assert-format", "--ignore-unknown-formats"], 0, "compare_equal"; "an ignored format without a check")]
 #[test_case(DRAFT4_STRING, DRAFT7_STRING, &[], 0, "compare_equal"; "one schema under two drafts")]
 #[test_case(DRAFT4_INTEGER, DRAFT7_INTEGER, &[], 0, "compare_draft_4_integer_widened"; "an integer moved to a draft that accepts 1.0")]
 #[test_case(DRAFT7_INTEGER, DRAFT4_INTEGER, &[], 1, "compare_draft_4_integer_narrowed"; "an integer moved to draft 4")]

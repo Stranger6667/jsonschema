@@ -100,6 +100,11 @@
 //! [`Satisfiability::Unknown`] proves nothing either way. When the canonical form cannot express
 //! the difference exactly, `subtract` returns [`CanonicalizationError::UnsupportedResult`].
 //!
+//! A `format` without a built-in check may still be checked by a custom one, so a comparison that
+//! depends on it stays undecided. If nothing checks such formats, set
+//! [`should_ignore_unknown_formats`](CanonicalizeOptions::should_ignore_unknown_formats) on both
+//! schemas.
+//!
 //! ## What the operations do with `$defs`
 //!
 //! A `$defs` key is private to the document that declares it, so two versions of a schema may give

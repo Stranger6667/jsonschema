@@ -14,6 +14,7 @@ Options:
   -d, --draft <DRAFT>              Which JSON Schema draft to enforce (else auto-detected from $schema) [possible values: 4, 6, 7, 2019, 2020]
       --assert-format              Turn ON format validation
       --no-assert-format           Turn OFF format validation
+      --ignore-unknown-formats     Treat a `format` without a built-in check as asserting nothing
   -o, --output <FILE>              Write canonical output to FILE instead of stdout
       --connect-timeout <SECONDS>  Timeout for establishing connections (in seconds)
       --timeout <SECONDS>          Total timeout for HTTP requests (in seconds)

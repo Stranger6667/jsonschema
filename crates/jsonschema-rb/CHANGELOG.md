@@ -5,6 +5,7 @@
 ### Added
 
 - `openapi:` argument of `Registry.new` for Open API documents, which resolves references to an `$id` or `$anchor` declared in their Schema Objects and to their `$self`.
+- `ignore_unknown_formats:` argument of `JSONSchema.canonicalize` and `JSONSchema::Canonical.find_unsatisfiable` for reading a `format` without a built-in check as an annotation.
 
 ### Changed
 

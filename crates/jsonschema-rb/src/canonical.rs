@@ -32,12 +32,14 @@ use crate::{
 
 define_rb_intern!(static CANONICAL_KW_DRAFT: "draft");
 define_rb_intern!(static CANONICAL_KW_VALIDATE_FORMATS: "validate_formats");
+define_rb_intern!(static CANONICAL_KW_IGNORE_UNKNOWN_FORMATS: "ignore_unknown_formats");
 define_rb_intern!(static CANONICAL_KW_PATTERN_OPTIONS: "pattern_options");
 
 type CanonicalKwArgs = magnus::scan_args::KwArgs<
     (),
     (
         Option<Value>,
+        Option<bool>,
         Option<bool>,
         Option<Value>,
         Option<Value>,
@@ -1543,14 +1545,22 @@ fn with_canonical_options<R>(
         &[
             *CANONICAL_KW_DRAFT,
             *CANONICAL_KW_VALIDATE_FORMATS,
+            *CANONICAL_KW_IGNORE_UNKNOWN_FORMATS,
             *CANONICAL_KW_PATTERN_OPTIONS,
             *KW_RETRIEVER,
             *KW_REGISTRY,
             *KW_BASE_URI,
         ],
     )?;
-    let (draft_val, validate_formats, pattern_options, retriever_val, registry_val, base_uri) =
-        base_kwargs.optional;
+    let (
+        draft_val,
+        validate_formats,
+        ignore_unknown_formats,
+        pattern_options,
+        retriever_val,
+        registry_val,
+        base_uri,
+    ) = base_kwargs.optional;
 
     let mut options = jsonschema::canonical::options();
     if let Some(draft) = draft_val {
@@ -1558,6 +1568,9 @@ fn with_canonical_options<R>(
     }
     if let Some(validate_formats) = validate_formats {
         options = options.should_validate_formats(validate_formats);
+    }
+    if let Some(ignore_unknown_formats) = ignore_unknown_formats {
+        options = options.should_ignore_unknown_formats(ignore_unknown_formats);
     }
     if let Some(val) = pattern_options {
         match extract_pattern_options(ruby, val)? {

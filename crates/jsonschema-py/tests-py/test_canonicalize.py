@@ -130,6 +130,20 @@ def test_view_string_bound_past_u64(keyword, attribute):
             pytest.fail(f"unexpected view: {other!r}")
 
 
+@pytest.mark.parametrize(
+    ("ignore_unknown_formats", "expected"),
+    [
+        (False, UnknownContainmentReason.DIFFERENCE_NOT_EXPRESSIBLE),
+        (True, Containment.YES),
+    ],
+)
+def test_covers_reads_an_unknown_format_as_told(ignore_unknown_formats, expected):
+    def read(schema):
+        return canonicalize(schema, validate_formats=True, ignore_unknown_formats=ignore_unknown_formats)
+
+    assert read({"type": "string", "format": "snowflake"}).covers(read({"type": "string"})) == expected
+
+
 def test_view_string_formats():
     match canonicalize({"type": "string", "format": "email"}, validate_formats=True).view():
         case canonical.StringView(patterns=patterns, formats=formats):

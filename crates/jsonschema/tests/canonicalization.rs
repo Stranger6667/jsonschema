@@ -4578,6 +4578,22 @@ fn intersect_rejects_operands_with_different_format_assertion_policy() {
     );
 }
 
+#[test]
+fn intersect_rejects_operands_that_disagree_on_ignoring_unknown_formats() {
+    let ignoring = options()
+        .should_ignore_unknown_formats(true)
+        .canonicalize(&json!({"type": "string"}))
+        .expect("canonicalizes");
+    let keeping = canonicalize(&json!({"type": "string"})).expect("canonicalizes");
+    let error = ignoring
+        .intersect(&keeping)
+        .expect_err("the readings of unknown formats differ");
+    assert!(matches!(
+        error,
+        CanonicalizationError::IncompatibleOperands(OperandMismatch::UnknownFormats)
+    ));
+}
+
 // `regex` is the deliberate mismatch against the default `fancy-regex` engine.
 #[test]
 fn intersect_rejects_operands_with_different_pattern_engines() {
@@ -6783,6 +6799,10 @@ fn unknown_reasons_have_stable_labels(label: &str, expected: &str) {
     "operands disagree on whether `format` asserts"
 )]
 #[test_case(
+    OperandMismatch::UnknownFormats,
+    "operands disagree on whether to ignore unknown formats"
+)]
+#[test_case(
     OperandMismatch::PatternEngine,
     "operands canonicalized with different pattern engines"
 )]
@@ -7556,16 +7576,20 @@ fn covers_refutes_through_a_value_an_undecided_choice_rejects(inner: &Value) {
     assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
 }
 
-// `snowflake` has no checker, so a value holding a string under `id` proves nothing either way.
-#[test_case(&[], Containment::No; "a refuting value that leaves the key out")]
-#[test_case(&["id"], Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound); "every refuting value holds the key")]
+// `snowflake` has no checker, so a value holding a string under `id` proves nothing either way
+// unless such formats are ignored.
+#[test_case(&[], false, Containment::No; "a refuting value that leaves the key out")]
+#[test_case(&["id"], false, Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound); "every refuting value holds the key")]
+#[test_case(&["id"], true, Containment::No; "every refuting value holds the key and unknown formats are ignored")]
 fn covers_refutes_only_with_a_value_that_reaches_no_format_without_a_checker(
     required: &[&str],
+    ignore_unknown_formats: bool,
     expected: Containment,
 ) {
     let read = |button_required: &[&str]| {
         options()
             .should_validate_formats(true)
+            .should_ignore_unknown_formats(ignore_unknown_formats)
             .canonicalize(&json!({
                 "$defs": {
                     "button": {"properties": {"custom_id": {"type": "string"}, "label": {"type": "string"}, "style": {"type": "string"}, "url": {"type": "string"}}, "required": button_required},
@@ -11530,4 +11554,57 @@ fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting, draft: Draft) {
         .expect("the thread starts")
         .join()
         .expect("the thread finishes");
+}
+
+// Once ignored, a format without a checker restricts nothing, while one with a checker still does.
+#[test_case("only-ok", false, Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible); "a format without a checker")]
+#[test_case("only-ok", true, Containment::Yes; "an ignored format without a checker")]
+#[test_case("email", true, Containment::No; "a format with a checker")]
+fn covers_reads_an_unknown_format_as_told(
+    format: &str,
+    ignore_unknown_formats: bool,
+    expected: Containment,
+) {
+    let read = |schema: &Value| {
+        options()
+            .should_validate_formats(true)
+            .should_ignore_unknown_formats(ignore_unknown_formats)
+            .canonicalize(schema)
+            .expect("canonicalizes")
+    };
+    let outer = read(&json!({"type": "string", "format": format}));
+    let inner = read(&json!({"type": "string"}));
+    assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+// The format stays in the output either way; ignored, it no longer keeps the value beside it.
+#[test_case(false, &json!({"anyOf": [{"type": "string", "format": "only-ok"}, {"const": "nope"}]}); "a format without a checker")]
+#[test_case(true, &json!({"type": "string", "format": "only-ok"}); "an ignored format without a checker")]
+fn union_reads_an_unknown_format_as_told(ignore_unknown_formats: bool, expected: &Value) {
+    let canonical = options()
+        .should_validate_formats(true)
+        .should_ignore_unknown_formats(ignore_unknown_formats)
+        .canonicalize(
+            &json!({"anyOf": [{"const": "nope"}, {"type": "string", "format": "only-ok"}]}),
+        )
+        .expect("canonicalizes");
+    let mut expected = expected.clone();
+    expected["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(canonical.to_json_schema(), expected);
+}
+
+#[test_case(&json!({"type": "string", "format": "only-ok", "minLength": 2}), false, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required format without a checker")]
+#[test_case(&json!({"type": "string", "format": "only-ok", "minLength": 2}), true, Satisfiability::Yes; "a required ignored format")]
+#[test_case(&json!({"type": "string", "not": {"format": "only-ok"}}), true, Satisfiability::No; "an excluded ignored format")]
+fn satisfiability_reads_an_unknown_format_as_told(
+    schema: &Value,
+    ignore_unknown_formats: bool,
+    expected: Satisfiability,
+) {
+    let canonical = options()
+        .should_validate_formats(true)
+        .should_ignore_unknown_formats(ignore_unknown_formats)
+        .canonicalize(schema)
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), expected);
 }

@@ -96,6 +96,12 @@ RSpec.describe "JSONSchema.canonicalize" do
     end
   end
 
+  it "covers reads an ignored format without a check as an annotation" do
+    read = ->(schema) { JSONSchema.canonicalize(schema, validate_formats: true, ignore_unknown_formats: true) }
+    covering = read.call({ "type" => "string", "format" => "snowflake" })
+    expect(covering.covers(read.call({ "type" => "string" }))).to eq(:yes)
+  end
+
   it "view returns StringView with an asserted format" do
     case JSONSchema.canonicalize({ "type" => "string", "format" => "email" }, validate_formats: true).view
     in JSONSchema::Canonical::StringView[patterns:, formats:]

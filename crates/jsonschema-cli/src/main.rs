@@ -377,6 +377,10 @@ struct CanonicalizeArgs {
     #[command(flatten)]
     format: FormatAssertionArgs,
 
+    /// Treat a `format` without a built-in check as asserting nothing.
+    #[arg(long = "ignore-unknown-formats", action = ArgAction::SetTrue)]
+    ignore_unknown_formats: bool,
+
     /// Write canonical output to FILE instead of stdout.
     #[arg(short = 'o', long = "output", value_name = "FILE")]
     output: Option<PathBuf>,
@@ -409,6 +413,10 @@ struct CompareArgs {
 
     #[command(flatten)]
     format: FormatAssertionArgs,
+
+    /// Treat a `format` without a built-in check as asserting nothing.
+    #[arg(long = "ignore-unknown-formats", action = ArgAction::SetTrue)]
+    ignore_unknown_formats: bool,
 
     /// Register an external schema resource (may be repeated).
     #[arg(long = "resource", value_name = "[URI=]FILE")]
@@ -1451,6 +1459,7 @@ fn run_canonicalize(args: CanonicalizeArgs) -> ExitCode {
         at,
         draft,
         format,
+        ignore_unknown_formats,
         output,
         http,
     } = args;
@@ -1471,7 +1480,8 @@ fn run_canonicalize(args: CanonicalizeArgs) -> ExitCode {
         }
     }
 
-    let mut options = jsonschema::canonical::options();
+    let mut options =
+        jsonschema::canonical::options().should_ignore_unknown_formats(ignore_unknown_formats);
     if http.offline {
         options = options.offline();
     } else {
@@ -2158,6 +2168,7 @@ fn run_compare(args: CompareArgs) -> ExitCode {
         allow_undecided,
         draft,
         format,
+        ignore_unknown_formats,
         resources,
         output,
         http,
@@ -2175,7 +2186,9 @@ fn run_compare(args: CompareArgs) -> ExitCode {
     };
 
     let canonicalize = |schema: &Value| -> Result<CanonicalSchema, String> {
-        let mut options = jsonschema::canonical::options().with_registry(&registry);
+        let mut options = jsonschema::canonical::options()
+            .with_registry(&registry)
+            .should_ignore_unknown_formats(ignore_unknown_formats);
         if offline {
             options = options.offline();
         } else {

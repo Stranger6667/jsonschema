@@ -10,6 +10,8 @@
 - `canonical::CanonicalizeOptions::prepare_openapi` for canonicalizing the Schema Objects of an Open API document.
 - `canonical::PreparedOpenApi::resolver` for resolving references written in a prepared Open API document.
 - `openapi` and `openapi_path` entries in `resources` of `#[jsonschema::validator]` for Open API documents.
+- `canonical::CanonicalizeOptions::should_ignore_unknown_formats` for reading a `format` without a built-in check as an annotation.
+- **CLI**: `--ignore-unknown-formats` for `jsonschema-cli canonicalize` and `jsonschema-cli compare`.
 
 ### Changed
 
