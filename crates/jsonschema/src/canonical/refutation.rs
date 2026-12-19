@@ -67,6 +67,7 @@ enum Step<'a> {
         holder: &'a Schema,
     },
     Element {
+        index: usize,
         holder: &'a Schema,
     },
 }
@@ -115,6 +116,8 @@ struct TargetPair<'a> {
 /// State of one walk over the two sides in step.
 struct PlaceWalk<'a> {
     definitions: &'a DefinitionMap,
+    /// The schema of a position neither `prefixItems` nor `items` describes.
+    anything: &'a Schema,
     path: Vec<Step<'a>>,
     opened: Vec<TargetPair<'a>>,
     /// The `oneOf`s the walk is in a branch of, outermost first.
@@ -131,8 +134,10 @@ pub(crate) fn refuting_value(
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
 ) -> Option<Value> {
+    let anything = Schema::truthy();
     let mut walk = PlaceWalk {
         definitions: operands.definitions,
+        anything: &anything,
         path: Vec::new(),
         opened: Vec::new(),
         one_ofs: Vec::new(),
@@ -260,12 +265,20 @@ impl<'a> PlaceWalk<'a> {
             }
             (SchemaKind::Array(this), SchemaKind::Array(other)) => {
                 let (this, other) = (this.get(), other.get());
-                if let (Some(items), Some(counterpart)) = (&this.items, &other.items) {
-                    self.path.push(Step::Element { holder: covered });
-                    self.compare(items, counterpart, depth);
+                // Each position of either prefix, then the first one past both.
+                for index in 0..=this.prefix.len().max(other.prefix.len()) {
+                    self.path.push(Step::Element {
+                        index,
+                        holder: covered,
+                    });
+                    self.compare(
+                        position_schema(this, index).unwrap_or(self.anything),
+                        position_schema(other, index).unwrap_or(self.anything),
+                        depth,
+                    );
                     self.path.pop();
                 }
-                differ_beside_items(this, other)
+                differ_beside_elements(this, other)
             }
             (SchemaKind::AllOf(these), SchemaKind::AllOf(others))
             | (SchemaKind::AnyOf(these), SchemaKind::AnyOf(others)) => {
@@ -341,13 +354,16 @@ fn differ_beside_shared_properties(this: &ObjectLeaf, other: &ObjectLeaf) -> boo
         || !this.properties.keys().eq(other.properties.keys())
 }
 
-/// Whether two array leaves differ in anything but the schema both give the elements.
-fn differ_beside_items(this: &ArrayLeaf, other: &ArrayLeaf) -> bool {
+/// Whether two array leaves differ in anything but the schemas of their positions.
+fn differ_beside_elements(this: &ArrayLeaf, other: &ArrayLeaf) -> bool {
     this.lengths != other.lengths
         || this.distinctness != other.distinctness
-        || this.prefix != other.prefix
         || this.contains != other.contains
-        || this.items.is_some() != other.items.is_some()
+}
+
+/// The schema the element at `index` is checked against, or `None` where nothing checks it.
+fn position_schema(leaf: &ArrayLeaf, index: usize) -> Option<&Schema> {
+    leaf.prefix.get(index).or(leaf.items.as_ref())
 }
 
 /// A refuting value holding, at the place, one of `values` its two sides disagree on, beside what
@@ -753,7 +769,8 @@ fn first_object(
 }
 
 /// For each step of `path`, the value the covered schema asks for around the part the step leads
-/// to: an object with its required keys, or an array.
+/// to: an object with its required keys, or an array holding an element at each position before
+/// the one the step leads to.
 fn containers_along(
     path: &[Step<'_>],
     operands: &Operands<'_>,
@@ -764,29 +781,63 @@ fn containers_along(
             Step::Property { holder, .. } => {
                 Value::Object(first_object(holder, operands.definitions, ctx))
             }
-            Step::Element { holder } => candidates_of(
-                holder,
-                candidates::Keys::Required,
-                operands.definitions,
-                ctx,
-            )
-            .into_iter()
-            .find(Value::is_array)
-            .unwrap_or_else(|| Value::Array(Vec::new())),
+            Step::Element { index, holder } => {
+                let mut elements = candidates_of(
+                    holder,
+                    candidates::Keys::Required,
+                    operands.definitions,
+                    ctx,
+                )
+                .into_iter()
+                .find_map(|candidate| match candidate {
+                    Value::Array(elements) => Some(elements),
+                    Value::Null
+                    | Value::Bool(_)
+                    | Value::Number(_)
+                    | Value::String(_)
+                    | Value::Object(_) => None,
+                })
+                .unwrap_or_default();
+                let SchemaKind::Array(leaf) = holder.kind() else {
+                    unreachable!("an element step is taken only from an array leaf")
+                };
+                for position in elements.len()..*index {
+                    let element = position_schema(leaf.get(), position)
+                        .and_then(|schema| {
+                            candidates_of(
+                                schema,
+                                candidates::Keys::Required,
+                                operands.definitions,
+                                ctx,
+                            )
+                            .into_iter()
+                            .next()
+                        })
+                        .unwrap_or(Value::Null);
+                    elements.push(element);
+                }
+                Value::Array(elements)
+            }
         })
         .collect()
 }
 
-/// `container` with `part` where the step leads: under the key, or as the first element.
+/// `container` with `part` where the step leads: under the key, or at the position.
 fn held_in(mut container: Value, step: &Step<'_>, part: Value) -> Value {
     match (&mut container, step) {
         (Value::Object(object), Step::Property { key, .. }) => {
             object.insert(key.to_string(), part);
         }
-        (Value::Array(elements), Step::Element { .. }) => match elements.first_mut() {
-            Some(first) => *first = part,
-            None => elements.push(part),
-        },
+        (Value::Array(elements), Step::Element { index, .. }) => {
+            debug_assert!(
+                *index <= elements.len(),
+                "the container holds an element before the position"
+            );
+            match elements.get_mut(*index) {
+                Some(element) => *element = part,
+                None => elements.push(part),
+            }
+        }
         (
             Value::Null
             | Value::Bool(_)

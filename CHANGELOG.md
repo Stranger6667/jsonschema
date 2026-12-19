@@ -55,6 +55,7 @@
 - `CanonicalSchema::covers` returning `No` for an array schema with `prefixItems` and `items` that accepts every value of the other schema.
 - `CanonicalSchema::covers` returning `Unknown` instead of `No` for two versions of a `oneOf` where a narrowed branch was equal to another branch before the change.
 - `CanonicalSchema::covers` returning `Unknown` instead of `Yes` for two versions of a schema that differ in one branch of a large `anyOf` referenced from many places.
+- `CanonicalSchema::covers` returning `Unknown` instead of `No` for two array schemas that differ in a `prefixItems` entry beside `items`.
 
 ### Performance
 

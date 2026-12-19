@@ -7666,6 +7666,54 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
     "a recursive target that covers its counterpart only while a narrower target two pointers up is assumed to"
 )]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string", "maxLength": 3}], "items": {"type": "string"}}),
+    &json!({"type": "array", "items": {"type": "string"}}),
+    Containment::No;
+    "a first position narrowed by prefixItems beside items"
+)]
+#[test_case(
+    &json!({"type": "array", "items": {"type": "string"}}),
+    &json!({"type": "array", "prefixItems": [{"type": "string", "maxLength": 3}], "items": {"type": "string"}}),
+    Containment::Yes;
+    "items alone against a prefixItems entry narrower than items"
+)]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string", "maxLength": 1}], "items": {"type": "integer"}}),
+    &json!({"type": "array", "prefixItems": [{"type": "string"}], "items": {"type": "integer"}}),
+    Containment::No;
+    "a prefixItems entry narrowed beside items"
+)]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string"}, {"type": "string", "maxLength": 1}], "items": {"type": "integer"}}),
+    &json!({"type": "array", "prefixItems": [{"type": "string"}, {"type": "string"}], "items": {"type": "integer"}}),
+    Containment::No;
+    "a second prefixItems entry narrowed beside items"
+)]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string"}, {"type": "string", "maxLength": 1}], "items": {"type": "string"}}),
+    &json!({"type": "array", "items": {"type": "string"}}),
+    Containment::No;
+    "a second position narrowed by prefixItems beside items"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"tags": {"type": "array", "prefixItems": [{"type": "string", "maxLength": 3}], "items": {"type": "string"}}}}),
+    &json!({"type": "object", "properties": {"tags": {"type": "array", "items": {"type": "string"}}}}),
+    Containment::No;
+    "a first position narrowed by prefixItems beside items under a property"
+)]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string", "maxLength": 3}], "items": {"type": "string"}}),
+    &json!({"type": "array", "items": {"type": "string", "maxLength": 2}}),
+    Containment::Yes;
+    "a prefixItems entry wider than the items it is compared with"
+)]
+#[test_case(
+    &json!({"type": "array", "prefixItems": [{"type": "string", "pattern": "^a"}], "items": {"type": "string"}}),
+    &json!({"type": "array", "items": {"type": "string", "pattern": "^ab"}}),
+    Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
+    "a prefixItems entry with a pattern wider than the items it is compared with"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
