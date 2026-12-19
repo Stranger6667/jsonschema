@@ -365,38 +365,46 @@ fn prepared_openapi_document_ignores_root_recursive_anchor(anchor: &Value) {
     assert!(!validator.is_valid(&json!({"child": 1})));
 }
 
-// A read that does not validate formats checks none in the schema either, as a build does: a
-// pattern nothing applies is not read.
-#[test_case(true; "formats validated")]
-#[test_case(false; "formats not validated")]
-fn prepared_documents_check_meta_schema_formats_as_told(validate_formats: bool) {
-    let schema = json!({
+fn draft7_schema_with_unapplied_pattern() -> Value {
+    json!({
         "$schema": "http://json-schema.org/draft-07/schema#",
         "definitions": {"x": {"pattern": "["}}
+    })
+}
+
+fn prepare_schema(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    options()
+        .should_validate_formats(validate_formats)
+        .prepare(&draft7_schema_with_unapplied_pattern())
+        .map(|_| ())
+}
+
+fn canonicalize_schema_object(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    let document = json!({
+        "openapi": "3.1.0",
+        "components": {"schemas": {"Draft7": draft7_schema_with_unapplied_pattern()}}
     });
-    let document = json!({"openapi": "3.1.0", "components": {"schemas": {"Draft7": schema}}});
     let prepared = options()
         .should_validate_formats(validate_formats)
-        .prepare(&schema)
-        .map(|_| ());
-    let selected = options()
-        .should_validate_formats(validate_formats)
         .prepare_openapi(&document)
-        .expect("prepares")
+        .expect("prepares");
+    prepared
         .canonicalize_at("/components/schemas/Draft7")
-        .map(|_| ());
-    for result in [prepared, selected] {
-        match result {
-            Ok(()) => assert!(!validate_formats),
-            Err(error) => {
-                assert!(validate_formats, "{error:?}");
-                assert!(
-                    error.to_string().contains(r#""[" is not a "regex""#),
-                    "{error}"
-                );
-            }
-        }
-    }
+        .map(|_| ())
+}
+
+// A read that does not validate formats checks none in the schema either, as a build does: a
+// pattern nothing applies is not read.
+#[test_case(prepare_schema; "prepared document")]
+#[test_case(canonicalize_schema_object; "schema object")]
+fn prepared_documents_check_meta_schema_formats_as_told(
+    read: fn(bool) -> Result<(), CanonicalizationError>,
+) {
+    read(false).expect("reads without formats");
+    assert_eq!(
+        read(true).expect_err("formats validated").to_string(),
+        r#"schema validation failed: "[" is not a "regex""#
+    );
 }
 
 #[test]

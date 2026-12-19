@@ -454,8 +454,7 @@ impl<'i, R, F: Json> ValidationOptions<'i, R, F> {
     /// the default, enabling or disabling format validation regardless of draft.
     ///
     /// With `false`, the build's check of the schema against its meta-schema leaves formats
-    /// unchecked too: the `regex` format the Draft 4 to 7 meta-schemas name for `pattern` does not
-    /// fail a pattern nothing applies, and a pattern the build applies still fails it.
+    /// unchecked too.
     #[inline]
     #[must_use]
     pub fn should_validate_formats(mut self, yes: bool) -> Self {

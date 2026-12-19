@@ -17,6 +17,17 @@ struct MetaDraft6;
 #[jsonschema_macros::validator(path = "metaschemas/draft7.json", draft = Draft7, methods = { evaluate = false })]
 struct MetaDraft7;
 
+// Draft 4, 6 and 7 assert `format` by default, and their meta-schemas name formats. These leave
+// them unchecked, for a build that does not validate formats.
+#[jsonschema_macros::validator(path = "metaschemas/draft4.json", draft = Draft4, validate_formats = false, methods = { evaluate = false })]
+struct MetaDraft4WithoutFormats;
+
+#[jsonschema_macros::validator(path = "metaschemas/draft6.json", draft = Draft6, validate_formats = false, methods = { evaluate = false })]
+struct MetaDraft6WithoutFormats;
+
+#[jsonschema_macros::validator(path = "metaschemas/draft7.json", draft = Draft7, validate_formats = false, methods = { evaluate = false })]
+struct MetaDraft7WithoutFormats;
+
 #[jsonschema_macros::validator(
     path = "metaschemas/draft2019-09/schema.json",
     draft = Draft201909,
@@ -84,6 +95,33 @@ pub(crate) fn iter_errors_fn(draft: Draft) -> IterErrorsFn {
         Draft::Draft7 => MetaDraft7::iter_errors,
         Draft::Draft201909 => MetaDraft201909::iter_errors,
         _ => MetaDraft202012::iter_errors,
+    }
+}
+
+pub(crate) fn is_valid_fn_without_formats(draft: Draft) -> fn(&Value) -> bool {
+    match draft {
+        Draft::Draft4 => MetaDraft4WithoutFormats::is_valid,
+        Draft::Draft6 => MetaDraft6WithoutFormats::is_valid,
+        Draft::Draft7 => MetaDraft7WithoutFormats::is_valid,
+        _ => is_valid_fn(draft),
+    }
+}
+
+pub(crate) fn validate_fn_without_formats(draft: Draft) -> ValidateFn {
+    match draft {
+        Draft::Draft4 => MetaDraft4WithoutFormats::validate,
+        Draft::Draft6 => MetaDraft6WithoutFormats::validate,
+        Draft::Draft7 => MetaDraft7WithoutFormats::validate,
+        _ => validate_fn(draft),
+    }
+}
+
+pub(crate) fn iter_errors_fn_without_formats(draft: Draft) -> IterErrorsFn {
+    match draft {
+        Draft::Draft4 => MetaDraft4WithoutFormats::iter_errors,
+        Draft::Draft6 => MetaDraft6WithoutFormats::iter_errors,
+        Draft::Draft7 => MetaDraft7WithoutFormats::iter_errors,
+        _ => iter_errors_fn(draft),
     }
 }
 

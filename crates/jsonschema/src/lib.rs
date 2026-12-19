@@ -1988,7 +1988,7 @@ pub mod meta {
         // runtime validator is resolved lazily by draft only for the `evaluate` path (`AsRef`).
         enum MetaValidatorInner<'a> {
             // `accepts` answers `is_valid` and accepts the same schemas as `validator`.
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
             Borrowed {
                 validator: &'a Validator,
                 accepts: &'a Validator,
@@ -1997,16 +1997,20 @@ pub mod meta {
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
             Generated {
                 draft: crate::Draft,
+                validate_formats: bool,
                 is_valid: fn(&Value) -> bool,
                 validate: crate::meta_codegen::ValidateFn,
                 iter_errors: crate::meta_codegen::IterErrorsFn,
             },
         }
 
-        // `borrowed` is the only method using `'a`; it is absent on wasm.
-        #[cfg_attr(target_family = "wasm", allow(clippy::elidable_lifetime_names))]
+        // `borrowed` is the only method using `'a`; it is absent on wasm and under `macros`.
+        #[cfg_attr(
+            any(target_family = "wasm", feature = "macros"),
+            allow(clippy::elidable_lifetime_names)
+        )]
         impl<'a> MetaValidator<'a> {
-            #[cfg(not(target_family = "wasm"))]
+            #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
             pub(crate) fn borrowed(validator: &'a Validator, accepts: &'a Validator) -> Self {
                 Self(MetaValidatorInner::Borrowed { validator, accepts })
             }
@@ -2019,9 +2023,21 @@ pub mod meta {
             pub(crate) fn generated(draft: crate::Draft) -> Self {
                 Self(MetaValidatorInner::Generated {
                     draft,
+                    validate_formats: true,
                     is_valid: crate::meta_codegen::is_valid_fn(draft),
                     validate: crate::meta_codegen::validate_fn(draft),
                     iter_errors: crate::meta_codegen::iter_errors_fn(draft),
+                })
+            }
+
+            #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+            pub(crate) fn generated_without_formats(draft: crate::Draft) -> Self {
+                Self(MetaValidatorInner::Generated {
+                    draft,
+                    validate_formats: false,
+                    is_valid: crate::meta_codegen::is_valid_fn_without_formats(draft),
+                    validate: crate::meta_codegen::validate_fn_without_formats(draft),
+                    iter_errors: crate::meta_codegen::iter_errors_fn_without_formats(draft),
                 })
             }
 
@@ -2031,7 +2047,7 @@ pub mod meta {
                 match &self.0 {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { is_valid, .. } => is_valid(schema),
-                    #[cfg(not(target_family = "wasm"))]
+                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
                     MetaValidatorInner::Borrowed { accepts, .. } => accepts.is_valid(schema),
                     _ => self.as_ref().is_valid(schema),
                 }
@@ -2064,14 +2080,19 @@ pub mod meta {
         impl AsRef<Validator> for MetaValidator<'_> {
             fn as_ref(&self) -> &Validator {
                 match &self.0 {
-                    #[cfg(not(target_family = "wasm"))]
+                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
                     MetaValidatorInner::Borrowed { validator, .. } => validator,
                     MetaValidatorInner::Owned(validator, _) => validator,
                     // `evaluate` has no generated counterpart; fall back to the runtime validator.
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-                    MetaValidatorInner::Generated { draft, .. } => {
-                        crate::meta::validators::runtime_validator_for_draft(*draft)
-                    }
+                    MetaValidatorInner::Generated {
+                        draft,
+                        validate_formats,
+                        ..
+                    } => crate::meta::validators::runtime_validator_for_draft(
+                        *draft,
+                        *validate_formats,
+                    ),
                 }
             }
         }
@@ -2086,6 +2107,8 @@ pub mod meta {
     }
 
     pub(crate) mod validators {
+        #[cfg(any(target_family = "wasm", feature = "macros"))]
+        use crate::Draft;
         use crate::Validator;
         #[cfg(not(target_family = "wasm"))]
         use std::sync::LazyLock;
@@ -2119,8 +2142,7 @@ pub mod meta {
             LazyLock::new(|| build_validator_without_formats(&referencing::meta::DRAFT7));
 
         #[cfg(target_family = "wasm")]
-        pub(crate) fn meta_validator_without_formats(draft: crate::Draft) -> Validator {
-            use crate::Draft;
+        pub(crate) fn meta_validator_without_formats(draft: Draft) -> Validator {
             build_validator_without_formats(match draft {
                 Draft::Draft4 => &referencing::meta::DRAFT4,
                 Draft::Draft6 => &referencing::meta::DRAFT6,
@@ -2194,9 +2216,14 @@ pub mod meta {
 
         // Backs `evaluate` and the other `Deref` methods of a generated meta validator.
         #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-        pub(crate) fn runtime_validator_for_draft(draft: crate::Draft) -> &'static Validator {
-            use crate::Draft;
+        pub(crate) fn runtime_validator_for_draft(
+            draft: Draft,
+            validate_formats: bool,
+        ) -> &'static Validator {
             match draft {
+                Draft::Draft4 if !validate_formats => &DRAFT4_META_VALIDATOR_WITHOUT_FORMATS,
+                Draft::Draft6 if !validate_formats => &DRAFT6_META_VALIDATOR_WITHOUT_FORMATS,
+                Draft::Draft7 if !validate_formats => &DRAFT7_META_VALIDATOR_WITHOUT_FORMATS,
                 Draft::Draft4 => &DRAFT4_META_VALIDATOR,
                 Draft::Draft6 => &DRAFT6_META_VALIDATOR,
                 Draft::Draft7 => &DRAFT7_META_VALIDATOR,
@@ -2257,7 +2284,11 @@ pub mod meta {
         if !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
             return validator_for_draft(draft);
         }
-        #[cfg(not(target_family = "wasm"))]
+        #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+        {
+            MetaValidator::generated_without_formats(draft)
+        }
+        #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
         {
             let validator: &'static Validator = match draft {
                 Draft::Draft4 => &validators::DRAFT4_META_VALIDATOR_WITHOUT_FORMATS,
@@ -6700,6 +6731,46 @@ mod tests {
         assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
     }
 
+    // The same holds for a resource of an earlier draft inside a later one
+    #[test]
+    fn meta_schema_formats_follow_the_build_in_nested_dialects() {
+        let schema = json!({
+            "$defs": {
+                "draft7": {
+                    "$schema": DRAFT7,
+                    "$id": "https://example.com/draft7",
+                    "definitions": {"x": {"pattern": "["}}
+                }
+            }
+        });
+        crate::options()
+            .should_validate_formats(false)
+            .build(&schema)
+            .expect("Should build without formats");
+        let error = crate::options()
+            .build(&schema)
+            .expect_err("Draft 7 asserts formats by default");
+        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
+    }
+
+    // A map built without formats has no entry for a schema with a pattern that does not build
+    #[test]
+    fn meta_schema_formats_follow_the_build_in_maps() {
+        let schema = json!({"definitions": {"x": {"pattern": "["}}});
+        let map = crate::options()
+            .with_draft(Draft::Draft7)
+            .should_validate_formats(false)
+            .build_map(&schema)
+            .expect("Should build without formats");
+        assert!(map.get("#").is_some());
+        assert!(map.get("#/definitions/x").is_none());
+        let error = crate::options()
+            .with_draft(Draft::Draft7)
+            .build_map(&schema)
+            .expect_err("Draft 7 asserts formats by default");
+        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
+    }
+
     #[test]
     fn test_invalid_schema_uri() {
         let schema = json!({
@@ -8308,6 +8379,30 @@ mod async_tests {
 
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Schema not found"));
+    }
+
+    #[tokio::test]
+    async fn test_async_meta_schema_formats_follow_the_build() {
+        let schema = json!({"definitions": {"x": {"pattern": "["}}});
+        crate::async_options()
+            .with_draft(Draft::Draft7)
+            .should_validate_formats(false)
+            .build(&schema)
+            .await
+            .expect("Should build without formats");
+        let map = crate::async_options()
+            .with_draft(Draft::Draft7)
+            .should_validate_formats(false)
+            .build_map(&schema)
+            .await
+            .expect("Should build without formats");
+        assert!(map.get("#/definitions/x").is_none());
+        let error = crate::async_options()
+            .with_draft(Draft::Draft7)
+            .build(&schema)
+            .await
+            .expect_err("Draft 7 asserts formats by default");
+        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
     }
 
     #[tokio::test]

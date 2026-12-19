@@ -1525,6 +1525,13 @@ RSpec.describe "validate_formats option" do
     schema = { "type" => "string", "format" => "email" }
     expect(JSONSchema.valid?(schema, "not-an-email", validate_formats: false)).to be true
   end
+
+  it "builds a Draft 7 schema with a pattern that nothing applies when disabled" do
+    schema = { "definitions" => { "x" => { "pattern" => "[" } } }
+    expect(JSONSchema::Draft7Validator.new(schema, validate_formats: false).valid?(1)).to be true
+    expect { JSONSchema::Draft7Validator.new(schema) }
+      .to raise_error(ArgumentError, '"[" is not a "regex"')
+  end
 end
 
 RSpec.describe "ignore_unknown_formats option" do
