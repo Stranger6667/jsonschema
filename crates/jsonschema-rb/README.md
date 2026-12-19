@@ -616,6 +616,45 @@ validator.valid?({ "name" => "John" })  # => true
 validator.valid?("John")                # => false
 ```
 
+`JSONSchema.validator_at` builds a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document. The resource comes from the registry, or from the retriever when no registry holds it:
+
+```ruby
+registry = JSONSchema::Registry.new(
+  [],
+  openapi: [[
+    "https://example.com/openapi.json",
+    {
+      "openapi" => "3.1.0",
+      "paths" => {
+        "/users/{id}" => {
+          "get" => {
+            "responses" => {
+              "200" => {
+                "content" => {
+                  "application/json" => { "schema" => { "$ref" => "#/components/schemas/User" } }
+                }
+              }
+            }
+          }
+        }
+      },
+      "components" => {
+        "schemas" => { "User" => { "type" => "object", "required" => ["name"] } }
+      }
+    }
+  ]]
+)
+
+validator = JSONSchema.validator_at(
+  "https://example.com/openapi.json",
+  "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema",
+  registry: registry
+)
+
+validator.valid?({ "name" => "John" })  # => true
+validator.valid?({})                    # => false
+```
+
 ## Regular Expression Configuration
 
 `pattern_options:` picks the regex engine for `pattern` and `patternProperties` and sets its limits:

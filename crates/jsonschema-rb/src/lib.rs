@@ -94,6 +94,18 @@ struct BuiltValidator<F: Json = Magnus> {
     compilation_roots: CompilationRootsRef,
 }
 
+fn build_error(ruby: &Ruby, error: &jsonschema::ValidationError<'_>) -> Error {
+    if let jsonschema::error::ValidationErrorKind::Referencing(err) = error.kind() {
+        if let Some(message) = retriever_error_message(err) {
+            Error::new(ruby.exception_arg_error(), message)
+        } else {
+            referencing_error(ruby, err.to_string())
+        }
+    } else {
+        Error::new(ruby.exception_arg_error(), error.to_string())
+    }
+}
+
 fn build_validator<F: Json>(
     ruby: &Ruby,
     options: ValidationOptions<'_, Arc<dyn jsonschema::Retrieve>, F>,
@@ -111,17 +123,9 @@ fn build_validator<F: Json>(
         options = options.with_registry(registry);
     }
 
-    let validator = options.build(schema).map_err(|error| {
-        if let jsonschema::error::ValidationErrorKind::Referencing(err) = error.kind() {
-            if let Some(message) = retriever_error_message(err) {
-                Error::new(ruby.exception_arg_error(), message)
-            } else {
-                referencing_error(ruby, err.to_string())
-            }
-        } else {
-            Error::new(ruby.exception_arg_error(), error.to_string())
-        }
-    })?;
+    let validator = options
+        .build(schema)
+        .map_err(|error| build_error(ruby, &error))?;
 
     Ok(BuiltValidator {
         validator,
@@ -919,19 +923,33 @@ fn validator_map_for(ruby: &Ruby, args: &[Value]) -> Result<validator_map::Valid
             compilation_roots,
             mask,
         }),
-        // Error handling mirrors build_validator: retriever_error_message → referencing_error → ArgumentError
-        Err(error) => {
-            if let jsonschema::error::ValidationErrorKind::Referencing(err) = error.kind() {
-                if let Some(message) = retriever_error_message(err) {
-                    Err(Error::new(ruby.exception_arg_error(), message))
-                } else {
-                    Err(referencing_error(ruby, err.to_string()))
-                }
-            } else {
-                Err(Error::new(ruby.exception_arg_error(), error.to_string()))
-            }
-        }
+        Err(error) => Err(build_error(ruby, &error)),
     }
+}
+
+fn validator_at(ruby: &Ruby, args: &[Value]) -> Result<Validator, Error> {
+    let parsed_args = scan_args::<(String, String), (), (), (), _, ()>(args)?;
+    let (uri, pointer) = parsed_args.required;
+    let kw = extract_kwargs_no_draft(ruby, parsed_args.keywords)?;
+
+    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
+    let mut options = match parsed.retriever {
+        Some(ret) => parsed.options.with_retriever(ret),
+        None => parsed.options,
+    };
+    if let Some(registry) = parsed.registry {
+        options = options.with_registry(registry);
+    }
+
+    let validator = options
+        .build_at(&uri, &pointer)
+        .map_err(|error| build_error(ruby, &error))?;
+    Ok(Validator {
+        validator,
+        mask: parsed.mask,
+        callback_roots: parsed.callback_roots,
+        _compilation_roots: parsed.compilation_roots,
+    })
 }
 
 fn bundle(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
@@ -1451,6 +1469,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_singleton_method("validator_cls_for", function!(validator_cls_for, 1))?;
     module.define_singleton_method("validator_for", function!(validator_for, -1))?;
     module.define_singleton_method("validator_map_for", function!(validator_map_for, -1))?;
+    module.define_singleton_method("validator_at", function!(validator_at, -1))?;
     module.define_singleton_method("bundle", function!(bundle, -1))?;
     module.define_singleton_method("dereference", function!(dereference, -1))?;
     module.define_singleton_method("valid?", function!(is_valid, -1))?;
