@@ -30,10 +30,31 @@ enum Hop {
 
 /// A schema whose definitions `C0` to `C{CHAIN_LENGTH - 1}` each refer to the next; the last is a string.
 fn chain(hop: Hop) -> Value {
+    chain_named(hop, |idx| format!("C{idx}"))
+}
+
+/// How the names of the definitions in a chain sort.
+#[derive(Clone, Copy)]
+enum Sorted {
+    FirstToLast,
+    LastToFirst,
+}
+
+impl Sorted {
+    fn name(self, idx: usize) -> String {
+        match self {
+            Sorted::FirstToLast => format!("C{idx:04}"),
+            Sorted::LastToFirst => format!("C{:04}", CHAIN_LENGTH - 1 - idx),
+        }
+    }
+}
+
+/// A chain like `chain`, with the definition at each position named by `name`.
+fn chain_named(hop: Hop, name: impl Fn(usize) -> String) -> Value {
     let mut definitions = Map::new();
     for idx in 0..CHAIN_LENGTH {
         let next = if idx + 1 < CHAIN_LENGTH {
-            json!({"$ref": format!("#/$defs/C{}", idx + 1)})
+            json!({"$ref": format!("#/$defs/{}", name(idx + 1))})
         } else {
             json!({"type": "string"})
         };
@@ -42,9 +63,24 @@ fn chain(hop: Hop) -> Value {
             Hop::AllOf => json!({"allOf": [next]}),
             Hop::Bare => next,
         };
-        definitions.insert(format!("C{idx}"), definition);
+        definitions.insert(name(idx), definition);
     }
-    json!({"$defs": definitions, "$ref": "#/$defs/C0"})
+    json!({"$defs": definitions, "$ref": format!("#/$defs/{}", name(0))})
+}
+
+#[test_case(Hop::Property, Sorted::FirstToLast; "property, first to last")]
+#[test_case(Hop::Property, Sorted::LastToFirst; "property, last to first")]
+#[test_case(Hop::AllOf, Sorted::FirstToLast; "all of, first to last")]
+#[test_case(Hop::AllOf, Sorted::LastToFirst; "all of, last to first")]
+#[test_case(Hop::Bare, Sorted::FirstToLast; "bare, first to last")]
+#[test_case(Hop::Bare, Sorted::LastToFirst; "bare, last to first")]
+fn long_ref_chain_map_builds_and_drops_on_small_stack(hop: Hop, sorted: Sorted) {
+    let schema = chain_named(hop, |idx| sorted.name(idx));
+    let map =
+        on_small_stack(move || jsonschema::validator_map_for(&schema).expect("the chain compiles"));
+    let first = map[format!("#/$defs/{}", sorted.name(0)).as_str()].clone();
+    on_small_stack(move || drop(map));
+    on_small_stack(move || drop(first));
 }
 
 /// Definitions `C0` to `C{CYCLE_LENGTH - 1}` each refer to the next and to `Back`, which refers to `C1`.
