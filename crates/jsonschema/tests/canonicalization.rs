@@ -7588,8 +7588,14 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(
     &records_with_overlapping_kinds(false, 1, &["key"]),
     &records_with_overlapping_kinds(false, 1, &["key", "extra"]),
-    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    Containment::No;
     "a property made required in a branch of a wide oneOf that lies inside one branch both sides hold"
+)]
+#[test_case(
+    &records_with_overlapping_kinds(false, 1, &["key", "extra"]),
+    &records_with_overlapping_kinds(false, 1, &["key"]),
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    "a property no longer required in a branch of a wide oneOf that lies inside one branch both sides hold"
 )]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
