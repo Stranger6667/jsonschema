@@ -7555,10 +7555,53 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::Yes;
     "a required property added beside a recursive oneOf between more kinds than one proof on the two targets may compare"
 )]
+#[test_case(
+    &records_with_one_of_details(&json!({"type": "object", "properties": {}})),
+    &records_with_one_of_details(&json!({"type": "object", "properties": {"note": {"type": "string"}}})),
+    Containment::No;
+    "a branch narrowed inside a oneOf beside a branch that still accepts what it stops accepting"
+)]
+#[test_case(
+    &records_with_one_of_details(&json!({"type": "object", "properties": {"origin": {"type": "object", "properties": {}}}})),
+    &records_with_one_of_details(&json!({"type": "object", "properties": {"origin": {"type": "object", "properties": {"note": {"type": "string"}}}}})),
+    Containment::No;
+    "a property narrowed in a branch of a oneOf beside a branch that still accepts what it stops accepting"
+)]
+#[test_case(
+    &json!({"items": {"$ref": "#/$defs/record"}, "$defs": {
+        "record": {"properties": {"detail": {"oneOf": [{"$ref": "#/$defs/removal"}, {"type": "string"}, {"type": "integer"}]}}},
+        "removal": {"type": "object", "properties": {}}
+    }}),
+    &json!({"items": {"$ref": "#/$defs/record"}, "$defs": {
+        "record": {"properties": {"detail": {"oneOf": [{"$ref": "#/$defs/removal"}, {"type": "string"}, {"type": "integer"}]}}},
+        "removal": {"type": "object", "properties": {"note": {"type": "string"}}}
+    }}),
+    Containment::Yes;
+    "a branch narrowed inside a oneOf whose other branches accept nothing it stops accepting"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+// An array of records whose `detail` is exactly one of a removal, anything at all, a transfer or
+// a rename.
+fn records_with_one_of_details(removal: &Value) -> Value {
+    json!({
+        "items": {"$ref": "#/$defs/record"},
+        "$defs": {
+            "record": {"properties": {"detail": {"oneOf": [
+                {"$ref": "#/$defs/removal"},
+                {},
+                {"$ref": "#/$defs/transfer"},
+                {"$ref": "#/$defs/rename"}
+            ]}}},
+            "removal": removal,
+            "transfer": {"required": ["from", "to", "amount"]},
+            "rename": {"type": "object", "required": ["before", "after"]}
+        }
+    })
 }
 
 // An array whose elements are a record or a note, each behind a pointer.
