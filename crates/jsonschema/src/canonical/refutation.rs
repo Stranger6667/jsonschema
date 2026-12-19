@@ -1,5 +1,9 @@
 //! Values that refute a containment, built at the places where the two schemas differ.
-use std::{cell::Cell, ops::ControlFlow, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    ops::ControlFlow,
+    sync::Arc,
+};
 
 use serde_json::{Map, Value};
 
@@ -72,8 +76,25 @@ struct DifferingPlace<'a> {
     path: Vec<Step<'a>>,
     covering: &'a Schema,
     covered: &'a Schema,
-    /// Whether the place lies in a branch of a `oneOf` both sides hold.
-    under_one_of: bool,
+    /// The innermost `oneOf` both sides hold that the place lies in a branch of.
+    one_of: Option<EnclosingOneOf<'a>>,
+}
+
+/// A `oneOf` both sides hold at the same place.
+#[derive(Clone, Copy)]
+struct EnclosingOneOf<'a> {
+    /// Steps from the root to the value the `oneOf` describes.
+    depth: usize,
+    covering_branches: &'a [Schema],
+    covered_branches: &'a [Schema],
+}
+
+/// What a value found at a place is tried beside, inside the containers built along its path.
+#[derive(Clone, Copy)]
+enum Beside<'a> {
+    Nothing,
+    /// The keys a branch of the `oneOf` both sides hold requires.
+    SharedBranches(EnclosingOneOf<'a>),
 }
 
 /// The two sides of a place in the order a value is looked for: one `accepting` takes and
@@ -96,8 +117,8 @@ struct PlaceWalk<'a> {
     definitions: &'a DefinitionMap,
     path: Vec<Step<'a>>,
     opened: Vec<TargetPair<'a>>,
-    /// How many `oneOf`s the walk is in a branch of.
-    one_ofs_entered: usize,
+    /// The `oneOf`s the walk is in a branch of, outermost first.
+    one_ofs: Vec<EnclosingOneOf<'a>>,
     places: Vec<DifferingPlace<'a>>,
 }
 
@@ -114,23 +135,68 @@ pub(crate) fn refuting_value(
         definitions: operands.definitions,
         path: Vec::new(),
         opened: Vec::new(),
-        one_ofs_entered: 0,
+        one_ofs: Vec::new(),
         places: Vec::new(),
     };
     walk.compare(operands.covering, operands.covered, WALK_DEPTH);
     let checks = Cell::new(WHOLE_VALUE_CHECKS);
-    walk.places
+    let found = walk.places.iter().find_map(|place| {
+        refuting_value_at(
+            place,
+            || values_at(place, operands, ctx),
+            Beside::Nothing,
+            operands,
+            &checks,
+            ctx,
+        )
+    });
+    if found.is_some() {
+        return found;
+    }
+    let under_one_of: Vec<(&DifferingPlace<'_>, EnclosingOneOf<'_>)> = walk
+        .places
         .iter()
-        .find_map(|place| refuting_value_at(place, values_at, operands, &checks, ctx))
-        .or_else(|| {
-            // Read after every place had its turn above, on checks of their own.
-            let checks = Cell::new(WHOLE_VALUE_CHECKS);
-            walk.places
-                .iter()
-                .filter(|place| place.under_one_of)
-                .find_map(|place| {
-                    refuting_value_at(place, values_only_covering_takes_at, operands, &checks, ctx)
-                })
+        .filter_map(|place| Some((place, place.one_of?)))
+        .collect();
+    let offered: Vec<OnceCell<Vec<Value>>> = under_one_of.iter().map(|_| OnceCell::new()).collect();
+    let values_only_covering_takes =
+        |place: &DifferingPlace<'_>, offered: &OnceCell<Vec<Value>>| {
+            offered
+                .get_or_init(|| values_only_covering_takes_at(place, operands, ctx))
+                .clone()
+        };
+    // Read after every place had its turn above, on checks of their own.
+    let checks = Cell::new(WHOLE_VALUE_CHECKS);
+    let found = under_one_of
+        .iter()
+        .zip(&offered)
+        .find_map(|((place, _), offered)| {
+            refuting_value_at(
+                place,
+                || values_only_covering_takes(place, offered),
+                Beside::Nothing,
+                operands,
+                &checks,
+                ctx,
+            )
+        });
+    if found.is_some() {
+        return found;
+    }
+    // Last and on checks of their own, so the searches above spend what they spent without it.
+    let checks = Cell::new(WHOLE_VALUE_CHECKS);
+    under_one_of
+        .iter()
+        .zip(&offered)
+        .find_map(|((place, one_of), offered)| {
+            refuting_value_at(
+                place,
+                || values_only_covering_takes(place, offered),
+                Beside::SharedBranches(*one_of),
+                operands,
+                &checks,
+                ctx,
+            )
         })
 }
 
@@ -169,7 +235,7 @@ impl<'a> PlaceWalk<'a> {
                 path: self.path.clone(),
                 covering: covering.node,
                 covered: covered.node,
-                under_one_of: self.one_ofs_entered > 0,
+                one_of: self.one_ofs.last().copied(),
             });
         }
     }
@@ -206,9 +272,13 @@ impl<'a> PlaceWalk<'a> {
                 self.compare_branches(these.as_slice(), others.as_slice(), depth)
             }
             (SchemaKind::OneOf(these), SchemaKind::OneOf(others)) => {
-                self.one_ofs_entered += 1;
+                self.one_ofs.push(EnclosingOneOf {
+                    depth: self.path.len(),
+                    covering_branches: these,
+                    covered_branches: others,
+                });
                 let differ = self.compare_branches(these, others, depth);
-                self.one_ofs_entered -= 1;
+                self.one_ofs.pop();
                 differ
             }
             (
@@ -280,11 +350,12 @@ fn differ_beside_items(this: &ArrayLeaf, other: &ArrayLeaf) -> bool {
         || this.items.is_some() != other.items.is_some()
 }
 
-/// A refuting value holding, at the place, one of `values` its two sides disagree on. Each value
-/// checked against the whole schemas is taken from `checks`.
+/// A refuting value holding, at the place, one of `values` its two sides disagree on, beside what
+/// `beside` names. Each value checked against the whole schemas is taken from `checks`.
 fn refuting_value_at(
     place: &DifferingPlace<'_>,
-    values: fn(&DifferingPlace<'_>, &Operands<'_>, &CanonicalizationContext) -> Vec<Value>,
+    values: impl FnOnce() -> Vec<Value>,
+    beside: Beside<'_>,
     operands: &Operands<'_>,
     checks: &Cell<usize>,
     ctx: &CanonicalizationContext,
@@ -292,33 +363,111 @@ fn refuting_value_at(
     if checks.get() == 0 {
         return None;
     }
-    let disagreed = values(place, operands, ctx)
+    let disagreed = values()
         .into_iter()
-        .filter(|value| sides_disagree(place, value, ctx))
-        .take(WHOLE_VALUE_CHECKS_PER_PLACE);
+        .filter(|value| sides_disagree(place, value, ctx));
     // Built for the first value that gets this far: most places offer none.
     let mut containers: Option<Vec<Value>> = None;
+    let mut shared_objects: Option<Vec<Map<String, Value>>> = None;
+    let mut checked_here = 0;
     for value in disagreed {
-        let left = checks.get().checked_sub(1)?;
-        if ctx.outgrew_distribution() {
-            return None;
-        }
-        checks.set(left);
         let containers =
             containers.get_or_insert_with(|| containers_along(&place.path, operands, ctx));
-        let whole = place
-            .path
-            .iter()
-            .zip(containers.iter())
-            .rev()
-            .fold(value, |part, (step, container)| {
-                held_in(container.clone(), step, part)
-            });
-        if refutes(&whole, operands, ctx) {
-            return Some(whole);
+        let wholes = match beside {
+            Beside::Nothing => vec![held_along(&place.path, containers, value)],
+            Beside::SharedBranches(one_of) => {
+                let shared_objects = shared_objects
+                    .get_or_insert_with(|| objects_of_shared_branches(one_of, operands, ctx));
+                beside_shared_branches(
+                    one_of,
+                    shared_objects,
+                    place,
+                    containers,
+                    &value,
+                    WHOLE_VALUE_CHECKS_PER_PLACE - checked_here,
+                )
+            }
+        };
+        for whole in wholes {
+            let left = checks.get().checked_sub(1)?;
+            if ctx.outgrew_distribution() {
+                return None;
+            }
+            checks.set(left);
+            if refutes(&whole, operands, ctx) {
+                return Some(whole);
+            }
+            checked_here += 1;
+            if checked_here == WHOLE_VALUE_CHECKS_PER_PLACE {
+                return None;
+            }
         }
     }
     None
+}
+
+/// Up to `wanted` whole values holding `value` at the place and, beside it, the keys one of
+/// `shared_objects` holds: a value only the covering side of the place takes then matches a second
+/// branch of the covering `oneOf`, which rejects it, where the covered one matches that branch
+/// alone.
+fn beside_shared_branches(
+    one_of: EnclosingOneOf<'_>,
+    shared_objects: &[Map<String, Value>],
+    place: &DifferingPlace<'_>,
+    containers: &[Value],
+    value: &Value,
+    wanted: usize,
+) -> Vec<Value> {
+    let (around, below) = place.path.split_at(one_of.depth);
+    let (around_containers, below_containers) = containers.split_at(one_of.depth);
+    let Value::Object(object) = held_along(below, below_containers, value.clone()) else {
+        return Vec::new();
+    };
+    let mut wholes = Vec::new();
+    for shared in shared_objects {
+        if wholes.len() == wanted {
+            break;
+        }
+        // Nothing to add: the value alone was tried before.
+        if shared.keys().all(|key| object.contains_key(key)) {
+            continue;
+        }
+        let mut combined = shared.clone();
+        combined.extend(object.iter().map(|(key, part)| (key.clone(), part.clone())));
+        wholes.push(held_along(
+            around,
+            around_containers,
+            Value::Object(combined),
+        ));
+    }
+    wholes
+}
+
+/// `part` placed where `path` leads, inside the containers built for its steps.
+fn held_along(path: &[Step<'_>], containers: &[Value], part: Value) -> Value {
+    path.iter()
+        .zip(containers)
+        .rev()
+        .fold(part, |part, (step, container)| {
+            held_in(container.clone(), step, part)
+        })
+}
+
+/// For the first branches both sides of `one_of` hold, the object holding the keys each requires,
+/// where it requires any.
+fn objects_of_shared_branches(
+    one_of: EnclosingOneOf<'_>,
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Map<String, Value>> {
+    one_of
+        .covered_branches
+        .iter()
+        .filter(|branch| held_among(one_of.covering_branches, branch))
+        .take(VALUES_PER_SOURCE)
+        .map(|branch| first_object(branch, operands.definitions, ctx))
+        .filter(|object| !object.is_empty())
+        .collect()
 }
 
 /// Whether one side of the place accepts `value` and the other rejects it. A value both read
