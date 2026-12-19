@@ -5535,7 +5535,7 @@ fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> V
     json!({"anyOf": alternatives})
 }
 
-fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
+fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) -> Value {
     let alternatives: Vec<Value> = (0..kinds)
         .map(|kind| {
             json!({
@@ -5554,7 +5554,7 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
         "$defs": {
             "Root": {
                 "type": "object",
-                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": span},
                 "required": required
             },
             "Node": {"oneOf": alternatives}
@@ -5660,8 +5660,8 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a size limit next to a choice whose exclusion outgrows the allowance"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"]),
-    &expression_tree_of_many_kinds(128, &["expr", "span"]),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"})),
     UnknownContainmentReason::TooManyRecursiveReferences;
     "a recursive choice between more kinds than a proof may compare"
 )]
@@ -7415,10 +7415,162 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::No;
     "an array short of a contains requirement"
 )]
+#[test_case(
+    &json!({
+        "items": {"$ref": "#/$defs/sable"},
+        "$defs": {
+            "kestrel": {"properties": {"amber": {"$ref": "#/$defs/lagoon"}}},
+            "lagoon": {"properties": {}},
+            "maple": {"required": ["flint", "ember", "jade", "amber"]},
+            "cliff": {"required": ["anchor", "amber"]},
+            "cabin": {"properties": {"valley": {"type": "string"}}},
+            "beacon": {"required": ["chalk", "valley"]},
+            "basin": {"required": ["inlet", "glade"]},
+            "arrow": {"properties": {"dune": {"type": "string"}}},
+            "olive": {"required": ["hazel", "tundra"]},
+            "pebble": {"required": ["nectar", "fern", "yarrow"]},
+            "raven": {"properties": {"amber": {"properties": {"amber": {"$ref": "#/$defs/kestrel"}}}}},
+            "sable": {"anyOf": [{"$ref": "#/$defs/cliff"}, {"$ref": "#/$defs/basin"}, {"$ref": "#/$defs/olive"}, {"$ref": "#/$defs/raven"}, {"$ref": "#/$defs/pebble"}, {"$ref": "#/$defs/arrow"}, {"$ref": "#/$defs/maple"}, {"$ref": "#/$defs/cabin"}, {"$ref": "#/$defs/beacon"}]}
+        }
+    }),
+    &json!({
+        "items": {"$ref": "#/$defs/sable"},
+        "$defs": {
+            "kestrel": {"properties": {"amber": {"$ref": "#/$defs/lagoon"}}},
+            "lagoon": {"properties": {"note": {"type": "string"}}},
+            "maple": {"required": ["flint", "ember", "jade", "amber"]},
+            "cliff": {"required": ["anchor", "amber"]},
+            "cabin": {"properties": {"valley": {"type": "string"}}},
+            "beacon": {"required": ["chalk", "valley"]},
+            "basin": {"required": ["inlet", "glade"]},
+            "arrow": {"properties": {"dune": {"type": "string"}}},
+            "olive": {"required": ["hazel", "tundra"]},
+            "pebble": {"required": ["nectar", "fern", "yarrow"]},
+            "raven": {"properties": {"amber": {"properties": {"amber": {"$ref": "#/$defs/kestrel"}}}}},
+            "sable": {"anyOf": [{"$ref": "#/$defs/cliff"}, {"$ref": "#/$defs/basin"}, {"$ref": "#/$defs/olive"}, {"$ref": "#/$defs/raven"}, {"$ref": "#/$defs/pebble"}, {"$ref": "#/$defs/arrow"}, {"$ref": "#/$defs/maple"}, {"$ref": "#/$defs/cabin"}, {"$ref": "#/$defs/beacon"}]}
+        }
+    }),
+    Containment::Yes;
+    "an optional property added behind two pointers in one branch of a union of pointers"
+)]
+#[test_case(
+    &json!({
+        "items": {"$ref": "#/$defs/nectar"},
+        "$defs": {
+            "ridge": {"required": ["willow"], "properties": {"willow": {"enum": ["anchor"]}, "apple": {"required": ["eagle"]}}},
+            "raven": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["amber"]}, "apple": {"required": ["garnet"]}}},
+            "jade": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["cabin"]}, "apple": {"required": ["amber", "dune"]}}},
+            "meadow": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["basin"]}, "apple": {"properties": {"glade": {"type": "object"}}}}},
+            "nectar": {"oneOf": [{"allOf": [{"$ref": "#/$defs/tundra"}, {"$ref": "#/$defs/juniper"}]}, {"allOf": [{"$ref": "#/$defs/inlet"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/umber"}, {"$ref": "#/$defs/jade"}, {"$ref": "#/$defs/hazel"}, {"allOf": [{"$ref": "#/$defs/raven"}, {"$ref": "#/$defs/juniper"}]}, {"allOf": [{"$ref": "#/$defs/ridge"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/meadow"}, {"$ref": "#/$defs/pebble"}, {"allOf": [{"$ref": "#/$defs/lantern"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/olive"}, {"$ref": "#/$defs/lagoon"}]},
+            "olive": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": [0]}, "apple": {"required": ["fern"]}}},
+            "pebble": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["apple"]}, "apple": {"required": ["fable"]}}},
+            "lantern": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["badge"]}, "apple": {"properties": {"amber": {"minimum": 0}}, "required": ["badge"]}}},
+            "lagoon": {"type": "object", "properties": {"willow": {"enum": []}}},
+            "inlet": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["birch"]}, "apple": {"properties": {"anchor": {"maximum": 0}, "cabin": {"maximum": 0}, "chalk": {"maximum": 0}, "amber": {"maximum": 0}, "apple": {"maximum": 0}}, "required": ["anchor", "cabin", "chalk", "apple", "amber"]}}},
+            "umber": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["garnet"]}, "apple": {"required": ["cliff", "amber"]}}},
+            "juniper": {"properties": {"amber": {"type": "object"}}},
+            "tundra": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["chalk"]}, "apple": {"properties": {"yarrow": {"type": "object"}}}}},
+            "hazel": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["eagle"]}, "amber": {"required": ["amber"]}}}
+        }
+    }),
+    &json!({
+        "items": {"$ref": "#/$defs/nectar"},
+        "$defs": {
+            "ridge": {"required": ["willow"], "properties": {"willow": {"enum": ["anchor"]}, "apple": {"required": ["eagle"]}, "note": {"type": "string"}}},
+            "raven": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["amber"]}, "apple": {"required": ["garnet"]}}},
+            "jade": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["cabin"]}, "apple": {"required": ["amber", "dune"]}}},
+            "meadow": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["basin"]}, "apple": {"properties": {"glade": {"type": "object"}}}}},
+            "nectar": {"oneOf": [{"allOf": [{"$ref": "#/$defs/tundra"}, {"$ref": "#/$defs/juniper"}]}, {"allOf": [{"$ref": "#/$defs/inlet"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/umber"}, {"$ref": "#/$defs/jade"}, {"$ref": "#/$defs/hazel"}, {"allOf": [{"$ref": "#/$defs/raven"}, {"$ref": "#/$defs/juniper"}]}, {"allOf": [{"$ref": "#/$defs/ridge"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/meadow"}, {"$ref": "#/$defs/pebble"}, {"allOf": [{"$ref": "#/$defs/lantern"}, {"$ref": "#/$defs/juniper"}]}, {"$ref": "#/$defs/olive"}, {"$ref": "#/$defs/lagoon"}]},
+            "olive": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": [0]}, "apple": {"required": ["fern"]}}},
+            "pebble": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["apple"]}, "apple": {"required": ["fable"]}}},
+            "lantern": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["badge"]}, "apple": {"properties": {"amber": {"minimum": 0}}, "required": ["badge"]}}},
+            "lagoon": {"type": "object", "properties": {"willow": {"enum": []}}},
+            "inlet": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["birch"]}, "apple": {"properties": {"anchor": {"maximum": 0}, "cabin": {"maximum": 0}, "chalk": {"maximum": 0}, "amber": {"maximum": 0}, "apple": {"maximum": 0}}, "required": ["anchor", "cabin", "chalk", "apple", "amber"]}}},
+            "umber": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["garnet"]}, "apple": {"required": ["cliff", "amber"]}}},
+            "juniper": {"properties": {"amber": {"type": "object"}}},
+            "tundra": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["chalk"]}, "apple": {"properties": {"yarrow": {"type": "object"}}}}},
+            "hazel": {"type": "object", "required": ["willow"], "properties": {"willow": {"enum": ["eagle"]}, "amber": {"required": ["amber"]}}}
+        }
+    }),
+    Containment::Yes;
+    "an optional property added to one branch of a oneOf whose branches require distinct values"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "required": ["size"]})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}})),
+    Containment::No;
+    "a property narrowed in a branch of a union of pointers that leaves it optional"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "additionalProperties": false})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}})),
+    Containment::No;
+    "a property narrowed in a branch of a union of pointers that opens to other keys"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"sizes": {"type": "array", "items": {"type": "number"}, "maxItems": 1}}})),
+    &union_of_two_records(&json!({"properties": {"sizes": {"type": "array", "items": {"type": "integer"}}}})),
+    Containment::No;
+    "elements narrowed in a branch of a union of pointers that takes more of them"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "minProperties": 3})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}})),
+    Containment::No;
+    "a property narrowed in a branch of a union of pointers that takes fewer keys"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "patternProperties": {"^x-": {"type": "string"}}})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}})),
+    Containment::No;
+    "a property narrowed in a branch of a union of pointers that leaves keys of a pattern open"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "unevaluatedProperties": false})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}})),
+    Containment::No;
+    "a property narrowed in a branch of a union of pointers that accepts unevaluated keys"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"sizes": {"type": "array", "items": {"type": "number"}, "unevaluatedItems": false, "prefixItems": [{"const": 1}]}}})),
+    &union_of_two_records(&json!({"properties": {"sizes": {"type": "array", "items": {"type": "integer"}, "prefixItems": [true]}}})),
+    Containment::No;
+    "elements narrowed in a branch of a union of pointers that opens the first element"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}, "unit": {"type": "string"}}})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}, "unit": {"const": "kg"}}})),
+    Containment::No;
+    "one property narrowed and one widened from integer to number in a branch of a union of pointers"
+)]
+#[test_case(
+    &union_of_two_records(&json!({"properties": {"size": {"type": "number"}}, "required": ["size"]})),
+    &union_of_two_records(&json!({"properties": {"size": {"type": "integer"}}, "required": ["size", "unit"]})),
+    Containment::Yes;
+    "a property narrowed in a branch of a union of pointers that requires one more key"
+)]
+#[test_case(
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "integer"})),
+    &expression_tree_of_many_kinds(128, &["expr", "span"], &json!({"type": "integer"})),
+    Containment::Yes;
+    "a required property added beside a recursive oneOf between more kinds than one proof on the two targets may compare"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+// An array whose elements are a record or a note, each behind a pointer.
+fn union_of_two_records(record: &Value) -> Value {
+    json!({
+        "items": {"$ref": "#/$defs/entry"},
+        "$defs": {
+            "entry": {"anyOf": [{"$ref": "#/$defs/record"}, {"$ref": "#/$defs/note"}]},
+            "record": record,
+            "note": {"type": "object", "required": ["text", "author"]}
+        }
+    })
 }
 
 // A choice whose exclusion `covers` cannot finish within its allowance.
@@ -7581,6 +7733,21 @@ fn covers_refutes_through_a_value_an_undecided_choice_rejects(inner: &Value) {
     let outer = json!({"type": "object", "required": ["choice"], "properties": {"size": {"type": "integer"}, "choice": undecided_choice()}});
     let outer = canonicalize(&outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
+    assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
+}
+
+#[test]
+fn covers_refutes_a_format_dropped_beside_a_property_narrowed_in_a_branch_of_a_union() {
+    let read = |record: &Value| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(&union_of_two_records(record))
+            .expect("canonicalizes")
+    };
+    let outer = read(
+        &json!({"properties": {"sent": {"type": "string", "format": "ipv4"}, "unit": {"type": "string"}}}),
+    );
+    let inner = read(&json!({"properties": {"sent": {"type": "string"}, "unit": {"const": "kg"}}}));
     assert_eq!(outer.covers(&inner).expect("compares"), Containment::No);
 }
 
@@ -8580,7 +8747,7 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&expression_tree("oneOf", &["expr"]), &expression_tree("oneOf", &["expr", "span"]), Containment::Yes, Containment::No; "a required property above a recursive oneOf")]
 #[test_case(&expression_tree_with_entries("anyOf", &["expr"]), &expression_tree_with_entries("anyOf", &["expr", "span"]), Containment::Yes, Containment::No; "a recursive anyOf whose cycle passes another definition")]
 #[test_case(&expression_tree_with_entries("oneOf", &["expr"]), &expression_tree_with_entries("oneOf", &["expr", "span"]), Containment::Yes, Containment::No; "a recursive oneOf whose cycle passes another definition")]
-#[test_case(&expression_tree_of_many_kinds(32, &["expr"]), &expression_tree_of_many_kinds(32, &["expr", "span"]), Containment::Yes, Containment::No; "a recursive oneOf between many kinds")]
+#[test_case(&expression_tree_of_many_kinds(32, &["expr"], &json!({"type": "integer"})), &expression_tree_of_many_kinds(32, &["expr", "span"], &json!({"type": "integer"})), Containment::Yes, Containment::No; "a recursive oneOf between many kinds")]
 #[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({"type": "string"}), &json!({})), Containment::Yes, Containment::No; "a value narrowed in the first kind of a required choice")]
 #[test_case(&choice_between_two_kinds(&json!({}), &json!({})), &choice_between_two_kinds(&json!({}), &json!({"type": "string"})), Containment::Yes, Containment::No; "a value narrowed in the second kind of a required choice")]
 #[test_case(&closed_recursive_tree(&json!({"comment": {"type": "string"}})), &closed_recursive_tree(&json!({})), Containment::Yes, Containment::No; "an optional property added to a closed recursive object")]

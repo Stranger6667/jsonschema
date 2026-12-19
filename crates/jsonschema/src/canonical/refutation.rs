@@ -6,6 +6,7 @@ use serde_json::{Map, Value};
 use crate::{
     canonical::{
         algebra, candidates,
+        containment::{follow, held_among},
         context::CanonicalizationContext,
         ir::{ArrayLeaf, ObjectLeaf, Schema, SchemaKind, UncheckableKeyword, Verdict},
         schema::CanonicalSchema,
@@ -80,12 +81,6 @@ struct TargetPair<'a> {
     covered: &'a Arc<str>,
 }
 
-/// A node with the name of the last target read to reach it.
-struct Followed<'a> {
-    node: &'a Schema,
-    name: Option<&'a Arc<str>>,
-}
-
 /// State of one walk over the two sides in step.
 struct PlaceWalk<'a> {
     definitions: &'a DefinitionMap,
@@ -126,8 +121,8 @@ impl<'a> PlaceWalk<'a> {
         let Some(depth) = depth.checked_sub(1) else {
             return;
         };
-        let covering = self.follow(covering);
-        let covered = self.follow(covered);
+        let covering = follow(covering, self.definitions);
+        let covered = follow(covered, self.definitions);
         if covering.node == covered.node {
             return;
         }
@@ -153,23 +148,6 @@ impl<'a> PlaceWalk<'a> {
                 covered: covered.node,
             });
         }
-    }
-
-    /// The node a chain of pointers ends at. A pointer naming no target stays.
-    fn follow(&self, mut node: &'a Schema) -> Followed<'a> {
-        let mut name = None;
-        // A chain longer than the map holds a cycle.
-        for _ in 0..=self.definitions.len() {
-            let SchemaKind::Reference(uri) = node.kind() else {
-                break;
-            };
-            let Some(target) = self.definitions.get(uri) else {
-                break;
-            };
-            name = Some(uri);
-            node = target;
-        }
-        Followed { node, name }
     }
 
     /// Compare what the two nodes hold under the same key, at the elements, or in the branches
@@ -253,13 +231,6 @@ impl<'a> PlaceWalk<'a> {
         }
         false
     }
-}
-
-/// Whether `branches` hold `branch`, told by the hash each node keeps before the two are read.
-fn held_among(branches: &[Schema], branch: &Schema) -> bool {
-    branches
-        .iter()
-        .any(|held| held.cached_hash() == branch.cached_hash() && held == branch)
 }
 
 /// Whether two object leaves differ in anything but the schemas of the keys both name.
