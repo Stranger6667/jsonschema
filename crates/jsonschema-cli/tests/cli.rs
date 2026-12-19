@@ -3500,7 +3500,7 @@ fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> V
     json!({"anyOf": alternatives})
 }
 
-fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
+fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) -> Value {
     let alternatives: Vec<Value> = (0..kinds)
         .map(|kind| {
             json!({
@@ -3519,7 +3519,7 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
         "$defs": {
             "Root": {
                 "type": "object",
-                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": {"type": "integer"}},
+                "properties": {"expr": {"$ref": "#/$defs/Node"}, "span": span},
                 "required": required
             },
             "Node": {"oneOf": alternatives}
@@ -3554,8 +3554,8 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str]) -> Value {
     "too many alternatives to combine"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"]),
-    &expression_tree_of_many_kinds(128, &["expr", "span"]),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"})),
     "compare_undecided_too_many_recursive_references";
     "too many recursive references"
 )]

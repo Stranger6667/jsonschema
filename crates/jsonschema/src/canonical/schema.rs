@@ -192,6 +192,10 @@ const COVERS_RESTRICTION_BUDGET: u64 = 2_000;
 /// restriction may spend, a tenth of the difference it runs ahead of, so a search that finds
 /// nothing adds little to a comparison that ends undecided.
 const COVERS_REFUTING_VALUE_BUDGET: u64 = 2_000;
+/// Intersections `covers` may spend proving the coverage on the parts the two sides hold in the
+/// same places: what one restriction may spend, so a proof that fails adds little to a comparison
+/// that goes on to look for a refuting value.
+const COVERS_PROOF_IN_STEP_BUDGET: u64 = 2_000;
 /// How many properties deep `covers` looks for a single restriction to refute with.
 const RESTRICTION_DEPTH: usize = 4;
 /// How many objects deep `satisfiability` looks for the values required keys need.
@@ -1319,6 +1323,22 @@ impl CanonicalSchema {
             }
             None => merged,
         };
+        // Two versions of one document differ in a few parts, each proven where it is. On a
+        // context of its own, so what the proof spends or remembers decides nothing after it.
+        if contained != Verdict::Accepts {
+            let proving = self.context_over(&merged.definitions, cyclic.clone());
+            let (proven, outgrew) = proving.capped(COVERS_PROOF_IN_STEP_BUDGET, || {
+                containment::covers_in_step(
+                    &merged.left,
+                    &merged.right,
+                    &merged.definitions,
+                    &proving,
+                )
+            });
+            if proven && !outgrew && !proving.saw_inexact_intersection() {
+                contained = Verdict::Accepts;
+            }
+        }
         if contained != Verdict::Accepts {
             contained = containment::covers_through_pointers(&merged.left, &merged.right, &context);
         }

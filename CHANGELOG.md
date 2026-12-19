@@ -48,6 +48,7 @@
 - `Registry` preparation overflowing the stack on a `$ref` to a deeply nested schema outside subschema keywords.
 - `Resolver::lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
 - `CanonicalSchema::covers` returning `Unknown` instead of `No` for two versions of a large schema that differ in a few places.
+- `CanonicalSchema::covers` returning `Unknown` instead of `Yes` for two versions of a schema that differ inside one branch of an `anyOf` or `oneOf` with several object branches.
 
 ### Performance
 
