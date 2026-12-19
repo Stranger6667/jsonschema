@@ -1,0 +1,7 @@
+error: An Open API document is not a schema. Add `pointer` naming a Schema Object in it
+ --> tests/ui/openapi_without_pointer.rs:1:1
+  |
+1 | #[jsonschema::validator(openapi = r#"{"openapi":"3.1.0","components":{"schemas":{"Name":{"type":"string"}}}}"#)]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `jsonschema::validator` (in Nightly builds, run with -Z macro-backtrace for more info)

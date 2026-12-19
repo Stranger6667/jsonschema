@@ -13,6 +13,8 @@ use std::{
 };
 
 use jsonschema_graph::{ExclusiveEdges, Keyword, NodeId, Position, SchemaGraph, SharedInstances};
+use referencing::uri::pointer_reference;
+use serde_json::Value;
 
 use super::{
     emit::ValueEmitter,
@@ -36,13 +38,17 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
     let base_uri = ctx.current_base_uri.clone();
     let draft = ctx.draft;
     let config = ctx.config;
+    let reference = config.pointer.as_deref().map(pointer_reference);
     let root = config
         .registry
         .resolver((*base_uri).clone())
-        .lookup("")
+        .lookup(reference.as_deref().unwrap_or(""))
         .expect("the root schema is in the registry");
-    // A reference that does not resolve fails when its code compiles, with an error naming it.
-    let Ok(graph) = SchemaGraph::build(root) else {
+    // A pointer to a value that is not a schema fails when its code compiles, and so does a
+    // reference that does not resolve, with an error naming it.
+    let is_schema =
+        config.pointer.is_none() || matches!(root.contents(), Value::Object(_) | Value::Bool(_));
+    let Some(graph) = is_schema.then(|| SchemaGraph::build(root).ok()).flatten() else {
         return RefCycles {
             revisited: HashSet::new(),
             same_instance: HashSet::new(),

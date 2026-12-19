@@ -2376,6 +2376,10 @@ pub mod generated {
         /// enter its cycle guard.
         #[serde(default)]
         root_function: Option<usize>,
+        /// The resource of the root's document in `resources`, when the root sits in another one:
+        /// it is in the dynamic scope from the start.
+        #[serde(default)]
+        root_scope: Option<usize>,
         /// References track the dynamic scope, since a `$dynamicRef`, a `$recursiveRef` or
         /// generated code reads it.
         #[serde(default)]
@@ -2594,6 +2598,8 @@ pub mod generated {
         functions: Box<[Function]>,
         /// `Tables::root_function`.
         root_function: Option<usize>,
+        /// `Tables::root_scope`.
+        root_scope: Option<usize>,
         resources: Box<[ResourceTable]>,
         /// References track the dynamic scope, since a `$dynamicRef`, a `$recursiveRef` or
         /// generated code reads it.
@@ -2704,6 +2710,7 @@ pub mod generated {
             schemas: schemas.into_boxed_slice(),
             functions: tables.functions.into_boxed_slice(),
             root_function: tables.root_function,
+            root_scope: tables.root_scope,
             resources: tables.resources.into_boxed_slice(),
             keeps_scope: tables.keeps_scope,
             schema_units: schema_units.into_boxed_slice(),
@@ -2934,6 +2941,16 @@ pub mod generated {
                 .map(|error| error.evaluation_path().as_str())
                 .collect();
             let (reported, by_visit) = index(built, &errors, &paths);
+            // A root inside its document reports its units by their pointers below it.
+            let rebases = match built.schemas[0].keyword.as_str().len() {
+                0 => Vec::new(),
+                strip => vec![Rebase {
+                    strip,
+                    prefix: Location::new(),
+                    site: 0,
+                    id: Cell::new(0),
+                }],
+            };
             Evaluator {
                 built,
                 checks,
@@ -2943,10 +2960,10 @@ pub mod generated {
                 reported,
                 by_visit,
                 arena: EvaluationArena::default(),
-                rebases: Vec::new(),
+                rebases,
                 function: built.root_function,
                 active: Vec::new(),
-                scope: Vec::new(),
+                scope: built.root_scope.into_iter().collect(),
                 rebased_paths: RefCell::default(),
                 rebased_calls: Cell::new(0),
                 rebase_ids: RefCell::default(),

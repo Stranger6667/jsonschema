@@ -2643,7 +2643,7 @@ fn reference_at<R, F: Json>(
     }
     Ok(uri::resolve_against(
         &resource.borrow(),
-        &keywords::ref_::pointer_reference(pointer),
+        &uri::pointer_reference(pointer),
     )?)
 }
 
@@ -2718,7 +2718,7 @@ fn build_validator_at_with_registry<R, F: Json>(
         .into());
     }
     let (target, target_resolver, draft) = resolver
-        .lookup(&keywords::ref_::pointer_reference(pointer))?
+        .lookup(&uri::pointer_reference(pointer))?
         .into_inner();
     if config.validate_schema {
         validate_schema(draft, target, config.validate_formats())?;

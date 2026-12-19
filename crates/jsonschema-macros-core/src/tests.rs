@@ -88,6 +88,7 @@ pub(crate) fn test_config_with_draft(schema: Value, draft: Draft) -> CodegenConf
 
     CodegenConfig {
         schema,
+        pointer: None,
         registry,
         base_uri,
         draft,
@@ -297,7 +298,7 @@ fn config_rejects_unknown_attribute() {
 
     assert_eq!(
         error.to_string(),
-        "Expected `path`, `schema`, `draft`, `backend`, `base_uri`, `resources`, `vocabularies`, `validate_formats`, `formats`, `keywords`, `content_media_types`, `content_encodings`, `ignore_unknown_formats`, `email_options`, `pattern_options`, or `methods` attribute"
+        "Expected `path`, `schema`, `openapi`, `openapi_path`, `pointer`, `draft`, `backend`, `base_uri`, `resources`, `vocabularies`, `validate_formats`, `formats`, `keywords`, `content_media_types`, `content_encodings`, `ignore_unknown_formats`, `email_options`, `pattern_options`, or `methods` attribute"
     );
 }
 

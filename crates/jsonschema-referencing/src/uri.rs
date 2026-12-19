@@ -59,3 +59,12 @@ pub(crate) static DEFAULT_ROOT_URI: LazyLock<Uri<String>> =
 pub type EncodedString = EStr<Fragment>;
 /// Reusable buffer for building a percent-encoded fragment.
 pub type EncodedBuffer = EString<Fragment>;
+
+/// The reference that names the escaped JSON Pointer `pointer` in the same document.
+#[doc(hidden)]
+#[must_use]
+pub fn pointer_reference(pointer: &str) -> String {
+    let mut fragment = EncodedBuffer::new();
+    fragment.encode_str::<Path>(pointer);
+    format!("#{}", fragment.as_str())
+}

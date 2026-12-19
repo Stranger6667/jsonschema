@@ -11,6 +11,7 @@
 - `canonical::PreparedOpenApi::resolver` for resolving references written in a prepared Open API document.
 - `ValidationOptions::build_at` for building a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document.
 - `openapi` and `openapi_path` entries in `resources` of `#[jsonschema::validator]` for Open API documents.
+- `pointer`, `openapi` and `openapi_path` attributes of `#[jsonschema::validator]` for generating a validator for the schema at a JSON Pointer of a document, such as a Schema Object of an Open API document.
 - `canonical::CanonicalizeOptions::should_ignore_unknown_formats` for reading a `format` without a built-in check as an annotation.
 - **CLI**: `--ignore-unknown-formats` for `jsonschema-cli canonicalize` and `jsonschema-cli compare`.
 

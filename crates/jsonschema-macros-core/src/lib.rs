@@ -16,7 +16,7 @@ mod codegen;
 mod context;
 #[cfg(test)]
 mod tests;
-use referencing::{uri, Draft, OpenApi, Registry};
+use referencing::{uri, Draft, OpenApi, Registry, Uri};
 
 /// Expand `#[jsonschema::validator(...)]`. `attr` is the attribute arguments, `item` the annotated
 /// struct; returns the struct with its generated impl (or a `compile_error!`).
@@ -64,6 +64,7 @@ pub mod bench {
             .map(Arc::new)
             .expect("valid uri");
         Input(CodegenConfig {
+            pointer: None,
             schema,
             registry,
             base_uri,
@@ -109,6 +110,10 @@ fn registry_error(error: referencing::Error) -> syn::Error {
 
 struct Config {
     source: SchemaSource,
+    /// The source is an Open API document, not a schema.
+    openapi: bool,
+    /// JSON Pointer of the schema to validate against in the source.
+    pointer: Option<LitStr>,
     draft: Option<syn::Expr>,
     base_uri: Option<LitStr>,
     resources: Vec<ResourceEntry>,
@@ -138,6 +143,8 @@ enum SchemaSource {
     Path(LitStr),
     Schema(LitStr),
 }
+
+const DUPLICATE_SOURCE: &str = "Schema source is already specified. Use exactly one of `path`, `schema`, `openapi` or `openapi_path`";
 
 enum ResourceContent {
     Schema(String),
@@ -576,6 +583,8 @@ fn parse_methods(input: ParseStream) -> syn::Result<context::MethodGates> {
 impl Parse for Config {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut schema_source = None;
+        let mut openapi = false;
+        let mut pointer = None;
         let mut draft = None;
         let mut backend = Backend::default();
         let mut base_uri = None;
@@ -604,27 +613,27 @@ impl Parse for Config {
             }
 
             match key_name.as_str() {
-                "path" => {
+                "path" | "openapi_path" => {
                     if schema_source.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            ident,
-                            "Schema source is already specified. Use exactly one of `path` or `schema`",
-                        ));
+                        return Err(syn::Error::new_spanned(ident, DUPLICATE_SOURCE));
                     }
                     input.parse::<Token![=]>()?;
                     let value: LitStr = input.parse()?;
                     schema_source = Some(SchemaSource::Path(value));
+                    openapi = key_name == "openapi_path";
                 }
-                "schema" => {
+                "schema" | "openapi" => {
                     if schema_source.is_some() {
-                        return Err(syn::Error::new_spanned(
-                            ident,
-                            "Schema source is already specified. Use exactly one of `path` or `schema`",
-                        ));
+                        return Err(syn::Error::new_spanned(ident, DUPLICATE_SOURCE));
                     }
                     input.parse::<Token![=]>()?;
                     let value: LitStr = input.parse()?;
                     schema_source = Some(SchemaSource::Schema(value));
+                    openapi = key_name == "openapi";
+                }
+                "pointer" => {
+                    input.parse::<Token![=]>()?;
+                    pointer = Some(input.parse::<LitStr>()?);
                 }
                 "draft" => {
                     input.parse::<Token![=]>()?;
@@ -772,7 +781,7 @@ impl Parse for Config {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         ident,
-                        "Expected `path`, `schema`, `draft`, `backend`, `base_uri`, `resources`, `vocabularies`, `validate_formats`, `formats`, `keywords`, `content_media_types`, `content_encodings`, `ignore_unknown_formats`, `email_options`, `pattern_options`, or `methods` attribute",
+                        "Expected `path`, `schema`, `openapi`, `openapi_path`, `pointer`, `draft`, `backend`, `base_uri`, `resources`, `vocabularies`, `validate_formats`, `formats`, `keywords`, `content_media_types`, `content_encodings`, `ignore_unknown_formats`, `email_options`, `pattern_options`, or `methods` attribute",
                     ));
                 }
             }
@@ -785,12 +794,20 @@ impl Parse for Config {
         let schema_source = schema_source.ok_or_else(|| {
             syn::Error::new(
                 input.span(),
-                "Missing required `path` or `schema` attribute",
+                "Missing required `path`, `schema`, `openapi` or `openapi_path` attribute",
             )
         })?;
+        if openapi && pointer.is_none() {
+            return Err(syn::Error::new(
+                input.span(),
+                "An Open API document is not a schema. Add `pointer` naming a Schema Object in it",
+            ));
+        }
 
         Ok(Config {
             source: schema_source,
+            openapi,
+            pointer,
             draft,
             base_uri,
             resources,
@@ -872,9 +889,12 @@ so the generated methods cannot depend on type parameters",
     })?;
 
     // Each resource is in its own draft, an Open API document in its `jsonSchemaDialect`.
-    let mut builder = Registry::new()
-        .add(base_uri.as_ref(), draft.create_resource(schema.clone()))
-        .map_err(registry_error)?;
+    let mut builder = if attr.openapi {
+        Registry::new().add(base_uri.as_ref(), OpenApi::document(schema.clone()))
+    } else {
+        Registry::new().add(base_uri.as_ref(), draft.create_resource(schema.clone()))
+    }
+    .map_err(registry_error)?;
 
     for entry in &attr.resources {
         let schema_value: serde_json::Value = match &entry.content {
@@ -922,8 +942,16 @@ so the generated methods cannot depend on type parameters",
         .prepare()
         .map_err(registry_error)?;
 
+    let pointer = attr
+        .pointer
+        .as_ref()
+        .map(|pointer| schema_pointer(&registry, &base_uri_uri, pointer))
+        .transpose()?
+        .flatten();
+
     let config = context::CodegenConfig {
         schema,
+        pointer,
         registry,
         base_uri: Arc::new(base_uri_uri),
         draft,
@@ -1045,6 +1073,36 @@ fn number_past_f64(value: &Value) -> Option<String> {
         }),
         _ => None,
     }
+}
+
+/// The escaped JSON Pointer `pointer` names a schema of the document at `base_uri` with, or `None`
+/// for the whole document.
+fn schema_pointer(
+    registry: &Registry<'_>,
+    base_uri: &Uri<String>,
+    pointer: &LitStr,
+) -> syn::Result<Option<String>> {
+    let value = pointer.value();
+    let resolver = registry.resolver(base_uri.clone());
+    let document = resolver
+        .lookup("")
+        .map_err(|error| syn::Error::new_spanned(pointer, error.to_string()))?
+        .contents();
+    if referencing::pointer(document, &value).is_none() {
+        return Err(syn::Error::new_spanned(
+            pointer,
+            referencing::Error::PointerToNowhere { pointer: value }.to_string(),
+        ));
+    }
+    if resolver.is_openapi_document(document)
+        && !OpenApi::document(document).has_schema_object_at(&value)
+    {
+        return Err(syn::Error::new_spanned(
+            pointer,
+            referencing::Error::OutsideSchemaObjects { pointer: value }.to_string(),
+        ));
+    }
+    Ok((!value.is_empty()).then_some(value))
 }
 
 fn detect_draft(schema: &Value, draft: Option<&syn::Expr>) -> syn::Result<Draft> {

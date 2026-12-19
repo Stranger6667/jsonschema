@@ -4,7 +4,7 @@ use super::super::{
         collect_dynamic_anchor_bindings, dynamic_ref_anchor_name, get_or_create_is_valid_fn,
         DynamicAnchorBinding,
     },
-    refs::resolve_ref,
+    refs::{resolve_ref, ResolvedRef},
     stack_emit::{
         pop_dynamic_errors_n, pop_dynamic_is_valid_n, push_dynamic_errors, push_dynamic_is_valid,
     },
@@ -13,6 +13,7 @@ use super::super::{
 use crate::{codegen::emit::ValueEmitter, context::RefResultsKey};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
+use referencing::uri::pointer_reference;
 use serde_json::Value;
 
 /// Break a self-referential `$dynamicRef`/`$recursiveRef` `is_valid` cycle: a re-entry on
@@ -162,15 +163,24 @@ impl CallScope {
     }
 }
 
+/// The schema at the escaped JSON Pointer `pointer` of the root document, as a reference from the
+/// document's root reaches it, with no keyword on the evaluation path.
+pub(crate) fn compile_pointer<E: ValueEmitter>(
+    ctx: &mut CompileContext<'_, E>,
+    pointer: &str,
+) -> CompiledExpr {
+    match resolve_ref(ctx, &pointer_reference(pointer)) {
+        Ok(resolved) => compile_target(ctx, resolved, "", None),
+        Err(err) => super::super::errors::invalid_schema_expression(&err),
+    }
+}
+
 /// A static reference, through the `keyword` that holds it.
 fn compile_at<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
     keyword: &'static str,
 ) -> CompiledExpr {
-    let err_instance = E::err_instance(format_ident!("instance"));
-    let node = E::node_param(None);
-    let node_address = E::node_address(format_ident!("instance"));
     let Some(reference) = value.as_str() else {
         return super::super::errors::invalid_schema_expected_string_keyword_expression("$ref");
     };
@@ -195,6 +205,22 @@ fn compile_at<E: ValueEmitter>(
         return CompiledExpr::always_true();
     }
 
+    let schema_path = ctx.schema_path_for_keyword(keyword);
+    compile_target(ctx, resolved, &schema_path, Some(keyword))
+}
+
+/// The code running the reference target `resolved`, whose errors go below `schema_path` on the
+/// evaluation path: the path of the `keyword` reaching it, where there is one.
+fn compile_target<E: ValueEmitter>(
+    ctx: &mut CompileContext<'_, E>,
+    resolved: ResolvedRef<'_>,
+    schema_path: &str,
+    keyword: Option<&'static str>,
+) -> CompiledExpr {
+    let err_instance = E::err_instance(format_ident!("instance"));
+    let node = E::node_param(None);
+    let node_address = E::node_address(format_ident!("instance"));
+
     let func_name = get_or_create_is_valid_fn(
         ctx,
         &resolved.location,
@@ -210,7 +236,6 @@ fn compile_at<E: ValueEmitter>(
         Vec::new()
     };
 
-    let schema_path = ctx.schema_path_for_keyword(keyword);
     let site = quote! { #schema_path };
     // A target still compiling closes a cycle, and gets its error function once it compiles.
     let cycle = ctx.is_valid_fns.is_compiling(&resolved.location);
@@ -263,7 +288,7 @@ fn compile_at<E: ValueEmitter>(
                 )
             }
         } else {
-            CompiledExpr::from_bool_expr(is_valid, &schema_path, &err_instance)
+            CompiledExpr::from_bool_expr(is_valid, schema_path, &err_instance)
         }
     } else {
         let errors_ident = format_ident!("{}_errors", func_name);
@@ -280,13 +305,16 @@ fn compile_at<E: ValueEmitter>(
                 ),
             )
         } else if cycle || ctx.is_valid_fns.get_errors_body(&func_name).is_some() {
-            ref_check(
+            let check = ref_check(
                 is_valid,
                 call_errors(&quote! { #errors_ident(instance, __path, __errors, #site) }),
-            )
-            .with_ref_errors(RefErrors::Call(func_name, keyword))
+            );
+            match keyword {
+                Some(keyword) => check.with_ref_errors(RefErrors::Call(func_name, keyword)),
+                None => check,
+            }
         } else {
-            CompiledExpr::from_bool_expr(is_valid, &schema_path, &err_instance)
+            CompiledExpr::from_bool_expr(is_valid, schema_path, &err_instance)
         }
     }
 }

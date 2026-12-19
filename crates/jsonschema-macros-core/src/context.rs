@@ -210,6 +210,8 @@ impl Default for MethodGates {
 /// Immutable configuration built from macro attributes.
 pub(crate) struct CodegenConfig {
     pub(crate) schema: serde_json::Value,
+    /// Escaped JSON Pointer of the schema to generate code for, where it is not `schema` itself.
+    pub(crate) pointer: Option<String>,
     pub(crate) registry: Registry<'static>,
     pub(crate) base_uri: Arc<Uri<String>>,
     pub(crate) draft: Draft,

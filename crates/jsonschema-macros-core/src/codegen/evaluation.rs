@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use referencing::{write_escaped_str, Draft, Uri, VocabularySet};
+use referencing::{uri::pointer_reference, write_escaped_str, Draft, Uri, VocabularySet};
 use serde_json::{json, Map, Value};
 use std::{
     borrow::Cow,
@@ -280,6 +280,8 @@ struct Tree {
     based: bool,
     /// Each resource a schema sits in, the root's first.
     resources: Vec<TreeResource>,
+    /// The resource of the root's document, when the root sits in another one.
+    root_scope: Option<usize>,
     resource_ids: HashMap<String, usize>,
     /// The location of each reference target's code a `$ref` enters.
     functions: Vec<String>,
@@ -929,7 +931,7 @@ impl Tree {
                         .expect("a resource's root resolves")
                         .into_inner();
                     self.resources[index].recursive = draft.supports_recursive_ref_keyword()
-                        && contents.get("$recursiveAnchor") == Some(&Value::Bool(true));
+                        && resolver.has_recursive_anchor(contents);
                     let root = self.add_in(ctx, &base, draft, contents, String::new())?;
                     self.resources[index].root = Some(root);
                 }
@@ -1076,16 +1078,30 @@ pub(super) fn compile<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
 ) -> syn::Result<TokenStream> {
     let config = ctx.config;
-    // The registry's copy, which the code of reference targets compiles from: a schema has one
-    // address in both.
-    let root = config
-        .registry
-        .resolver((*config.base_uri).clone())
-        .lookup("")
-        .map_err(|error| syn::Error::new(proc_macro2::Span::call_site(), error.to_string()))?
-        .contents();
     let mut tree = Tree::default();
-    tree.add(ctx, root, String::new())?;
+    if let Some(pointer) = &config.pointer {
+        let reference = pointer_reference(pointer);
+        let resolved = resolve_ref(ctx, &reference)
+            .map_err(|error| syn::Error::new(proc_macro2::Span::call_site(), error))?;
+        tree.add_reference(ctx, &reference)?;
+        // The document's root stays in the dynamic scope, as below a reference leaving it.
+        let document = resolve_ref(ctx, "#")
+            .map_err(|error| syn::Error::new(proc_macro2::Span::call_site(), error))?
+            .base_uri;
+        if document != resolved.base_uri {
+            tree.root_scope = Some(ctx.with_base_uri_scope(document, |ctx| tree.resource(ctx)));
+        }
+    } else {
+        // The registry's copy, which the code of reference targets compiles from: a schema has
+        // one address in both.
+        let root = config
+            .registry
+            .resolver((*config.base_uri).clone())
+            .lookup("")
+            .map_err(|error| syn::Error::new(proc_macro2::Span::call_site(), error.to_string()))?
+            .contents();
+        tree.add(ctx, root, String::new())?;
+    }
     tree.add_scope_targets(ctx)?;
     tree.mark_references_leaving_their_resource();
     // Every error comes from a unit reporting it itself.
@@ -1277,6 +1293,9 @@ pub(super) fn compile<E: ValueEmitter>(
         .and_then(|location| tree.function_ids.get(location))
     {
         tables["root_function"] = json!(function);
+    }
+    if let Some(resource) = tree.root_scope {
+        tables["root_scope"] = json!(resource);
     }
     let scope = scope_stacks(ctx, &tree.resources);
     let dynamic = tree.units.iter().any(|unit| {

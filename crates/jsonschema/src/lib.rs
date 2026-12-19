@@ -168,7 +168,10 @@
 //! Supported macro attributes; each mirrors the matching [`ValidationOptions`] builder method,
 //! which documents its behavior and defaults:
 //!
-//! - schema source (exactly one required): `path = "..."` (file) or `schema = r#"..."#` (inline)
+//! - schema source (exactly one required): `path = "..."` (file) or `schema = r#"..."#` (inline);
+//!   `openapi_path` and `openapi` in their place take an Open API document, see [`OpenApi`]
+//! - `pointer = "/components/schemas/User"`, the JSON Pointer of the schema to validate against
+//!   in the source -> [`ValidationOptions::build_at`]
 //! - `backend = SerdeJson|Pyo3|Magnus` (default: `SerdeJson`), the representation the generated
 //!   validator reads; `Pyo3` needs the `pyo3` feature (see
 //!   [Python Extension Modules](#python-extension-modules)) and `Magnus` the `magnus` feature (see
