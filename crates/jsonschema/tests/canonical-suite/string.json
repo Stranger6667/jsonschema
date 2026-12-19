@@ -446,6 +446,100 @@
     ]
   },
   {
+    "description": "ir: the values a string type excludes, added back beside it, restore the type",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["a", "b"]}}, {"enum": ["a", "b"]}]},
+      {"type": "string"}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"},
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "b", "valid": true},
+      {"data": "c", "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: one excluded value added back leaves the other exclusions",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["a", "b"]}}, {"const": "a"}]},
+      {"type": "string", "not": {"enum": ["b"]}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["b"]}},
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "b", "valid": false},
+      {"data": "c", "valid": true}
+    ]
+  },
+  {
+    "description": "ir: string types excluding different values exclude the values both do",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["a", "b"]}}, {"type": "string", "not": {"enum": ["b", "c"]}}]},
+      {"type": "string", "not": {"enum": ["b"]}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["b"]}},
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "b", "valid": false},
+      {"data": "c", "valid": true}
+    ]
+  },
+  {
+    "description": "ir: string types sharing no excluded value are the type",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["a"]}}, {"type": "string", "not": {"enum": ["b"]}}]},
+      {"type": "string"}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"},
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "b", "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: a string type excluding the empty string beside one excluding another value is the type",
+    "schemas": [
+      {"anyOf": [{"type": "string", "minLength": 1}, {"type": "string", "not": {"enum": ["a"]}}]},
+      {"anyOf": [{"type": "string", "not": {"enum": [""]}}, {"type": "string", "not": {"enum": ["a"]}}]},
+      {"type": "string"}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"},
+    "tests": [
+      {"data": "", "valid": true},
+      {"data": "a", "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: string types excluding the empty string and different values exclude the values both do",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["", "a", "b"]}}, {"type": "string", "not": {"enum": ["b", "c"]}}]},
+      {"type": "string", "not": {"enum": ["b"]}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["b"]}},
+    "tests": [
+      {"data": "", "valid": true},
+      {"data": "a", "valid": true},
+      {"data": "b", "valid": false},
+      {"data": "c", "valid": true}
+    ]
+  },
+  {
+    "description": "ir: an excluded empty string added back leaves the other exclusions",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"enum": ["", "a"]}}, {"const": ""}]},
+      {"type": "string", "not": {"enum": ["a"]}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["a"]}},
+    "tests": [
+      {"data": "", "valid": true},
+      {"data": "a", "valid": false},
+      {"data": "b", "valid": true}
+    ]
+  },
+  {
     "description": "ir: intersecting string leaves can produce an empty length window",
     "schema": {
       "allOf": [

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::canonical::ir::{Bounds, LengthBounds, StringFormat, StringLeaf};
+use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, StringFormat, StringLeaf};
 
 /// String leaves merged per pattern set and free of windows another one covers. Inserts are
 /// batched; the form is restored before any read, so the order in which leaves arrive cannot
@@ -31,7 +31,15 @@ impl StringLeaves {
             return;
         }
         let was_empty = self.leaves.is_empty();
-        self.leaves = merge(std::mem::take(&mut self.leaves));
+        // Each step can set up the other: one exclusion list across a group lets its windows
+        // merge, and a merged window can match another leaf's. Both only remove leaves.
+        loop {
+            let before = self.leaves.len();
+            self.leaves = merge(keep_shared_exclusions(std::mem::take(&mut self.leaves)));
+            if self.leaves.len() == before {
+                break;
+            }
+        }
         drop_covered(&mut self.leaves);
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
@@ -53,6 +61,17 @@ impl StringLeaves {
         self.leaves.retain(keep);
     }
 
+    /// Rewrite leaves in place; `rewrite` returns whether it changed the leaf. A changed leaf may
+    /// merge with another or cover one, so the form is restored before the next read.
+    pub(crate) fn rewrite(&mut self, mut rewrite: impl FnMut(&mut StringLeaf) -> bool) {
+        self.canonicalize();
+        let mut changed = false;
+        for leaf in &mut self.leaves {
+            changed |= rewrite(leaf);
+        }
+        self.canonical = !changed;
+    }
+
     /// Merging never removes the last leaf, so this reads the batch without canonicalizing.
     pub(crate) fn is_empty(&self) -> bool {
         self.leaves.is_empty()
@@ -72,6 +91,63 @@ impl IntoIterator for StringLeaves {
         self.canonicalize();
         self.leaves.into_iter()
     }
+}
+
+/// Merge leaves that differ only in the values they exclude: a string either one accepts is one
+/// that some leaf does not exclude, so the merged leaf excludes the values all of them do.
+/// ```text
+/// e.g.  anyOf [
+///         {"type": "string", "not": {"enum": ["a", "b"]}},
+///         {"type": "string", "not": {"enum": ["b", "c"]}}
+///       ]  =>  {"type": "string", "not": {"enum": ["b"]}}
+/// ```
+/// `minLength: 1` is how a leaf excludes the empty string, so it counts as one more excluded value
+/// beside a leaf with no `minLength`.
+/// ```text
+/// e.g.  anyOf [
+///         {"type": "string", "minLength": 1},
+///         {"type": "string", "not": {"enum": ["a"]}}
+///       ]  =>  {"type": "string"}
+/// ```
+fn keep_shared_exclusions(leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
+    if leaves.len() < 2 || leaves.iter().all(|leaf| leaf.excluded.is_empty()) {
+        return leaves;
+    }
+    let excludes_empty = |minimum: &Option<BoundCardinality>| {
+        minimum
+            .as_ref()
+            .is_some_and(|minimum| *minimum == BoundCardinality::from(1))
+    };
+    let same_but_exclusions = |left: &StringLeaf, right: &StringLeaf| {
+        left.lengths.maximum == right.lengths.maximum
+            && (left.lengths.minimum == right.lengths.minimum
+                || (left.lengths.minimum.is_none() && excludes_empty(&right.lengths.minimum))
+                || (right.lengths.minimum.is_none() && excludes_empty(&left.lengths.minimum)))
+            && left.patterns == right.patterns
+            && left.excluded_patterns == right.excluded_patterns
+            && left.formats == right.formats
+            && left.excluded_formats == right.excluded_formats
+            && left.content_media_types == right.content_media_types
+            && left.content_encodings == right.content_encodings
+    };
+    let mut merged: Vec<StringLeaf> = Vec::with_capacity(leaves.len());
+    for leaf in leaves {
+        match merged
+            .iter_mut()
+            .find(|existing| same_but_exclusions(existing, &leaf))
+        {
+            Some(existing) => {
+                existing
+                    .excluded
+                    .retain(|value| leaf.excluded.contains(value));
+                if leaf.lengths.minimum.is_none() {
+                    existing.lengths.minimum = None;
+                }
+            }
+            None => merged.push(leaf),
+        }
+    }
+    merged
 }
 
 /// The keywords shared by a merge group; only the length window differs within one.
