@@ -108,6 +108,8 @@ pub(crate) struct CanonicalizationContext {
     /// Whether the caller said to assert `format` or not, which then holds in every resource.
     /// `None` leaves it to each resource's draft.
     format_assertion: Option<bool>,
+    /// Whether a format without a checker asserts nothing.
+    ignore_unknown_formats: bool,
     /// The draft of the resource the schema this run reads belongs to, where the run reads a
     /// schema selected out of a document rather than the document.
     selected_from: Option<Draft>,
@@ -194,6 +196,7 @@ impl CanonicalizationContext {
             pattern_options,
             validate_formats,
             format_assertion: None,
+            ignore_unknown_formats: false,
             selected_from: None,
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
@@ -559,6 +562,20 @@ impl CanonicalizationContext {
         Self::new(self.draft, self.pattern_options, self.validate_formats)
             .reading_integers(self.integers)
             .asserting_formats_as_told(self.format_assertion)
+            .ignoring_unknown_formats(self.ignore_unknown_formats)
+    }
+
+    /// The same context reading a format without a checker as asserting nothing when `ignored`.
+    #[must_use]
+    pub(crate) fn ignoring_unknown_formats(mut self, ignored: bool) -> Self {
+        self.ignore_unknown_formats = ignored;
+        self.generation = next_generation();
+        self
+    }
+
+    /// Whether `format` asserts nothing: it has no checker and the caller said none will check it.
+    pub(crate) fn ignores_format(&self, format: &StringFormat) -> bool {
+        self.ignore_unknown_formats && format.is_valid("").is_none()
     }
 
     #[must_use]

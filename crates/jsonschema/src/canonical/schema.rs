@@ -457,6 +457,7 @@ pub struct CanonicalSchema {
     integers: IntegerRule,
     pattern_options: PatternEngineOptions,
     validate_formats: bool,
+    ignore_unknown_formats: bool,
     /// Shared with every child handle.
     document: Document,
 }
@@ -468,6 +469,7 @@ impl PartialEq for CanonicalSchema {
         self.draft == other.draft
             && self.integers == other.integers
             && self.validate_formats == other.validate_formats
+            && self.ignore_unknown_formats == other.ignore_unknown_formats
             && self.pattern_options == other.pattern_options
             && self.inner == other.inner
             && self.reads_same_document_as(other)
@@ -489,6 +491,10 @@ impl Ord for CanonicalSchema {
             .then_with(|| self.draft.cmp(&other.draft))
             .then_with(|| self.integers.cmp(&other.integers))
             .then_with(|| self.validate_formats.cmp(&other.validate_formats))
+            .then_with(|| {
+                self.ignore_unknown_formats
+                    .cmp(&other.ignore_unknown_formats)
+            })
             .then_with(|| self.pattern_options.cmp(&other.pattern_options))
             // A node is told apart by the part of its document it can read, so two written the same
             // way and reading the same bodies are one schema whichever documents they came out of.
@@ -510,6 +516,7 @@ impl Hash for CanonicalSchema {
         self.draft.hash(state);
         self.integers.hash(state);
         self.validate_formats.hash(state);
+        self.ignore_unknown_formats.hash(state);
         self.pattern_options.hash(state);
     }
 }
@@ -522,6 +529,7 @@ impl CanonicalSchema {
         integers: IntegerRule,
         pattern_options: PatternEngineOptions,
         validate_formats: bool,
+        ignore_unknown_formats: bool,
         definitions: Arc<DefinitionMap>,
         local: Arc<BTreeSet<Arc<str>>>,
     ) -> Self {
@@ -536,6 +544,7 @@ impl CanonicalSchema {
             integers,
             pattern_options,
             validate_formats,
+            ignore_unknown_formats,
             document,
         }
     }
@@ -547,6 +556,7 @@ impl CanonicalSchema {
         integers: IntegerRule,
         pattern_options: PatternEngineOptions,
         validate_formats: bool,
+        ignore_unknown_formats: bool,
         document: Document,
     ) -> Self {
         Self {
@@ -555,6 +565,7 @@ impl CanonicalSchema {
             integers,
             pattern_options,
             validate_formats,
+            ignore_unknown_formats,
             document,
         }
     }
@@ -585,6 +596,7 @@ impl CanonicalSchema {
             self.integers,
             self.pattern_options,
             self.validate_formats,
+            self.ignore_unknown_formats,
             Document {
                 root,
                 definitions: Arc::new(definitions),
@@ -976,6 +988,7 @@ impl CanonicalSchema {
             self.integers,
             self.pattern_options,
             self.validate_formats,
+            self.ignore_unknown_formats,
             self.document.clone(),
         )
     }
@@ -1244,6 +1257,7 @@ impl CanonicalSchema {
             self.integers,
             self.pattern_options,
             self.validate_formats,
+            self.ignore_unknown_formats,
             document,
         ))
     }
@@ -1409,6 +1423,7 @@ impl CanonicalSchema {
                 self.integers,
                 self.pattern_options,
                 self.validate_formats,
+                self.ignore_unknown_formats,
                 document,
             );
             match left_over.satisfiability() {
@@ -1518,6 +1533,7 @@ impl CanonicalSchema {
             self.integers,
             self.pattern_options,
             self.validate_formats,
+            self.ignore_unknown_formats,
             Arc::new(definitions),
             local,
         ))
@@ -1599,6 +1615,7 @@ impl CanonicalSchema {
     ) -> CanonicalizationContext {
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .reading_integers(self.integers)
+            .ignoring_unknown_formats(self.ignore_unknown_formats)
             .resolving(Arc::clone(definitions), cyclic)
     }
 
@@ -1648,7 +1665,8 @@ impl CanonicalSchema {
             };
         }
         let context = CanonicalizationContext::new(draft, self.pattern_options, validate_formats)
-            .reading_integers(integers);
+            .reading_integers(integers)
+            .ignoring_unknown_formats(self.ignore_unknown_formats);
         let read = |schema: &Schema| draft4::under_draft4(schema, &context);
         Self {
             inner: read(&self.inner),
@@ -1656,6 +1674,7 @@ impl CanonicalSchema {
             integers,
             pattern_options: self.pattern_options,
             validate_formats,
+            ignore_unknown_formats: self.ignore_unknown_formats,
             document: Document {
                 root: read(&self.document.root),
                 definitions: Arc::new(
@@ -1685,6 +1704,8 @@ impl CanonicalSchema {
             }
         } else if self.validate_formats != other.validate_formats {
             OperandMismatch::FormatAssertions
+        } else if self.ignore_unknown_formats != other.ignore_unknown_formats {
+            OperandMismatch::UnknownFormats
         } else if self.pattern_options != other.pattern_options {
             OperandMismatch::PatternEngine
         } else {

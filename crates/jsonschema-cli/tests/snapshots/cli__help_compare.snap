@@ -39,6 +39,9 @@ Options:
       --no-assert-format
           Turn OFF format validation
 
+      --ignore-unknown-formats
+          Treat a `format` without a built-in check as asserting nothing
+
       --resource <[URI=]FILE>
           Register an external schema resource (may be repeated)
 

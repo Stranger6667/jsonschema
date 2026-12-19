@@ -195,6 +195,7 @@ jsonschema-cli canonicalize [OPTIONS] <SCHEMA>
 | `--at <POINTER>` | Canonicalize only the subschema at this JSON Pointer |
 | `-d, --draft <DRAFT>` | Enforce a specific draft (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
+| `--ignore-unknown-formats` | Treat a `format` without a built-in check as asserting nothing |
 | `-o, --output <FILE>` | Write result to file instead of stdout |
 | `--offline` | Refuse to fetch remote `$ref` targets |
 | `--connect-timeout`, `--timeout`, `-k`, `--cacert` | Same as `validate` |
@@ -292,6 +293,7 @@ schema to a later draft is reported as a widening.
 | `--allow-undecided` | Exit with `0` when a change named by `--fail-on` could not be decided |
 | `-d, --draft <DRAFT>` | Enforce a specific draft on both schemas (`4`, `6`, `7`, `2019`, `2020`) |
 | `--assert-format` / `--no-assert-format` | Turn `format` validation on or off (default: on for Drafts 4, 6 and 7, off for 2019-09 and 2020-12) |
+| `--ignore-unknown-formats` | Treat a `format` without a built-in check as asserting nothing |
 | `--output <OUTPUT>` | `text` (default), `json`, or `github`: the text report and a GitHub Actions annotation per finding |
 | `--resource <[URI=]FILE>` | Register an external schema resource under `URI`, or under its own `$id` (repeatable) |
 | `--offline` | Refuse to fetch references outside `--resource` |

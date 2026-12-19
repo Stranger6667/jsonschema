@@ -15,6 +15,8 @@ pub enum OperandMismatch {
     },
     /// One operand asserts `format`, the other annotates it.
     FormatAssertions,
+    /// One operand ignores formats without a checker, the other does not.
+    UnknownFormats,
     /// The operands were canonicalized with different pattern engines.
     PatternEngine,
     /// The operands resolve one external resource to different schemas. A `$defs` key is private
@@ -32,6 +34,9 @@ impl std::fmt::Display for OperandMismatch {
                 write!(f, "operands canonicalized under {left:?} and {right:?}")
             }
             Self::FormatAssertions => f.write_str("operands disagree on whether `format` asserts"),
+            Self::UnknownFormats => {
+                f.write_str("operands disagree on whether to ignore unknown formats")
+            }
             Self::PatternEngine => {
                 f.write_str("operands canonicalized with different pattern engines")
             }

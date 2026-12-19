@@ -1134,6 +1134,7 @@ fn build_options<'r>(
     py: Python<'_>,
     draft: Option<u8>,
     validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
     retriever: Option<&Bound<'_, PyAny>>,
     registry: Option<&'r crate::registry::Registry>,
@@ -1152,6 +1153,9 @@ fn build_options<'r>(
     }
     if let Some(validate_formats) = validate_formats {
         options = options.should_validate_formats(validate_formats);
+    }
+    if let Some(ignore_unknown_formats) = ignore_unknown_formats {
+        options = options.should_ignore_unknown_formats(ignore_unknown_formats);
     }
     if let Some(retriever) = retriever {
         let func = crate::retriever::into_retriever(retriever)?;
@@ -1185,7 +1189,7 @@ fn build_options<'r>(
     Ok(options)
 }
 
-/// find_unsatisfiable(schema, /, *, draft=None, validate_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// find_unsatisfiable(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Map the JSON Pointer of each subschema that accepts no value to the reason.
 ///
@@ -1195,11 +1199,12 @@ fn build_options<'r>(
 /// Raises :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn find_unsatisfiable(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
     validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
     retriever: Option<&Bound<'_, PyAny>>,
     registry: Option<&crate::registry::Registry>,
@@ -1211,6 +1216,7 @@ pub(crate) fn find_unsatisfiable(
         schema.py(),
         draft,
         validate_formats,
+        ignore_unknown_formats,
         pattern_options,
         retriever,
         registry,
@@ -1231,7 +1237,7 @@ pub(crate) fn find_unsatisfiable(
         .map_err(|error| canonicalization_error(schema.py(), error))
 }
 
-/// canonicalize(schema, /, *, draft=None, validate_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// canonicalize(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Parse and normalize a JSON Schema to its canonical form.
 ///
@@ -1239,11 +1245,12 @@ pub(crate) fn find_unsatisfiable(
 /// :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`canonical.CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn canonicalize(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
     validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
     retriever: Option<&Bound<'_, PyAny>>,
     registry: Option<&crate::registry::Registry>,
@@ -1255,6 +1262,7 @@ pub(crate) fn canonicalize(
         schema.py(),
         draft,
         validate_formats,
+        ignore_unknown_formats,
         pattern_options,
         retriever,
         registry,

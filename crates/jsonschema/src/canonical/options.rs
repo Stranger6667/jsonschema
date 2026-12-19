@@ -63,6 +63,7 @@ pub struct CanonicalizeOptions<'r> {
     pattern_options: PatternEngineOptions,
     draft: Option<Draft>,
     validate_formats: Option<bool>,
+    ignore_unknown_formats: bool,
 }
 
 impl<'r> CanonicalizeOptions<'r> {
@@ -110,6 +111,16 @@ impl<'r> CanonicalizeOptions<'r> {
     #[must_use]
     pub fn should_validate_formats(mut self, enabled: bool) -> Self {
         self.validate_formats = Some(enabled);
+        self
+    }
+
+    /// Set whether a `format` without a built-in check asserts nothing. Off by default.
+    ///
+    /// Left off, a custom check may reject any string under such a format, so a comparison that
+    /// depends on one stays undecided. Turn it on when nothing checks those formats.
+    #[must_use]
+    pub fn should_ignore_unknown_formats(mut self, enabled: bool) -> Self {
+        self.ignore_unknown_formats = enabled;
         self
     }
 
@@ -278,6 +289,7 @@ pub struct PreparedDocument<'a> {
     validate_formats: bool,
     /// What the caller said about asserting `format`, if anything.
     format_assertion: Option<bool>,
+    ignore_unknown_formats: bool,
     // `None` when the draft is unknown: nothing resolves, and every selection stays verbatim.
     resolution: Option<(Registry<'a>, Uri<String>)>,
     regexes: SharedRegexes,
@@ -304,6 +316,7 @@ impl<'a> PreparedDocument<'a> {
                 .validate_formats
                 .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
             format_assertion: options.validate_formats,
+            ignore_unknown_formats: options.ignore_unknown_formats,
             resolution,
             regexes: SharedRegexes::default(),
             seed: Mutex::new(None),
@@ -319,6 +332,7 @@ impl PreparedDocument<'_> {
             .get_or_init(|| Arc::new(parse::node_addresses(self.document)));
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .asserting_formats_as_told(self.format_assertion)
+            .ignoring_unknown_formats(self.ignore_unknown_formats)
             .sharing_regexes(Arc::clone(&self.regexes))
             .within_document(Arc::clone(nodes))
     }
@@ -503,6 +517,7 @@ impl PreparedDocument<'_> {
                 IntegerRule::of(self.draft),
                 self.pattern_options,
                 self.validate_formats,
+                self.ignore_unknown_formats,
                 Arc::new(DefinitionMap::new()),
                 Arc::new(BTreeSet::new()),
             )
@@ -574,6 +589,7 @@ impl PreparedDocument<'_> {
             integers,
             self.pattern_options,
             self.validate_formats,
+            self.ignore_unknown_formats,
             definitions,
             local,
         ))

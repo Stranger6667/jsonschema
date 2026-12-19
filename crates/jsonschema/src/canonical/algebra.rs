@@ -14,7 +14,7 @@ use crate::{
             BoundRational, CanonicalJson, ContainsConstraint, Discrete, Distinctness, Divisors,
             ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves, LengthBounds, NonEmpty,
             NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves, ObjectViolation,
-            PropertyMap, Round, Schema, SchemaKind, Side, StringLeaf, StringLeaves,
+            PropertyMap, Round, Schema, SchemaKind, Side, StringFormat, StringLeaf, StringLeaves,
             UncheckableKeyword, Verdict,
         },
         negate, parse, DefinitionMap,
@@ -3478,6 +3478,14 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
     if formats_conflict(&leaf) || patterns_conflict(&leaf) || lengths_conflict(&leaf, ctx) {
         return Schema::falsy();
     }
+    // A format that asserts nothing accepts every string, so excluding it leaves none.
+    if leaf
+        .excluded_formats
+        .iter()
+        .any(|format| ctx.ignores_format(format))
+    {
+        return Schema::falsy();
+    }
     empty_exclusion_as_minimum_length(&mut leaf);
     prune_implied_formats(&mut leaf);
     // No excluded-pattern counterpart: nothing prunes an excluded pattern that has no effect.
@@ -5771,7 +5779,7 @@ fn collect_uncheckable_string_keywords(
                 leaf.formats
                     .iter()
                     .chain(leaf.excluded_formats.iter())
-                    .filter(|format| format.is_valid("").is_none())
+                    .filter(|format| format.is_valid("").is_none() && !ctx.ignores_format(format))
                     .map(|format| Arc::from(format.as_str())),
             );
             found.extend(
@@ -6790,30 +6798,39 @@ fn string_leaf_accepts_text(
     }
     // A checker that is not there accepts every string it was asked about and so satisfies a
     // requirement and breaks an exclusion, so the two get opposite verdicts.
-    let required = |checked: Option<bool>| match (checked, uncheckable) {
+    let required = |checked: Option<bool>, reading: UncheckableKeyword| match (checked, reading) {
         (Some(accepted), _) => Verdict::from_bool(accepted),
         (None, UncheckableKeyword::Skipped) => Verdict::Accepts,
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
-    let excluded = |checked: Option<bool>| match (checked, uncheckable) {
+    let excluded = |checked: Option<bool>, reading: UncheckableKeyword| match (checked, reading) {
         (Some(accepted), _) => Verdict::from_bool(!accepted),
         (None, UncheckableKeyword::Skipped) => Verdict::Rejects,
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
+    // A format that asserts nothing is skipped whatever the caller asks: no checker decides it.
+    let reading = |format: &StringFormat| {
+        if matchers.ctx.ignores_format(format) {
+            UncheckableKeyword::Skipped
+        } else {
+            uncheckable
+        }
+    };
     Verdict::all(
         leaf.formats
             .iter()
-            .map(|format| required(matchers.ctx.format_accepts(format, text)))
+            .map(|format| required(matchers.ctx.format_accepts(format, text), reading(format)))
             .chain(
-                leaf.excluded_formats
-                    .iter()
-                    .map(|format| excluded(matchers.ctx.format_accepts(format, text))),
+                leaf.excluded_formats.iter().map(|format| {
+                    excluded(matchers.ctx.format_accepts(format, text), reading(format))
+                }),
             )
             .chain(leaf.content_media_types.iter().map(|media_type| {
                 required(
                     crate::content_media_type::DEFAULT_CONTENT_MEDIA_TYPE_CHECKS
                         .get(media_type.as_ref())
                         .map(|check| check(text)),
+                    uncheckable,
                 )
             }))
             .chain(leaf.content_encodings.iter().map(|encoding| {
@@ -6821,6 +6838,7 @@ fn string_leaf_accepts_text(
                     crate::content_encoding::DEFAULT_CONTENT_ENCODING_CHECKS_AND_CONVERTERS
                         .get(encoding.as_ref())
                         .map(|(check, _)| check(text)),
+                    uncheckable,
                 )
             })),
     )

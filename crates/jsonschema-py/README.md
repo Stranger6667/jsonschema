@@ -533,6 +533,8 @@ Use `covers` when you only need the verdict: `new.covers(old)` is `Containment.Y
 
 Some schemas are too hard to decide. Then `covers` returns an `UnknownContainmentReason` member instead of a `Containment` member, and `satisfiability()` returns an `UnknownSatisfiabilityReason` member instead of a `Satisfiability` member. The member names why. Neither proves anything: test `covers` for `Containment.YES` and treat a reason like `NO`, and test `satisfiability()` for `Satisfiability.NO` and treat a reason like `YES`. `isinstance(result, UnknownContainmentReason)` tells an unknown `covers` result apart, and `isinstance(result, UnknownSatisfiabilityReason)` an unknown `satisfiability()` result.
 
+A `format` without a built-in check may still be checked by a custom one, so a comparison that depends on it stays undecided. If nothing checks such formats, pass `ignore_unknown_formats=True` to `canonicalize` for both schemas.
+
 On a `RAW` schema, `satisfiability()` returns `UnknownSatisfiabilityReason.UNSUPPORTED_SCHEMA`. `covers`, `negate` and the set operations need a modeled schema, so they raise `UnsupportedOperand`.
 
 The operations merge the `$defs` of both operands. When the two give one key different bodies, one side's key is renamed, so a result may show a generated name.

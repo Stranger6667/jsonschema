@@ -1048,6 +1048,7 @@ def canonicalize(
     *,
     draft: int | None = None,
     validate_formats: bool | None = None,
+    ignore_unknown_formats: bool | None = None,
     pattern_options: PatternOptionsType | None = None,
     retriever: RetrieverProtocol | None = None,
     registry: Registry | None = None,
