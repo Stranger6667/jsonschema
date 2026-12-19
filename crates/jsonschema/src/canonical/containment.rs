@@ -182,10 +182,12 @@ impl<'a> ProofInStep<'a> {
                 .as_slice()
                 .iter()
                 .any(|branch| self.covers(branch, inner)),
-            // No two branches of `outer` share a value, so it accepts what their union does.
+            // No two branches of `outer` share a value, so it accepts what their union does; or
+            // the branches the two do not share never decide a value.
             (SchemaKind::OneOf(these), SchemaKind::OneOf(others)) => {
-                self.branches_share_no_value(outer, these.len())
-                    && self.some_branch_covers_each(these, others)
+                (self.branches_share_no_value(outer, these.len())
+                    && self.some_branch_covers_each(these, others))
+                    || self.differing_branches_never_match_alone(these, others)
             }
             (SchemaKind::OneOf(these), SchemaKind::AnyOf(others)) => {
                 self.branches_share_no_value(outer, these.len())
@@ -269,6 +271,60 @@ impl<'a> ProofInStep<'a> {
                 .any(|candidate| {
                     !algebra::pinned_apart(candidate, branch) && self.covers(candidate, branch)
                 })
+        })
+    }
+
+    /// Whether the two `oneOf`s accept the same values because each branch only one of them holds
+    /// lies inside two branches both hold: a value it accepts matches those two as well, so it is
+    /// never the single match, and taking it away changes no value's verdict.
+    // e.g.  outer oneOf [{"type": "object"},
+    //                    {"type": "object", "required": ["a"]},
+    //                    {"type": "object", "required": ["a", "b"]}]
+    //       inner the same with "required": ["a", "b", "c"] in the last branch
+    //       =>  true, both accept the objects without `a`
+    fn differing_branches_never_match_alone(
+        &mut self,
+        outer: &'a [Schema],
+        inner: &'a [Schema],
+    ) -> bool {
+        if !self.reads_branch_pairs(outer.len(), inner.len()) {
+            return false;
+        }
+        // Each inner branch takes one equal outer branch, so a branch written twice is held twice.
+        let mut taken = vec![false; outer.len()];
+        let mut only_inner = Vec::new();
+        for branch in inner {
+            let equal = outer.iter().enumerate().position(|(index, held)| {
+                !taken[index] && held.cached_hash() == branch.cached_hash() && held == branch
+            });
+            match equal {
+                Some(index) => taken[index] = true,
+                None => only_inner.push(branch),
+            }
+        }
+        let shared: Vec<&Schema> = outer
+            .iter()
+            .zip(&taken)
+            .filter_map(|(branch, taken)| taken.then_some(branch))
+            .collect();
+        let differing: Vec<&Schema> = outer
+            .iter()
+            .zip(&taken)
+            .filter_map(|(branch, taken)| (!taken).then_some(branch))
+            .chain(only_inner)
+            .collect();
+        if shared.len() < 2 || !self.reads_branch_pairs(differing.len(), shared.len()) {
+            return false;
+        }
+        differing.into_iter().all(|branch| {
+            shared
+                .iter()
+                .copied()
+                .filter(|candidate| {
+                    !algebra::pinned_apart(candidate, branch) && self.covers(candidate, branch)
+                })
+                .nth(1)
+                .is_some()
         })
     }
 

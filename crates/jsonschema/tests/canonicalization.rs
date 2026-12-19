@@ -7579,6 +7579,18 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::Yes;
     "a branch narrowed inside a oneOf whose other branches accept nothing it stops accepting"
 )]
+#[test_case(
+    &records_with_overlapping_kinds(true, 12, &["key"]),
+    &records_with_overlapping_kinds(true, 12, &["key", "extra"]),
+    Containment::Yes;
+    "a property made required in a branch of a wide oneOf that lies inside two branches both sides hold"
+)]
+#[test_case(
+    &records_with_overlapping_kinds(false, 1, &["key"]),
+    &records_with_overlapping_kinds(false, 1, &["key", "extra"]),
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    "a property made required in a branch of a wide oneOf that lies inside one branch both sides hold"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
@@ -7602,6 +7614,49 @@ fn records_with_one_of_details(removal: &Value) -> Value {
             "rename": {"type": "object", "required": ["before", "after"]}
         }
     })
+}
+
+// An array of records whose `detail` is exactly one of: anything at all where
+// `accepts_everything`, twelve kinds requiring `key` that each pin one property of their own to
+// `null`, or a changed kind that requires `changed_required` and pins the first `pinned` of those
+// properties.
+fn records_with_overlapping_kinds(
+    accepts_everything: bool,
+    pinned: usize,
+    changed_required: &[&str],
+) -> Value {
+    let mut definitions = Map::new();
+    let mut branches = Vec::new();
+    if accepts_everything {
+        branches.push(json!({}));
+    }
+    let mut changed_properties = Map::new();
+    changed_properties.insert("a".to_string(), json!({"type": "null"}));
+    for index in 0..12 {
+        let property = format!("p{index}");
+        let name = format!("kind{index}");
+        branches.push(json!({"$ref": format!("#/$defs/{name}")}));
+        definitions.insert(
+            name,
+            json!({
+                "properties": {"a": {"type": "null"}, property.as_str(): {"type": "null"}},
+                "required": ["key"]
+            }),
+        );
+        if index < pinned {
+            changed_properties.insert(property, json!({"type": "null"}));
+        }
+    }
+    branches.push(json!({"$ref": "#/$defs/changed"}));
+    definitions.insert(
+        "changed".to_string(),
+        json!({"properties": changed_properties, "required": changed_required}),
+    );
+    definitions.insert(
+        "record".to_string(),
+        json!({"properties": {"detail": {"oneOf": branches}}}),
+    );
+    json!({"items": {"$ref": "#/$defs/record"}, "$defs": definitions})
 }
 
 // An array whose elements are a record or a note, each behind a pointer.
