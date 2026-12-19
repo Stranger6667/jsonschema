@@ -39,6 +39,7 @@
 - `CanonicalSchema.covers()` returning `UNKNOWN` instead of `YES` for two versions of a `oneOf` that differ only in branches lying inside two branches both versions share.
 - `CanonicalSchema.covers()` returning `UNKNOWN` instead of `NO` for two versions of a `oneOf` where a narrowed branch was equal to another branch before the change.
 - `CanonicalSchema.covers()` returning `UNKNOWN` instead of `YES` for two versions of a schema that differ in one branch of a large `anyOf` referenced from many places.
+- `CanonicalSchema.covers()` returning `UNKNOWN` instead of `NO` for two array schemas that differ in a `prefixItems` entry beside `items`.
 
 ### Performance
 
