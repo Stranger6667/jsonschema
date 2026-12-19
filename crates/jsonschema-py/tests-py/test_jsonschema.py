@@ -1898,6 +1898,15 @@ def test_invalid_schema_is_reported_by_every_entry_point(build):
     assert exc.value.instance_path == ["type"]
 
 
+@pytest.mark.parametrize("cls", [Draft4Validator, Draft6Validator, Draft7Validator])
+def test_unapplied_pattern_without_format_validation(cls):
+    schema = {"definitions": {"x": {"pattern": "["}}}
+    assert cls(schema, validate_formats=False).is_valid(1)
+    with pytest.raises(ValidationError) as exc:
+        cls(schema)
+    assert exc.value.message == '"[" is not a "regex"'
+
+
 @pytest.mark.parametrize(
     "instance,expected",
     [(Decimal("1e-400"), False), (Decimal("-1e-400"), False), (Decimal("0.5"), False), (2**65, True), (0, True)],

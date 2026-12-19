@@ -1979,8 +1979,8 @@ pub(crate) fn resolve_base_uri(
     }
 }
 
-/// Check `schema` against the meta-schema of `draft`, whose `format`s assert as they do in the
-/// instances a validator checks, unless `validate_formats` is `Some(false)`.
+/// Check `schema` against the meta-schema of `draft`, whose `format`s are left unchecked when
+/// `validate_formats` is `Some(false)`.
 pub(crate) fn validate_schema(
     draft: Draft,
     schema: &Value,
