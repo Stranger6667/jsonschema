@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
-        context::{CanonicalizationContext, DocumentNodes, IntegerRule, SharedRegexes},
+        context::{CanonicalizationContext, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{self, Seed},
@@ -298,7 +298,7 @@ pub struct PreparedDocument<'a> {
     seed: Mutex<Option<Arc<Seed>>>,
     /// The address of every node of the document, which tells a definition written inside it from
     /// a retrieved one whatever subschema a read selects.
-    nodes: OnceLock<DocumentNodes>,
+    nodes: OnceLock<AHashSet<usize>>,
 }
 
 impl<'a> PreparedDocument<'a> {
@@ -327,14 +327,10 @@ impl<'a> PreparedDocument<'a> {
 
 impl PreparedDocument<'_> {
     fn context(&self) -> CanonicalizationContext {
-        let nodes = self
-            .nodes
-            .get_or_init(|| Arc::new(parse::node_addresses(self.document)));
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .asserting_formats_as_told(self.format_assertion)
             .ignoring_unknown_formats(self.ignore_unknown_formats)
             .sharing_regexes(Arc::clone(&self.regexes))
-            .within_document(Arc::clone(nodes))
     }
 
     /// A context for reading a schema of this document out of a resource written in `draft`.
@@ -581,7 +577,10 @@ impl PreparedDocument<'_> {
         let (inner, definitions, local) = (
             parsed.root,
             Arc::new(parsed.definitions),
-            Arc::new(parsed.local_definitions),
+            Arc::new(parsed.definition_origins.local(|| {
+                self.nodes
+                    .get_or_init(|| parse::node_addresses(self.document))
+            })),
         );
         Ok(CanonicalSchema::new(
             inner,

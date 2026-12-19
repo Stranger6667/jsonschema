@@ -41,9 +41,6 @@ const INTERSECTION_CACHE_CAPACITY: usize = 1 << 20;
 /// Past this many remembered nodes a run walks them again rather than grow without end.
 const UNCHECKABLE_CACHE_CAPACITY: usize = 1 << 16;
 
-/// The address of every node of one document, shared by every run over it.
-pub(crate) type DocumentNodes = Arc<AHashSet<usize>>;
-
 /// Patterns compiled under one document's engine, shared by every run over it.
 pub(crate) type SharedRegexes = Arc<Mutex<AHashMap<Arc<str>, Option<Arc<CompiledMatcher>>>>>;
 
@@ -118,9 +115,6 @@ pub(crate) struct CanonicalizationContext {
     /// The compiled patterns of the document this run reads, which outlive it: every run over that
     /// document translates and compiles the same texts under the same engine.
     shared_regexes: Option<SharedRegexes>,
-    /// The address of every node of the document this run reads, where the run may read a schema
-    /// selected out of it.
-    document_nodes: Option<DocumentNodes>,
     /// `None` caches a pattern no lengths are derived for.
     pattern_lengths: RefCell<AHashMap<Arc<str>, Option<SearchLengths>>>,
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
@@ -200,7 +194,6 @@ impl CanonicalizationContext {
             selected_from: None,
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
-            document_nodes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
             intersections: RefCell::new(AHashMap::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
@@ -229,16 +222,6 @@ impl CanonicalizationContext {
     pub(crate) fn sharing_regexes(mut self, regexes: SharedRegexes) -> Self {
         self.shared_regexes = Some(regexes);
         self
-    }
-
-    /// The same context, knowing which nodes the document it reads holds.
-    pub(crate) fn within_document(mut self, nodes: DocumentNodes) -> Self {
-        self.document_nodes = Some(nodes);
-        self
-    }
-
-    pub(crate) fn document_nodes(&self) -> Option<&AHashSet<usize>> {
-        self.document_nodes.as_deref()
     }
 
     /// The same context, reading intersections through `definitions`. The caller passes a map only

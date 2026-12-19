@@ -39,6 +39,7 @@
 - `JsonTextValidator` faster on instances with non-ASCII characters.
 - `canonicalize()` up to 3x faster for unions of object branches, and 10-20% faster on the benchmarked API schemas.
 - Lower peak memory in `canonicalize()` for unions of object branches.
+- `canonicalize()` up to 2.5x faster for large documents with many definitions.
 - `CanonicalSchema.covers()` up to 60x faster for schemas with a `oneOf` of many overlapping object branches.
 - `validator_map_for` up to 300x faster for schemas with many `$ref`s between their subschemas.
 
