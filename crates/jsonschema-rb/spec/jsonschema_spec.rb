@@ -287,6 +287,110 @@ RSpec.describe JSONSchema do
     end
   end
 
+  describe ".validator_at" do
+    let(:uri) { "https://example.com/openapi.json" }
+    let(:document) do
+      {
+        "openapi" => "3.1.0",
+        "info" => { "title" => "API", "version" => "1" },
+        "paths" => {
+          "/users/{id}" => {
+            "get" => {
+              "responses" => {
+                "200" => {
+                  "content" => {
+                    "application/json" => { "schema" => { "$ref" => "#/components/schemas/User" } }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "components" => {
+          "schemas" => {
+            "User" => { "type" => "object", "required" => ["name"] },
+            "Address" => { "type" => "string", "format" => "ipv4" }
+          }
+        }
+      }
+    end
+    let(:registry) { JSONSchema::Registry.new([], openapi: [[uri, document]]) }
+    let(:retrieved) do
+      {
+        "https://example.com/api.json" => {
+          "paths" => { "/users/{id}" => { "schema" => { "$ref" => "#/x-schemas/User" } } },
+          "x-schemas" => {
+            "User" => { "required" => ["id"], "properties" => { "id" => { "$ref" => "common.json#/$defs/Id" } } }
+          }
+        },
+        "https://example.com/common.json" => { "$defs" => { "Id" => { "type" => "integer" } } }
+      }
+    end
+
+    it "builds a validator for a Schema Object of an Open API document" do
+      validator = described_class.validator_at(
+        uri,
+        "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema",
+        registry: registry
+      )
+      expect(validator.valid?({ "name" => "Alice" })).to be true
+      expect(validator.valid?({})).to be false
+    end
+
+    it "applies the options" do
+      validator = described_class.validator_at(
+        uri, "/components/schemas/Address", registry: registry, validate_formats: true
+      )
+      expect(validator.valid?("127.0.0.1")).to be true
+      expect(validator.valid?("not-an-ipv4")).to be false
+    end
+
+    it "builds a validator for a schema of a retrieved resource" do
+      validator = described_class.validator_at(
+        "https://example.com/api.json", "/paths/~1users~1{id}/schema", retriever: ->(resource) { retrieved.fetch(resource) }
+      )
+      expect(validator.valid?({ "id" => 1 })).to be true
+      expect(validator.valid?({ "id" => "1" })).to be false
+      expect(validator.valid?({})).to be false
+    end
+
+    it "resolves a relative uri against base_uri" do
+      validator = described_class.validator_at(
+        "api.json", "/x-schemas/User", retriever: ->(resource) { retrieved.fetch(resource) }, base_uri: "https://example.com/"
+      )
+      expect(validator.valid?({ "id" => 1 })).to be true
+      expect(validator.valid?({ "id" => "1" })).to be false
+    end
+
+    it "raises ReferencingError for a pointer that names nothing" do
+      expect { described_class.validator_at(uri, "/components/schemas/Missing", registry: registry) }
+        .to raise_error(JSONSchema::ReferencingError, "Pointer '/components/schemas/Missing' does not exist")
+    end
+
+    it "raises ReferencingError for a pointer outside Schema Objects" do
+      expect { described_class.validator_at(uri, "/info", registry: registry) }
+        .to raise_error(JSONSchema::ReferencingError, "Pointer '/info' is not in a Schema Object")
+    end
+
+    it "raises ReferencingError for a resource that is not retrieved" do
+      expect { described_class.validator_at("https://example.com/unknown.json", "", registry: registry, offline: true) }
+        .to raise_error(
+          JSONSchema::ReferencingError,
+          "Resource 'https://example.com/unknown.json' is not present in a registry and retrieving it failed: " \
+          "Retrieval is disabled, cannot fetch https://example.com/unknown.json"
+        )
+    end
+
+    it "raises ArgumentError for a uri with a fragment" do
+      expect { described_class.validator_at("#{uri}#/components/schemas/User", "", registry: registry) }
+        .to raise_error(
+          ArgumentError,
+          "URI 'https://example.com/openapi.json#/components/schemas/User' has a fragment. " \
+          "Pass the location within the resource as the JSON Pointer"
+        )
+    end
+  end
+
   describe ".validator_cls_for" do
     it "defaults to Draft202012Validator when no $schema" do
       expect(JSONSchema.validator_cls_for({ "type" => "string" })).to eq(JSONSchema::Draft202012Validator)

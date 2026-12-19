@@ -430,6 +430,26 @@ module JSONSchema
     ?offline: bool?
   ) -> Validator
 
+  # Create a validator for the schema at the JSON Pointer `pointer` of the resource at `uri`,
+  # which comes from `registry`, or from `retriever` when no registry holds it.
+  def self.validator_at: (
+    String uri,
+    String pointer,
+    ?validate_formats: bool?,
+    ?ignore_unknown_formats: bool?,
+    ?vocabularies: Array[String]?,
+    ?base_uri: String?,
+    ?retriever: (^(String) -> untyped)?,
+    ?mask: String?,
+    ?formats: Hash[String, (^(String) -> bool) | NumberFormat]?,
+    ?keywords: Hash[String, Class]?,
+    ?registry: Registry?,
+    ?pattern_options: (RegexOptions | FancyRegexOptions)?,
+    ?email_options: EmailOptions?,
+    ?http_options: HttpOptions?,
+    ?offline: bool?
+  ) -> Validator
+
   # Create a map of validators for all sub-schemas in a JSON Schema.
   def self.validator_map_for: (
     untyped schema,
