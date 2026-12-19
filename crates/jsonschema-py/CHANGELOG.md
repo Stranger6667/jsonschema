@@ -4,6 +4,7 @@
 
 ### Added
 
+- `validator_at` for building a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document.
 - `openapi` argument of `Registry` for Open API documents, which resolves references to an `$id` or `$anchor` declared in their Schema Objects and to their `$self`.
 - `ignore_unknown_formats` argument of `canonicalize` and `canonical.find_unsatisfiable` for reading a `format` without a built-in check as an annotation.
 

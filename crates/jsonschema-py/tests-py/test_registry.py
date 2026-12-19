@@ -16,6 +16,7 @@ from jsonschema_rs import (
     is_valid,
     iter_errors,
     validate,
+    validator_at,
     validator_for,
 )
 
@@ -248,3 +249,119 @@ def test_declared_unknown_vocabulary_is_accepted():
         vocabularies=["https://example.com/vocab/made-up"],
     )
     assert validator.is_valid(1)
+
+
+OPENAPI_URI = "https://example.com/openapi.json"
+OPENAPI_DOCUMENT = {
+    "openapi": "3.1.0",
+    "info": {"title": "Users", "version": "1"},
+    "paths": {
+        "/users/{id}": {
+            "get": {
+                "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "integer"}}],
+                "responses": {
+                    "200": {
+                        "description": "A user",
+                        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}},
+                    }
+                },
+            }
+        }
+    },
+    "components": {
+        "schemas": {
+            "User": {"type": "object", "required": ["name"], "properties": {"name": {"type": "string"}}},
+            "Address": {"format": "ipv4"},
+            "Legacy": {"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"},
+        }
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("pointer", "valid", "invalid"),
+    [
+        ("/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", {"name": "Alice"}, {}),
+        ("/paths/~1users~1{id}/get/parameters/0/schema", 1, "1"),
+        ("/components/schemas/User/properties/name", "Alice", 1),
+    ],
+)
+def test_validator_at_openapi_schema_object(pointer, valid, invalid):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    validator = validator_at(OPENAPI_URI, pointer, registry=registry)
+    assert validator.is_valid(valid)
+    assert not validator.is_valid(invalid)
+
+
+@pytest.mark.parametrize(
+    ("pointer", "cls"),
+    [("/components/schemas/User", Draft202012Validator), ("/components/schemas/Legacy", Draft7Validator)],
+)
+def test_validator_at_draft_class(pointer, cls):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    assert type(validator_at(OPENAPI_URI, pointer, registry=registry)) is cls
+
+
+def test_validator_at_schema_resource():
+    uri = "https://example.com/schema.json"
+    schema = {"$defs": {"Name": {"type": "string"}, "User": {"properties": {"name": {"$ref": "#/$defs/Name"}}}}}
+    validator = validator_at(uri, "/$defs/User", registry=Registry([(uri, schema)]))
+    assert validator.is_valid({"name": "Alice"})
+    assert not validator.is_valid({"name": 1})
+
+
+def test_validator_at_options():
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    validator = validator_at(OPENAPI_URI, "/components/schemas/Address", registry=registry, validate_formats=True)
+    assert validator.is_valid("127.0.0.1")
+    assert not validator.is_valid("not-an-ipv4")
+
+
+@pytest.mark.parametrize(
+    ("uri", "pointer", "message"),
+    [
+        (OPENAPI_URI, "/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist"),
+        (OPENAPI_URI, "/info", "Pointer '/info' is not in a Schema Object"),
+        (
+            "https://example.com/unknown.json",
+            "/components/schemas/User",
+            "Resource 'https://example.com/unknown.json' is not present in a registry and retrieving it failed: "
+            "Retrieval is disabled, cannot fetch https://example.com/unknown.json",
+        ),
+        (
+            OPENAPI_URI + "#/components/schemas/User",
+            "",
+            "URI 'https://example.com/openapi.json#/components/schemas/User' has a fragment. "
+            "Pass the location within the resource as the JSON Pointer",
+        ),
+    ],
+)
+def test_validator_at_error(uri, pointer, message):
+    registry = Registry([], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT)])
+    with pytest.raises(ValidationError) as exc:
+        validator_at(uri, pointer, registry=registry, offline=True)
+    assert exc.value.message == message
+
+
+RETRIEVED = {
+    "https://example.com/api.json": {
+        "paths": {"/users/{id}": {"schema": {"$ref": "#/x-schemas/User"}}},
+        "x-schemas": {"User": {"required": ["id"], "properties": {"id": {"$ref": "common.json#/$defs/Id"}}}},
+    },
+    "https://example.com/common.json": {"$defs": {"Id": {"type": "integer"}}},
+}
+
+
+@pytest.mark.parametrize(
+    ("uri", "base_uri", "pointer"),
+    [
+        ("https://example.com/api.json", None, "/x-schemas/User"),
+        ("https://example.com/api.json", None, "/paths/~1users~1{id}/schema"),
+        ("api.json", "https://example.com/", "/x-schemas/User"),
+    ],
+)
+def test_validator_at_retrieved_resource(uri, base_uri, pointer):
+    validator = validator_at(uri, pointer, retriever=RETRIEVED.__getitem__, base_uri=base_uri)
+    assert validator.is_valid({"id": 1})
+    assert not validator.is_valid({"id": "1"})
+    assert not validator.is_valid({})
