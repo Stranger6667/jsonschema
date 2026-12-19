@@ -7597,6 +7597,51 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
     "a property no longer required in a branch of a wide oneOf that lies inside one branch both sides hold"
 )]
+#[test_case(
+    &properties_sharing_one_union(72, 128, &json!({"type": "number"})),
+    &properties_sharing_one_union(72, 128, &json!({"type": "integer"})),
+    Containment::Yes;
+    "a branch narrowed in a union that more properties point at than one proof may compare"
+)]
+#[test_case(
+    &properties_sharing_one_union(72, 128, &json!({"type": "integer"})),
+    &properties_sharing_one_union(72, 128, &json!({"type": "number"})),
+    Containment::No;
+    "a branch widened in a union that more properties point at than one proof may compare"
+)]
+#[test_case(
+    &json!({"anyOf": [
+        {"type": "object", "properties": {"next": {"$ref": "#/$defs/strict"}, "size": {"type": "number"}}, "maxProperties": 4},
+        {"$ref": "#/$defs/after"}
+    ], "$defs": {
+        "after": {"type": "object", "properties": {"next": {"$ref": "#/$defs/back"}, "size": {"type": "number"}}},
+        "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}},
+        "strict": {"type": "object", "properties": {"next": {"$ref": "#/$defs/back"}, "size": {"type": "integer"}}},
+        "back": {"type": "object", "properties": {"next": {"$ref": "#/$defs/strict"}, "size": {"type": "number"}}}
+    }}),
+    &json!({"$ref": "#/$defs/loose", "$defs": {
+        "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}}
+    }}),
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    "a recursive target that covers its counterpart only while a narrower target it reaches is assumed to"
+)]
+#[test_case(
+    &json!({"anyOf": [
+        {"type": "object", "properties": {"next": {"$ref": "#/$defs/strict"}, "size": {"type": "number"}}, "maxProperties": 4},
+        {"$ref": "#/$defs/after"}
+    ], "$defs": {
+        "after": {"type": "object", "properties": {"next": {"$ref": "#/$defs/middle"}, "size": {"type": "number"}}},
+        "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}},
+        "strict": {"type": "object", "properties": {"next": {"$ref": "#/$defs/middle"}, "size": {"type": "integer"}}},
+        "middle": {"type": "object", "properties": {"next": {"$ref": "#/$defs/back"}, "size": {"type": "number"}}},
+        "back": {"type": "object", "properties": {"next": {"$ref": "#/$defs/strict"}, "size": {"type": "number"}}}
+    }}),
+    &json!({"$ref": "#/$defs/loose", "$defs": {
+        "loose": {"type": "object", "properties": {"next": {"$ref": "#/$defs/loose"}, "size": {"type": "number"}}}
+    }}),
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    "a recursive target that covers its counterpart only while a narrower target two pointers up is assumed to"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
@@ -7663,6 +7708,36 @@ fn records_with_overlapping_kinds(
         json!({"properties": {"detail": {"oneOf": branches}}}),
     );
     json!({"items": {"$ref": "#/$defs/record"}, "$defs": definitions})
+}
+
+// An object whose `count` properties each point at one union of `branches` records, each behind a
+// pointer and requiring a key of its own; the middle record gives `size` the schema `size`.
+fn properties_sharing_one_union(count: usize, branches: usize, size: &Value) -> Value {
+    let mut definitions = Map::new();
+    for index in 0..branches {
+        let key = format!("key{index}");
+        let size = if index == branches / 2 {
+            size.clone()
+        } else {
+            json!({"type": "number"})
+        };
+        definitions.insert(
+            format!("record{index}"),
+            json!({
+                "type": "object",
+                "properties": {key.as_str(): {"type": "string"}, "size": size},
+                "required": [key]
+            }),
+        );
+    }
+    let records: Vec<Value> = (0..branches)
+        .map(|index| json!({"$ref": format!("#/$defs/record{index}")}))
+        .collect();
+    definitions.insert("entry".to_string(), json!({"anyOf": records}));
+    let properties: Map<String, Value> = (0..count)
+        .map(|index| (format!("field{index}"), json!({"$ref": "#/$defs/entry"})))
+        .collect();
+    json!({"type": "object", "properties": properties, "$defs": definitions})
 }
 
 // An array whose elements are a record or a note, each behind a pointer.
