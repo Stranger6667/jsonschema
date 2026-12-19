@@ -55,6 +55,7 @@
 - `canonicalize` up to 3x faster for unions of object branches, and 10-20% faster on the benchmarked API schemas.
 - Lower peak memory in `canonicalize` for unions of object branches.
 - `canonical::PreparedDocument::canonicalize_at` up to 25% faster for documents with many definitions.
+- `CanonicalSchema::covers` up to 60x faster for schemas with a `oneOf` of many overlapping object branches.
 
 ## [0.66.1] - 2026-12-14
 
