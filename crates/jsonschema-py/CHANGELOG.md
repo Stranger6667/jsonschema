@@ -34,6 +34,7 @@
 - `Resolver.lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
 - `CanonicalSchema.covers()` returning `UNKNOWN` instead of `NO` for two versions of a large schema that differ in a few places.
 - `CanonicalSchema.covers()` returning `UNKNOWN` instead of `YES` for two versions of a schema that differ inside one branch of an `anyOf` or `oneOf` with several object branches.
+- `CanonicalSchema.covers()` returning `UNKNOWN` instead of `NO` for a schema whose `oneOf` branch stops accepting a value that another branch still accepts.
 
 ### Performance
 

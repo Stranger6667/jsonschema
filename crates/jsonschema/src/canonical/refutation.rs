@@ -72,6 +72,16 @@ struct DifferingPlace<'a> {
     path: Vec<Step<'a>>,
     covering: &'a Schema,
     covered: &'a Schema,
+    /// Whether the place lies in a branch of a `oneOf` both sides hold.
+    under_one_of: bool,
+}
+
+/// The two sides of a place in the order a value is looked for: one `accepting` takes and
+/// `rejecting` does not.
+#[derive(Clone, Copy)]
+struct Sides<'a> {
+    accepting: &'a Schema,
+    rejecting: &'a Schema,
 }
 
 /// The names of two targets being compared.
@@ -86,6 +96,8 @@ struct PlaceWalk<'a> {
     definitions: &'a DefinitionMap,
     path: Vec<Step<'a>>,
     opened: Vec<TargetPair<'a>>,
+    /// How many `oneOf`s the walk is in a branch of.
+    one_ofs_entered: usize,
     places: Vec<DifferingPlace<'a>>,
 }
 
@@ -102,13 +114,24 @@ pub(crate) fn refuting_value(
         definitions: operands.definitions,
         path: Vec::new(),
         opened: Vec::new(),
+        one_ofs_entered: 0,
         places: Vec::new(),
     };
     walk.compare(operands.covering, operands.covered, WALK_DEPTH);
     let checks = Cell::new(WHOLE_VALUE_CHECKS);
     walk.places
         .iter()
-        .find_map(|place| refuting_value_at(place, operands, &checks, ctx))
+        .find_map(|place| refuting_value_at(place, values_at, operands, &checks, ctx))
+        .or_else(|| {
+            // Read after every place had its turn above, on checks of their own.
+            let checks = Cell::new(WHOLE_VALUE_CHECKS);
+            walk.places
+                .iter()
+                .filter(|place| place.under_one_of)
+                .find_map(|place| {
+                    refuting_value_at(place, values_only_covering_takes_at, operands, &checks, ctx)
+                })
+        })
 }
 
 impl<'a> PlaceWalk<'a> {
@@ -146,6 +169,7 @@ impl<'a> PlaceWalk<'a> {
                 path: self.path.clone(),
                 covering: covering.node,
                 covered: covered.node,
+                under_one_of: self.one_ofs_entered > 0,
             });
         }
     }
@@ -182,7 +206,10 @@ impl<'a> PlaceWalk<'a> {
                 self.compare_branches(these.as_slice(), others.as_slice(), depth)
             }
             (SchemaKind::OneOf(these), SchemaKind::OneOf(others)) => {
-                self.compare_branches(these, others, depth)
+                self.one_ofs_entered += 1;
+                let differ = self.compare_branches(these, others, depth);
+                self.one_ofs_entered -= 1;
+                differ
             }
             (
                 SchemaKind::MultiType(_)
@@ -253,10 +280,11 @@ fn differ_beside_items(this: &ArrayLeaf, other: &ArrayLeaf) -> bool {
         || this.items.is_some() != other.items.is_some()
 }
 
-/// A refuting value holding, at the place, a value its two sides disagree on. Each value checked
-/// against the whole schemas is taken from `checks`.
+/// A refuting value holding, at the place, one of `values` its two sides disagree on. Each value
+/// checked against the whole schemas is taken from `checks`.
 fn refuting_value_at(
     place: &DifferingPlace<'_>,
+    values: fn(&DifferingPlace<'_>, &Operands<'_>, &CanonicalizationContext) -> Vec<Value>,
     operands: &Operands<'_>,
     checks: &Cell<usize>,
     ctx: &CanonicalizationContext,
@@ -264,7 +292,7 @@ fn refuting_value_at(
     if checks.get() == 0 {
         return None;
     }
-    let disagreed = values_at(place, operands, ctx)
+    let disagreed = values(place, operands, ctx)
         .into_iter()
         .filter(|value| sides_disagree(place, value, ctx))
         .take(WHOLE_VALUE_CHECKS_PER_PLACE);
@@ -354,26 +382,12 @@ fn values_at(
             }
         }
     };
-    offer(objects_with_undescribed_keys(place, operands, ctx));
-    let ((difference, inexact), outgrew) = ctx.capped(PLACE_DIFFERENCE_BUDGET, || {
-        ctx.probe(|| {
-            CanonicalSchema::difference(
-                place.covered,
-                place.covering,
-                ctx,
-                operands.definitions,
-                operands.same_document,
-            )
-        })
-    });
-    if let (Some(difference), false, false) = (difference, inexact, outgrew) {
-        offer(candidates_of(
-            &difference,
-            candidates::Keys::WithOptional,
-            operands.definitions,
-            ctx,
-        ));
-    }
+    let sides = Sides {
+        accepting: place.covered,
+        rejecting: place.covering,
+    };
+    offer(objects_with_undescribed_keys(sides, operands, ctx));
+    offer(values_of_difference(sides, operands, ctx));
     for side in [place.covering, place.covered] {
         offer(candidates_of(
             side,
@@ -385,28 +399,80 @@ fn values_at(
     values
 }
 
-/// The covered side's object with one more key, which only the covering side describes, holding
-/// the shortest value of each type in turn.
-fn objects_with_undescribed_keys(
+/// Values worth trying at a place under a `oneOf`, which the covering side takes and the covered
+/// side does not: where another branch takes such a value too, the covering `oneOf` rejects it
+/// for matching twice and the covered one accepts it.
+// e.g.  covering {"oneOf": [{"type": "object"}, {}]}
+//       covered  {"oneOf": [{"type": "object", "properties": {"a": {"type": "string"}}}, {}]}
+//       =>  {"a": null} at the first branch
+fn values_only_covering_takes_at(
     place: &DifferingPlace<'_>,
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
 ) -> Vec<Value> {
-    let (SchemaKind::Object(covering), SchemaKind::Object(covered)) =
-        (place.covering.kind(), place.covered.kind())
+    let sides = Sides {
+        accepting: place.covering,
+        rejecting: place.covered,
+    };
+    let mut values = objects_with_undescribed_keys(sides, operands, ctx);
+    for value in values_of_difference(sides, operands, ctx) {
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+    values
+}
+
+/// Values of the difference of the two sides, where it is worked out exactly within its allowance.
+fn values_of_difference(
+    sides: Sides<'_>,
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Value> {
+    let ((difference, inexact), outgrew) = ctx.capped(PLACE_DIFFERENCE_BUDGET, || {
+        ctx.probe(|| {
+            CanonicalSchema::difference(
+                sides.accepting,
+                sides.rejecting,
+                ctx,
+                operands.definitions,
+                operands.same_document,
+            )
+        })
+    });
+    match (difference, inexact, outgrew) {
+        (Some(difference), false, false) => candidates_of(
+            &difference,
+            candidates::Keys::WithOptional,
+            operands.definitions,
+            ctx,
+        ),
+        _ => Vec::new(),
+    }
+}
+
+/// The accepting side's object with one more key, which only the rejecting side describes, holding
+/// the shortest value of each type in turn.
+fn objects_with_undescribed_keys(
+    sides: Sides<'_>,
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Value> {
+    let (SchemaKind::Object(describing), SchemaKind::Object(accepting)) =
+        (sides.rejecting.kind(), sides.accepting.kind())
     else {
         return Vec::new();
     };
-    let mut undescribed = covering
+    let mut undescribed = describing
         .get()
         .properties
         .keys()
-        .filter(|key| !covered.get().properties.contains_key(key))
+        .filter(|key| !accepting.get().properties.contains_key(key))
         .peekable();
     if undescribed.peek().is_none() {
         return Vec::new();
     }
-    let object = first_object(place.covered, operands.definitions, ctx);
+    let object = first_object(sides.accepting, operands.definitions, ctx);
     let any_type = Schema::new(SchemaKind::MultiType(JsonTypeSet::all()));
     let shortest = candidates_of(
         &any_type,
