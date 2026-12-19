@@ -39,6 +39,7 @@
 - `JsonTextValidator` faster on instances with non-ASCII characters.
 - `JSONSchema.canonicalize` up to 3x faster for unions of object branches, and 10-20% faster on the benchmarked API schemas.
 - Lower peak memory in `JSONSchema.canonicalize` for unions of object branches.
+- `CanonicalSchema#covers` up to 60x faster for schemas with a `oneOf` of many overlapping object branches.
 
 ## [0.66.1] - 2026-12-14
 

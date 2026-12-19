@@ -1151,10 +1151,14 @@ fn expand_exclusivity(
     let mut overlaps = pairwise_overlaps(&as_one_of, ctx);
     overlaps.sort();
     overlaps.dedup();
-    let mut removals = overlaps
-        .iter()
-        .map(|overlap| negate::negate_in_place(overlap, definitions, ctx))
-        .collect::<Option<Vec<_>>>()?;
+    let mut removals = Vec::with_capacity(overlaps.len());
+    for overlap in &overlaps {
+        // Out of allowance the `oneOf` stays as written, whatever the remaining negations give.
+        if ctx.outgrew_distribution() {
+            return Some(Schema::new(SchemaKind::OneOf(as_one_of)));
+        }
+        removals.push(negate::negate_in_place(overlap, definitions, ctx)?);
+    }
     // Each round removes the shared region leaving the narrowest union, so how far the expansion
     // gets before the budget does not depend on the order the branches were written in.
     while !removals.is_empty() {
@@ -2587,6 +2591,10 @@ fn split_piece_is_covered_by_halves(
         keys.windows(2).all(|pair| pair[0] < pair[1]),
         "the split keys are sorted and deduplicated"
     );
+    // Out of allowance no leaf reads as covering a piece, and the callers take no answer at all.
+    if ctx.outgrew_distribution() {
+        return false;
+    }
     let schema = object_leaf(piece.clone(), ctx);
     if matches!(schema.kind(), SchemaKind::False) {
         return true;
