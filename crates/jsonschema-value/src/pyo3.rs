@@ -1200,19 +1200,32 @@ impl<'py> Array<'py, Pyo3> for PyArray<'py> {
             for (slot, item) in kinds.iter_mut().zip(&items) {
                 *slot = object_type(*item);
             }
+            // Each string's text is read once, on its first comparison, rather than once per pair.
+            let mut texts: [Option<Option<&str>>; crate::unique::ITEMS_SIZE_THRESHOLD] =
+                [None; crate::unique::ITEMS_SIZE_THRESHOLD];
+            let mut text =
+                |index: usize| *texts[index].get_or_insert_with(|| str_ref(items[index]));
             let mut idx = 0;
             while idx < size {
                 let mut inner_idx = idx + 1;
                 while inner_idx < size {
-                    if items[idx].as_ptr() == items[inner_idx].as_ptr()
-                        || equal_typed(
+                    let equal = if items[idx].as_ptr() == items[inner_idx].as_ptr() {
+                        true
+                    } else if kinds[idx] == ObjType::Str && kinds[inner_idx] == ObjType::Str {
+                        match (text(idx), text(inner_idx)) {
+                            (Some(left), Some(right)) => left == right,
+                            _ => false,
+                        }
+                    } else {
+                        equal_typed(
                             items[idx],
                             kinds[idx],
                             items[inner_idx],
                             kinds[inner_idx],
                             0,
                         )
-                    {
+                    };
+                    if equal {
                         return false;
                     }
                     inner_idx += 1;
