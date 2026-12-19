@@ -38,10 +38,10 @@ pub(crate) struct ParseOutput {
     pub(crate) reads_draft4_under_a_later_draft: bool,
     /// The choices between pointers left undecided for want of a body still being parsed.
     pub(crate) pending_choices: Vec<Vec<Schema>>,
-    /// The keys naming a body written inside this document rather than a resource retrieved from
+    /// Which keys name a body written inside this document rather than a resource retrieved from
     /// outside it. Only these may be renamed apart when two documents are merged: two documents
     /// binding one *external* resource to different bodies disagree about the resource itself.
-    pub(crate) local_definitions: BTreeSet<Arc<str>>,
+    pub(crate) definition_origins: DefinitionOrigins,
     /// What this parse made of each node it read, for the nodes that can be unsatisfiable.
     pub(crate) parsed_nodes: AHashMap<*const Value, ParsedNode>,
     /// The same for each definition body, kept whether or not the final IR still reads it.
@@ -663,7 +663,7 @@ fn parse_once<'a>(
     if pruning == Pruning::Prune {
         prune_unreachable_definitions(&root, &mut state.definitions);
     }
-    let local_definitions = local_definitions(&state, ctx);
+    let definition_origins = definition_origins(&state);
     let sources = if recording == Recording::Record {
         state.sources.clone()
     } else {
@@ -672,7 +672,7 @@ fn parse_once<'a>(
     Ok(DocumentParse {
         output: Some(ParseOutput {
             root,
-            local_definitions,
+            definition_origins,
             definitions: state.definitions,
             has_references: state.facts.has_references,
             reads_draft4_under_a_later_draft: state.facts.reads_draft4_under_a_later_draft,
@@ -4994,33 +4994,56 @@ pub(crate) fn node_addresses(document: &Value) -> AHashSet<usize> {
     held
 }
 
-/// The keys whose body was written inside the document, found by asking which targets it holds.
-/// A nested `$id` puts a body under a generated URI rather than a `#/$defs/` name, so the name
-/// alone cannot tell a private body from a retrieved one. A schema selected out of a document
-/// reaches bodies written outside itself, so the document's nodes decide, not the nodes of the
-/// root this parse reads.
-fn local_definitions(
-    state: &ParseState<'_, '_>,
-    ctx: &CanonicalizationContext,
-) -> BTreeSet<Arc<str>> {
-    let walked;
-    let held = if let Some(nodes) = ctx.document_nodes() {
-        nodes
-    } else {
-        walked = node_addresses(state.root);
-        &walked
-    };
-    state
-        .definitions
-        .keys()
-        .filter(|key| {
-            state
-                .sources
-                .get(*key)
-                .is_some_and(|target| held.contains(target))
-        })
-        .map(Arc::clone)
-        .collect()
+/// Where the definition bodies of one parse were written, as far as their keys tell.
+pub(crate) struct DefinitionOrigins {
+    /// Keys written as a pointer, which name a body in the root resource, inside the document.
+    local: BTreeSet<Arc<str>>,
+    /// The other keys, with the address of their body. A nested `$id` puts a body under a
+    /// generated URI rather than a `#/$defs/` name, so the key alone cannot tell a private body
+    /// from a retrieved one.
+    undecided: Vec<(Arc<str>, usize)>,
+}
+
+impl DefinitionOrigins {
+    /// The keys whose body was written inside the document, by asking `nodes` for the address of
+    /// every node of it where the keys do not tell. A schema selected out of a document reaches
+    /// bodies written outside itself, so the document's nodes decide, not the nodes of the root
+    /// the parse read.
+    pub(crate) fn local<'n>(
+        self,
+        nodes: impl FnOnce() -> &'n AHashSet<usize>,
+    ) -> BTreeSet<Arc<str>> {
+        let Self {
+            mut local,
+            undecided,
+        } = self;
+        if !undecided.is_empty() {
+            let held = nodes();
+            local.extend(
+                undecided
+                    .into_iter()
+                    .filter(|(_, target)| held.contains(target))
+                    .map(|(key, _)| key),
+            );
+        }
+        local
+    }
+}
+
+fn definition_origins(state: &ParseState<'_, '_>) -> DefinitionOrigins {
+    let mut local = BTreeSet::new();
+    let mut undecided = Vec::new();
+    for key in state.definitions.keys() {
+        let Some(target) = state.sources.get(key) else {
+            continue;
+        };
+        if key.starts_with('#') {
+            local.insert(Arc::clone(key));
+        } else {
+            undecided.push((Arc::clone(key), *target));
+        }
+    }
+    DefinitionOrigins { local, undecided }
 }
 
 fn resource_uri(uri: &str) -> &str {

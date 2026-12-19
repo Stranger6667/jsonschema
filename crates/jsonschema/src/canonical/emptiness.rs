@@ -157,25 +157,50 @@ pub(crate) type ReferenceEdges = AHashMap<Arc<str>, Vec<(Arc<str>, Position)>>;
 /// The root is the node [`ROOT_DEFINITION_KEY`], since the definition map holds no entry for it.
 pub(crate) fn reference_edges(root: &Schema, definitions: &DefinitionMap) -> ReferenceEdges {
     let mut edges = ReferenceEdges::default();
-    let mut record = |key: Arc<str>, body: &Schema| {
-        let mut found = Vec::new();
-        collect_classified_references(body, Position::InPlace, &mut found);
-        // `Arc::clone`, not `Arc::from`: the IR already holds each target as an `Arc<str>`.
-        let mut targets: Vec<(Arc<str>, Position)> = found
-            .into_iter()
-            .map(|(uri, position)| (Arc::clone(uri), position))
-            .collect();
-        // Over the whole pair: a body reaching one target both in place and under a consuming
-        // keyword must keep both edges, or `guarded_members` qualifies an ill-founded cycle.
-        targets.sort();
-        targets.dedup();
-        edges.insert(key, targets);
-    };
-    record(Arc::from(ROOT_DEFINITION_KEY), root);
+    edges.insert(Arc::from(ROOT_DEFINITION_KEY), targets_of(root));
     for (uri, body) in definitions {
-        record(Arc::clone(uri), body);
+        edges.insert(Arc::clone(uri), targets_of(body));
     }
     edges
+}
+
+/// [`reference_edges`] restricted to the root and the definitions it reaches.
+fn reachable_reference_edges(root: &Schema, definitions: &DefinitionMap) -> ReferenceEdges {
+    let mut edges = ReferenceEdges::default();
+    let root_targets = targets_of(root);
+    let mut pending: Vec<Arc<str>> = root_targets
+        .iter()
+        .map(|(uri, _)| Arc::clone(uri))
+        .collect();
+    edges.insert(Arc::from(ROOT_DEFINITION_KEY), root_targets);
+    while let Some(uri) = pending.pop() {
+        if edges.contains_key(&uri) {
+            continue;
+        }
+        let Some(body) = definitions.get(&uri) else {
+            continue;
+        };
+        let targets = targets_of(body);
+        pending.extend(targets.iter().map(|(target, _)| Arc::clone(target)));
+        edges.insert(uri, targets);
+    }
+    edges
+}
+
+/// The targets `body` references and how.
+fn targets_of(body: &Schema) -> Vec<(Arc<str>, Position)> {
+    let mut found = Vec::new();
+    collect_classified_references(body, Position::InPlace, &mut found);
+    // `Arc::clone`, not `Arc::from`: the IR already holds each target as an `Arc<str>`.
+    let mut targets: Vec<(Arc<str>, Position)> = found
+        .into_iter()
+        .map(|(uri, position)| (Arc::clone(uri), position))
+        .collect();
+    // Over the whole pair: a body reaching one target both in place and under a consuming
+    // keyword must keep both edges, or `guarded_members` qualifies an ill-founded cycle.
+    targets.sort();
+    targets.dedup();
+    targets
 }
 
 /// Every definition key on a reference cycle. Following one leads back to where it started and
@@ -276,7 +301,8 @@ pub(crate) fn in_place_cycle_keys(
     root: &Schema,
     definitions: &DefinitionMap,
 ) -> AHashSet<Arc<str>> {
-    let edges = reference_edges(root, definitions);
+    // A cycle through a key the root reaches holds only keys the root reaches.
+    let edges = reachable_reference_edges(root, definitions);
     strongly_connected(&edges)
         .into_iter()
         .filter(|component| is_cyclic(component, &edges))
