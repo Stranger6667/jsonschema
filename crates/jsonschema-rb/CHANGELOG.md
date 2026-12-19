@@ -36,6 +36,7 @@
 - `CanonicalSchema#covers` returning `:unknown` instead of `:yes` for two versions of a schema that differ inside one branch of an `anyOf` or `oneOf` with several object branches.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:no` for a schema whose `oneOf` branch stops accepting a value that another branch still accepts.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:yes` for two versions of a `oneOf` that differ only in branches lying inside two branches both versions share.
+- `CanonicalSchema#covers` returning `:unknown` instead of `:no` for two versions of a `oneOf` where a narrowed branch was equal to another branch before the change.
 
 ### Performance
 

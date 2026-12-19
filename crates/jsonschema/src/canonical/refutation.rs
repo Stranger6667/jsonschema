@@ -37,8 +37,8 @@ const WHOLE_VALUE_CHECKS: usize = 8;
 /// what a search for any instance at all spends.
 const CANDIDATE_NODES: u32 = 256;
 
-/// Intersections the difference of the two sides of one place may spend. Leaves and small objects
-/// fit; a place holding a whole document's worth of targets is left to its other sources.
+/// Intersections one difference at a place may spend. Leaves and small objects fit; a place
+/// holding a whole document's worth of targets is left to its other sources.
 const PLACE_DIFFERENCE_BUDGET: u64 = 256;
 
 /// Steps down from the root, through a pointer, a branch, a property or the elements, before the
@@ -368,7 +368,8 @@ fn refutes(value: &Value, operands: &Operands<'_>, ctx: &CanonicalizationContext
 }
 
 /// Values worth trying at the place: objects holding a key only the covering side describes, then
-/// values of the difference of the two sides, then values of each side.
+/// values of the difference of the two sides, then values of each side, then values only one
+/// branch of the covered `oneOf` takes.
 fn values_at(
     place: &DifferingPlace<'_>,
     operands: &Operands<'_>,
@@ -396,6 +397,7 @@ fn values_at(
             ctx,
         ));
     }
+    offer(values_one_branch_takes(place, operands, ctx));
     values
 }
 
@@ -423,31 +425,88 @@ fn values_only_covering_takes_at(
     values
 }
 
+/// Values only one branch of the covered `oneOf` takes, for each branch it holds once and the
+/// covering `oneOf` holds more than once. The covered `oneOf` accepts such a value, and the
+/// covering one rejects it for matching twice.
+fn values_one_branch_takes(
+    place: &DifferingPlace<'_>,
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Value> {
+    let (SchemaKind::OneOf(covering), SchemaKind::OneOf(covered)) =
+        (place.covering.kind(), place.covered.kind())
+    else {
+        return Vec::new();
+    };
+    let mut values = Vec::new();
+    for (index, branch) in covered.iter().enumerate() {
+        if times_held(covered, branch) != 1 || times_held(covering, branch) < 2 {
+            continue;
+        }
+        let others: Vec<&Schema> = covered
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != index)
+            .map(|(_, other)| other)
+            .collect();
+        for value in values_left_over(branch, &others, operands, ctx) {
+            if !values.contains(&value) {
+                values.push(value);
+            }
+        }
+    }
+    values
+}
+
+/// How many of `branches` equal `branch`.
+fn times_held(branches: &[Schema], branch: &Schema) -> usize {
+    branches
+        .iter()
+        .filter(|held| held.cached_hash() == branch.cached_hash() && *held == branch)
+        .count()
+}
+
 /// Values of the difference of the two sides, where it is worked out exactly within its allowance.
 fn values_of_difference(
     sides: Sides<'_>,
     operands: &Operands<'_>,
     ctx: &CanonicalizationContext,
 ) -> Vec<Value> {
-    let ((difference, inexact), outgrew) = ctx.capped(PLACE_DIFFERENCE_BUDGET, || {
-        ctx.probe(|| {
-            CanonicalSchema::difference(
-                sides.accepting,
-                sides.rejecting,
-                ctx,
-                operands.definitions,
-                operands.same_document,
-            )
-        })
-    });
-    match (difference, inexact, outgrew) {
-        (Some(difference), false, false) => candidates_of(
-            &difference,
+    values_left_over(sides.accepting, &[sides.rejecting], operands, ctx)
+}
+
+/// Values of `taken` that none of `removed` accepts, where each difference is worked out exactly
+/// within its allowance. Taken away one at a time, so each difference negates a single schema.
+fn values_left_over(
+    taken: &Schema,
+    removed: &[&Schema],
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Value> {
+    let left_over = removed
+        .iter()
+        .try_fold(taken.clone(), |left_over, removed| {
+            let ((difference, inexact), outgrew) = ctx.capped(PLACE_DIFFERENCE_BUDGET, || {
+                ctx.probe(|| {
+                    CanonicalSchema::difference(
+                        &left_over,
+                        removed,
+                        ctx,
+                        operands.definitions,
+                        operands.same_document,
+                    )
+                })
+            });
+            difference.filter(|_| !inexact && !outgrew)
+        });
+    match left_over {
+        Some(left_over) => candidates_of(
+            &left_over,
             candidates::Keys::WithOptional,
             operands.definitions,
             ctx,
         ),
-        _ => Vec::new(),
+        None => Vec::new(),
     }
 }
 
