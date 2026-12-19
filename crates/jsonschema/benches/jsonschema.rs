@@ -12,6 +12,12 @@ mod bench {
         });
     }
 
+    pub(crate) fn bench_build_map(c: &mut Criterion, name: &str, schema: &Value) {
+        c.bench_with_input(BenchmarkId::new("build_map", name), schema, |b, schema| {
+            b.iter_with_large_drop(|| jsonschema::validator_map_for(schema).expect("Valid schema"));
+        });
+    }
+
     pub(crate) fn bench_is_valid(c: &mut Criterion, name: &str, schema: &Value, instance: &Value) {
         let validator = jsonschema::validator_for(schema).expect("Valid schema");
         c.bench_with_input(
@@ -65,6 +71,7 @@ mod bench {
         for benchmark in Benchmark::iter() {
             benchmark.run(&mut |name, schema, instances| {
                 bench_build(c, name, schema);
+                bench_build_map(c, name, schema);
                 for instance in instances {
                     let instance_name = format!("{}/{}", name, instance.name);
                     bench_is_valid(c, &instance_name, schema, &instance.data);

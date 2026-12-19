@@ -986,6 +986,10 @@ pub struct Validator<F: Json = SerdeJson> {
     /// `$ref` targets compiled off the call stack. Owning them here drops a long `$ref` chain
     /// one target at a time; `root` drops first, so each target is released from this list.
     pub(crate) targets: Vec<SchemaNode<F>>,
+    /// The nodes of every validator of the [`ValidatorMap`] this one belongs to, the latest
+    /// compiled validator first. A `$ref` in one of them may point at a node another one compiled
+    /// without owning it; dropped last, the list releases those nodes one at a time too.
+    pub(crate) map_nodes: Option<Arc<[SchemaNode<F>]>>,
     pub(crate) draft: Draft,
 }
 
@@ -994,6 +998,7 @@ impl<F: Json> Clone for Validator<F> {
         Self {
             root: self.root.clone(),
             targets: self.targets.clone(),
+            map_nodes: self.map_nodes.clone(),
             draft: self.draft,
         }
     }
@@ -2255,6 +2260,51 @@ mod tests {
         let schema = json!({"$defs": {"S": {"type": "string"}}});
         let map = crate::options().build_map(&schema).unwrap();
         assert!(map.get("#/$defs/S").unwrap().is_valid(&json!("hello")));
+    }
+
+    // A validator outlives the map it is taken from, with `$ref` cycles through other entries
+    #[test_case("#/$defs/A")]
+    #[test_case("#/$defs/B")]
+    #[test_case("#/$defs/A/properties/next")]
+    #[test_case("#/$defs/B/properties/next")]
+    fn test_validator_map_entry_outlives_map(pointer: &str) {
+        let schema = json!({"$defs": {
+            "A": {"properties": {"next": {"$ref": "#/$defs/B"}, "id": {"type": "integer"}}},
+            "B": {"properties": {"next": {"$ref": "#/$defs/A"}, "id": {"type": "integer"}}}
+        }});
+        let map = crate::validator_map_for(&schema).unwrap();
+        let validator = map[pointer].clone();
+        drop(map);
+        assert!(validator.is_valid(&json!({"next": {"next": {"next": {"id": 1}}}})));
+        assert!(!validator.is_valid(&json!({"next": {"next": {"next": {"id": "1"}}}})));
+    }
+
+    // A subschema that fails to compile leaves out the entries that reach it and no other
+    #[test]
+    fn test_validator_map_without_entries_reaching_an_invalid_subschema() {
+        let schema = json!({"x-schemas": {
+            "Invalid": {"properties": {"self": {"$ref": "#/x-schemas/Invalid"}}, "type": "nope"},
+            "Missing": {"$ref": "#/x-schemas/Nothing"},
+            "ReachesInvalid": {"items": {"$ref": "#/x-schemas/Invalid"}},
+            "Valid": {"properties": {"self": {"$ref": "#/x-schemas/Valid"}}, "type": "object"}
+        }});
+        let map = crate::validator_map_for(&schema).unwrap();
+        let mut keys: Vec<&str> = map.keys().collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "#",
+                "#/x-schemas",
+                "#/x-schemas/Invalid/properties",
+                "#/x-schemas/Valid",
+                "#/x-schemas/Valid/properties",
+                "#/x-schemas/Valid/properties/self",
+            ]
+        );
+        let validator = &map["#/x-schemas/Valid/properties/self"];
+        assert!(validator.is_valid(&json!({"self": {"self": {}}})));
+        assert!(!validator.is_valid(&json!({"self": {"self": 1}})));
     }
 
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]

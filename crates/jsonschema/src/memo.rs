@@ -24,6 +24,13 @@ pub(crate) struct Recording {
     references: bool,
 }
 
+/// A point in a [`Recording`].
+pub(crate) struct RecordingMark {
+    nodes: u32,
+    edges: usize,
+    unclassified: usize,
+}
+
 /// How the subschema compiling next is reached.
 #[derive(Clone, Copy)]
 pub(crate) enum Incoming {
@@ -162,6 +169,23 @@ impl Recording {
 
     pub(crate) fn unevaluated(&mut self) {
         self.unevaluated = true;
+    }
+
+    /// Where the recording stands, for `truncate`.
+    pub(crate) fn mark(&self) -> RecordingMark {
+        RecordingMark {
+            nodes: self.nodes,
+            edges: self.edges.len(),
+            unclassified: self.unclassified.len(),
+        }
+    }
+
+    /// Forget the subschemas and edges recorded since `mark`.
+    pub(crate) fn truncate(&mut self, mark: &RecordingMark) {
+        self.nodes = mark.nodes;
+        self.edges.truncate(mark.edges);
+        self.unclassified.truncate(mark.unclassified);
+        self.stack.clear();
     }
 
     /// Gives the edges in `unclassified` the kind the locations of their subschemas tell, and
