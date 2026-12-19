@@ -7568,6 +7568,24 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "a property narrowed in a branch of a oneOf beside a branch that still accepts what it stops accepting"
 )]
 #[test_case(
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}}}), &json!({})),
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}, "note": {"type": "string"}}}), &json!({})),
+    Containment::No;
+    "a branch narrowed inside a oneOf beside branches that accept what it stops accepting once their required keys are added"
+)]
+#[test_case(
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}}}), &json!({"not": {"required": ["note"]}})),
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}, "note": {"type": "string"}}}), &json!({"not": {"required": ["note"]}})),
+    Containment::Unknown(UnknownContainmentReason::DifferenceTooLarge);
+    "a branch narrowed inside a oneOf beside branches that reject what it stops accepting whatever keys are added"
+)]
+#[test_case(
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}}}}}), &json!({})),
+    &details_with_two_choices(&json!({"properties": {"rank": {"properties": {"meta": {"type": "array"}, "note": {"type": "string"}}}}}), &json!({})),
+    Containment::No;
+    "a property narrowed inside a branch of a oneOf beside branches that accept what it stops accepting once their required keys are added"
+)]
+#[test_case(
     &json!({"items": {"$ref": "#/$defs/record"}, "$defs": {
         "record": {"properties": {"detail": {"oneOf": [{"$ref": "#/$defs/removal"}, {"type": "string"}, {"type": "integer"}]}}},
         "removal": {"type": "object", "properties": {}}
@@ -7663,6 +7681,32 @@ fn records_with_one_of_details(removal: &Value) -> Value {
             "removal": removal,
             "transfer": {"required": ["from", "to", "amount"]},
             "rename": {"type": "object", "required": ["before", "after"]}
+        }
+    })
+}
+
+// A `detail` that is one of two `oneOf`s: exactly one of a named, a labelled or a `ranked`
+// object, where the named and the labelled ones are also `beside`; or exactly one of two listed
+// objects or a `ranked` one that is named as well.
+fn details_with_two_choices(ranked: &Value, beside: &Value) -> Value {
+    json!({
+        "properties": {"detail": {"anyOf": [{"$ref": "#/$defs/choice"}, {"$ref": "#/$defs/alternative"}]}},
+        "$defs": {
+            "choice": {"oneOf": [
+                {"allOf": [{"$ref": "#/$defs/named"}, {"$ref": "#/$defs/nested"}]},
+                {"allOf": [{"$ref": "#/$defs/labelled"}, {"$ref": "#/$defs/nested"}]},
+                {"$ref": "#/$defs/ranked"}
+            ]},
+            "alternative": {"oneOf": [
+                {"$ref": "#/$defs/listed"},
+                {"allOf": [{"$ref": "#/$defs/listed"}, {"$ref": "#/$defs/nested"}]},
+                {"allOf": [{"required": ["zone", "site"]}, {"$ref": "#/$defs/ranked"}, {"$ref": "#/$defs/named"}, {"$ref": "#/$defs/nested"}]}
+            ]},
+            "named": {"allOf": [{"required": ["name"]}, beside]},
+            "labelled": {"allOf": [{"required": ["meta"]}, beside]},
+            "nested": {"properties": {"meta": {"properties": {"meta": {"type": "array"}}}}},
+            "listed": {"properties": {"meta": {"properties": {"list": {"type": "array"}}}}, "required": ["list"]},
+            "ranked": ranked
         }
     })
 }
