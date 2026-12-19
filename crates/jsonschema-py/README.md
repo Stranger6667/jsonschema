@@ -839,6 +839,50 @@ assert validator.is_valid({"name": "John"})
 assert not validator.is_valid("John")
 ```
 
+`validator_at` builds a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document. The resource comes from the registry, or from the retriever when no registry holds it:
+
+```python
+import jsonschema_rs
+
+registry = jsonschema_rs.Registry(
+    [],
+    openapi=[
+        (
+            "https://example.com/openapi.json",
+            {
+                "openapi": "3.1.0",
+                "paths": {
+                    "/users/{id}": {
+                        "get": {
+                            "responses": {
+                                "200": {
+                                    "content": {
+                                        "application/json": {
+                                            "schema": {"$ref": "#/components/schemas/User"}
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "components": {
+                    "schemas": {"User": {"type": "object", "required": ["name"]}}
+                },
+            },
+        )
+    ],
+)
+
+validator = jsonschema_rs.validator_at(
+    "https://example.com/openapi.json",
+    "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema",
+    registry=registry,
+)
+assert validator.is_valid({"name": "John"})
+assert not validator.is_valid({})
+```
+
 ## Error Handling
 
 A `ValidationError` holds the message, the instance and schema paths, and a `kind` with keyword-specific details:

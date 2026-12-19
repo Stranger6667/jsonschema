@@ -2121,6 +2121,64 @@ fn validator_for<'py>(
     .into_draft_instance(py)
 }
 
+/// validator_at(uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+///
+/// Create a validator for the schema at the JSON Pointer ``pointer`` of the resource at ``uri``,
+/// such as a Schema Object of an Open API document. The resource comes from ``registry``, or from
+/// ``retriever`` when no registry holds it.
+///
+///     >>> document = {"openapi": "3.1.0", "components": {"schemas": {"User": {"type": "object"}}}}
+///     >>> registry = Registry([], openapi=[("https://example.com/openapi.json", document)])
+///     >>> validator = validator_at("https://example.com/openapi.json", "/components/schemas/User", registry=registry)
+///     >>> validator.is_valid({})
+///     True
+///
+#[pyfunction]
+#[pyo3(signature = (uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+fn validator_at<'py>(
+    py: Python<'py>,
+    uri: &str,
+    pointer: &str,
+    formats: Option<&Bound<'_, PyDict>>,
+    validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
+    retriever: Option<&Bound<'_, PyAny>>,
+    registry: Option<&registry::Registry>,
+    mask: Option<String>,
+    base_uri: Option<String>,
+    pattern_options: Option<&Bound<'_, PyAny>>,
+    email_options: Option<&Bound<'_, PyAny>>,
+    http_options: Option<&Bound<'_, PyAny>>,
+    keywords: Option<&Bound<'_, PyDict>>,
+    vocabularies: Option<Vec<String>>,
+    offline: Option<bool>,
+) -> PyResult<Bound<'py, Validator>> {
+    let options = make_options::<Pyo3>(
+        None,
+        formats,
+        validate_formats,
+        ignore_unknown_formats,
+        retriever,
+        registry,
+        base_uri,
+        pattern_options,
+        email_options,
+        http_options,
+        keywords,
+        vocabularies,
+        offline,
+    )?;
+    match options.build_at(uri, pointer) {
+        Ok(validator) => Validator {
+            validator,
+            mask,
+            holding: runs_python(formats, keywords),
+        }
+        .into_draft_instance(py),
+        Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
+    }
+}
+
 /// validator_map_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
 ///
 /// Compile all subschemas in ``schema`` into a map keyed by URI-fragment JSON pointer. The root
@@ -2950,6 +3008,7 @@ fn jsonschema_rs(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_wrapped(wrap_pyfunction!(evaluate))?;
     module.add_wrapped(wrap_pyfunction!(validator_for))?;
     module.add_wrapped(wrap_pyfunction!(validator_map_for))?;
+    module.add_wrapped(wrap_pyfunction!(validator_at))?;
     module.add_wrapped(wrap_pyfunction!(number_format))?;
     module.add_wrapped(wrap_pyfunction!(known_formats))?;
     module.add_class::<NumberFormat>()?;
