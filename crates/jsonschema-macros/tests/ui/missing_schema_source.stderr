@@ -1,4 +1,4 @@
-error: Missing required `path` or `schema` attribute
+error: Missing required `path`, `schema`, `openapi` or `openapi_path` attribute
  --> tests/ui/missing_schema_source.rs:1:1
   |
 1 | #[jsonschema::validator(draft = referencing::Draft::Draft7)]

@@ -1,0 +1,5 @@
+error: Pointer '/info' is not in a Schema Object
+ --> tests/ui/pointer_outside_schema_objects.rs:3:15
+  |
+3 |     pointer = "/info"
+  |               ^^^^^^^

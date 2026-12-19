@@ -1,4 +1,4 @@
-error: Schema source is already specified. Use exactly one of `path` or `schema`
+error: Schema source is already specified. Use exactly one of `path`, `schema`, `openapi` or `openapi_path`
  --> tests/ui/invalid_conflicting_schema_sources.rs:1:47
   |
 1 | #[jsonschema::validator(path = "schema.json", schema = r#"{"type":"string"}"#)]

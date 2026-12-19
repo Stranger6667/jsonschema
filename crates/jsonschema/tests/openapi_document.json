@@ -1,10 +1,39 @@
 {
   "openapi": "3.1.0",
   "info": {"title": "Users", "version": "1.0.0"},
-  "paths": {},
+  "paths": {
+    "/users/{id}": {
+      "get": {
+        "parameters": [
+          {"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}
+        ],
+        "responses": {
+          "200": {
+            "description": "A user",
+            "content": {"application/json": {"schema": {"$ref": "#/components/schemas/User"}}}
+          }
+        }
+      }
+    }
+  },
   "components": {
     "schemas": {
-      "User": {"$anchor": "user", "type": "object", "required": ["name"]}
+      "User": {
+        "$anchor": "user",
+        "type": "object",
+        "required": ["name"],
+        "properties": {
+          "name": {"type": "string"},
+          "friends": {"type": "array", "items": {"$ref": "#/components/schemas/User"}}
+        }
+      },
+      "Address": {
+        "$id": "https://example.com/schemas/address",
+        "type": "object",
+        "properties": {"city": {"$ref": "#/$defs/City"}},
+        "$defs": {"City": {"type": "string", "minLength": 1}}
+      },
+      "Count": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}
     }
   }
 }

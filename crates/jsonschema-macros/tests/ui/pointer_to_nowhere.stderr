@@ -1,0 +1,5 @@
+error: Pointer '/$defs/Missing' does not exist
+ --> tests/ui/pointer_to_nowhere.rs:1:87
+  |
+1 | #[jsonschema::validator(schema = r#"{"$defs":{"Name":{"type":"string"}}}"#, pointer = "/$defs/Missing")]
+  |                                                                                       ^^^^^^^^^^^^^^^^

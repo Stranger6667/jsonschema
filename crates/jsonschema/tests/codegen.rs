@@ -769,6 +769,312 @@ fn test_openapi_document_resource_from_path(instance: serde_json::Value, expecte
 }
 
 #[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema"
+)]
+struct OpenApiResponseSchemaAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/paths/~1users~1{id}/get/parameters/0/schema"
+)]
+struct OpenApiParameterSchemaAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/User"
+)]
+struct OpenApiSchemaObjectAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/User/properties/name"
+)]
+struct OpenApiSubschemaAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/Address"
+)]
+struct OpenApiEmbeddedResourceAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/Address/properties/city"
+)]
+struct OpenApiSubschemaOfEmbeddedResourceAt;
+
+#[jsonschema::validator(
+    openapi_path = "tests/openapi_document.json",
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/Count"
+)]
+struct OpenApiSchemaObjectInDraft4At;
+
+#[test_case(OpenApiResponseSchemaAt::is_valid, OpenApiResponseSchemaAt::validate, OpenApiResponseSchemaAt::iter_errors, OpenApiResponseSchemaAt::evaluate, "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", serde_json::json!({"name": "Ann"}) ; "response schema")]
+#[test_case(OpenApiResponseSchemaAt::is_valid, OpenApiResponseSchemaAt::validate, OpenApiResponseSchemaAt::iter_errors, OpenApiResponseSchemaAt::evaluate, "/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", serde_json::json!({}) ; "response schema without name")]
+#[test_case(OpenApiParameterSchemaAt::is_valid, OpenApiParameterSchemaAt::validate, OpenApiParameterSchemaAt::iter_errors, OpenApiParameterSchemaAt::evaluate, "/paths/~1users~1{id}/get/parameters/0/schema", serde_json::json!(1) ; "parameter schema")]
+#[test_case(OpenApiParameterSchemaAt::is_valid, OpenApiParameterSchemaAt::validate, OpenApiParameterSchemaAt::iter_errors, OpenApiParameterSchemaAt::evaluate, "/paths/~1users~1{id}/get/parameters/0/schema", serde_json::json!("1") ; "parameter schema with a string")]
+#[test_case(OpenApiSchemaObjectAt::is_valid, OpenApiSchemaObjectAt::validate, OpenApiSchemaObjectAt::iter_errors, OpenApiSchemaObjectAt::evaluate, "/components/schemas/User", serde_json::json!({"name": "Ann", "friends": [{"name": "Bob"}]}) ; "schema object")]
+#[test_case(OpenApiSchemaObjectAt::is_valid, OpenApiSchemaObjectAt::validate, OpenApiSchemaObjectAt::iter_errors, OpenApiSchemaObjectAt::evaluate, "/components/schemas/User", serde_json::json!({"name": "Ann", "friends": [{"name": 1}, {}]}) ; "schema object referencing itself")]
+#[test_case(OpenApiSubschemaAt::is_valid, OpenApiSubschemaAt::validate, OpenApiSubschemaAt::iter_errors, OpenApiSubschemaAt::evaluate, "/components/schemas/User/properties/name", serde_json::json!("Ann") ; "subschema")]
+#[test_case(OpenApiSubschemaAt::is_valid, OpenApiSubschemaAt::validate, OpenApiSubschemaAt::iter_errors, OpenApiSubschemaAt::evaluate, "/components/schemas/User/properties/name", serde_json::json!(1) ; "subschema with a number")]
+#[test_case(OpenApiEmbeddedResourceAt::is_valid, OpenApiEmbeddedResourceAt::validate, OpenApiEmbeddedResourceAt::iter_errors, OpenApiEmbeddedResourceAt::evaluate, "/components/schemas/Address", serde_json::json!({"city": "Brno"}) ; "embedded resource")]
+#[test_case(OpenApiEmbeddedResourceAt::is_valid, OpenApiEmbeddedResourceAt::validate, OpenApiEmbeddedResourceAt::iter_errors, OpenApiEmbeddedResourceAt::evaluate, "/components/schemas/Address", serde_json::json!({"city": ""}) ; "embedded resource with an empty city")]
+#[test_case(OpenApiSubschemaOfEmbeddedResourceAt::is_valid, OpenApiSubschemaOfEmbeddedResourceAt::validate, OpenApiSubschemaOfEmbeddedResourceAt::iter_errors, OpenApiSubschemaOfEmbeddedResourceAt::evaluate, "/components/schemas/Address/properties/city", serde_json::json!("Brno") ; "subschema of an embedded resource")]
+#[test_case(OpenApiSubschemaOfEmbeddedResourceAt::is_valid, OpenApiSubschemaOfEmbeddedResourceAt::validate, OpenApiSubschemaOfEmbeddedResourceAt::iter_errors, OpenApiSubschemaOfEmbeddedResourceAt::evaluate, "/components/schemas/Address/properties/city", serde_json::json!("") ; "subschema of an embedded resource with an empty string")]
+#[test_case(OpenApiSchemaObjectInDraft4At::is_valid, OpenApiSchemaObjectInDraft4At::validate, OpenApiSchemaObjectInDraft4At::iter_errors, OpenApiSchemaObjectInDraft4At::evaluate, "/components/schemas/Count", serde_json::json!(1) ; "schema object in draft 4")]
+#[test_case(OpenApiSchemaObjectInDraft4At::is_valid, OpenApiSchemaObjectInDraft4At::validate, OpenApiSchemaObjectInDraft4At::iter_errors, OpenApiSchemaObjectInDraft4At::evaluate, "/components/schemas/Count", serde_json::json!(1.0) ; "schema object in draft 4 with a float")]
+fn test_openapi_schema_at_pointer_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    pointer: &str,
+    instance: serde_json::Value,
+) {
+    let document: serde_json::Value =
+        serde_json::from_str(include_str!("openapi_document.json")).expect("valid JSON");
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://example.com/openapi.json",
+            jsonschema::OpenApi::document(&document),
+        )
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build_at("https://example.com/openapi.json", pointer)
+        .expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.1.0","components":{"schemas":{"Name":{"type":"string","minLength":1}}}}"##,
+    pointer = "/components/schemas/Name"
+)]
+struct InlineOpenApiSchemaObjectAt;
+
+const OPENAPI_ROOT_WITH_SCHEMA_KEYWORDS: &str = r##"{"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"type":"string","components":{"schemas":{"Node":{"$id":"https://example.com/node","$recursiveAnchor":true,"type":"object","properties":{"child":{"$recursiveRef":"#"}}}}}}"##;
+const OPENAPI_REFERENCE_CYCLE: &str = r##"{"openapi":"3.1.0","components":{"schemas":{"A":{"type":"object","allOf":[{"$ref":"#/components/schemas/B"}]},"B":{"anyOf":[{"$ref":"#/components/schemas/A"},{"minProperties":1}]}}}}"##;
+const OPENAPI_WITH_SELF: &str = r#"{"openapi":"3.2.0","$self":"https://example.com/api/openapi","components":{"schemas":{"Name":{"type":"string","minLength":1}}}}"#;
+const OPENAPI_DYNAMIC_ANCHOR_IN_DOCUMENT: &str = r##"{"openapi":"3.1.0","components":{"schemas":{"Item":{"$dynamicAnchor":"item","type":"string"},"List":{"$id":"https://example.com/list","type":"array","items":{"$dynamicRef":"#item"},"$defs":{"item":{"$dynamicAnchor":"item","type":"integer"}}}}}}"##;
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"type":"string","components":{"schemas":{"Node":{"$id":"https://example.com/node","$recursiveAnchor":true,"type":"object","properties":{"child":{"$recursiveRef":"#"}}}}}}"##,
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/Node"
+)]
+struct OpenApiRootWithSchemaKeywordsAt;
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.1.0","jsonSchemaDialect":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"type":"string","components":{"schemas":{"Node":{"$id":"https://example.com/node","$recursiveAnchor":true,"type":"object","properties":{"child":{"$recursiveRef":"#"}}}}}}"##,
+    base_uri = "https://example.com/openapi.json",
+    draft = Draft201909,
+    pointer = "/components/schemas/Node"
+)]
+struct OpenApiRootWithSchemaKeywordsInDraft201909At;
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.1.0","components":{"schemas":{"A":{"type":"object","allOf":[{"$ref":"#/components/schemas/B"}]},"B":{"anyOf":[{"$ref":"#/components/schemas/A"},{"minProperties":1}]}}}}"##,
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/A"
+)]
+struct OpenApiReferenceCycleAt;
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.2.0","$self":"https://example.com/api/openapi","components":{"schemas":{"Name":{"type":"string","minLength":1}}}}"##,
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/Name"
+)]
+struct OpenApiWithSelfAt;
+
+#[jsonschema::validator(
+    openapi = r##"{"openapi":"3.1.0","components":{"schemas":{"Item":{"$dynamicAnchor":"item","type":"string"},"List":{"$id":"https://example.com/list","type":"array","items":{"$dynamicRef":"#item"},"$defs":{"item":{"$dynamicAnchor":"item","type":"integer"}}}}}}"##,
+    base_uri = "https://example.com/openapi.json",
+    pointer = "/components/schemas/List"
+)]
+struct OpenApiDynamicAnchorInDocumentAt;
+
+#[test_case(OpenApiRootWithSchemaKeywordsAt::is_valid, OpenApiRootWithSchemaKeywordsAt::validate, OpenApiRootWithSchemaKeywordsAt::iter_errors, OpenApiRootWithSchemaKeywordsAt::evaluate, OPENAPI_ROOT_WITH_SCHEMA_KEYWORDS, "/components/schemas/Node", serde_json::json!({"child": {}}) ; "root with schema keywords")]
+#[test_case(OpenApiRootWithSchemaKeywordsAt::is_valid, OpenApiRootWithSchemaKeywordsAt::validate, OpenApiRootWithSchemaKeywordsAt::iter_errors, OpenApiRootWithSchemaKeywordsAt::evaluate, OPENAPI_ROOT_WITH_SCHEMA_KEYWORDS, "/components/schemas/Node", serde_json::json!({"child": "a"}) ; "root with schema keywords and a string for a child")]
+#[test_case(OpenApiRootWithSchemaKeywordsInDraft201909At::is_valid, OpenApiRootWithSchemaKeywordsInDraft201909At::validate, OpenApiRootWithSchemaKeywordsInDraft201909At::iter_errors, OpenApiRootWithSchemaKeywordsInDraft201909At::evaluate, OPENAPI_ROOT_WITH_SCHEMA_KEYWORDS, "/components/schemas/Node", serde_json::json!({"child": {}}) ; "root with schema keywords under draft 2019-09")]
+#[test_case(OpenApiRootWithSchemaKeywordsInDraft201909At::is_valid, OpenApiRootWithSchemaKeywordsInDraft201909At::validate, OpenApiRootWithSchemaKeywordsInDraft201909At::iter_errors, OpenApiRootWithSchemaKeywordsInDraft201909At::evaluate, OPENAPI_ROOT_WITH_SCHEMA_KEYWORDS, "/components/schemas/Node", serde_json::json!({"child": "a"}) ; "root with schema keywords under draft 2019-09 and a string for a child")]
+#[test_case(OpenApiReferenceCycleAt::is_valid, OpenApiReferenceCycleAt::validate, OpenApiReferenceCycleAt::iter_errors, OpenApiReferenceCycleAt::evaluate, OPENAPI_REFERENCE_CYCLE, "/components/schemas/A", serde_json::json!({}) ; "reference cycle with an empty object")]
+#[test_case(OpenApiReferenceCycleAt::is_valid, OpenApiReferenceCycleAt::validate, OpenApiReferenceCycleAt::iter_errors, OpenApiReferenceCycleAt::evaluate, OPENAPI_REFERENCE_CYCLE, "/components/schemas/A", serde_json::json!({"a": 1}) ; "reference cycle with a property")]
+#[test_case(OpenApiReferenceCycleAt::is_valid, OpenApiReferenceCycleAt::validate, OpenApiReferenceCycleAt::iter_errors, OpenApiReferenceCycleAt::evaluate, OPENAPI_REFERENCE_CYCLE, "/components/schemas/A", serde_json::json!(1) ; "reference cycle with a number")]
+#[test_case(OpenApiWithSelfAt::is_valid, OpenApiWithSelfAt::validate, OpenApiWithSelfAt::iter_errors, OpenApiWithSelfAt::evaluate, OPENAPI_WITH_SELF, "/components/schemas/Name", serde_json::json!("Ann") ; "document with self")]
+#[test_case(OpenApiWithSelfAt::is_valid, OpenApiWithSelfAt::validate, OpenApiWithSelfAt::iter_errors, OpenApiWithSelfAt::evaluate, OPENAPI_WITH_SELF, "/components/schemas/Name", serde_json::json!("") ; "document with self and an empty string")]
+#[test_case(OpenApiDynamicAnchorInDocumentAt::is_valid, OpenApiDynamicAnchorInDocumentAt::validate, OpenApiDynamicAnchorInDocumentAt::iter_errors, OpenApiDynamicAnchorInDocumentAt::evaluate, OPENAPI_DYNAMIC_ANCHOR_IN_DOCUMENT, "/components/schemas/List", serde_json::json!(["a"]) ; "dynamic anchor in the document with a string")]
+#[test_case(OpenApiDynamicAnchorInDocumentAt::is_valid, OpenApiDynamicAnchorInDocumentAt::validate, OpenApiDynamicAnchorInDocumentAt::iter_errors, OpenApiDynamicAnchorInDocumentAt::evaluate, OPENAPI_DYNAMIC_ANCHOR_IN_DOCUMENT, "/components/schemas/List", serde_json::json!([1]) ; "dynamic anchor in the document with an integer")]
+fn test_inline_openapi_schema_at_pointer_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    document: &str,
+    pointer: &str,
+    instance: serde_json::Value,
+) {
+    let document: serde_json::Value = serde_json::from_str(document).expect("valid JSON");
+    let registry = jsonschema::Registry::new()
+        .add(
+            "https://example.com/openapi.json",
+            jsonschema::OpenApi::document(&document),
+        )
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build_at("https://example.com/openapi.json", pointer)
+        .expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+#[test]
+fn test_inline_openapi_schema_at_pointer_error_locations() {
+    let instance = serde_json::json!("");
+    let error = InlineOpenApiSchemaObjectAt::validate(&instance).expect_err("empty name");
+    assert_eq!(
+        (
+            error.schema_path().as_str(),
+            error.evaluation_path().as_str(),
+            error.absolute_keyword_location(),
+        ),
+        ("/components/schemas/Name/minLength", "/minLength", None)
+    );
+}
+
+const USER_DEFINITIONS: &str = r##"{"properties":{"user":{"$ref":"#/$defs/User"}},"$defs":{"Name":{"type":"string"},"User":{"properties":{"name":{"$ref":"#/$defs/Name"}}}}}"##;
+// The document root stays in the dynamic scope of the resource the pointer names.
+const DYNAMIC_ANCHOR_AT_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root","$defs":{"item":{"$dynamicAnchor":"item","type":"string"},"list":{"$id":"https://example.com/list","type":"array","items":{"$dynamicRef":"#item"},"$defs":{"item":{"$dynamicAnchor":"item","type":"integer"}}}}}"##;
+const RECURSIVE_REF_TO_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","properties":{"a":{"type":"string"}},"$defs":{"node":{"$recursiveRef":"#","unevaluatedProperties":false}}}"##;
+const REFERENCE_CYCLE_OUTSIDE_KEYWORDS: &str = r##"{"x-schemas":{"A":{"type":"object","allOf":[{"$ref":"#/x-schemas/B"}]},"B":{"anyOf":[{"$ref":"#/x-schemas/A"},{"minProperties":1}]}}}"##;
+const NEGATED_REFERENCE_CYCLE: &str = r##"{"x-schemas":{"A":{"not":{"$ref":"#/x-schemas/B"}},"B":{"allOf":[{"$ref":"#/x-schemas/A"}]}}}"##;
+const RECURSIVE_ANCHOR_AT_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","$recursiveAnchor":true,"properties":{"value":{"type":"string"}},"$defs":{"node":{"$id":"https://example.com/node","$recursiveAnchor":true,"properties":{"child":{"$recursiveRef":"#"}}}}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"properties":{"user":{"$ref":"#/$defs/User"}},"$defs":{"Name":{"type":"string"},"User":{"properties":{"name":{"$ref":"#/$defs/Name"}}}}}"##,
+    base_uri = "https://example.com/schema.json",
+    pointer = ""
+)]
+struct WholeSchemaAt;
+
+#[jsonschema::validator(
+    schema = r##"{"properties":{"user":{"$ref":"#/$defs/User"}},"$defs":{"Name":{"type":"string"},"User":{"properties":{"name":{"$ref":"#/$defs/Name"}}}}}"##,
+    base_uri = "https://example.com/schema.json",
+    pointer = "/$defs/User"
+)]
+struct DefinitionAt;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root","$defs":{"item":{"$dynamicAnchor":"item","type":"string"},"list":{"$id":"https://example.com/list","type":"array","items":{"$dynamicRef":"#item"},"$defs":{"item":{"$dynamicAnchor":"item","type":"integer"}}}}}"##,
+    pointer = "/$defs/list"
+)]
+struct DynamicAnchorAtDocumentRootAt;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","$recursiveAnchor":true,"properties":{"value":{"type":"string"}},"$defs":{"node":{"$id":"https://example.com/node","$recursiveAnchor":true,"properties":{"child":{"$recursiveRef":"#"}}}}}"##,
+    pointer = "/$defs/node"
+)]
+struct RecursiveAnchorAtDocumentRootAt;
+
+#[jsonschema::validator(
+    schema = r##"{"x-schemas":{"A":{"type":"object","allOf":[{"$ref":"#/x-schemas/B"}]},"B":{"anyOf":[{"$ref":"#/x-schemas/A"},{"minProperties":1}]}}}"##,
+    base_uri = "https://example.com/schema.json",
+    pointer = "/x-schemas/A"
+)]
+struct ReferenceCycleOutsideKeywordsAt;
+
+#[jsonschema::validator(
+    schema = r##"{"x-schemas":{"A":{"not":{"$ref":"#/x-schemas/B"}},"B":{"allOf":[{"$ref":"#/x-schemas/A"}]}}}"##,
+    base_uri = "https://example.com/schema.json",
+    pointer = "/x-schemas/A"
+)]
+struct NegatedReferenceCycleAt;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","properties":{"a":{"type":"string"}},"$defs":{"node":{"$recursiveRef":"#","unevaluatedProperties":false}}}"##,
+    pointer = "/$defs/node"
+)]
+struct RecursiveRefToDocumentRootAt;
+
+#[test_case(WholeSchemaAt::is_valid, WholeSchemaAt::validate, WholeSchemaAt::iter_errors, WholeSchemaAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "", serde_json::json!({"user": {"name": "Ann"}}) ; "whole schema")]
+#[test_case(WholeSchemaAt::is_valid, WholeSchemaAt::validate, WholeSchemaAt::iter_errors, WholeSchemaAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "", serde_json::json!({"user": {"name": 1}}) ; "whole schema with a number for a name")]
+#[test_case(DefinitionAt::is_valid, DefinitionAt::validate, DefinitionAt::iter_errors, DefinitionAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "/$defs/User", serde_json::json!({"name": "Ann"}) ; "definition")]
+#[test_case(DefinitionAt::is_valid, DefinitionAt::validate, DefinitionAt::iter_errors, DefinitionAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "/$defs/User", serde_json::json!({"name": 1}) ; "definition with a number for a name")]
+#[test_case(DynamicAnchorAtDocumentRootAt::is_valid, DynamicAnchorAtDocumentRootAt::validate, DynamicAnchorAtDocumentRootAt::iter_errors, DynamicAnchorAtDocumentRootAt::evaluate, DYNAMIC_ANCHOR_AT_DOCUMENT_ROOT, "https://example.com/root", "/$defs/list", serde_json::json!(["a"]) ; "dynamic anchor at the document root with a string")]
+#[test_case(DynamicAnchorAtDocumentRootAt::is_valid, DynamicAnchorAtDocumentRootAt::validate, DynamicAnchorAtDocumentRootAt::iter_errors, DynamicAnchorAtDocumentRootAt::evaluate, DYNAMIC_ANCHOR_AT_DOCUMENT_ROOT, "https://example.com/root", "/$defs/list", serde_json::json!([1]) ; "dynamic anchor at the document root with an integer")]
+#[test_case(RecursiveAnchorAtDocumentRootAt::is_valid, RecursiveAnchorAtDocumentRootAt::validate, RecursiveAnchorAtDocumentRootAt::iter_errors, RecursiveAnchorAtDocumentRootAt::evaluate, RECURSIVE_ANCHOR_AT_DOCUMENT_ROOT, "https://example.com/root", "/$defs/node", serde_json::json!({"child": {"value": 1}}) ; "recursive anchor at the document root with a number")]
+#[test_case(RecursiveAnchorAtDocumentRootAt::is_valid, RecursiveAnchorAtDocumentRootAt::validate, RecursiveAnchorAtDocumentRootAt::iter_errors, RecursiveAnchorAtDocumentRootAt::evaluate, RECURSIVE_ANCHOR_AT_DOCUMENT_ROOT, "https://example.com/root", "/$defs/node", serde_json::json!({"child": {"value": "a"}}) ; "recursive anchor at the document root with a string")]
+#[test_case(RecursiveRefToDocumentRootAt::is_valid, RecursiveRefToDocumentRootAt::validate, RecursiveRefToDocumentRootAt::iter_errors, RecursiveRefToDocumentRootAt::evaluate, RECURSIVE_REF_TO_DOCUMENT_ROOT, "https://example.com/root", "/$defs/node", serde_json::json!({"a": "x"}) ; "recursive reference to the document root")]
+#[test_case(RecursiveRefToDocumentRootAt::is_valid, RecursiveRefToDocumentRootAt::validate, RecursiveRefToDocumentRootAt::iter_errors, RecursiveRefToDocumentRootAt::evaluate, RECURSIVE_REF_TO_DOCUMENT_ROOT, "https://example.com/root", "/$defs/node", serde_json::json!({"a": 1, "b": 1}) ; "recursive reference to the document root with an unevaluated property")]
+#[test_case(ReferenceCycleOutsideKeywordsAt::is_valid, ReferenceCycleOutsideKeywordsAt::validate, ReferenceCycleOutsideKeywordsAt::iter_errors, ReferenceCycleOutsideKeywordsAt::evaluate, REFERENCE_CYCLE_OUTSIDE_KEYWORDS, "https://example.com/schema.json", "/x-schemas/A", serde_json::json!({}) ; "reference cycle outside keywords with an empty object")]
+#[test_case(ReferenceCycleOutsideKeywordsAt::is_valid, ReferenceCycleOutsideKeywordsAt::validate, ReferenceCycleOutsideKeywordsAt::iter_errors, ReferenceCycleOutsideKeywordsAt::evaluate, REFERENCE_CYCLE_OUTSIDE_KEYWORDS, "https://example.com/schema.json", "/x-schemas/A", serde_json::json!({"a": 1}) ; "reference cycle outside keywords with a property")]
+#[test_case(ReferenceCycleOutsideKeywordsAt::is_valid, ReferenceCycleOutsideKeywordsAt::validate, ReferenceCycleOutsideKeywordsAt::iter_errors, ReferenceCycleOutsideKeywordsAt::evaluate, REFERENCE_CYCLE_OUTSIDE_KEYWORDS, "https://example.com/schema.json", "/x-schemas/A", serde_json::json!(1) ; "reference cycle outside keywords with a number")]
+#[test_case(NegatedReferenceCycleAt::is_valid, NegatedReferenceCycleAt::validate, NegatedReferenceCycleAt::iter_errors, NegatedReferenceCycleAt::evaluate, NEGATED_REFERENCE_CYCLE, "https://example.com/schema.json", "/x-schemas/A", serde_json::json!(1) ; "negated reference cycle")]
+fn test_schema_at_pointer_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    document: &str,
+    uri: &str,
+    pointer: &str,
+    instance: serde_json::Value,
+) {
+    let document: serde_json::Value = serde_json::from_str(document).expect("valid JSON");
+    let registry = jsonschema::Registry::new()
+        .add(uri, &document)
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build_at(uri, pointer)
+        .expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+#[jsonschema::validator(
     schema = r#"{"properties":{"a":{"$schema":"json-schema:///meta/no-validation","minimum":5}}}"#,
     resources = {
         "json-schema:///meta/no-validation" => { schema = r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}"# },

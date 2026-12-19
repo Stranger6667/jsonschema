@@ -61,25 +61,29 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
     if ref_cycles.through_scope {
         ctx.ref_results_key = RefResultsKey::InstanceAndScope { calls: 0 };
     }
-    // A `$ref` to `#` runs the root's code. On a cycle back to the root's instance, the root
-    // compiles as that target, so references back to it take the target's cycle guard and the
-    // root's own `$ref: "#"` applies nothing.
-    let root = root_reference_target(&mut ctx, &config.schema);
-    if ctx.closes_same_instance_cycle(&root.location) {
-        get_or_create_is_valid_fn(
-            &mut ctx,
-            &root.location,
-            root.resource_start,
-            root.schema,
-            root.base_uri,
-            root.dialect,
-        );
-        ctx.root_target = Some(root.location);
-    }
-    let root_targets: Vec<String> = ctx.root_target.iter().cloned().collect();
-    let validation_expr = ctx.within_targets(&root_targets, |ctx| {
-        ctx.with_helper_root_scope(|ctx| compile_schema(ctx, &config.schema))
-    });
+    let validation_expr = if let Some(pointer) = &config.pointer {
+        keywords::ref_::compile_pointer(&mut ctx, pointer)
+    } else {
+        // A `$ref` to `#` runs the root's code. On a cycle back to the root's instance, the root
+        // compiles as that target, so references back to it take the target's cycle guard and
+        // the root's own `$ref: "#"` applies nothing.
+        let root = root_reference_target(&mut ctx, &config.schema);
+        if ctx.closes_same_instance_cycle(&root.location) {
+            get_or_create_is_valid_fn(
+                &mut ctx,
+                &root.location,
+                root.resource_start,
+                root.schema,
+                root.base_uri,
+                root.dialect,
+            );
+            ctx.root_target = Some(root.location);
+        }
+        let root_targets: Vec<String> = ctx.root_target.iter().cloned().collect();
+        ctx.within_targets(&root_targets, |ctx| {
+            ctx.with_helper_root_scope(|ctx| compile_schema(ctx, &config.schema))
+        })
+    };
     // `evaluate` can reach references the other methods skip, such as `unevaluatedProperties`
     // under `propertyNames`, so it compiles before the stacks those references use are decided
     let evaluation_body = config
@@ -96,7 +100,8 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
             .as_object()
             .and_then(|obj| obj.get("$recursiveAnchor"))
             .and_then(Value::as_bool)
-            == Some(true);
+            == Some(true)
+        && !is_openapi_document(config);
     // An anchored root enters the dynamic scope as the code a `$recursiveRef` in it names.
     let root_recursive_target = root_recursive_anchor.then(|| {
         let root_base = config.schema.as_object().map_or_else(
@@ -170,6 +175,14 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
         root_item_eval_ident.as_ref(),
         &root_dynamic_bindings,
     ))
+}
+
+/// Whether the root document is an Open API document, whose root is not a schema.
+fn is_openapi_document(config: &CodegenConfig) -> bool {
+    let resolver = config.registry.resolver((*config.base_uri).clone());
+    resolver
+        .lookup("")
+        .is_ok_and(|root| resolver.is_openapi_document(root.contents()))
 }
 
 /// The target of a `$ref` naming the root by `#` from within it.

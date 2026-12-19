@@ -15,9 +15,13 @@ use proc_macro::TokenStream;
 ///
 /// - `path = "schema.json"` (relative to the crate's `Cargo.toml` directory, or absolute)
 /// - `schema = r#"{"type":"string"}"#`
+/// - `openapi_path = "openapi.json"` or `openapi = r#"..."#` for an Open API document, with
+///   `pointer` naming a Schema Object in it
 ///
 /// # Optional attributes
 ///
+/// - `pointer = "/components/schemas/User"` (the schema at this JSON Pointer of the source is
+///   validated against, same as `ValidationOptions::build_at`)
 /// - `backend = SerdeJson|Pyo3|Magnus` (default: `SerdeJson`; under `Pyo3` the generated methods
 ///   take `&Bound<'_, PyAny>` and return `PyResult<...>`, and need the `pyo3` feature of
 ///   `jsonschema`; under `Magnus` they take `&magnus::Value` and return

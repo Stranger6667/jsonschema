@@ -1,0 +1,7 @@
+error: ["name"] is not of types "boolean", "object"
+ --> tests/ui/pointer_to_non_schema.rs:1:1
+  |
+1 | #[jsonschema::validator(schema = r#"{"required":["name"]}"#, pointer = "/required")]
+  | ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: this error originates in the attribute macro `jsonschema::validator` (in Nightly builds, run with -Z macro-backtrace for more info)
