@@ -2360,7 +2360,7 @@
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
-        {"type": "object", "properties": {"k": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "not": {"enum": ["a", "b", "c", "d", "e", "f"]}}, {"enum": ["a", "b", "c", "d", "e", "f"]}]}}, "propertyNames": {"const": "k"}},
+        {"type": "object", "propertyNames": {"const": "k"}},
         {"type": "object", "required": ["k"], "properties": {"k": {"const": "a"}}, "propertyNames": {"enum": ["k", "pa"]}},
         {"type": "object", "required": ["k"], "properties": {"k": {"const": "b"}}, "propertyNames": {"enum": ["k", "pb"]}},
         {"type": "object", "required": ["k"], "properties": {"k": {"const": "c"}}, "propertyNames": {"enum": ["k", "pc"]}},
@@ -2415,34 +2415,6 @@
                   "type": "string"
                 }
               ]
-            },
-            "type": {
-              "anyOf": [
-                {
-                  "type": [
-                    "null",
-                    "boolean",
-                    "number",
-                    "array",
-                    "object"
-                  ]
-                },
-                {
-                  "not": {
-                    "enum": [
-                      "apiKey",
-                      "http"
-                    ]
-                  },
-                  "type": "string"
-                },
-                {
-                  "enum": [
-                    "apiKey",
-                    "http"
-                  ]
-                }
-              ]
             }
           },
           "propertyNames": {
@@ -2469,14 +2441,10 @@
                 {
                   "not": {
                     "enum": [
-                      "apiKey",
                       "http"
                     ]
                   },
                   "type": "string"
-                },
-                {
-                  "const": "apiKey"
                 }
               ]
             }

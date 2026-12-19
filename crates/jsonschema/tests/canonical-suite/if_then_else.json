@@ -339,7 +339,7 @@
   {
     "description": "ir: conditions on one key that do not require it all hold for a value without the key",
     "schema": {"allOf": [{"if": {"properties": {"t": {"const": "a"}}}, "then": {"required": ["x"]}}, {"if": {"properties": {"t": {"const": "b"}}}, "then": {"required": ["y"]}}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}]}}, "required": ["t"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"const": "a"}]}}, "required": ["t", "x"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"const": "b"}]}}, "required": ["t", "y"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}, {"enum": ["a", "b"]}]}}, "required": ["x", "y"], "type": "object"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a", "b"]}, "type": "string"}]}}, "required": ["t"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["b"]}, "type": "string"}]}}, "required": ["t", "x"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a"]}, "type": "string"}]}}, "required": ["t", "y"], "type": "object"}, {"required": ["x", "y"], "type": "object"}]},
     "tests": [
       {"data": {"t": "a", "x": 1}, "valid": true},
       {"data": {"t": "a", "y": 1}, "valid": false},
@@ -352,6 +352,56 @@
       {"data": {"x": 1, "y": 1}, "valid": true},
       {"data": 5, "valid": true},
       {"data": "a", "valid": true}
+    ]
+  },
+  {
+    "description": "ir: conditions on one key with empty consequents accept every value, written as const or enum",
+    "schemas": [
+      {"allOf": [{"if": {"properties": {"0": {"const": " "}}}, "then": {}}, {"if": {"properties": {"0": {"const": ""}}}, "then": {}}]},
+      {"allOf": [{"if": {"properties": {"0": {"enum": [" "]}}}, "then": {}}, {"if": {"properties": {"0": {"enum": [""]}}}, "then": {}}]}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
+    "tests": [
+      {"data": {"0": ""}, "valid": true},
+      {"data": {"0": " "}, "valid": true},
+      {"data": {"0": "x"}, "valid": true},
+      {"data": {"0": 1}, "valid": true},
+      {"data": {}, "valid": true},
+      {"data": "s", "valid": true}
+    ]
+  },
+  {
+    "description": "ir: conditions on one key, one of them on the empty string, written as const or enum",
+    "schemas": [
+      {"allOf": [{"if": {"properties": {"t": {"const": ""}}}, "then": {"required": ["x"]}}, {"if": {"properties": {"t": {"const": "a"}}}, "then": {"required": ["y"]}}]},
+      {"allOf": [{"if": {"properties": {"t": {"enum": [""]}}}, "then": {"required": ["x"]}}, {"if": {"properties": {"t": {"enum": ["a"]}}}, "then": {"required": ["y"]}}]}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"minLength": 1, "not": {"enum": ["a"]}, "type": "string"}]}}, "required": ["t"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"not": {"enum": ["a"]}, "type": "string"}]}}, "required": ["t", "x"], "type": "object"}, {"properties": {"t": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"minLength": 1, "type": "string"}]}}, "required": ["t", "y"], "type": "object"}, {"required": ["x", "y"], "type": "object"}]},
+    "tests": [
+      {"data": {"t": "", "x": 1}, "valid": true},
+      {"data": {"t": "", "y": 1}, "valid": false},
+      {"data": {"t": "a", "y": 1}, "valid": true},
+      {"data": {"t": "a", "x": 1}, "valid": false},
+      {"data": {"t": "c"}, "valid": true},
+      {"data": {}, "valid": false},
+      {"data": {"x": 1, "y": 1}, "valid": true},
+      {"data": 5, "valid": true}
+    ]
+  },
+  {
+    "description": "ir: conditions requiring one key with empty consequents accept every object, written as const or enum",
+    "schemas": [
+      {"type": "object", "allOf": [{"if": {"properties": {"k": {"const": "a"}}, "required": ["k"]}, "then": {}}, {"if": {"properties": {"k": {"const": "b"}}, "required": ["k"]}, "then": {}}]},
+      {"type": "object", "allOf": [{"if": {"properties": {"k": {"enum": ["a"]}}, "required": ["k"]}, "then": {}}, {"if": {"properties": {"k": {"enum": ["b"]}}, "required": ["k"]}, "then": {}}]}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
+    "tests": [
+      {"data": {"k": "a"}, "valid": true},
+      {"data": {"k": "b"}, "valid": true},
+      {"data": {"k": "c"}, "valid": true},
+      {"data": {"k": 1}, "valid": true},
+      {"data": {}, "valid": true},
+      {"data": "s", "valid": false}
     ]
   }
 ]

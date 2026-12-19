@@ -1460,6 +1460,16 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         objects.clear();
     }
 
+    // A value beside a window excluding it fills the gap, so the window stops excluding it and
+    // covers the value from then on.
+    // e.g.  anyOf [
+    //         {"type": "string", "not": {"enum": ["a", "b"]}},
+    //         {"const": "a"}
+    //       ]  =>  {"type": "string", "not": {"enum": ["b"]}}
+    if !strings.is_empty() {
+        restore_excluded_members(&mut strings, &members, ctx);
+    }
+
     // A single value is a one-value window written differently, so move it in beside the windows and
     // let it merge with a neighbour it touches.
     // e.g.  anyOf [
@@ -2001,6 +2011,49 @@ fn lowers_to_value(built: Schema, members: &mut Vec<CanonicalJson>) -> bool {
         return true;
     }
     false
+}
+
+/// Stop each string leaf excluding the values that `members` hold: the leaf and the value together
+/// accept what the leaf without the exclusion and the value do. The empty string is excluded as
+/// `minLength: 1`, which goes where the rest of the leaf accepts the empty string.
+fn restore_excluded_members(
+    strings: &mut StringLeaves,
+    members: &[CanonicalJson],
+    ctx: &CanonicalizationContext,
+) {
+    let texts: Vec<&str> = members
+        .iter()
+        .filter_map(|member| member.as_value().as_str())
+        .collect();
+    if texts.is_empty() {
+        return;
+    }
+    let holds_empty = texts.iter().any(|text| text.is_empty());
+    strings.rewrite(|leaf| {
+        let before = leaf.excluded.len();
+        leaf.excluded
+            .retain(|value| !texts.contains(&value.as_ref()));
+        let mut changed = leaf.excluded.len() != before;
+        if holds_empty
+            && leaf
+                .lengths
+                .minimum
+                .as_ref()
+                .is_some_and(|minimum| *minimum == BoundCardinality::from(1))
+        {
+            let mut widened = leaf.clone();
+            widened.lengths.minimum = None;
+            let matchers = StringMatchers::compile(&widened, ctx);
+            if matches!(
+                string_leaf_accepts_text(&widened, &matchers, "", UncheckableKeyword::Undecided),
+                Verdict::Accepts
+            ) {
+                *leaf = widened;
+                changed = true;
+            }
+        }
+        changed
+    });
 }
 
 /// Move a value in beside the windows of its own type when a one-value window says the same thing.

@@ -26,6 +26,7 @@
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `uniqueItems` overflowing the stack on deeply nested items.
 - `CanonicalSchema::intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.
+- `canonicalize` returning an `anyOf` instead of the `string` type for strings that exclude values with `not` beside an `enum` of those values.
 - `bundle`, `dereference` and validator maps failing on an external `$ref` in `then` or `else` without `if`.
 - `bundle` leaving out a resource that only a `$dynamicRef` names.
 - `CanonicalSchema::covers`, `intersect`, `union` and `subtract` failing on subschemas selected with `PreparedDocument::canonicalize_at` from two documents that embed a resource with the same `$id` and different contents.

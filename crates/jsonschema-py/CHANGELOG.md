@@ -20,6 +20,7 @@
 - `pattern` and `patternProperties` matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `CanonicalSchema.intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.
+- `canonicalize()` returning an `anyOf` instead of the `string` type for strings that exclude values with `not` beside an `enum` of those values.
 - `bundle`, `dereference` and validator maps failing on an external `$ref` in `then` or `else` without `if`.
 - `bundle` leaving out a resource that only a `$dynamicRef` names.
 - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
