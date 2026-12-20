@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-20
+
 ### Added
 
 - `validator_at` for building a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document.
@@ -2046,7 +2048,8 @@
 ## 0.1.0 - 2020-06-09
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.1...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.67.0...HEAD
+[0.67.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.1...python-v0.67.0
 [0.66.1]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.0...python-v0.66.1
 [0.66.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.65.0...python-v0.66.0
 [0.65.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.64.1...python-v0.65.0
