@@ -8,7 +8,10 @@ use crate::{
     canonical::{
         algebra,
         context::CanonicalizationContext,
-        ir::{BoundCardinality, ObjectLeaf, ObjectViolation, Schema, UncheckableKeyword, Verdict},
+        ir::{
+            BoundCardinality, ObjectLeaf, ObjectViolation, Schema, StringLeaf, UncheckableKeyword,
+            Verdict,
+        },
         negate, DefinitionMap,
     },
     JsonTypeSet,
@@ -283,12 +286,38 @@ fn violating_entry<'a>(
         });
         found
     });
+    // Names a name rule turns down, built from its negation: every name above may satisfy it.
+    let rejected = || match violation {
+        ObjectViolation::NameFails(names) => {
+            let mut found = None;
+            let within = std::iter::once(algebra::string_leaf(StringLeaf::default(), ctx))
+                .chain(leaf.property_names.clone());
+            let _ = each_outside(
+                names,
+                within,
+                walk,
+                &mut keep_accepted(
+                    &mut found,
+                    VIOLATION_KEYS,
+                    |name| matches!(name, Value::String(name) if usable(name)),
+                ),
+            );
+            if let Some(Value::String(name)) = found {
+                Some(name)
+            } else {
+                None
+            }
+        }
+        ObjectViolation::UndeclaredValueFails { .. }
+        | ObjectViolation::PatternValueFails { .. } => None,
+    };
     let key = example
         .into_iter()
         .chain(seeded)
         .chain(fillers)
         .find(usable)
-        .or_else(|| named.into_iter().next())?;
+        .or_else(|| named.into_iter().next())
+        .or_else(rejected)?;
     let governing = governing(leaf, &key, ctx);
     let value = match violation {
         // The name breaks the rule, so the value only has to be one the leaf takes.
@@ -332,28 +361,41 @@ fn failing_value<'a>(
     if found.is_some() {
         return found;
     }
+    // The first candidate of the difference may be one the rule takes: an object is offered
+    // without the entry that breaks a rule before it is offered with it.
+    let mut found = None;
+    let _ = each_outside(
+        rule,
+        governing.cloned(),
+        walk,
+        &mut keep_accepted(&mut found, FAILING_VALUE_ATTEMPTS, fails),
+    );
+    found
+}
+
+/// Offer candidates of the values every one of `within` takes and `rule` turns down to `visit`,
+/// where that difference is exact.
+fn each_outside(
+    rule: &Schema,
+    within: impl IntoIterator<Item = Schema>,
+    walk: &Walk<'_, '_>,
+    visit: &mut Visit<'_>,
+) -> ControlFlow<()> {
+    let ctx = walk.ctx();
     // Negated against the targets the run reads: a pointer kept under `not` builds no candidate of
     // its own.
     let detached = DefinitionMap::new();
     let definitions = ctx.definitions().unwrap_or(&detached);
     let (difference, inexact) = ctx.probe(|| {
         let negation = negate::negate_in_place(rule, definitions, ctx)?;
-        Some(match governing {
-            Some(schema) => algebra::intersect(schema.clone(), negation, ctx),
-            None => negation,
-        })
+        Some(within.into_iter().fold(negation, |difference, schema| {
+            algebra::intersect(schema, difference, ctx)
+        }))
     });
-    if inexact {
-        return None;
+    match difference {
+        Some(difference) if !inexact => walk.each_owned(&difference, visit),
+        _ => ControlFlow::Continue(()),
     }
-    // The first candidate of the difference may be one the rule takes: an object is offered
-    // without the entry that breaks a rule before it is offered with it.
-    let mut found = None;
-    let _ = walk.each_owned(
-        &difference?,
-        &mut keep_accepted(&mut found, FAILING_VALUE_ATTEMPTS, fails),
-    );
-    found
 }
 
 /// The literal head of a key pattern, which every key an anchored one matches starts with. Empty
