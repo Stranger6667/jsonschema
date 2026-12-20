@@ -1,6 +1,6 @@
 [package]
 name = "jsonschema-sqlite"
-version = "0.66.1"
+version = "0.67.0"
 description = "A SQLite extension for JSON Schema validation."
 keywords = ["jsonschema", "validation", "sqlite", "sqlite-extension"]
 categories = ["database", "web-programming"]
@@ -22,7 +22,7 @@ loadable = ["rusqlite/loadable_extension"]
 
 [dependencies]
 ahash.workspace = true
-jsonschema = { path = "../jsonschema", default-features = false, features = ["json-text"] }
+jsonschema = { version = "0.67.0", path = "../jsonschema", default-features = false, features = ["json-text"] }
 lru = { version = "0.16", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["functions", "vtab"] }
 serde_json.workspace = true
