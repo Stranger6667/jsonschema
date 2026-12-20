@@ -7,7 +7,10 @@ use super::{holds, keep_accepted, required_length, Visit, Walk};
 use crate::{
     canonical::{
         algebra,
-        ir::{ArrayLeaf, ContainsConstraint, Schema, SchemaKind, UncheckableKeyword, Verdict},
+        ir::{
+            ArrayLeaf, BoundCardinality, ContainsConstraint, Distinctness, Schema, SchemaKind,
+            UncheckableKeyword, Verdict,
+        },
     },
     JsonType,
 };
@@ -20,44 +23,211 @@ const CONTAINS_ATTEMPTS: usize = 8;
 /// intersecting the whole `anyOf`.
 const CONTAINS_BRANCHES: usize = 8;
 
-/// Instances worth trying against an array leaf: one array as long as the leaf requires.
+/// The most elements matching one `contains` entry a candidate holds.
+const MATCHING_ELEMENTS: usize = 8;
+
+/// Instances worth trying against an array leaf: one array as long as the leaf requires, then, for
+/// each `contains` entry with a count window, arrays holding as many elements matching it as each
+/// end of the window allows and one past it.
 pub(super) fn array<'a>(
     leaf: &'a ArrayLeaf,
     walk: &Walk<'a, '_>,
     visit: &mut Visit<'_>,
 ) -> ControlFlow<()> {
-    match build(leaf, walk) {
-        Some(array) => visit(array),
-        None => ControlFlow::Continue(()),
+    let Some(parts) = Parts::build(leaf, walk) else {
+        return ControlFlow::Continue(());
+    };
+    let Some(first) = parts.assemble(None) else {
+        return ControlFlow::Continue(());
+    };
+    visit(first)?;
+    for (index, entry) in leaf.contains.iter().enumerate() {
+        for count in counts_around_window(entry) {
+            let Some(matching) = matching_elements(&parts, leaf, index, count, walk) else {
+                continue;
+            };
+            let array = parts.assemble(Some(Replaced { index, matching }));
+            if let Some(array) = array.filter(|array| fits_length(leaf, array)) {
+                visit(array)?;
+            }
+        }
+    }
+    ControlFlow::Continue(())
+}
+
+/// What an array candidate is put together from.
+struct Parts {
+    length: usize,
+    /// One element per position of the prefix.
+    prefix: Vec<Value>,
+    /// One element per `contains` entry.
+    contained: Vec<Value>,
+    /// The element past the prefix, where the required length reaches past it and one is built.
+    padding: Option<Value>,
+}
+
+/// The elements standing for one `contains` entry in place of its one element.
+struct Replaced {
+    index: usize,
+    matching: Vec<Value>,
+}
+
+impl Parts {
+    /// The parts of the array as long as the leaf requires, or `None` where an element cannot be
+    /// built.
+    fn build<'a>(leaf: &'a ArrayLeaf, walk: &Walk<'a, '_>) -> Option<Self> {
+        let length = required_length(leaf.lengths.minimum.as_ref())?;
+        // A `contains` needs an element valid under it, which `minItems` alone never asks for;
+        // each `contains` provides one, and the caller's check turns down what does not hold.
+        let contained: Vec<Value> = leaf
+            .contains
+            .iter()
+            .map(|entry| contains_element(entry, leaf.items.as_ref(), walk))
+            .collect::<Option<_>>()?;
+        let element = |index: usize| {
+            let schema = leaf.prefix.get(index).or(leaf.items.as_ref());
+            schema.map_or(Some(Value::Null), |schema| walk.first(schema))
+        };
+        let mut prefix = Vec::new();
+        for index in 0..leaf.prefix.len() {
+            prefix.push(element(index)?);
+        }
+        let padding = if prefix.len() < length {
+            element(prefix.len())
+        } else {
+            None
+        };
+        Some(Parts {
+            length,
+            prefix,
+            contained,
+            padding,
+        })
+    }
+
+    /// The array, with `replaced` standing for its entry where given, padded to the required
+    /// length, or `None` where padding is needed and none is built. A prefix schema governs the
+    /// index it names, so `contains` elements sit past the whole prefix rather than at the head.
+    fn assemble(&self, replaced: Option<Replaced>) -> Option<Value> {
+        let mut items = self.prefix.clone();
+        let mut replaced = replaced;
+        for (index, element) in self.contained.iter().enumerate() {
+            match replaced.take_if(|replaced| replaced.index == index) {
+                Some(replaced) => items.extend(replaced.matching),
+                None => items.push(element.clone()),
+            }
+        }
+        // One candidate per index promises no distinctness; the caller's check turns that down.
+        if items.len() < self.length {
+            let padding = self.padding.as_ref()?;
+            items.resize(self.length, padding.clone());
+        }
+        Some(Value::Array(items))
     }
 }
 
-/// The array as long as the leaf requires, or `None` where an element cannot be built.
-fn build<'a>(leaf: &'a ArrayLeaf, walk: &Walk<'a, '_>) -> Option<Value> {
-    let length = required_length(leaf.lengths.minimum.as_ref())?;
-    // A `contains` needs an element valid under it, which `minItems` alone never asks for; each
-    // `contains` provides one, and the caller's check turns down what does not hold.
-    let contained: Vec<Value> = leaf
-        .contains
-        .iter()
-        .map(|entry| contains_element(entry, leaf.items.as_ref(), walk))
-        .collect::<Option<_>>()?;
-    let element = |index: usize| {
-        let schema = leaf.prefix.get(index).or(leaf.items.as_ref());
-        schema.map_or(Some(Value::Null), |schema| walk.first(schema))
+/// The counts of elements matching `entry` at each end of its window and one past it, other than
+/// the one element the first candidate holds, up to [`MATCHING_ELEMENTS`].
+fn counts_around_window(entry: &ContainsConstraint) -> Vec<usize> {
+    let mut counts = Vec::new();
+    if let Some(minimum) = entry.minimum.as_ref().and_then(BoundCardinality::to_usize) {
+        counts.extend(minimum.checked_sub(1));
+        counts.push(minimum);
+    }
+    if let Some(maximum) = entry.maximum.as_ref().and_then(BoundCardinality::to_usize) {
+        counts.push(maximum);
+        counts.extend(maximum.checked_add(1));
+    }
+    counts.retain(|count| *count != 1 && *count <= MATCHING_ELEMENTS);
+    counts.sort_unstable();
+    counts.dedup();
+    counts
+}
+
+/// `count` elements matching the `contains` entry at `index`: copies of its one element, or
+/// distinct values where the leaf asks for distinct elements. `None` where fewer distinct values
+/// are found.
+fn matching_elements<'a>(
+    parts: &Parts,
+    leaf: &'a ArrayLeaf,
+    index: usize,
+    count: usize,
+    walk: &Walk<'a, '_>,
+) -> Option<Vec<Value>> {
+    if !matches!(leaf.distinctness, Distinctness::AllDistinct) {
+        return Some(vec![parts.contained[index].clone(); count]);
+    }
+    let entry = &leaf.contains[index];
+    let position = leaf.items.as_ref();
+    let ctx = walk.ctx();
+    let accepted = |schema: &Schema, value: &Value| {
+        holds(ctx, || {
+            algebra::accepts_written_value(schema, value, UncheckableKeyword::Undecided, ctx)
+                == Verdict::Accepts
+        })
     };
-    // A prefix schema governs the index it names, so `contains` elements sit past the whole
-    // prefix rather than at the head.
-    let mut items = Vec::new();
-    for index in 0..leaf.prefix.len() {
-        items.push(element(index)?);
+    let admits = |value: &Value| {
+        position.is_none_or(|position| accepted(position, value)) && accepted(&entry.schema, value)
+    };
+    let mut matching: Vec<Value> = Vec::with_capacity(count);
+    let mut attempts = CONTAINS_ATTEMPTS + count;
+    let _ = walk.each(&entry.schema, &mut |value| {
+        if matching.len() == count {
+            return ControlFlow::Break(());
+        }
+        if !matching.contains(&value) && admits(&value) {
+            matching.push(value);
+        }
+        attempts -= 1;
+        if attempts == 0 || matching.len() == count {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    });
+    // A schema bounded only by its type offers one value, so values next to it fill the rest.
+    if let Some(seed) = matching.first().cloned() {
+        for step in 1..=CONTAINS_ATTEMPTS + count {
+            if matching.len() == count {
+                break;
+            }
+            let Some(value) = next_to(&seed, step) else {
+                break;
+            };
+            if !matching.contains(&value) && admits(&value) {
+                matching.push(value);
+            }
+        }
     }
-    items.extend(contained);
-    // One candidate per index promises no distinctness; the caller's check turns that down.
-    for index in items.len()..length {
-        items.push(element(index)?);
+    (matching.len() == count).then_some(matching)
+}
+
+/// A value of `seed`'s type `step` places away from it, or `None` where the type has no such
+/// value.
+fn next_to(seed: &Value, step: usize) -> Option<Value> {
+    match seed {
+        Value::String(text) => Some(Value::String(format!("{text}{}", "a".repeat(step)))),
+        Value::Number(number) => {
+            let step = i64::try_from(step).ok()?;
+            number
+                .as_i64()
+                .and_then(|number| number.checked_add(step))
+                .map(Value::from)
+        }
+        Value::Bool(flag) => (step == 1).then_some(Value::Bool(!flag)),
+        Value::Null | Value::Array(_) | Value::Object(_) => None,
     }
-    Some(Value::Array(items))
+}
+
+/// Whether `array` is no longer than the leaf allows.
+fn fits_length(leaf: &ArrayLeaf, array: &Value) -> bool {
+    let Value::Array(items) = array else {
+        unreachable!("an array candidate is an array")
+    };
+    leaf.lengths
+        .maximum
+        .as_ref()
+        .and_then(BoundCardinality::to_usize)
+        .is_none_or(|maximum| items.len() <= maximum)
 }
 
 /// An element valid under `entry` that `position`, the schema of the index it sits at, accepts
