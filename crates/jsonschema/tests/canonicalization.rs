@@ -7416,6 +7416,114 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "an array short of a contains requirement"
 )]
 #[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 1}),
+    &json!({"type": "array", "contains": {"type": "string"}}),
+    Containment::No;
+    "maxContains added"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}}),
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 1}),
+    Containment::Yes;
+    "maxContains removed"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 1}),
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 3}),
+    Containment::No;
+    "maxContains lowered"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 3}),
+    &json!({"type": "array", "contains": {"type": "string"}, "maxContains": 1}),
+    Containment::Yes;
+    "maxContains raised"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2}),
+    &json!({"type": "array", "contains": {"type": "string"}}),
+    Containment::No;
+    "minContains added"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 3}),
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2}),
+    Containment::No;
+    "minContains raised"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 2}),
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 3}),
+    Containment::Yes;
+    "minContains lowered"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}}),
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 0}),
+    Containment::No;
+    "minContains of zero removed"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 1, "contains": {"type": "string"}, "maxContains": 2}),
+    &json!({"type": "array", "minItems": 1, "contains": {"type": "string"}, "minContains": 0, "maxContains": 2}),
+    Containment::No;
+    "minContains of zero removed beside minItems and maxContains"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "string"}, "minContains": 0}),
+    &json!({"type": "array", "contains": {"type": "string"}}),
+    Containment::Yes;
+    "minContains of zero added"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"tags": {"type": "array", "contains": {"type": "string"}, "maxContains": 1}}}),
+    &json!({"type": "object", "properties": {"tags": {"type": "array", "contains": {"type": "string"}}}}),
+    Containment::No;
+    "maxContains added under a property"
+)]
+#[test_case(
+    &json!({"type": "array", "items": {"type": "array", "contains": {"type": "string"}, "maxContains": 1}}),
+    &json!({"type": "array", "items": {"type": "array", "contains": {"type": "string"}}}),
+    Containment::No;
+    "maxContains added inside items"
+)]
+#[test_case(
+    &json!({"type": "array", "maxItems": 3, "contains": {"type": "string"}, "maxContains": 1}),
+    &json!({"type": "array", "maxItems": 3, "contains": {"type": "string"}}),
+    Containment::No;
+    "maxContains added beside maxItems"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"enum": ["a", "b"]}, "maxContains": 1}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"enum": ["a", "b"]}}),
+    Containment::No;
+    "maxContains added beside uniqueItems"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "string"}, "maxContains": 1}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "string"}}),
+    Containment::No;
+    "maxContains added beside uniqueItems over strings"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}, "maxContains": 2}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": "integer"}}),
+    Containment::No;
+    "maxContains added beside uniqueItems over integers"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"const": "a"}, "maxContains": 1}),
+    &json!({"type": "array", "uniqueItems": true, "contains": {"const": "a"}}),
+    Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
+    "maxContains no distinct values can exceed"
+)]
+#[test_case(
+    &json!({"type": "array", "maxItems": 1, "contains": {"type": "string"}, "maxContains": 1}),
+    &json!({"type": "array", "maxItems": 1, "contains": {"type": "string"}}),
+    Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
+    "maxContains no longer than maxItems allows"
+)]
+#[test_case(
     &json!({
         "items": {"$ref": "#/$defs/sable"},
         "$defs": {

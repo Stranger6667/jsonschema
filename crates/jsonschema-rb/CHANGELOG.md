@@ -37,6 +37,7 @@
 - `CanonicalSchema#covers` returning `:unknown` instead of `:yes` for two versions of a schema that differ inside one branch of an `anyOf` or `oneOf` with several object branches.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:no` for a schema whose `oneOf` branch stops accepting a value that another branch still accepts.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:no` for a schema whose `oneOf` branch stops accepting a value that another branch accepts once the keys it requires are added.
+- `CanonicalSchema#covers` returning `:unknown` instead of `:no` for an array schema that adds or lowers `maxContains` or raises `minContains`.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:yes` for two versions of a `oneOf` that differ only in branches lying inside two branches both versions share.
 - `CanonicalSchema#covers` returning `:no` for an array schema with `prefixItems` and `items` that accepts every value of the other schema.
 - `CanonicalSchema#covers` returning `:unknown` instead of `:no` for two versions of a `oneOf` where a narrowed branch was equal to another branch before the change.
