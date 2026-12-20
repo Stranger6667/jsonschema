@@ -22,7 +22,7 @@ loadable = ["rusqlite/loadable_extension"]
 
 [dependencies]
 ahash.workspace = true
-jsonschema = { version = "0.66.1", path = "../jsonschema", default-features = false, features = ["json-text"] }
+jsonschema = { path = "../jsonschema", default-features = false, features = ["json-text"] }
 lru = { version = "0.16", default-features = false }
 rusqlite = { version = "0.44", default-features = false, features = ["functions", "vtab"] }
 serde_json.workspace = true
