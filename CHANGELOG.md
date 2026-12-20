@@ -17,47 +17,67 @@
 
 ### Fixed
 
-- `pattern` and `patternProperties` failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
-- `should_validate_formats(false)` builds of Draft 4, 6 and 7 schemas failing on a `pattern` that nothing applies.
-- `pattern` and `patternProperties` failing to build on a quantified group that matches only the empty string, such as `(?:)?` or `(?:(?=a))*`.
-- `$ref` with a percent-encoded JSON Pointer, such as one through an Open API path with `{id}`, failing to build when its target references an external resource.
-- `pattern` and `patternProperties` failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
-- `bundle` embedding a second copy of a subschema with `$id` that a `$ref` points at, or failing when that `$id` is relative.
-- `$ref` into a resource of a registry failing to build when its target is at a location no keyword leads to and references an external resource.
-- `pattern` and `patternProperties` matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
+#### Keywords
+
 - `anyOf` and `oneOf` skipping a branch whose custom `not` keyword accepts the value.
 - `uniqueItems` overflowing the stack on deeply nested items.
-- `CanonicalSchema::intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.
-- `canonicalize` returning an `anyOf` instead of the `string` type for strings that exclude values with `not` beside an `enum` of those values.
-- `bundle`, `dereference` and validator maps failing on an external `$ref` in `then` or `else` without `if`.
-- `bundle` leaving out a resource that only a `$dynamicRef` names.
-- `CanonicalSchema::covers`, `intersect`, `union` and `subtract` failing on subschemas selected with `PreparedDocument::canonicalize_at` from two documents that embed a resource with the same `$id` and different contents.
 - `minimum`, `maximum`, `exclusiveMinimum` and `exclusiveMaximum` comparing through `f64` with `arbitrary-precision` for instances or limits written with a fraction or exponent.
-- `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
-- `bundle` output failing to build when a `$ref` names a resource by a URI other than its `$id`.
+
+#### `pattern` and `patternProperties`
+
+- Failing to build on ECMA 262 empty classes (`[]`, `[^]`) and surrogate escapes, a pair (`\uD83D\uDE00`) or a lone one (`\uD800`), which no Rust string holds and so matches nothing.
+- `should_validate_formats(false)` builds of Draft 4, 6 and 7 schemas failing on a `pattern` that nothing applies.
+- Failing to build on a quantified group that matches only the empty string, such as `(?:)?` or `(?:(?=a))*`.
+- Failing to build or matching wrong characters when a class range ending in an escape such as `\x7A` is followed by a doubled hyphen (`[a-\x7A--a]`).
+- Matching wrong characters or failing to build on a class where a removed surrogate escape is followed by `-` or `^` (`[\uD800^]`).
+
+#### References
+
+- `$ref` with a percent-encoded JSON Pointer, such as one through an Open API path with `{id}`, failing to build when its target references an external resource.
+- `$ref` into a resource of a registry failing to build when its target is at a location no keyword leads to and references an external resource.
 - Panic when building a validator for a schema with a `$ref` to an anchor of the registry resource it replaces.
-- `bundle` output failing to build when a `$ref` points to a `true` or `false` schema in another resource.
-- `bundle` output failing to build when a `$ref` points to a subschema of another resource with a relative `$id`.
-- `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
-- `dereference` output moving `$anchor` or `$defs` beside a `$ref` into the resource of the referenced schema when that schema has `$id`.
-- `#[jsonschema::validator]` failing to compile for a `type` list with `integer` beside a type that has no keywords in the schema, such as `{"type": ["integer", "boolean"], "minItems": 1}`.
-- `#[jsonschema::validator]` failing to compile for an external `$ref` in `then` or `else` without `if`.
-- `#[jsonschema::validator]` failing to compile when only `evaluate` reaches a `$recursiveRef` or `$dynamicRef`, such as one in `unevaluatedProperties` under `propertyNames`.
-- `#[jsonschema::validator]` code overflowing the stack on a `$ref` cycle when an `additionalItems` that does not apply, in draft 2020-12 or without an array of `items`, holds a `$ref` that does not resolve.
-- `#[jsonschema::validator]` failing to compile for `maxItems`, `maxLength` and other count keywords past `u64` or written with an exponent, such as `1e+30`.
 - `Registry` preparation overflowing the stack on a `$ref` to a deeply nested schema outside subschema keywords.
 - `Resolver::lookup_dynamic_ref` resolving references in its target against the URI a resource was added under instead of its `$id`.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for two versions of a large schema that differ in a few places.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for a schema that adds a `propertyNames` `pattern` or `format` accepting plain lowercase names.
-- `CanonicalSchema::covers` returning `Unknown` instead of `Yes` for two versions of a schema that differ inside one branch of an `anyOf` or `oneOf` with several object branches.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for a schema whose `oneOf` branch stops accepting a value that another branch still accepts.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for a schema whose `oneOf` branch stops accepting a value that another branch accepts once the keys it requires are added.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for an array schema that adds or lowers `maxContains` or raises `minContains`.
-- `CanonicalSchema::covers` returning `Unknown` instead of `Yes` for two versions of a `oneOf` that differ only in branches lying inside two branches both versions share.
+
+#### `bundle` and `dereference`
+
+- `bundle` embedding a second copy of a subschema with `$id` that a `$ref` points at, or failing when that `$id` is relative.
+- `bundle`, `dereference` and validator maps failing on an external `$ref` in `then` or `else` without `if`.
+- `bundle` leaving out a resource that only a `$dynamicRef` names.
+- `bundle` embedding only the referenced subschema for a `$ref` with a fragment into another resource.
+- `bundle` output failing to build when a `$ref` names a resource by a URI other than its `$id`, or points to a `true` or `false` schema or a subschema with a relative `$id` in another resource.
+- `dereference` output resolving a `$ref` left in a cycle against the `$id` of an inlined subschema.
+- `dereference` output moving `$anchor` or `$defs` beside a `$ref` into the resource of the referenced schema when that schema has `$id`.
+
+#### `#[jsonschema::validator]`
+
+- Failing to compile for a `type` list with `integer` beside a type that has no keywords in the schema, such as `{"type": ["integer", "boolean"], "minItems": 1}`.
+- Failing to compile for an external `$ref` in `then` or `else` without `if`.
+- Failing to compile when only `evaluate` reaches a `$recursiveRef` or `$dynamicRef`, such as one in `unevaluatedProperties` under `propertyNames`.
+- Code overflowing the stack on a `$ref` cycle when an `additionalItems` that does not apply, in draft 2020-12 or without an array of `items`, holds a `$ref` that does not resolve.
+- Failing to compile for `maxItems`, `maxLength` and other count keywords past `u64` or written with an exponent, such as `1e+30`.
+
+#### Canonicalization
+
+- `CanonicalSchema::intersect` keeping a property entry that accepts every value once a matching `patternProperties` entry is merged into it.
+- `canonicalize` returning an `anyOf` instead of the `string` type for strings that exclude values with `not` beside an `enum` of those values.
+- `CanonicalSchema::covers`, `intersect`, `union` and `subtract` failing on subschemas selected with `PreparedDocument::canonicalize_at` from two documents that embed a resource with the same `$id` and different contents.
 - `CanonicalSchema::covers` returning `No` for an array schema with `prefixItems` and `items` that accepts every value of the other schema.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for two versions of a `oneOf` where a narrowed branch was equal to another branch before the change.
-- `CanonicalSchema::covers` returning `Unknown` instead of `Yes` for two versions of a schema that differ in one branch of a large `anyOf` referenced from many places.
-- `CanonicalSchema::covers` returning `Unknown` instead of `No` for two array schemas that differ in a `prefixItems` entry beside `items`.
+
+#### `CanonicalSchema::covers` answering `Unknown` instead of `No`
+
+- For a few changes in a large schema.
+- For an added `propertyNames` `pattern` or `format` that accepts plain lowercase names.
+- For a `oneOf` branch that stops accepting a value another branch still accepts, or accepts once the keys it requires are added.
+- For `maxContains` added or lowered, or `minContains` raised.
+- For a narrowed `oneOf` branch that was equal to another branch.
+- For a changed `prefixItems` entry beside `items`.
+
+#### `CanonicalSchema::covers` answering `Unknown` instead of `Yes`
+
+- For a change inside one branch of an `anyOf` or `oneOf` with several object branches.
+- For `oneOf` branches added or removed that lie inside two branches both versions share.
+- For a change in one branch of a large `anyOf` referenced from many places.
 
 ### Performance
 
