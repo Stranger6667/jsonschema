@@ -7622,6 +7622,72 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "a property no longer required in a branch of a wide oneOf that lies inside one branch both sides hold"
 )]
 #[test_case(
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}),
+    &json!({"type": "object"}),
+    Containment::No;
+    "key names restricted by a pattern"
+)]
+#[test_case(
+    &json!({"type": "object"}),
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}),
+    Containment::Yes;
+    "every key name against names restricted by a pattern"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"maxLength": 3}}),
+    &json!({"type": "object"}),
+    Containment::No;
+    "key names restricted by maxLength"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"minLength": 2}}),
+    &json!({"type": "object"}),
+    Containment::No;
+    "key names restricted by minLength"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"enum": ["a", "b"]}}),
+    &json!({"type": "object"}),
+    Containment::No;
+    "key names restricted by enum"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"const": "a"}}),
+    &json!({"type": "object"}),
+    Containment::No;
+    "key names restricted by const"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "propertyNames": {"format": "hostname"}}),
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}),
+    Containment::No;
+    "key names restricted by a format"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]+$", "maxLength": 3}}),
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}),
+    Containment::No;
+    "key names restricted by a pattern further restricted by maxLength"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"tags": {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}}}}),
+    &json!({"type": "object", "properties": {"tags": {"type": "object"}}}),
+    Containment::No;
+    "key names restricted by a pattern under a property"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"], "propertyNames": {"pattern": "^[a-z]+$"}}),
+    &json!({"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"]}),
+    Containment::No;
+    "key names restricted by a pattern beside a required key"
+)]
+#[test_case(
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]"}}),
+    &json!({"type": "object", "propertyNames": {"pattern": "^[a-z].*"}}),
+    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    "key names restricted by two patterns accepting the same names"
+)]
+#[test_case(
     &properties_sharing_one_union(72, 128, &json!({"type": "number"})),
     &properties_sharing_one_union(72, 128, &json!({"type": "integer"})),
     Containment::Yes;
