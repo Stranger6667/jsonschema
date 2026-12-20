@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.67.0] - 2026-12-20
+
 ### Added
 
 - `JSONSchema.validator_at` for building a validator for the schema at a JSON Pointer of a resource, such as a Schema Object of an Open API document.
@@ -1066,7 +1068,8 @@
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.66.1...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.67.0...HEAD
+[0.67.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.66.1...ruby-v0.67.0
 [0.66.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.66.0...ruby-v0.66.1
 [0.66.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.65.0...ruby-v0.66.0
 [0.65.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.64.1...ruby-v0.65.0
