@@ -1,0 +1,88 @@
+# Reverse dependencies built and tested against a `jsonschema` checkout.
+# `commit` and `path` come from the `.cargo_vcs_info.json` of the published `version`.
+# `features` defaults to the crate's default features; set it when `jsonschema` sits behind one.
+# `skip_tests` lists tests that already fail against the latest release.
+
+[[crate]]
+name = "zizmor"
+version = "1.33.1"
+repository = "https://github.com/zizmorcore/zizmor"
+commit = "0af0be985a4cae71ecfaa64ef574a94b35dc722a"
+path = "crates/zizmor"
+# Its snapshot holds the error output of the older `jsonschema` the crate requires.
+skip_tests = ["e2e::invalid_inputs"]
+
+[[crate]]
+name = "regorus"
+version = "0.15.0"
+repository = "https://github.com/microsoft/regorus"
+commit = "2ee9ae17e17ae79d8f0b97cb576f624fc8acc0fd"
+path = ""
+features = ["azure_policy"]
+
+[[crate]]
+name = "llguidance"
+version = "1.11.0"
+repository = "https://github.com/guidance-ai/llguidance"
+commit = "0702e686dc4648b532bd8529668efbc55c82db15"
+path = "parser"
+features = ["jsonschema_validation"]
+# These expect the crate's own errors; validating the schema as Draft 7 rejects it first.
+skip_tests = [
+    "non_integer_length_bounds",
+    "number_errors_match_json::case_4_null_minimum",
+    "number_errors_match_json::case_5_string_minimum",
+    "number_errors_match_json::case_6_null_multiple_of",
+    "numbers_match_like_json::case_4_integer_draft4_exclusive",
+]
+
+[[crate]]
+name = "zen-engine"
+version = "2.1.8"
+repository = "https://github.com/gorules/zen"
+commit = "62cd15985841c5e92cf3a7fda5feda3ba6f31421"
+path = "core/engine"
+# Its snapshots expect numbers as written in the source.
+features = ["arbitrary_precision"]
+
+[[crate]]
+name = "axum-jsonschema"
+version = "0.9.1"
+repository = "https://github.com/wicpar/axum-jsonschema"
+commit = "915f13171ab3178030e8afcb084cdd3c09e0c3bd"
+path = ""
+
+[[crate]]
+name = "rmcp-openapi"
+version = "0.32.6"
+repository = "https://gitlab.com/lx-industries/rmcp-openapi"
+commit = "5dc94bc69622faedd0ca1e0fc7a6b172612d7fe9"
+path = "crates/rmcp-openapi"
+
+[[crate]]
+name = "container-device-interface"
+version = "1.1.1"
+repository = "https://github.com/cncf-tags/container-device-interface-rs"
+commit = "06644c1b167c8dcc247816590901e0a819636b01"
+path = ""
+
+[[crate]]
+name = "sprocket"
+version = "0.35.0"
+repository = "https://github.com/stjude-rust-labs/sprocket"
+commit = "8dc728bcec89e728443f5236a7702cf25e6ca8ac"
+path = ""
+
+[[crate]]
+name = "serde_with"
+version = "3.25.0"
+repository = "https://github.com/jonasbb/serde_with"
+commit = "d32ab8afca00a5cb56bf522de7340217f8661748"
+path = "serde_with"
+
+[[crate]]
+name = "schemars"
+version = "1.2.3"
+repository = "https://github.com/GREsau/schemars"
+commit = "4791bb7352555d339e45658ca09c092ed9fa1f5d"
+path = "schemars"

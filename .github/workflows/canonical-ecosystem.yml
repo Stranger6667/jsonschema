@@ -8,6 +8,7 @@ on:
       - "crates/jsonschema/Cargo.toml"
       - "crates/jsonschema-referencing/src/**"
       - "ecosystem/**"
+      - "!ecosystem/crater/**"
       - ".github/workflows/canonical-ecosystem.yml"
 
 permissions: {}

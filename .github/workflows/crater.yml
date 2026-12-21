@@ -1,0 +1,64 @@
+name: Crater
+
+# Builds and tests reverse dependencies against this checkout. A red job is a crate it breaks; the
+# run itself never fails. On a PR, add the `crater` label; remove and re-add it to run again.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+  pull_request:
+    types: [labeled]
+
+permissions: {}
+
+concurrency:
+  # Other labels start a run too; a group of their own keeps them from cancelling one in progress.
+  group: ${{ github.workflow }}-${{ github.event.label.name == 'crater' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    name: List crates
+    if: github.event_name != 'pull_request' || github.event.label.name == 'crater'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      crates: ${{ steps.list.outputs.crates }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - id: list
+        run: echo "crates=$(python3 ecosystem/crater/crater.py matrix)" >> "$GITHUB_OUTPUT"
+
+  crate:
+    name: ${{ matrix.crate }}
+    needs: matrix
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    continue-on-error: true
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.matrix.outputs.crates) }}
+    env:
+      # Lints that newer toolchains add must not fail a dependent's build.
+      RUSTFLAGS: --cap-lints=warn
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: jsonschema
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal && rustup default stable
+
+      - name: Build and test
+        env:
+          CRATE: ${{ matrix.crate }}
+        run: python3 jsonschema/ecosystem/crater/crater.py run "$CRATE" --checkout jsonschema --workdir dependent
