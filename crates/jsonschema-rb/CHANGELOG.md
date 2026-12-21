@@ -47,6 +47,7 @@
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+- `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.
 
 ### Performance
 
