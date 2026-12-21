@@ -21,7 +21,7 @@ pub(crate) enum ProblemKind {
     WrongPath,
     /// The list form of a path names something else than its text form.
     WrongListForm,
-    /// As `WrongListForm`, but only for names that are empty or a number.
+    /// As `WrongListForm`, but only for names that are a number.
     NameNotListed,
     /// The instance path is not where the keywords of the evaluation path apply.
     WrongInstance,
@@ -62,9 +62,7 @@ impl fmt::Display for Problem {
 pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
     let has = |keyword: &str| problem.schema.get(keyword).is_some();
     match (problem.kind, &*problem.keyword) {
-        (ProblemKind::NameNotListed, _) => {
-            Some("a name that is empty or a number is not listed as a name")
-        }
+        (ProblemKind::NameNotListed, _) => Some("a name that is a number is not listed as a name"),
         (ProblemKind::NoUnit, "if") if !has("then") && !has("else") => {
             Some("`if` without `then` and `else` has no unit")
         }
@@ -475,7 +473,6 @@ impl<'r> Checker<'r> {
         if segments != reached.segments {
             let message = format!("`{path}` is listed as {segments:?}");
             let without_values: Vec<_> = tokens(path.as_str())
-                .filter(|token| !token.is_empty())
                 .map(|token| match token.parse() {
                     Ok(index) => LocationSegment::Index(index),
                     Err(_) => LocationSegment::Property(token.into()),

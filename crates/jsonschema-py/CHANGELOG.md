@@ -38,6 +38,7 @@
 - `canonicalize()` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+- `instance_path`, `schema_path` and `evaluation_path` of `ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.
 
 ### Performance
 

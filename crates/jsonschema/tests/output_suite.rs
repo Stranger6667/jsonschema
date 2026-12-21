@@ -144,8 +144,7 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
         .expect("Valid schema")
 }
 
-#[test_case(Draft::Draft202012, &json!({"properties": {"": {"type": "string"}}}), &json!({"": 1}), "a name that is empty or a number is not listed as a name"; "empty name")]
-#[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is empty or a number is not listed as a name"; "number as name")]
+#[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is a number is not listed as a name"; "number as name")]
 #[test_case(Draft::Draft202012, &json!({"if": {"title": "T"}}), &json!(1), "`if` without `then` and `else` has no unit"; "lone if")]
 #[test_case(Draft::Draft202012, &json!({"additionalProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "true subschema")]
 #[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]

@@ -697,8 +697,10 @@ impl Location {
         <&Self as IntoIterator>::into_iter(self)
     }
     /// Iterate the segments without materializing them.
+    ///
+    /// An empty property name is a segment of its own: `/` has one segment, the property `""`.
     pub fn segments(&self) -> impl Iterator<Item = LocationSegment<'_>> + Clone {
-        self.as_str().split('/').filter(|p| !p.is_empty()).map(|p| {
+        self.as_str().split('/').skip(1).map(|p| {
             p.parse::<usize>().map_or_else(
                 |_| LocationSegment::Property(unescape_segment(p)),
                 LocationSegment::Index,
@@ -849,6 +851,14 @@ mod tests {
         LocationSegment::from("b"),
         LocationSegment::Index(2)
     ]; "mixed properties and indices")]
+    #[test_case("", &[]; "root")]
+    #[test_case("/", &[LocationSegment::from("")]; "empty property")]
+    #[test_case("/a//b/", &[
+        LocationSegment::from("a"),
+        LocationSegment::from(""),
+        LocationSegment::from("b"),
+        LocationSegment::from("")
+    ]; "empty properties between and after others")]
     fn test_into_iter(location: &str, expected_segments: &[LocationSegment]) {
         let loc = Location(Arc::from(location.to_string()));
         assert_eq!(loc.into_iter().collect::<Vec<_>>(), expected_segments);
@@ -875,6 +885,30 @@ mod tests {
             });
 
         assert_eq!(loc, rebuilt);
+    }
+
+    #[test]
+    fn test_roundtrip_empty_property_names() {
+        let loc = Location::new().join("").join("a").join("").join(0);
+        assert_eq!(loc.as_str(), "//a//0");
+
+        let rebuilt: Location = loc.iter().collect();
+
+        assert_eq!(loc, rebuilt);
+    }
+
+    #[test]
+    fn test_error_instance_path_names_an_empty_property() {
+        let schema = json!({"additionalProperties": {"type": "integer"}});
+        let instance = json!({"": "bad"});
+
+        let error = crate::validate(&schema, &instance).expect_err("Should fail");
+
+        assert_eq!(error.instance_path().as_str(), "/");
+        assert_eq!(
+            error.instance_path().iter().collect::<Vec<_>>(),
+            [LocationSegment::from("")]
+        );
     }
 
     #[test]
