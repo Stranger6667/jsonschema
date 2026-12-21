@@ -3,7 +3,7 @@ use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Deref, sync::
 
 use ahash::{AHashMap, AHashSet};
 
-use referencing::{Draft, Resolver};
+use referencing::{Draft, Resolver, Vocabulary};
 use serde_json::{json, Map, Number, Value};
 
 use crate::{
@@ -1118,6 +1118,68 @@ impl<'a> Deref for Scope<'a> {
 impl<'a> Scope<'a> {
     fn draft(&self) -> Draft {
         self.dialect.draft
+    }
+
+    /// Whether `contents` is read with the vocabularies the canonical form models for its draft.
+    ///
+    /// A custom meta-schema can disable a standard vocabulary while keeping the same draft. The
+    /// canonical IR does not carry vocabulary sets, so modeling such a resource under the draft's
+    /// defaults could turn annotations into assertions (or the reverse).
+    fn has_default_vocabularies(&self, contents: &Value) -> bool {
+        let actual = self.resolver.find_vocabularies(self.draft(), contents);
+        if actual.custom().next().is_some() {
+            return false;
+        }
+        let draft = self.draft();
+        [
+            (
+                Vocabulary::Core,
+                matches!(
+                    draft,
+                    Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
+                ),
+            ),
+            (
+                Vocabulary::Applicator,
+                matches!(
+                    draft,
+                    Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
+                ),
+            ),
+            (
+                Vocabulary::Unevaluated,
+                matches!(draft, Draft::Draft202012 | Draft::Unknown),
+            ),
+            (
+                Vocabulary::Validation,
+                matches!(
+                    draft,
+                    Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
+                ),
+            ),
+            (
+                Vocabulary::Metadata,
+                matches!(
+                    draft,
+                    Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
+                ),
+            ),
+            (Vocabulary::Format, false),
+            (
+                Vocabulary::FormatAnnotation,
+                matches!(draft, Draft::Draft202012 | Draft::Unknown),
+            ),
+            (Vocabulary::FormatAssertion, false),
+            (
+                Vocabulary::Content,
+                matches!(
+                    draft,
+                    Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
+                ),
+            ),
+        ]
+        .into_iter()
+        .all(|(vocabulary, expected)| actual.contains(&vocabulary) == expected)
     }
 
     fn of_document(resolver: Resolver<'a>, ctx: &CanonicalizationContext) -> Self {
@@ -2658,6 +2720,14 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
     ) -> Result<Step<'v, 'a>, CanonicalizationError> {
         let recording = state.recording == Recording::Record;
         self.keep = recording && std::mem::take(&mut state.keep_next_parts);
+        // A root or reference target may inherit a custom vocabulary from its resource without
+        // carrying `$schema` itself. An ordinary inline subschema can change vocabularies only by
+        // declaring its own dialect.
+        let may_have_custom_vocabularies =
+            matches!(self.recorded, Recorded::ByCaller) || self.value.get("$schema").is_some();
+        if may_have_custom_vocabularies && !self.scope.has_default_vocabularies(self.value) {
+            return Ok(Step::Done(None));
+        }
         let map = match self.value {
             Value::Bool(accepts) => return Ok(Step::Done(Some(boolean_schema(*accepts, state)))),
             Value::Object(map) => map,

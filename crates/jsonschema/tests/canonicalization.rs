@@ -50,6 +50,40 @@ fn unsupported_document_round_trips_verbatim(schema: &Value) {
     assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
 }
 
+#[test]
+fn a_custom_vocabulary_reached_through_a_reference_stays_raw() {
+    let dialect = "https://example.com/applicator-only";
+    let registry = Registry::new()
+        .add(
+            dialect,
+            json!({
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$id": dialect,
+                "$vocabulary": {
+                    "https://json-schema.org/draft/2020-12/vocab/core": true,
+                    "https://json-schema.org/draft/2020-12/vocab/applicator": true
+                }
+            }),
+        )
+        .expect("the dialect URI is valid")
+        .prepare()
+        .expect("the dialect registry prepares");
+    let schema = json!({
+        "$defs": {"value": {"minimum": 10}},
+        "$ref": "#/$defs/value",
+        "$schema": dialect
+    });
+
+    let canonical = options()
+        .with_draft(Draft::Draft202012)
+        .with_registry(&registry)
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+
+    assert_eq!(canonical.to_json_schema(), schema);
+    assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
+}
+
 #[test_case(
     &json!({"$schema": "https://example.com/not-a-dialect", "type": "string"}),
     RawReason::UnknownDialect,
