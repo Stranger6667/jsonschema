@@ -7,7 +7,7 @@ categories = ["web-programming"]
 readme = "README.md"
 license.workspace = true
 repository.workspace = true
-rust-version = "1.87"
+rust-version = "1.88"
 edition.workspace = true
 authors.workspace = true
 
@@ -26,7 +26,7 @@ serde_json.workspace = true
 zmij = "1.0.23"
 
 [build-dependencies]
-built = { version = "=0.9.0", features = ["cargo-lock", "chrono"] }
+built = { version = "=0.9.0", features = ["cargo-lock", "jiff"] }
 pyo3-build-config = { version = "0.30", features = ["resolve-config"] }
 
 [lints]
