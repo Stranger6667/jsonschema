@@ -20,6 +20,7 @@ NumberView = _canonical.NumberView
 IntegerView = _canonical.IntegerView
 ArrayView = _canonical.ArrayView
 ContainsView = _canonical.ContainsView
+EncodedContentView = _canonical.EncodedContentView
 ObjectView = _canonical.ObjectView
 NameFailsView = _canonical.NameFailsView
 UndeclaredValueFailsView = _canonical.UndeclaredValueFailsView
@@ -108,6 +109,7 @@ __all__ = [
     "ConstView",
     "ContainsView",
     "Distinctness",
+    "EncodedContentView",
     "EnumView",
     "FalseView",
     "IncompatibleOperands",

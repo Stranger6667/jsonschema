@@ -581,6 +581,14 @@ impl MaybeEmpty for ObjectLeaf {
     }
 }
 
+/// `contentMediaType` beside `contentEncoding` in one schema object: the media type is that of the
+/// decoded string.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct EncodedContent {
+    pub(crate) encoding: Arc<str>,
+    pub(crate) media_type: Arc<str>,
+}
+
 /// The constraints a [`SchemaKind::String`] places on a string value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
 pub(crate) struct StringLeaf {
@@ -601,6 +609,10 @@ pub(crate) struct StringLeaf {
     /// Sorted, deduplicated. A string must satisfy every encoding. Only Draft 7 schemas assert
     /// `contentEncoding`, whichever draft the document around them is written in.
     pub(crate) content_encodings: Vec<Arc<str>>,
+    /// Sorted, deduplicated. A string must satisfy every one of these, and `content_encodings`
+    /// leaves out the encodings they name: only an encoded string decodes. Only Draft 7 schemas
+    /// assert them, whichever draft the document around them is written in.
+    pub(crate) encoded_contents: Vec<EncodedContent>,
     /// Sorted, deduplicated. A string must differ from every member. Members the rest of the leaf
     /// already rejects are dropped, so one value set has one form.
     pub(crate) excluded: Vec<Arc<str>>,

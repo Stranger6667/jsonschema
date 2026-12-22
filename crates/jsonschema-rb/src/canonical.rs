@@ -2,6 +2,7 @@ use jsonschema::{
     canonical::{
         CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizationError, Cause as CoreCause,
         Containment, ContainsView as CoreContainsView, Distinctness,
+        EncodedContentView as CoreEncodedContentView,
         ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability,
         UnknownContainmentReason, UnknownSatisfiabilityReason,
         UnsatisfiableReason as CoreUnsatisfiableReason,
@@ -190,6 +191,7 @@ impl RbCanonicalSchema {
                     content_media_types: view.content_media_types,
                     content_encodings: view.content_encodings,
                     excluded: view.excluded,
+                    encoded_contents: view.encoded_contents,
                 })
                 .as_value(),
             CanonicalView::Number(view) => ruby
@@ -496,6 +498,7 @@ pub struct StringView {
     content_media_types: Vec<String>,
     content_encodings: Vec<String>,
     excluded: Vec<String>,
+    encoded_contents: Vec<CoreEncodedContentView>,
 }
 
 impl DataTypeFunctions for StringView {}
@@ -537,9 +540,20 @@ impl StringView {
         strings_to_ruby(ruby, &rb_self.excluded)
     }
 
+    fn encoded_contents(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
+        let array = ruby.ary_new_capa(rb_self.encoded_contents.len());
+        for content in &rb_self.encoded_contents {
+            array.push(
+                ruby.obj_wrap(EncodedContentView::from_core(content))
+                    .as_value(),
+            )?;
+        }
+        Ok(array.as_value())
+    }
+
     fn inspect(ruby: &Ruby, rb_self: &Self) -> Result<String, Error> {
         Ok(format!(
-            "#<JSONSchema::Canonical::StringView min_length={} max_length={} patterns={} excluded_patterns={} formats={} excluded_formats={} content_media_types={} content_encodings={} excluded={}>",
+            "#<JSONSchema::Canonical::StringView min_length={} max_length={} patterns={} excluded_patterns={} formats={} excluded_formats={} content_media_types={} content_encodings={} excluded={} encoded_contents={}>",
             Self::min_length(ruby, rb_self)?.inspect(),
             Self::max_length(ruby, rb_self)?.inspect(),
             Self::patterns(ruby, rb_self)?.inspect(),
@@ -548,7 +562,8 @@ impl StringView {
             Self::excluded_formats(ruby, rb_self)?.inspect(),
             Self::content_media_types(ruby, rb_self)?.inspect(),
             Self::content_encodings(ruby, rb_self)?.inspect(),
-            Self::excluded(ruby, rb_self)?.inspect()
+            Self::excluded(ruby, rb_self)?.inspect(),
+            Self::encoded_contents(ruby, rb_self)?.inspect()
         ))
     }
 
@@ -575,6 +590,52 @@ impl StringView {
             Self::content_encodings(ruby, rb_self)?,
         )?;
         hash.aset(ruby.sym_new("excluded"), Self::excluded(ruby, rb_self)?)?;
+        hash.aset(
+            ruby.sym_new("encoded_contents"),
+            Self::encoded_contents(ruby, rb_self)?,
+        )?;
+        Ok(hash)
+    }
+}
+
+/// The string decodes from `encoding` to a string of `media_type`.
+#[derive(magnus::TypedData)]
+#[magnus(class = "JSONSchema::Canonical::EncodedContentView", free_immediately)]
+pub struct EncodedContentView {
+    encoding: String,
+    media_type: String,
+}
+
+impl DataTypeFunctions for EncodedContentView {}
+
+impl EncodedContentView {
+    fn from_core(content: &CoreEncodedContentView) -> Self {
+        Self {
+            encoding: content.encoding.clone(),
+            media_type: content.media_type.clone(),
+        }
+    }
+
+    fn encoding(&self) -> &str {
+        &self.encoding
+    }
+
+    fn media_type(&self) -> &str {
+        &self.media_type
+    }
+
+    fn inspect(ruby: &Ruby, rb_self: &Self) -> String {
+        format!(
+            "#<JSONSchema::Canonical::EncodedContentView encoding={} media_type={}>",
+            ruby.str_new(&rb_self.encoding).as_value().inspect(),
+            ruby.str_new(&rb_self.media_type).as_value().inspect()
+        )
+    }
+
+    fn deconstruct_keys(ruby: &Ruby, rb_self: &Self, _keys: Value) -> Result<RHash, Error> {
+        let hash = ruby.hash_new();
+        hash.aset(ruby.sym_new("encoding"), rb_self.encoding())?;
+        hash.aset(ruby.sym_new("media_type"), rb_self.media_type())?;
         Ok(hash)
     }
 }
@@ -1791,8 +1852,19 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         method!(StringView::content_encodings, 0),
     )?;
     string_view.define_method("excluded", method!(StringView::excluded, 0))?;
+    string_view.define_method("encoded_contents", method!(StringView::encoded_contents, 0))?;
     string_view.define_method("inspect", method!(StringView::inspect, 0))?;
     string_view.define_method("deconstruct_keys", method!(StringView::deconstruct_keys, 1))?;
+
+    let encoded_content_view =
+        canonical_module.define_class("EncodedContentView", ruby.class_object())?;
+    encoded_content_view.define_method("encoding", method!(EncodedContentView::encoding, 0))?;
+    encoded_content_view.define_method("media_type", method!(EncodedContentView::media_type, 0))?;
+    encoded_content_view.define_method("inspect", method!(EncodedContentView::inspect, 0))?;
+    encoded_content_view.define_method(
+        "deconstruct_keys",
+        method!(EncodedContentView::deconstruct_keys, 1),
+    )?;
 
     let number_view = canonical_module.define_class("NumberView", ruby.class_object())?;
     number_view.define_method("minimum", method!(NumberView::minimum, 0))?;

@@ -12,10 +12,10 @@ use crate::{
             canonicalize_value_set, tighter, type_set_schema, typed_group, ArrayLeaf, ArrayLeaves,
             AscendingMembership, AtLeastTwo, BoundCardinality, BoundInteger, BoundNumber,
             BoundRational, CanonicalJson, ContainsConstraint, Discrete, Distinctness, Divisors,
-            ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves, LengthBounds, NonEmpty,
-            NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves, ObjectViolation,
-            PropertyMap, Round, Schema, SchemaKind, Side, StringFormat, StringLeaf, StringLeaves,
-            UncheckableKeyword, Verdict,
+            EncodedContent, ExcludedDivisors, IntegerBounds, IntegerLeaf, IntegerLeaves,
+            LengthBounds, NonEmpty, NumberForm, NumberLeaf, NumberLeaves, ObjectLeaf, ObjectLeaves,
+            ObjectViolation, PropertyMap, Round, Schema, SchemaKind, Side, StringFormat,
+            StringLeaf, StringLeaves, UncheckableKeyword, Verdict,
         },
         negate, parse, DefinitionMap,
     },
@@ -1616,6 +1616,7 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
             && leaf.excluded_formats.is_empty()
             && leaf.content_media_types.is_empty()
             && leaf.content_encodings.is_empty()
+            && leaf.encoded_contents.is_empty()
             && leaf.excluded.is_empty();
         if spans_domain {
             widened = union_type_sets(widened, JsonTypeSet::from(JsonType::String));
@@ -2120,6 +2121,7 @@ fn lift_degenerate_member(
                 excluded_formats: Vec::new(),
                 content_media_types: Vec::new(),
                 content_encodings: Vec::new(),
+                encoded_contents: Vec::new(),
                 excluded: Vec::new(),
             });
             true
@@ -3508,6 +3510,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
     }
     empty_exclusion_as_minimum_length(&mut leaf);
     prune_implied_formats(&mut leaf);
+    prune_implied_encodings(&mut leaf);
     // No excluded-pattern counterpart: nothing prunes an excluded pattern that has no effect.
     prune_excluded_formats(&mut leaf);
     prune_excluded(&mut leaf, ctx);
@@ -3795,6 +3798,17 @@ fn prune_implied_formats(leaf: &mut StringLeaf) {
     let formats = leaf.formats.clone();
     leaf.formats
         .retain(|format| !formats.iter().any(|narrower| narrower.is_within(format)));
+}
+
+/// Drop an encoding that encoded content names too: only an encoded string decodes.
+/// e.g.  allOf [
+///         {"type": "string", "contentEncoding": "base64"},
+///         {"contentEncoding": "base64", "contentMediaType": "application/json"}
+///       ]  =>  {"type": "string", "contentEncoding": "base64", "contentMediaType": "application/json"}
+fn prune_implied_encodings(leaf: &mut StringLeaf) {
+    let contents = &leaf.encoded_contents;
+    leaf.content_encodings
+        .retain(|encoding| !contents.iter().any(|content| content.encoding == *encoding));
 }
 
 /// Drop an excluded format no string the leaf accepts could match anyway, so one value set keeps
@@ -5877,6 +5891,18 @@ fn collect_uncheckable_string_keywords(
                     .filter(|encoding| !is_known_content_encoding(encoding))
                     .cloned(),
             );
+            // Under a name of its own: a checker for either keyword alone reads another string.
+            found.extend(
+                leaf.encoded_contents
+                    .iter()
+                    .filter(|content| {
+                        !is_known_content_media_type(&content.media_type)
+                            || !is_known_content_encoding(&content.encoding)
+                    })
+                    .map(|content| {
+                        Arc::from(format!("{}\0{}", content.media_type, content.encoding))
+                    }),
+            );
         }
         SchemaKind::AllOf(branches) | SchemaKind::AnyOf(branches) => {
             for branch in branches.as_slice() {
@@ -6748,6 +6774,10 @@ fn intersect_string_leaves(first: StringLeaf, second: StringLeaf) -> StringLeaf 
     content_encodings.extend(second.content_encodings);
     content_encodings.sort();
     content_encodings.dedup();
+    let mut encoded_contents = first.encoded_contents;
+    encoded_contents.extend(second.encoded_contents);
+    encoded_contents.sort();
+    encoded_contents.dedup();
     let mut excluded = first.excluded;
     excluded.extend(second.excluded);
     excluded.sort();
@@ -6760,6 +6790,7 @@ fn intersect_string_leaves(first: StringLeaf, second: StringLeaf) -> StringLeaf 
         excluded_formats,
         content_media_types,
         content_encodings,
+        encoded_contents,
         excluded,
     }
 }
@@ -6930,8 +6961,29 @@ fn string_leaf_accepts_text(
                         .map(|(check, _)| check(text)),
                     uncheckable,
                 )
-            })),
+            }))
+            .chain(
+                leaf.encoded_contents
+                    .iter()
+                    .map(|content| required(encoded_content_accepts(content, text), uncheckable)),
+            ),
     )
+}
+
+/// Whether `text` decodes to a string of the media type; `None` where no checker decides it. A
+/// media type without one still leaves the encoding checked, and an encoding without one checks
+/// nothing.
+fn encoded_content_accepts(content: &EncodedContent, text: &str) -> Option<bool> {
+    let (is_encoded, decode) =
+        crate::content_encoding::DEFAULT_CONTENT_ENCODING_CHECKS_AND_CONVERTERS
+            .get(content.encoding.as_ref())?;
+    match crate::content_media_type::DEFAULT_CONTENT_MEDIA_TYPE_CHECKS
+        .get(content.media_type.as_ref())
+    {
+        Some(check) => Some(decode(text).ok().flatten().is_some_and(|text| check(&text))),
+        None if is_encoded(text) => None,
+        None => Some(false),
+    }
 }
 
 /// `keys` with `key` inserted at `position`.

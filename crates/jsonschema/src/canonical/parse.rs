@@ -14,8 +14,8 @@ use crate::{
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, BoundCardinality,
             BoundNumber, BoundRational, CanonicalJson, ContainsConstraint, Distinctness, Divisors,
-            ExcludedDivisors, IntegerLeaf, LengthBounds, NumberLeaf, ObjectLeaf, PropertyMap,
-            Schema, SchemaKind, Side, StringFormat, StringLeaf,
+            EncodedContent, ExcludedDivisors, IntegerLeaf, LengthBounds, NumberLeaf, ObjectLeaf,
+            PropertyMap, Schema, SchemaKind, Side, StringFormat, StringLeaf,
         },
         negate, rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
@@ -1432,6 +1432,7 @@ struct Keywords<'v> {
 struct RareKeywords<'v> {
     min_length: Option<BoundCardinality>,
     max_length: Option<BoundCardinality>,
+    encoded_content: Option<EncodedContent>,
     distinctness: Distinctness,
     min_items: Option<BoundCardinality>,
     max_items: Option<BoundCardinality>,
@@ -1538,7 +1539,9 @@ impl<'v> Keywords<'v> {
             minimum: None,
             maximum: None,
         };
+        let mut encoded_contents = Vec::new();
         if let Some(rare) = &mut self.rare {
+            encoded_contents.extend(rare.encoded_content.take());
             // `minLength: 0` is the type-default, so drop it: the leaf then compares equal to one without it.
             lengths.minimum = rare.min_length.take().filter(|bound| !bound.is_zero());
             lengths.maximum = rare.max_length.take();
@@ -1549,6 +1552,7 @@ impl<'v> Keywords<'v> {
             || !self.formats.is_empty()
             || !self.content_media_types.is_empty()
             || !self.content_encodings.is_empty()
+            || !encoded_contents.is_empty()
         {
             let mut patterns = std::mem::take(&mut self.patterns);
             let mut formats = std::mem::take(&mut self.formats);
@@ -1570,6 +1574,7 @@ impl<'v> Keywords<'v> {
                 excluded_formats: Vec::new(),
                 content_media_types,
                 content_encodings,
+                encoded_contents,
                 excluded: Vec::new(),
             };
             self.parts
@@ -2072,18 +2077,30 @@ impl<'v> Keywords<'v> {
                         scope.draft(),
                         Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
                     ) => {}
-                // Together the two decode-then-check the encoded string, which the leaf's
-                // independent keywords cannot express - each alone checks the string it sits beside
-                // directly, so the guard only fires when both keywords share this schema object.
-                ("contentMediaType", Value::String(name))
-                    if scope.draft() == Draft::Draft7 && !map.contains_key("contentEncoding") =>
+                ("contentMediaType", Value::String(media_type))
+                    if scope.draft() == Draft::Draft7 =>
                 {
-                    keywords.content_media_types.push(Arc::from(name.as_str()));
+                    let media_type = Arc::from(media_type.as_str());
+                    match map.get("contentEncoding") {
+                        None => keywords.content_media_types.push(media_type),
+                        // Side by side, the media type is that of the decoded string.
+                        Some(Value::String(encoding)) => {
+                            keywords.rare.get_or_insert_default().encoded_content =
+                                Some(EncodedContent {
+                                    encoding: Arc::from(encoding.as_str()),
+                                    media_type,
+                                });
+                        }
+                        Some(_) => return Ok(Some(Step::Done(None))),
+                    }
                 }
-                ("contentEncoding", Value::String(name))
-                    if scope.draft() == Draft::Draft7 && !map.contains_key("contentMediaType") =>
-                {
-                    keywords.content_encodings.push(Arc::from(name.as_str()));
+                ("contentEncoding", Value::String(encoding)) if scope.draft() == Draft::Draft7 => {
+                    // Beside `contentMediaType` the two are read together, there.
+                    if !map.contains_key("contentMediaType") {
+                        keywords
+                            .content_encodings
+                            .push(Arc::from(encoding.as_str()));
+                    }
                 }
                 // A divisor with no `f64` form, which the validator drops, keeps the document raw.
                 ("multipleOf", Value::Number(number))
@@ -2260,6 +2277,7 @@ impl<'v> Keywords<'v> {
         let RareKeywords {
             min_length: _,
             max_length: _,
+            encoded_content: _,
             distinctness,
             mut min_items,
             max_items,
@@ -2394,6 +2412,7 @@ impl<'v> Keywords<'v> {
                         excluded_formats: Vec::new(),
                         content_media_types: Vec::new(),
                         content_encodings: Vec::new(),
+                        encoded_contents: Vec::new(),
                         excluded: Vec::new(),
                     },
                     ctx,

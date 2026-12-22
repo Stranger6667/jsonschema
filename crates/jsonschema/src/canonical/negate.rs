@@ -458,6 +458,7 @@ fn negate_finite_values(values: &[CanonicalJson], ctx: &CanonicalizationContext)
                 excluded_formats: Vec::new(),
                 content_media_types: Vec::new(),
                 content_encodings: Vec::new(),
+                encoded_contents: Vec::new(),
                 excluded: strings,
             },
             ctx,
@@ -697,7 +698,10 @@ fn negate_string_leaf(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> Optio
         branches.push(negate_string_leaf(&positive, ctx)?);
         return Some(algebra::union(branches, ctx));
     }
-    if !leaf.content_media_types.is_empty() || !leaf.content_encodings.is_empty() {
+    if !leaf.content_media_types.is_empty()
+        || !leaf.content_encodings.is_empty()
+        || !leaf.encoded_contents.is_empty()
+    {
         return None;
     }
     let windows = length_windows(&leaf.lengths)?;

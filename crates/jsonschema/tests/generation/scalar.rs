@@ -252,6 +252,7 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
         excluded,
         content_media_types,
         content_encodings,
+        encoded_contents,
         ..
     } = view;
     let minimum = size_minimum(min_length.as_ref());
@@ -268,6 +269,29 @@ pub(crate) fn draw_string(tc: &TestCase, view: &StringView) -> Option<Value> {
         }
         Some(json!(value))
     };
+    if let Some(content) = encoded_contents.first() {
+        if encoded_contents.len() > 1
+            || !content_media_types.is_empty()
+            || !content_encodings.is_empty()
+            || content.media_type != "application/json"
+            || content.encoding != "base64"
+        {
+            return None;
+        }
+        let mut decoded = tc.draw(arbitrary_instance());
+        loop {
+            let serialized = serde_json::to_string(&decoded).expect("JSON serializes");
+            let value = data_encoding::BASE64.encode(serialized.as_bytes());
+            // Nesting grows the encoded text up to `minLength`.
+            if (value.len() as u64) < minimum {
+                decoded = Value::Array(vec![decoded]);
+            } else if value.len() as u64 > maximum {
+                return None;
+            } else {
+                return accepted(value);
+            }
+        }
+    }
     if !content_media_types.is_empty() || !content_encodings.is_empty() {
         let mut value = if content_media_types
             .iter()

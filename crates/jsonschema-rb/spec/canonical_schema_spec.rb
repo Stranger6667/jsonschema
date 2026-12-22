@@ -111,15 +111,28 @@ RSpec.describe "JSONSchema.canonicalize" do
   end
 
   it "view returns StringView with an independent media type and encoding" do
-    # In one object, `contentMediaType` checks the decoded string, so the schema stays raw; in separate
-    # `allOf` branches each keyword is modeled and the view exposes both.
+    # In separate `allOf` branches, both keywords check the string itself.
     schema = { "allOf" => [{ "type" => "string", "contentEncoding" => "base64" },
                            { "contentMediaType" => "application/json" }] }
     case JSONSchema.canonicalize(schema, draft: :draft7).view
-    in JSONSchema::Canonical::StringView[content_media_types:, content_encodings:]
+    in JSONSchema::Canonical::StringView[content_media_types:, content_encodings:, encoded_contents:]
       expect(content_media_types).to eq(["application/json"])
       expect(content_encodings).to eq(["base64"])
+      expect(encoded_contents).to eq([])
     end
+  end
+
+  it "view returns StringView with the media type of the decoded string" do
+    schema = { "type" => "string", "contentEncoding" => "base64", "contentMediaType" => "application/json" }
+    view = JSONSchema.canonicalize(schema, draft: :draft7).view
+    expect(view.content_media_types).to eq([])
+    expect(view.content_encodings).to eq([])
+    view.encoded_contents => [JSONSchema::Canonical::EncodedContentView[encoding:, media_type:] => content]
+    expect(encoding).to eq("base64")
+    expect(media_type).to eq("application/json")
+    expect(content.inspect).to eq(
+      '#<JSONSchema::Canonical::EncodedContentView encoding="base64" media_type="application/json">'
+    )
   end
 
   it "view returns NumberView with its real interval" do
@@ -352,7 +365,7 @@ RSpec.describe "JSONSchema.canonicalize" do
     "TypedGroupView" => [{ "type" => "integer", "enum" => [1, 2] }, %i[type_name]],
     "StringView" => [{ "type" => "string", "minLength" => 2, "pattern" => "^a" },
                      %i[min_length max_length patterns excluded_patterns formats excluded_formats
-                        content_media_types content_encodings excluded]],
+                        content_media_types content_encodings excluded encoded_contents]],
     "IntegerView" => [{ "type" => "integer", "minimum" => 2, "maximum" => 9 },
                       %i[minimum maximum multiple_of not_multiple_of]],
     "NumberView" => [{ "type" => "number", "minimum" => 2 },

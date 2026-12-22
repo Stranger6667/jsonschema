@@ -752,6 +752,7 @@ impl CanonicalSchema {
                         && leaf.excluded_formats.is_empty()
                         && leaf.content_media_types.is_empty()
                         && leaf.content_encodings.is_empty()
+                        && leaf.encoded_contents.is_empty()
                         && leaf.excluded.is_empty(),
                 )
             }

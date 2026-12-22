@@ -110,8 +110,18 @@ pub struct StringView {
     pub excluded_formats: Vec<String>,
     pub content_media_types: Vec<String>,
     pub content_encodings: Vec<String>,
+    /// Contents the string must decode to.
+    pub encoded_contents: Vec<EncodedContentView>,
     /// Values the string must differ from.
     pub excluded: Vec<String>,
+}
+
+/// `contentMediaType` beside `contentEncoding`: the string must decode from `encoding` to a string
+/// of `media_type`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedContentView {
+    pub encoding: String,
+    pub media_type: String,
 }
 
 /// Payload of [`CanonicalView::Number`]: the interval bounds on a number value, whether each bound
@@ -444,6 +454,14 @@ fn string_view(leaf: &StringLeaf) -> StringView {
             .content_encodings
             .iter()
             .map(ToString::to_string)
+            .collect(),
+        encoded_contents: leaf
+            .encoded_contents
+            .iter()
+            .map(|content| EncodedContentView {
+                encoding: content.encoding.to_string(),
+                media_type: content.media_type.to_string(),
+            })
             .collect(),
         excluded: leaf.excluded.iter().map(ToString::to_string).collect(),
     }

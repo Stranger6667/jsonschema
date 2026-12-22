@@ -105,7 +105,7 @@ fn draw_key_pattern(tc: &TestCase) -> &'static str {
 
 // A modeled leaf: value sets, type sets, string keywords, integer interval bounds, container sizes.
 fn draw_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(106)) {
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(107)) {
         0 => json!({}),
         1 => json!(true),
         2 => json!(false),
@@ -280,8 +280,7 @@ fn draw_leaf(tc: &TestCase) -> Value {
         }),
         72 => json!({ "type": "string", "contentMediaType": "application/json" }),
         73 => json!({ "type": "string", "contentEncoding": "base64" }),
-        // Same object composes decode-then-check, which this leaf's independent keywords cannot
-        // express.
+        // In one object the media type is that of the decoded string.
         74 => json!({
             "type": "string",
             "contentMediaType": "application/json",
@@ -419,6 +418,12 @@ fn draw_leaf(tc: &TestCase) -> Value {
             "type": "string",
             "contentEncoding": "base64"
         }] }),
+        // Encoded content beside the keywords it is easy to confuse with.
+        107 => json!({ "type": "string", "allOf": [
+            { "contentEncoding": "base64", "contentMediaType": "application/json" },
+            { tc.draw(gs::sampled_from(vec!["contentEncoding", "contentMediaType"])).to_owned():
+                tc.draw(gs::sampled_from(vec!["base64", "application/json"])) }
+        ] }),
         _ => json!({ "type": ["string", "integer"] }),
     }
 }
@@ -2483,6 +2488,10 @@ const REACH_CASES: &[ReachCase] = &[
     },
     ReachCase {
         source: r#"{"type":"string","contentMediaType":"application/json","minLength":6}"#,
+        reaches: None,
+    },
+    ReachCase {
+        source: r#"{"type":"string","contentEncoding":"base64","contentMediaType":"application/json","minLength":8}"#,
         reaches: None,
     },
     ReachCase {
