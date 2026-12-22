@@ -8,6 +8,8 @@
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
 - `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
+- Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
+- `CanonicalSchema.subtract()` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 

@@ -1235,12 +1235,13 @@ impl CanonicalSchema {
             return Err(CanonicalizationError::UnsupportedResult);
         }
         let document = Self::combined_document(merged, &inner, definitions);
-        // Formats two resources read under different drafts may have met on one string, which
-        // no single draft asserting them reads as the string holds them.
-        if !self.validate_formats
-            && !iter::once(&inner)
-                .chain(document.definitions.values())
-                .all(emit::formats_have_an_asserting_draft)
+        // Formats and content keywords two resources read under different drafts may have met on one
+        // string, which no single draft asserting them reads as the string holds them.
+        if !iter::once(&inner)
+            .chain(document.definitions.values())
+            .all(|schema| {
+                emit::strings_have_an_asserting_draft(schema, self.draft, self.validate_formats)
+            })
         {
             return Err(CanonicalizationError::UnsupportedResult);
         }
