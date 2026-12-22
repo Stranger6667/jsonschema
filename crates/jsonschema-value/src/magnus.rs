@@ -859,7 +859,13 @@ impl<'a> Node<'a, Magnus> for RbNode<'a> {
     }
 
     fn is_number(&self) -> bool {
-        number_kind(self.value, value_kind(self.value)).is_some()
+        match value_kind(self.value) {
+            Kind::Unsupported => {
+                record_unsupported(self.value);
+                false
+            }
+            kind => number_kind(self.value, kind).is_some(),
+        }
     }
 
     fn as_boolean(&self) -> Option<bool> {
@@ -908,6 +914,10 @@ impl<'a> Node<'a, Magnus> for RbNode<'a> {
         match value_kind(self.value) {
             Kind::Str if is_ascii_only(self.value) => {
                 Some(unsafe { rb_sys::RSTRING_LEN(self.value) }.max(0) as u64)
+            }
+            Kind::Unsupported => {
+                record_unsupported(self.value);
+                None
             }
             _ => text_of(self.value).map(|text| text.chars().count() as u64),
         }
@@ -1331,7 +1341,6 @@ mod tests {
         error_path_helpers_walk_the_instance(&ruby);
         pending_errors_nest(&ruby);
         unsupported_values_are_recorded_where_read(&ruby);
-        unsupported_silent_reads_stay_silent(&ruby);
         unsupported_reads_record(&ruby);
         hashing_covers_every_shape(&ruby);
         snapshot_edges(&ruby);
@@ -1636,21 +1645,14 @@ mod tests {
         assert_eq!(pending(), None);
     }
 
-    // `minLength` and `type: number` read any instance; they answer "not one" without raising.
-    fn unsupported_silent_reads_stay_silent(ruby: &Ruby) {
-        let node = RbNode::new(eval(ruby, "Object.new"));
-
-        assert!(node.string_length().is_none());
-        assert!(!node.is_number());
-        assert_eq!(pending(), None);
-    }
-
     fn unsupported_reads_record(ruby: &Ruby) {
         type Read = fn(RbNode<'_>) -> bool;
         let reads: &[(&str, Read)] = &[
             ("is_null", |node| !node.is_null()),
             ("as_boolean", |node| node.as_boolean().is_none()),
+            ("is_number", |node| !node.is_number()),
             ("as_number", |node| node.as_number().is_none()),
+            ("string_length", |node| node.string_length().is_none()),
             ("as_string", |node| node.as_string().is_none()),
             ("as_array", |node| node.as_array().is_none()),
             ("equals_value(string)", |node| {

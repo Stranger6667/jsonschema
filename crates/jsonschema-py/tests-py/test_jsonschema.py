@@ -356,10 +356,67 @@ def test_enum_member_wrapping_none_is_null(backend, schema):
     assert backend.is_valid(schema, Nothing.NOTHING)
 
 
-@pytest.mark.parametrize("schema", ({"type": "null"}, {"const": None}))
-def test_unsupported_type_against_null_schema_raises(backend, schema):
-    with pytest.raises(ValueError, match="Unsupported type: 'Opaque'"):
-        backend.is_valid({"properties": {"a": schema}}, {"a": Opaque()})
+@pytest.mark.parametrize("method", ("is_valid", "validate", "iter_errors"))
+@pytest.mark.parametrize(
+    "schema", ({"type": "null"}, {"const": None}, {"type": "number"}, {"minLength": 1}, {"maxLength": 1})
+)
+def test_unsupported_type_in_a_property_raises(backend, schema, method):
+    with pytest.raises(ValueError, match="^Unsupported type: 'Opaque'$"):
+        getattr(backend, method)({"properties": {"a": schema}}, {"a": Opaque()})
+
+
+# Python refuses to convert integers this long to text.
+INTEGER_PAST_THE_DIGIT_LIMIT = 10**5000
+requires_a_digit_limit = pytest.mark.skipif(
+    not hasattr(sys, "get_int_max_str_digits"), reason="No limit on the number of digits in an integer"
+)
+
+
+@requires_a_digit_limit
+@pytest.mark.parametrize("schema", ({"type": "integer"}, {"type": "number"}))
+def test_integer_past_the_digit_limit_is_a_number(backend, schema):
+    assert backend.is_valid(schema, INTEGER_PAST_THE_DIGIT_LIMIT)
+
+
+@requires_a_digit_limit
+@pytest.mark.parametrize("method", ("is_valid", "validate", "iter_errors"))
+@pytest.mark.parametrize(
+    "schema",
+    (
+        {"const": 0},
+        {"enum": [0, 1]},
+        {"minimum": 1},
+        {"maximum": 1},
+        {"exclusiveMinimum": 1},
+        {"exclusiveMaximum": 1},
+        {"multipleOf": 2},
+        {"multipleOf": 0.5},
+    ),
+)
+def test_integer_past_the_digit_limit_raises_when_read(backend, schema, method):
+    with pytest.raises(ValueError) as conversion:
+        str(INTEGER_PAST_THE_DIGIT_LIMIT)
+    with pytest.raises(ValueError) as exc:
+        getattr(backend, method)(schema, INTEGER_PAST_THE_DIGIT_LIMIT)
+    assert (type(exc.value), str(exc.value)) == (ValueError, str(conversion.value))
+
+
+@requires_a_digit_limit
+@pytest.mark.parametrize(
+    ("schema", "instance"),
+    (
+        ({"type": "string"}, INTEGER_PAST_THE_DIGIT_LIMIT),
+        ({"uniqueItems": True}, [INTEGER_PAST_THE_DIGIT_LIMIT, INTEGER_PAST_THE_DIGIT_LIMIT + 1]),
+        ({"uniqueItems": True}, [*range(16), INTEGER_PAST_THE_DIGIT_LIMIT]),
+    ),
+    ids=("in an error", "compared", "hashed"),
+)
+def test_integer_past_the_digit_limit_raises_when_reported_or_compared(schema, instance):
+    with pytest.raises(ValueError) as conversion:
+        str(INTEGER_PAST_THE_DIGIT_LIMIT)
+    with pytest.raises(ValueError) as exc:
+        validate(schema, instance)
+    assert (type(exc.value), str(exc.value)) == (ValueError, str(conversion.value))
 
 
 def test_self_referential_enum_value_raises(backend):

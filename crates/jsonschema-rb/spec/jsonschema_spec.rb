@@ -2623,10 +2623,12 @@ RSpec.describe "Type coercion errors" do
     end
   end
 
-  it "raises for an unsupported type nested under type: null" do
-    schema = { "properties" => { "a" => { "type" => "null" } } }
-    expect { JSONSchema.valid?(schema, { "a" => Object.new }) }
-      .to raise_error(TypeError, /Unsupported type: 'Object'/)
+  [{ "type" => "null" }, { "type" => "number" }, { "minLength" => 1 }, { "maxLength" => 1 }].each do |property|
+    it "raises for an unsupported type nested under #{property.inspect}" do
+      schema = { "properties" => { "a" => property } }
+      expect { JSONSchema.valid?(schema, { "a" => Object.new }) }
+        .to raise_error(TypeError, /Unsupported type: 'Object'/)
+    end
   end
 end
 

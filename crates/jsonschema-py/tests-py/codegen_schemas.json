@@ -28,6 +28,18 @@
     {"type": "object", "properties": {"count": {"type": "integer", "even": true}}},
     {"items": {"type": "integer"}},
     {"not": {"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}},
-    {"anyOf": [{"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}, {"type": "string"}]}
+    {"anyOf": [{"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}, {"type": "string"}]},
+    {"properties": {"a": {"type": "number"}}},
+    {"properties": {"a": {"minLength": 1}}},
+    {"properties": {"a": {"maxLength": 1}}},
+    {"type": "number"},
+    {"const": 0},
+    {"enum": [0, 1]},
+    {"minimum": 1},
+    {"maximum": 1},
+    {"exclusiveMinimum": 1},
+    {"exclusiveMaximum": 1},
+    {"multipleOf": 2},
+    {"multipleOf": 0.5}
   ]
 }
