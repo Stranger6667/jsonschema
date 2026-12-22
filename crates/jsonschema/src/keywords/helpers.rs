@@ -19,6 +19,23 @@ use crate::{
 use referencing::Uri;
 use std::sync::{Arc, OnceLock};
 
+/// The compilation error for a `keyword` whose value is not of the type it takes.
+pub(crate) fn keyword_type_error<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    keyword: &str,
+    value: &'a Value,
+    expected: JsonType,
+) -> ValidationError<'a> {
+    let location = ctx.location().join(keyword);
+    ValidationError::single_type_error(
+        location.clone(),
+        location,
+        Location::new(),
+        LazyInstance::Ready(Cow::Borrowed(value)),
+        expected,
+    )
+}
+
 /// A non-negative bound on a collection size, saturating at `u64::MAX`.
 ///
 /// Sizes are `usize`-bounded, so a bound at or past `u64::MAX` rules out nothing that `u64::MAX`

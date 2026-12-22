@@ -5,7 +5,7 @@ use crate::{
     content_media_type::ContentMediaTypeCheckType,
     error::ValidationError,
     evaluation::Annotations,
-    keywords::CompilationResult,
+    keywords::{helpers::keyword_type_error, CompilationResult},
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -315,7 +315,7 @@ pub(crate) struct ContentMediaTypeAnnotationValidator {
 
 impl ContentMediaTypeAnnotationValidator {
     pub(crate) fn compile<'a, F: Json>(
-        _ctx: &compiler::Context<F>,
+        ctx: &compiler::Context<F>,
         _schema: &'a Map<String, Value>,
         subschema: &'a Value,
     ) -> Option<CompilationResult<'a, F>> {
@@ -324,7 +324,12 @@ impl ContentMediaTypeAnnotationValidator {
                 annotation: Annotations::new(subschema.clone()),
             })))
         } else {
-            None
+            Some(Err(keyword_type_error(
+                ctx,
+                "contentMediaType",
+                subschema,
+                JsonType::String,
+            )))
         }
     }
 }
@@ -378,7 +383,7 @@ pub(crate) struct ContentEncodingAnnotationValidator {
 
 impl ContentEncodingAnnotationValidator {
     pub(crate) fn compile<'a, F: Json>(
-        _ctx: &compiler::Context<F>,
+        ctx: &compiler::Context<F>,
         _schema: &'a Map<String, Value>,
         subschema: &'a Value,
     ) -> Option<CompilationResult<'a, F>> {
@@ -387,7 +392,12 @@ impl ContentEncodingAnnotationValidator {
                 annotation: Annotations::new(subschema.clone()),
             })))
         } else {
-            None
+            Some(Err(keyword_type_error(
+                ctx,
+                "contentEncoding",
+                subschema,
+                JsonType::String,
+            )))
         }
     }
 }

@@ -569,8 +569,32 @@ pub(crate) fn get_for_draft<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
+    use crate::{tests_util, Draft};
     use serde_json::{json, Value};
     use test_case::test_case;
+
+    // The meta-schema does not cover the referenced location, so the keyword itself has to reject its value.
+    #[test_case(Draft::Draft4, &json!({"uniqueItems": "yes"}), r#""yes" is not of type "boolean""#, "/uniqueItems"; "uniqueItems in draft 4")]
+    #[test_case(Draft::Draft202012, &json!({"uniqueItems": 1}), r#"1 is not of type "boolean""#, "/uniqueItems"; "uniqueItems in 2020-12")]
+    #[test_case(Draft::Draft7, &json!({"propertyNames": []}), r#"[] is not of types "boolean", "object""#, "/propertyNames"; "propertyNames in draft 7")]
+    #[test_case(Draft::Draft202012, &json!({"propertyNames": 5}), r#"5 is not of types "boolean", "object""#, "/propertyNames"; "propertyNames in 2020-12")]
+    #[test_case(Draft::Draft201909, &json!({"contentMediaType": 5}), r#"5 is not of type "string""#, "/contentMediaType"; "contentMediaType in 2019-09")]
+    #[test_case(Draft::Draft202012, &json!({"contentEncoding": true}), r#"true is not of type "string""#, "/contentEncoding"; "contentEncoding in 2020-12")]
+    #[test_case(Draft::Draft4, &json!({"maximum": 10, "exclusiveMaximum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMaximum"; "exclusiveMaximum in draft 4")]
+    #[test_case(Draft::Draft4, &json!({"minimum": 1, "exclusiveMinimum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMinimum"; "exclusiveMinimum in draft 4")]
+    fn a_value_of_the_wrong_type_behind_a_reference_fails_the_build(
+        draft: Draft,
+        subschema: &Value,
+        message: &str,
+        location: &str,
+    ) {
+        tests_util::assert_compile_error_with(
+            &crate::options().with_draft(draft),
+            subschema,
+            message,
+            location,
+        );
+    }
 
     #[test_case(&json!({"prefixItems": [{}], "items": {"type": "integer"}}), &json!([ null, 2, 3, "foo" ]), r#""foo" is not of type "integer""#)]
     #[test_case(&json!({"prefixItems": [{}, {}, {}], "items": false}), &json!([ 1, 2, 3, 4 ]), r"False schema does not allow 4")]

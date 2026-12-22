@@ -1,6 +1,7 @@
 use crate::{
     compiler,
-    keywords::{minmax, CompilationResult},
+    keywords::{helpers::keyword_type_error, minmax, CompilationResult},
+    types::JsonType,
     Json,
 };
 use serde_json::{Map, Value};
@@ -11,9 +12,14 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    if let Some(Value::Bool(true)) = parent.get("exclusiveMinimum") {
-        minmax::compile_exclusive_minimum(ctx, parent, schema)
-    } else {
-        minmax::compile_minimum(ctx, parent, schema)
+    match parent.get("exclusiveMinimum") {
+        Some(Value::Bool(true)) => minmax::compile_exclusive_minimum(ctx, parent, schema),
+        Some(Value::Bool(false)) | None => minmax::compile_minimum(ctx, parent, schema),
+        Some(value) => Some(Err(keyword_type_error(
+            ctx,
+            "exclusiveMinimum",
+            value,
+            JsonType::Boolean,
+        ))),
     }
 }
