@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
 - `minLength` and `maxLength` accepting a value of an unsupported Python or Ruby type, and `type: number` rejecting it as a value of another type in `Pyo3` and `Magnus` validators.
 

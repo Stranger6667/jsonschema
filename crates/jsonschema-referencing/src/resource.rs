@@ -2,7 +2,7 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
-use crate::{Draft, Error, Resolved, Resolver, Segments};
+use crate::{pointer::parse_index, Draft, Error, Resolved, Resolver, Segments};
 
 /// An owned document with a concrete interpretation under a JSON Schema specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,9 +108,13 @@ impl<'r> ResourceRef<'r> {
         };
         for segment in pointer.split('/') {
             if let Some(array) = contents.as_array() {
-                let idx = segment
-                    .parse::<usize>()
-                    .map_err(|err| Error::invalid_array_index(original_pointer, segment, err))?;
+                let Some(idx) = parse_index(segment) else {
+                    return Err(match segment.parse::<usize>() {
+                        Err(err) => Error::invalid_array_index(original_pointer, segment, err),
+                        // A number with a leading `0` or `+` is not an array index in a JSON Pointer
+                        Ok(_) => Error::pointer_to_nowhere(original_pointer),
+                    });
+                };
                 if let Some(next) = array.get(idx) {
                     contents = next;
                 } else {
@@ -301,6 +305,23 @@ mod tests {
             "Failed to parse array index 'one' in pointer '/properties/bar/items/one'"
         );
         assert!(error.source().is_some());
+    }
+
+    #[test_case("00")]
+    #[test_case("01")]
+    #[test_case("+0"; "plus zero")]
+    #[test_case("+1"; "plus one")]
+    #[test_case("%2B1"; "percent encoded plus")]
+    fn test_array_index_with_leading_zero_or_plus(index: &str) {
+        let registry = create_test_registry();
+        let resolver = registry
+            .resolver(crate::uri::from_str("http://example.com").expect("Invalid base URI"));
+
+        let result = resolver.lookup(&format!("#/properties/bar/items/{index}"));
+        assert_eq!(
+            result.expect_err("Should fail").to_string(),
+            format!("Pointer '/properties/bar/items/{index}' does not exist")
+        );
     }
 
     #[test]

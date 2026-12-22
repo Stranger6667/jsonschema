@@ -3468,10 +3468,8 @@ mod tests {
         );
     }
 
-    #[test_case("0"; "plain")]
-    #[test_case("00"; "leading zero")]
-    #[test_case("+0"; "plus sign")]
-    fn test_openapi_pointer_through_array_index_uses_the_base_of_the_schema_object(index: &str) {
+    #[test]
+    fn test_openapi_pointer_through_array_index_uses_the_base_of_the_schema_object() {
         let document = json!({"openapi": "3.1.0", "paths": {"/users": {"parameters": [{
             "name": "id",
             "in": "query",
@@ -3487,7 +3485,7 @@ mod tests {
             .expect("Invalid resources");
         let resolver = registry.resolver(from_str(OPENAPI_URI).expect("Invalid URI"));
         let schema = resolver
-            .lookup(&format!("#/paths/~1users/parameters/{index}/schema"))
+            .lookup("#/paths/~1users/parameters/0/schema")
             .expect("Unresolved pointer");
         assert_eq!(
             schema
@@ -3557,11 +3555,17 @@ mod tests {
     #[test_case("#/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist"; "missing schema object")]
     #[test_case("#/components/schemas/User/properties/missing", "Pointer '/components/schemas/User/properties/missing' does not exist"; "missing inside a schema object")]
     #[test_case("#/components/schemas/Either/anyOf/first", "Failed to parse array index 'first' in pointer '/components/schemas/Either/anyOf/first'"; "invalid array index inside a schema object")]
+    #[test_case("#/components/schemas/Either/anyOf/00", "Pointer '/components/schemas/Either/anyOf/00' does not exist"; "array index with a leading zero inside a schema object")]
+    #[test_case("#/paths/~1users/parameters/00/schema", "Pointer '/paths/~1users/parameters/00/schema' does not exist"; "array index with a leading zero on the way to a schema object")]
     fn test_openapi_pointer_error_names_the_whole_pointer(pointer: &str, expected: &str) {
-        let document = json!({"openapi": "3.1.0", "components": {"schemas": {
-            "User": {"properties": {"name": {"type": "string"}}},
-            "Either": {"anyOf": [{"type": "string"}]}
-        }}});
+        let document = json!({
+            "openapi": "3.1.0",
+            "paths": {"/users": {"parameters": [{"schema": {"type": "string"}}]}},
+            "components": {"schemas": {
+                "User": {"properties": {"name": {"type": "string"}}},
+                "Either": {"anyOf": [{"type": "string"}]}
+            }}
+        });
         let error = lookup_in_openapi(&document, pointer).expect_err("Unresolved pointer");
         assert_eq!(error.to_string(), expected);
     }
