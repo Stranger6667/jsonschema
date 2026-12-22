@@ -2519,17 +2519,25 @@ fn every_leaf_misses_the_piece_holding_every_key(
     keys: &[Arc<str>],
     ctx: &CanonicalizationContext,
 ) -> bool {
+    debug_assert!(
+        keys.windows(2).all(|pair| pair[0] < pair[1]),
+        "the split keys are sorted and deduplicated"
+    );
     let mut holding = piece.clone();
-    for key in keys {
-        if matches!(
-            holding.properties.get(key).map(Schema::kind),
-            Some(SchemaKind::False)
-        ) {
-            continue;
-        }
-        if let Err(position) = holding.required.binary_search(key) {
-            holding.required = with_key(&holding.required, position, key);
-        }
+    let added: Vec<&Arc<str>> = keys
+        .iter()
+        .filter(|key| {
+            !matches!(
+                holding.properties.get(key).map(Schema::kind),
+                Some(SchemaKind::False)
+            ) && holding.required.binary_search(key).is_err()
+        })
+        .collect();
+    if !added.is_empty() {
+        let mut required = holding.required.to_vec();
+        required.extend(added.into_iter().cloned());
+        required.sort();
+        holding.required = required.into();
     }
     let every_leaf_misses = leaves.iter().all(|leaf| match leaf.kind() {
         SchemaKind::Object(leaf) => constrains_a_free_required_key(leaf.get(), &holding),
@@ -2669,6 +2677,10 @@ fn free_required_keys_constrained_by<'a>(
     leaf: &'a ObjectLeaf,
     piece: &'a ObjectLeaf,
 ) -> impl Iterator<Item = &'a Arc<str>> {
+    debug_assert!(
+        piece.required.windows(2).all(|pair| pair[0] < pair[1]),
+        "required keys must be sorted and distinct for the binary search"
+    );
     // Any of these could constrain the value at a required key beyond what the entries say.
     let entries_say_it_all = piece.additional.is_none()
         && piece.property_names.is_none()

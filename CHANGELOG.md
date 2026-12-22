@@ -18,6 +18,7 @@
 ### Performance
 
 - `CanonicalSchema::covers` and `CanonicalSchema::subtract` up to 130x faster for string `enum`s with many values.
+- `canonicalize` up to 30% faster for an `anyOf` of objects with thousands of `required` keys.
 
 ## [0.67.0] - 2026-12-20
 
