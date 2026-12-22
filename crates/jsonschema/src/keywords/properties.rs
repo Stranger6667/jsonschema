@@ -1073,6 +1073,13 @@ mod tests {
         assert_eq!(validator.is_valid(instance), expected);
     }
 
+    #[test_case(&json!({"properties": {"a": {"type": "integer"}}}); "properties alone")]
+    #[test_case(&fused_schema(); "two required names")]
+    #[test_case(&many_properties(None); "many properties")]
+    fn non_objects_are_accepted(schema: &Value) {
+        tests_util::is_valid(schema, &json!(["a"]));
+    }
+
     // Declared names and instance keys that agree on length and on long prefixes
     #[test_case("abcdefghijklX", "abcdefghijklX", true; "thirteen bytes equal")]
     #[test_case("abcdefghijklX", "abcdefghijklY", false; "thirteen bytes differing after the head")]

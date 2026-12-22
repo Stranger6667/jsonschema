@@ -549,15 +549,16 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
-    // `contains` annotates arrays only, with or without bounds.
+    // `contains` accepts anything but an array without annotating it, with or without bounds.
     #[test_case(&json!({"contains": {"type": "integer"}}) ; "plain")]
     #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 2}) ; "minContains")]
     #[test_case(&json!({"contains": {"type": "integer"}, "maxContains": 1}) ; "maxContains")]
-    fn evaluate_non_array(schema: &Value) {
+    fn non_arrays_are_accepted_without_annotations(schema: &Value) {
         assert_eq!(
             tests_util::evaluation_outline(schema, &json!(1)),
             [" @ ok", "  /contains @ ok"]
         );
+        tests_util::is_valid(schema, &json!(1));
     }
 
     // With `minContains` or `maxContains`, `contains` still reports the matching items and their

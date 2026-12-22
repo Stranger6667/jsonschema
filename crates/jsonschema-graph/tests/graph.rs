@@ -294,17 +294,20 @@ fn memo_points_skip_a_target_reached_twice_only_from_the_root() {
     });
 }
 
-// The root applies `a` and `b`, two members of one cycle, to its instance; each leads back to
-// the root only through its own keyword, so the cycle runs once per instance.
-#[test]
-fn memo_points_skip_two_members_of_a_cycle_on_one_instance() {
-    let schema = json!({
-        "$defs": {
-            "a": {"properties": {"x": {"$ref": "#"}}},
-            "b": {"items": {"$ref": "#"}}
-        },
-        "allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]
-    });
+// The root applies several members of one cycle to its instance; no two of them lead back to the
+// root on one value, so the cycle runs once per instance.
+#[test_case(
+    &json!({"a": {"properties": {"x": {"$ref": "#"}}}, "b": {"items": {"$ref": "#"}}}),
+    &json!([{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]);
+    "through different keywords"
+)]
+#[test_case(
+    &json!({"a": {"type": "object", "properties": {"x": {"$ref": "#"}}}, "b": {"items": {"$ref": "#"}}}),
+    &json!([{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}, {"type": "string", "allOf": [{"$ref": "#/$defs/a"}]}]);
+    "with a member shared by branches of disjoint types"
+)]
+fn memo_points_skip_members_of_a_cycle_on_one_instance(definitions: &Value, branches: &Value) {
+    let schema = json!({"$defs": definitions, "allOf": branches});
     with_graph(&schema, Draft::Draft202012, |graph| {
         assert_eq!(
             memo_point_pointers(graph, |_| Vec::new()),

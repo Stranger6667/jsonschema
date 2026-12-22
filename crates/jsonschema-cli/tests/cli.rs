@@ -1576,6 +1576,79 @@ fn test_bundle_bad_schema_file_prints_error_on_stderr() {
     assert!(sanitized.contains("error: failed to parse JSON from {FILE_1}:"));
 }
 
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+fn test_transform_refuses_a_resource_without_an_id(subcommand: &str) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
+    let resource = create_temp_file(&dir, "resource.json", r#"{"type": "number"}"#);
+
+    let output = cli()
+        .arg(subcommand)
+        .arg(&schema)
+        .arg("--resource")
+        .arg(&resource)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        sanitize_output(String::from_utf8(output.stderr).unwrap(), &[&resource]),
+        "error: {FILE_1} has no `$id`; pass it as URI=FILE\n"
+    );
+}
+
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+fn test_transform_offline_refuses_remote_reference(subcommand: &str) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(
+        &dir,
+        "schema.json",
+        r#"{"$ref": "https://example.com/value.json"}"#,
+    );
+
+    let output = cli()
+        .arg(subcommand)
+        .arg(&schema)
+        .arg("--offline")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        "error: Resource 'https://example.com/value.json' is not present in a registry and retrieving it failed: Retrieval is disabled, cannot fetch https://example.com/value.json\n"
+    );
+}
+
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+#[test_case("canonicalize"; "canonicalize")]
+fn test_transform_refuses_a_missing_certificate(subcommand: &str) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
+    let certificate = dir.path().join("missing.pem");
+    let missing = fs::read(&certificate).unwrap_err();
+
+    let output = cli()
+        .arg(subcommand)
+        .arg(&schema)
+        .arg("--cacert")
+        .arg(&certificate)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        String::from_utf8(output.stderr).unwrap(),
+        format!(
+            "error: Failed to read certificate file '{}': {missing}\n",
+            certificate.display()
+        )
+    );
+}
+
 #[test]
 fn test_bundle_missing_schema_file_prints_error_on_stderr() {
     let dir = tempdir().unwrap();
@@ -2229,6 +2302,7 @@ fn test_canonicalize_at_reads_yaml() {
 #[test_case("#/$defs/%FF", "is not valid UTF-8"; "encoded invalid UTF-8")]
 #[test_case("#%2F$defs%2FPet", "is not a JSON Pointer"; "encoded leading slash")]
 #[test_case("#/$defs%2FPett", "'/$defs' has no 'Pett'"; "encoded slash separates segments")]
+#[test_case("/$defs/Pet/allOf/00", "'/$defs/Pet/allOf' has no '00'"; "array index with a leading zero")]
 #[test_case("/$defs/Named/required/0", "is of type string, not a schema"; "not a schema")]
 fn test_canonicalize_at_rejects_a_bad_pointer(pointer: &str, expected: &str) {
     let dir = tempdir().unwrap();
@@ -3379,6 +3453,9 @@ const TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
 
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
+// `dependencies` of the new definition cannot be read beside `unevaluatedProperties` of the old root.
+const CLOSED_BASE: &str = r##"{"$ref": "#/$defs/Base", "unevaluatedProperties": false, "$defs": {"Base": {"type": "object", "properties": {"a": {}}}}}"##;
+const OPEN_BASE_WITH_DEPENDENCIES: &str = r##"{"$ref": "#/$defs/Base", "$defs": {"Base": {"type": "object", "properties": {"a": {}}, "dependencies": {}}}}"##;
 const EMAIL: &str = r#"{"type": "string", "format": "email"}"#;
 const SNOWFLAKE: &str = r#"{"type": "string", "format": "snowflake"}"#;
 
@@ -3401,6 +3478,18 @@ const ROOT_AT_ONLY_ALTERNATIVE: &str = r##"{"$ref": "#/$defs/A/anyOf/0", "$defs"
 const ROOT_AT_EMBEDDED_ITEM: &str = r#"{"$ref": "https://example.com/item/1", "$defs": {"item": {"$id": "https://example.com/item/1", "type": "string"}}}"#;
 const ROOT_AT_EMBEDDED_SHORT_ITEM: &str = r#"{"$ref": "https://example.com/item/2", "$defs": {"item": {"$id": "https://example.com/item/2", "type": "string", "maxLength": 3}}}"#;
 
+// The old version holds another resource under the name that `item` of the new one would come under,
+// and `label` refers to it.
+const ROOT_AT_EMBEDDED_ITEM_BESIDE_TAKEN_NAME: &str = r#"{"$ref": "https://example.com/item/1", "$defs": {
+    "item": {"$id": "https://example.com/item/1", "type": "string"},
+    "item-new": {"$id": "https://example.com/text", "type": "string"},
+    "label": {"$ref": "https://example.com/text"}
+}}"#;
+const ROOT_AT_EMBEDDED_SHORT_ITEM_AND_LABEL: &str = r##"{"allOf": [{"$ref": "https://example.com/item/2"}, {"$ref": "#/$defs/label"}], "$defs": {
+    "item": {"$id": "https://example.com/item/2", "type": "string", "maxLength": 3},
+    "label": {"type": "string"}
+}}"##;
+
 // Either definition alone keeps the strings the old version accepts; only both together drop them.
 const STRING_IN_TWO_DEFINITIONS: &str = r##"{"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {"A": {"type": "string"}, "B": {"type": "string"}}}"##;
 const INTEGER_IN_TWO_DEFINITIONS: &str = r##"{"anyOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}], "$defs": {"A": {"type": "integer"}, "B": {"type": "integer"}}}"##;
@@ -3413,6 +3502,7 @@ const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off
 #[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
 #[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
 #[test_case(ANY_OBJECT, UNSUPPORTED, &["--output", "json"], 4, "compare_json_unsupported"; "json report for an unsupported schema")]
+#[test_case(CLOSED_BASE, OPEN_BASE_WITH_DEPENDENCIES, &[], 0, "compare_unsupported_part"; "a part that is unsupported on its own")]
 #[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &[], 1, "compare_definition_narrowed"; "narrowing located in a definition")]
 #[test_case(TREE, TREE_WITH_NOTES, &["--fail-on", "widening"], 1, "compare_alternative_added"; "widening located in an added alternative")]
 #[test_case(TREE_WITH_NOTES, TREE, &[], 1, "compare_alternative_removed"; "narrowing located in a removed alternative")]
@@ -3442,6 +3532,7 @@ const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off
 #[test_case(INLINE_PROPERTY, PROPERTY_FROM_NEW_DEFINITION, &[], 1, "compare_root_with_new_definition"; "narrowing located at a root referring to a new definition")]
 #[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
 #[test_case(ROOT_AT_EMBEDDED_ITEM, ROOT_AT_EMBEDDED_SHORT_ITEM, &[], 1, "compare_embedded_resource_replaced"; "narrowing located at a root referring to an embedded resource with another identifier")]
+#[test_case(ROOT_AT_EMBEDDED_ITEM_BESIDE_TAKEN_NAME, ROOT_AT_EMBEDDED_SHORT_ITEM_AND_LABEL, &["--offline"], 1, "compare_embedded_resource_replaced"; "an embedded resource whose free name is taken")]
 #[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &[], 1, "compare_titled_alternative_removed"; "narrowing located in a removed alternative with a title")]
 #[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &["--output", "json"], 1, "compare_json_titled_alternative_removed"; "json report locating a removed alternative with a title")]
 #[test_case(TITLED_INTEGER_OR_STRING, TITLED_INTEGER_OR_SHORT_STRING, &[], 1, "compare_titled_alternative_changed"; "narrowing located in an alternative with a title changed in place")]

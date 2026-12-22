@@ -1136,6 +1136,23 @@ fn test_bundle_error_unresolvable_display_and_source() {
     assert!(err.source().is_some(), "Unretrievable must expose a source");
 }
 
+#[test_case(
+    "htt://example.com/b.json",
+    "Resource 'htt://example.com/b.json' is not present in a registry and retrieving it failed: Unknown scheme htt";
+    "resource"
+)]
+#[test_case(
+    "https://example.com/a.json#/$defs/Y",
+    "Pointer '/$defs/Y' does not exist";
+    "pointer into a registered resource"
+)]
+fn test_bundle_unresolvable_reference_with_registry(reference: &str, message: &str) {
+    let resources = [("https://example.com/a.json", resource_with_defs())];
+    let error = try_bundle_with_resources(&json!({"$ref": reference}), &resources)
+        .expect_err("the reference does not resolve");
+    assert_eq!(error.to_string(), message);
+}
+
 #[test]
 fn test_bundle_error_invalid_schema() {
     let schema = json!({

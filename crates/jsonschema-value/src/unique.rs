@@ -234,6 +234,17 @@ mod tests {
         is_unique(items)
     }
 
+    #[cfg(feature = "arbitrary-precision")]
+    #[test_case("1e400", "10e399" => false; "one value written two ways")]
+    #[test_case("1e400", "2e400" => true; "different values")]
+    fn numbers_past_f64_beyond_the_pairwise_threshold(first: &str, second: &str) -> bool {
+        let mut items: Vec<Value> = (0..=ITEMS_SIZE_THRESHOLD).map(|i| json!(i)).collect();
+        items.extend(
+            [first, second].map(|text| Value::Number(text.parse().expect("a JSON number"))),
+        );
+        is_unique(&items)
+    }
+
     #[test_case(ITEMS_SIZE_THRESHOLD => true; "small array unique")]
     #[test_case(ITEMS_SIZE_THRESHOLD + 1 => true; "large array unique")]
     fn test_unique_arrays(size: usize) -> bool {

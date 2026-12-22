@@ -393,6 +393,12 @@ mod tests {
         tests_util::assert_schema_location(schema, instance, expected);
     }
 
+    #[test_case(&json!({"patternProperties": {"^f": {"type": "integer"}}}); "one pattern")]
+    #[test_case(&json!({"patternProperties": {"^f": {"type": "integer"}, "^x": {"type": "integer"}}}); "two patterns")]
+    fn non_objects_are_accepted(schema: &Value) {
+        tests_util::is_valid(schema, &json!(["f"]));
+    }
+
     #[derive(Clone, Copy)]
     enum Engine {
         FancyRegex,

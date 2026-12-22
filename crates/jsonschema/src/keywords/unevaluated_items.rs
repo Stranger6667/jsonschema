@@ -1032,6 +1032,8 @@ mod tests {
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"R": {"items": [{"type": "integer"}, {"$recursiveRef": "#", "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, [3]]]), &[]; "2019-09 nested prefixed item")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"R": {"items": [{"type": "integer"}, {"$recursiveRef": "#", "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, 3, 4]]), &[("/1", "/$ref/items/1/unevaluatedItems", "Unevaluated items are not allowed ('4' was unexpected)")]; "2019-09 item past the prefix")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"R": {"items": [{"type": "integer"}, {"$recursiveRef": "#", "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, [3, 4, 5]]]), &[("/1", "/$ref/items/1/unevaluatedItems", "Unevaluated items are not allowed ('2', '[3,4,5]' were unexpected)"), ("/1/1", "/$ref/items/1/$recursiveRef/$ref/items/1/unevaluatedItems", "Unevaluated items are not allowed ('5' was unexpected)")]; "2019-09 nested item past the prefix")]
+    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"R": {"items": [{"type": "integer"}, {"allOf": [{"$recursiveRef": "#"}], "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, 3]]), &[]; "2019-09 prefixed items through allOf")]
+    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$defs": {"R": {"items": [{"type": "integer"}, {"allOf": [{"$recursiveRef": "#"}], "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, 3, 4]]), &[("/1", "/$ref/items/1/unevaluatedItems", "Unevaluated items are not allowed ('4' was unexpected)")]; "2019-09 item past the prefix through allOf")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"R": {"prefixItems": [{"type": "integer"}, {"$dynamicRef": "#", "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2]]), &[]; "2020-12 prefixed item")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"R": {"prefixItems": [{"type": "integer"}, {"$dynamicRef": "#", "unevaluatedItems": false}]}}, "$ref": "#/$defs/R"}), &json!([1, [2, 3, 4]]), &[("/1", "/$ref/prefixItems/1/unevaluatedItems", "Unevaluated items are not allowed ('4' was unexpected)")]; "2020-12 item past the prefix")]
     fn reference_to_root_evaluates_the_root_items(
@@ -1374,6 +1376,7 @@ mod tests {
     #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"oneOf": [false, {"prefixItems": [{}]}]}), &[]; "2020-12 oneOf false and object")]
     #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"not": false}), FIRST_UNEXPECTED; "2020-12 not false")]
     #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"$defs": {"t": true}, "$ref": "#/$defs/t"}), FIRST_UNEXPECTED; "2020-12 ref to true")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"$defs": {"t": true}, "$dynamicRef": "#/$defs/t"}), FIRST_UNEXPECTED; "2020-12 dynamic ref to true")]
     #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"items": true}), &[]; "2020-12 items true")]
     #[test_case("https://json-schema.org/draft/2020-12/schema", &json!({"prefixItems": [true]}), &[]; "2020-12 prefixItems true")]
     fn boolean_subschemas(draft: &str, applicator: &Value, expected: &[(&str, &str)]) {
@@ -1530,6 +1533,7 @@ mod tests {
     #[test_case(&json!({"if": false, "else": {"prefixItems": [{"type": "string"}]}, "unevaluatedItems": false}), &json!([1, 2]), &["1", "2"], &["/0", "/1"]; "else")]
     #[test_case(&json!({"$defs": {"t": {"contains": {"const": 1}, "minContains": 2}}, "$ref": "#/$defs/t", "unevaluatedItems": false}), &json!([1, 2]), &["1", "2"], &["/0", "/1"]; "contains in a reference")]
     #[test_case(&json!({"allOf": [{"prefixItems": [{"type": "string"}]}], "unevaluatedItems": false}), &json!([1, 2]), &["1", "2"], &["/0", "/1"]; "allOf branch")]
+    #[test_case(&json!({"oneOf": [{"prefixItems": [{}]}, {"prefixItems": [{}, {}]}], "unevaluatedItems": false}), &json!([1, 2]), &["1", "2"], &["/0", "/1"]; "oneOf with two valid branches")]
     #[test_case(&json!({"prefixItems": [{"type": "string"}], "unevaluatedItems": false}), &json!([1, 2]), &["2"], &["/1"]; "prefixItems beside")]
     fn failing_subschema_evaluates_nothing(
         schema: &Value,

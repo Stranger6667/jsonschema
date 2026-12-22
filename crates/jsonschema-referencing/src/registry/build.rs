@@ -2259,6 +2259,92 @@ mod tests {
     }
 
     #[test]
+    fn test_prepare_rejects_a_relative_reference_without_a_hierarchical_base() {
+        let error = Registry::new()
+            .add("urn:example:root", json!({"$ref": "item.json"}))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect_err("Should fail");
+
+        assert_eq!(
+            error.to_string(),
+            "Failed to resolve 'item.json' against 'urn:example:root': when base has a rootless path and no authority, reference should either have scheme, be empty or start with '#'"
+        );
+        let uri_error = error.source().expect("Should have a source");
+        assert_eq!(uri_error.to_string(), error.to_string());
+        let resolve_error = uri_error.source().expect("Should have a source");
+        assert_eq!(
+            resolve_error.to_string(),
+            "when base has a rootless path and no authority, reference should either have scheme, be empty or start with '#'"
+        );
+    }
+
+    // A broken fragment is reported when it is looked up, not while preparing.
+    #[test_case(true, "/%FF", "Invalid percent encoding in pointer '/%FF': the decoded bytes do not represent valid UTF-8"; "fragment that is not UTF-8 into an added document")]
+    #[test_case(false, "/%FF", "Invalid percent encoding in pointer '/%FF': the decoded bytes do not represent valid UTF-8"; "fragment that is not UTF-8 into a retrieved document")]
+    #[test_case(true, "/type/name", "Pointer '/type/name' does not exist"; "pointer through a string of an added document")]
+    #[test_case(false, "/type/name", "Pointer '/type/name' does not exist"; "pointer through a string of a retrieved document")]
+    fn test_reference_to_a_missing_part_of_another_document_fails_on_lookup(
+        is_added: bool,
+        fragment: &str,
+        expected: &str,
+    ) {
+        let reference = format!("http://example.com/other#{fragment}");
+        let other = json!({"type": "array"});
+        let mut builder = Registry::new()
+            .retriever(create_test_retriever(&[(
+                "http://example.com/other",
+                other.clone(),
+            )]))
+            .add("http://example.com/root", json!({"$ref": reference}))
+            .expect("Resource should be accepted");
+        if is_added {
+            builder = builder
+                .add("http://example.com/other", other)
+                .expect("Resource should be accepted");
+        }
+        let registry = builder.prepare().expect("Registry should prepare");
+
+        let resolver =
+            registry.resolver(from_str("http://example.com/root").expect("Invalid base URI"));
+        let error = resolver.lookup(&reference).expect_err("Should fail");
+        assert_eq!(error.to_string(), expected);
+    }
+
+    #[test]
+    fn test_malformed_uri_names_no_resource() {
+        let registry = Registry::new()
+            .add("http://example.com/root", json!({}))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        assert!(!registry.contains_resource("http://[example.com/root"));
+    }
+
+    // Without `if`, `then` is reached through its `$dynamicAnchor` alone.
+    #[test_case("$dynamicAnchor", true; "dynamic anchor")]
+    #[test_case("$anchor", false; "anchor nothing references")]
+    fn test_ignored_branch_is_scanned_for_its_dynamic_anchor(anchor: &str, retrieved: bool) {
+        let registry = Registry::new()
+            .skip_ignored_conditionals()
+            .retriever(create_test_retriever(&[(
+                "http://example.com/remote.json",
+                json!({"type": "integer"}),
+            )]))
+            .add(
+                "http://example.com/root.json",
+                json!({"then": {anchor: "node", "$ref": "remote.json"}}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        assert_eq!(
+            registry.contains_resource("http://example.com/remote.json"),
+            retrieved
+        );
+    }
+
+    #[test]
     fn test_lookup_unresolvable_url() {
         let schema = Draft::Draft202012.create_resource(json!({
             "type": "object",
@@ -3757,8 +3843,9 @@ mod tests {
         assert_eq!(error.to_string(), "Resource './virtualNetwork.json' is not present in a registry and retrieving it failed: No base URI is available");
     }
 
-    #[test]
-    fn test_prepare_requires_registered_custom_meta_schema() {
+    #[test_case("http://example.com/meta/custom"; "custom uri")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema "; "draft uri with a trailing space")]
+    fn test_prepare_requires_registered_custom_meta_schema(meta_schema: &str) {
         let base_registry = Registry::new()
             .add(
                 "http://example.com/root",
@@ -3770,7 +3857,7 @@ mod tests {
 
         let custom_schema = Resource::from_contents(json!({
             "$id": "http://example.com/custom",
-            "$schema": "http://example.com/meta/custom",
+            "$schema": meta_schema,
             "type": "string"
         }));
 
@@ -3780,9 +3867,28 @@ mod tests {
             .prepare()
             .expect_err("Extending registry must fail when the custom $schema is not registered");
 
-        let error_msg = error.to_string();
         assert_eq!(
-            error_msg,
+            error.to_string(),
+            format!("Unknown meta-schema: '{meta_schema}'. Custom meta-schemas must be registered in the registry before use")
+        );
+    }
+
+    #[test]
+    fn test_prepare_requires_custom_meta_schema_of_retrieved_document() {
+        let error = Registry::new()
+            .retriever(create_test_retriever(&[(
+                "http://example.com/remote.json",
+                json!({"$schema": "http://example.com/meta/custom", "type": "string"}),
+            )]))
+            .add(
+                "http://example.com/root.json",
+                json!({"$ref": "remote.json"}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect_err("Should fail");
+        assert_eq!(
+            error.to_string(),
             "Unknown meta-schema: 'http://example.com/meta/custom'. Custom meta-schemas must be registered in the registry before use"
         );
     }
@@ -4445,6 +4551,30 @@ mod async_tests {
             .lookup("http://example.com/schema2")
             .expect("Lookup failed");
         assert_eq!(resolved.contents(), &json!({"type": "object"}));
+    }
+
+    // The draft is given, so the meta-schema is only read where it can be retrieved.
+    #[tokio::test]
+    async fn test_async_prepare_ignores_unavailable_meta_schema_of_known_draft() {
+        let schema = json!({"$schema": "http://example.com/meta/custom", "type": "string"});
+        let registry = Registry::new()
+            .async_retriever(TestAsyncRetriever::with_schema(
+                "http://example.com/other",
+                json!({}),
+            ))
+            .add(
+                "http://example.com/root",
+                Draft::Draft7.create_resource(schema.clone()),
+            )
+            .expect("Resource should be accepted")
+            .async_prepare()
+            .await
+            .expect("Registry should prepare");
+
+        let resolver =
+            registry.resolver(uri::from_str("http://example.com/root").expect("Invalid base URI"));
+        let (contents, _, draft) = resolver.lookup("").expect("Lookup failed").into_inner();
+        assert_eq!((contents, draft), (&schema, Draft::Draft7));
     }
 
     #[tokio::test]

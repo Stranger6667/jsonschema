@@ -6574,6 +6574,12 @@ mod tests {
     #[test_case(&json!({"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 5, "exclusiveMinimum": true}), true ; "draft4 boolean exclusive minimum")]
     #[test_case(&json!({"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}), false ; "draft4 numeric exclusive minimum")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "exclusiveMinimum": 5}), true ; "draft2020-12 numeric exclusive minimum")]
+    #[test_case(&json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": 1}), true ; "draft6 without if")]
+    #[test_case(&json!({"$schema": "http://json-schema.org/draft-06/schema#", "contains": 1}), false ; "draft6 numeric contains")]
+    #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependentRequired": 1}), true ; "draft7 without dependentRequired")]
+    #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "if": 1}), false ; "draft7 numeric if")]
+    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "prefixItems": 1}), true ; "draft2019-09 without prefixItems")]
+    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "dependentRequired": 1}), false ; "draft2019-09 numeric dependentRequired")]
     fn test_meta_validate_for(schema: &serde_json::Value, expected: bool) {
         let result = crate::meta::validate_for::<SerdeJson>(schema);
         assert_eq!(result.is_ok(), expected);
@@ -6599,6 +6605,67 @@ mod tests {
             error.kind(),
             crate::error::ValidationErrorKind::Referencing(_)
         ));
+    }
+
+    // `prefixItems` applies only under the draft the custom meta-schema is written in
+    #[test_case("https://json-schema.org/draft/2020-12/schema", false ; "draft2020-12")]
+    #[test_case("https://json-schema.org/draft/2019-09/schema", true ; "draft2019-09")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    fn test_meta_validate_for_custom_meta_schema(draft: &str, expected: bool) {
+        let file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
+        let meta_schema = json!({
+            "$schema": draft,
+            "properties": {"enum": {"prefixItems": [{"type": "string"}]}}
+        });
+        std::fs::write(file.path(), meta_schema.to_string()).expect("Failed to write a file");
+        let schema = json!({
+            "$schema": crate::retriever::path_to_uri(file.path()),
+            "enum": [1]
+        });
+        let error = crate::meta::validate_for::<SerdeJson>(&schema)
+            .err()
+            .map(|error| (error.to_string(), error.instance_path().to_string()));
+        assert_eq!(
+            error,
+            (!expected).then(|| {
+                (
+                    r#"1 is not of type "string""#.to_owned(),
+                    "/enum/0".to_owned(),
+                )
+            })
+        );
+        assert_eq!(
+            crate::meta::is_valid_for::<SerdeJson>(&schema).expect("Meta-schema is resolvable"),
+            expected
+        );
+    }
+
+    #[test]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    fn test_meta_schema_chain_names_the_unretrievable_link() {
+        let directory = tempfile::tempdir().expect("Failed to create temp dir");
+        let missing = crate::retriever::path_to_uri(&directory.path().join("missing.json"));
+        let custom = directory.path().join("custom.json");
+        std::fs::write(&custom, json!({"$schema": missing}).to_string())
+            .expect("Failed to write a file");
+        let schema = json!({"$schema": crate::retriever::path_to_uri(&custom)});
+        let error = crate::meta::validate(&schema).expect_err("The chain does not resolve");
+        let crate::error::ValidationErrorKind::Referencing(referencing::Error::Unretrievable {
+            uri,
+            ..
+        }) = error.kind()
+        else {
+            panic!("Unexpected error: {error}");
+        };
+        assert_eq!(uri, &missing);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "Failed to resolve meta-schema: Resource 'json-schema:///custom' is not present in a registry"
+    )]
+    fn test_meta_is_valid_panics_on_unresolvable_meta_schema() {
+        let _ = crate::meta::is_valid(&json!({"$schema": "json-schema:///custom"}));
     }
 
     #[test]
@@ -8498,6 +8565,42 @@ mod tests {
         let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
         let errors: Vec<_> = validator.iter_errors(&schema).collect();
         assert!(!errors.is_empty());
+    }
+
+    #[test]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    fn test_custom_meta_validator_iter_errors() {
+        let file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
+        let meta_schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"title": {"maxLength": 3}},
+            "required": ["description"]
+        });
+        std::fs::write(file.path(), meta_schema.to_string()).expect("Failed to write a file");
+        let schema = json!({
+            "$schema": crate::retriever::path_to_uri(file.path()),
+            "title": "Person"
+        });
+        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
+        let errors: Vec<_> = validator
+            .iter_errors(&schema)
+            .map(|error| {
+                (
+                    error.schema_path().to_string(),
+                    error.instance_path().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            vec![
+                ("/required".to_owned(), String::new()),
+                (
+                    "/properties/title/maxLength".to_owned(),
+                    "/title".to_owned()
+                ),
+            ]
+        );
     }
 
     #[test_case(

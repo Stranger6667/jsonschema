@@ -3418,6 +3418,18 @@ struct EmailOptionsConfiguredValidator;
     draft = referencing::Draft::Draft7,
     validate_formats = true,
     email_options = {
+        required_tld = true,
+        allow_domain_literal = true,
+        allow_display_text = true
+    }
+)]
+struct EmailOptionsAllowedFormsValidator;
+
+#[jsonschema::validator(
+    schema = r#"{"type":"string","format":"email"}"#,
+    draft = referencing::Draft::Draft7,
+    validate_formats = true,
+    email_options = {
         minimum_sub_domains = 2,
     }
 )]
@@ -4230,6 +4242,21 @@ uneval_differential!(
         serde_json::json!([1, 2])
     ]
 );
+#[jsonschema::validator(
+    schema = r##"{"$ref":"#/$defs/integers","unevaluatedItems":false,"$defs":{"integers":{"unevaluatedItems":{"type":"integer"}}}}"##
+)]
+struct UnevalItemsRefToUnevalItemsValidator;
+
+uneval_differential!(
+    test_uneval_items_ref_to_uneval_items,
+    UnevalItemsRefToUnevalItemsValidator,
+    r##"{"$ref":"#/$defs/integers","unevaluatedItems":false,"$defs":{"integers":{"unevaluatedItems":{"type":"integer"}}}}"##,
+    [
+        serde_json::json!([1, 2]),
+        serde_json::json!([1, "s"]),
+        serde_json::json!([])
+    ]
+);
 uneval_differential!(
     test_uneval_items_schema_form,
     UnevalItemsSchemaValidator,
@@ -4240,6 +4267,31 @@ uneval_differential!(
         serde_json::json!([1, "s"])
     ]
 );
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/tree","$dynamicAnchor":"node","properties":{"child":{"$dynamicRef":"#node"},"metadata":{"$ref":"#/$defs/anything"},"removed":{"$ref":"#/$defs/nothing"}},"unevaluatedProperties":false,"$defs":{"anything":true,"nothing":false}}"##
+)]
+struct DynamicTreeWithBooleanDefinitionsValidator;
+
+#[test_case(serde_json::json!({"child": {"metadata": 1}}), true ; "true_definition")]
+#[test_case(serde_json::json!({"child": {"removed": 1}}), false ; "false_definition")]
+#[test_case(serde_json::json!({"child": {"other": 1}}), false ; "undeclared_property")]
+fn test_boolean_definitions_beside_dynamic_ref(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        DynamicTreeWithBooleanDefinitionsValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        DynamicTreeWithBooleanDefinitionsValidator::validate(&instance).is_ok(),
+        expected
+    );
+    assert_eq!(
+        DynamicTreeWithBooleanDefinitionsValidator::iter_errors(&instance)
+            .next()
+            .is_none(),
+        expected
+    );
+}
 
 #[test_case(serde_json::json!("ab"), true ; "fancy_engine_accepts_matching")]
 #[test_case(serde_json::json!("abbb"), true ; "fancy_engine_accepts_longer_match")]
@@ -4280,6 +4332,10 @@ struct ArbitraryPrecisionMinimumWithFractionPastSafeIntegerValidator;
 #[jsonschema::validator(schema = r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#)]
 struct ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator;
 
+#[cfg(feature = "arbitrary-precision")]
+#[jsonschema::validator(schema = r#"{"minimum":9223372036854775809}"#)]
+struct ArbitraryPrecisionMinimumPastSignedIntegerValidator;
+
 // Past 2^53 an instance and a limit that differ can round to the same `f64`.
 #[cfg(feature = "arbitrary-precision")]
 #[test_case(r#"{"type":"number","minimum":9007199254740993}"#, NumericMinimumMixedRepresentationValidator::is_valid, "9007199254740993.0", true ; "minimum_vs_equal_instance_with_fraction")]
@@ -4289,6 +4345,10 @@ struct ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator;
 #[test_case(r#"{"minimum":9007199254740993.0}"#, ArbitraryPrecisionMinimumWithFractionPastSafeIntegerValidator::is_valid, "9007199254740993", true ; "minimum_with_fraction_vs_equal_integer")]
 #[test_case(r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#, ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator::is_valid, "9007199254740993.0", true ; "equal_bounds_vs_equal_instance_with_fraction")]
 #[test_case(r#"{"minimum":9007199254740993,"maximum":9007199254740993}"#, ArbitraryPrecisionEqualBoundsPastSafeIntegerValidator::is_valid, "9007199254740992.0", false ; "equal_bounds_vs_instance_below")]
+#[test_case(r#"{"minimum":9223372036854775809}"#, ArbitraryPrecisionMinimumPastSignedIntegerValidator::is_valid, "9223372036854775808.5", false ; "minimum_past_i64_vs_instance_below")]
+#[test_case(r#"{"minimum":9223372036854775809}"#, ArbitraryPrecisionMinimumPastSignedIntegerValidator::is_valid, "9223372036854775809.5", true ; "minimum_past_i64_vs_instance_above")]
+#[test_case(r#"{"minimum":9223372036854775809}"#, ArbitraryPrecisionMinimumPastSignedIntegerValidator::is_valid, &format!("9223372036854775809.{}", "0".repeat(10_001)), true ; "minimum_past_i64_vs_equal_instance_with_long_fraction")]
+#[test_case(r#"{"minimum":9223372036854775809}"#, ArbitraryPrecisionMinimumPastSignedIntegerValidator::is_valid, &format!("9223372036854775808.{}", "9".repeat(10_001)), false ; "minimum_past_i64_vs_instance_below_with_long_fraction")]
 fn test_arbitrary_precision_bounds_past_safe_integer(
     schema_json: &str,
     is_valid: fn(&serde_json::Value) -> bool,
@@ -5485,6 +5545,16 @@ fn test_email_options_codegen_matches_runtime(instance: serde_json::Value) {
     );
 }
 
+#[test_case(serde_json::json!("Name <user@example.com>"), true; "display_text_allowed")]
+#[test_case(serde_json::json!("user@[127.0.0.1]"), true; "domain_literal_allowed")]
+#[test_case(serde_json::json!("user@localhost"), false; "missing_tld")]
+fn test_email_options_allowed_forms(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        EmailOptionsAllowedFormsValidator::is_valid(&instance),
+        expected
+    );
+}
+
 #[test_case(serde_json::json!("user@example.com"); "two_segment_domain")]
 #[test_case(serde_json::json!("user@localhost"); "single_segment_domain")]
 #[test_case(serde_json::json!("user@sub.example.com"); "three_segment_domain")]
@@ -5585,6 +5655,26 @@ fn test_number_format(instance: serde_json::Value, expected: bool) {
             .is_none(),
         expected
     );
+}
+
+#[jsonschema::validator(schema = r#"{"minLength":2,"format":"even"}"#, draft = Draft7, formats = { "even" => number(crate::is_even_number) })]
+struct NumberFormatBesideMinLengthValidator;
+
+#[jsonschema::validator(schema = r#"{"minimum":2,"format":"even"}"#, draft = Draft201909, formats = { "even" => number(crate::is_even_number) })]
+struct NumberFormatAsAnnotationBesideMinimumValidator;
+
+#[test_case(NumberFormatBesideMinLengthValidator::is_valid, serde_json::json!(4), true ; "even number")]
+#[test_case(NumberFormatBesideMinLengthValidator::is_valid, serde_json::json!(5), false ; "odd number")]
+#[test_case(NumberFormatBesideMinLengthValidator::is_valid, serde_json::json!("ab"), true ; "string of the minimum length")]
+#[test_case(NumberFormatBesideMinLengthValidator::is_valid, serde_json::json!("a"), false ; "string below the minimum length")]
+#[test_case(NumberFormatAsAnnotationBesideMinimumValidator::is_valid, serde_json::json!(3), true ; "odd number where formats are annotations")]
+#[test_case(NumberFormatAsAnnotationBesideMinimumValidator::is_valid, serde_json::json!(1), false ; "number below the minimum where formats are annotations")]
+fn test_number_format_beside_other_keywords(
+    is_valid: fn(&serde_json::Value) -> bool,
+    instance: serde_json::Value,
+    expected: bool,
+) {
+    assert_eq!(is_valid(&instance), expected);
 }
 
 #[test_case(serde_json::json!("x"), true ; "custom_overrides_builtin_accepts_x")]

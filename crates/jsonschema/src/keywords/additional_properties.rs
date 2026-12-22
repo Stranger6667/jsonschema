@@ -3237,6 +3237,15 @@ mod tests {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
 
+    #[test_case(&json!({"additionalProperties": false}); "false alone")]
+    #[test_case(&json!({"additionalProperties": {"type": "integer"}}); "schema alone")]
+    #[test_case(&json!({"properties": {"a": {}}, "additionalProperties": false}); "false beside properties")]
+    #[test_case(&json!({"properties": {"a": {}}, "additionalProperties": {"type": "integer"}}); "schema beside properties")]
+    #[test_case(&json!({"patternProperties": {"^a": {}}, "additionalProperties": false}); "false beside patternProperties")]
+    fn non_objects_are_accepted(schema: &Value) {
+        tests_util::is_valid(schema, &json!(["a"]));
+    }
+
     // Without `properties`, `additionalProperties: false` reports like it does beside an empty one
     #[test_case(&json!({"additionalProperties": false}); "false alone")]
     #[test_case(&json!({"properties": {}, "additionalProperties": false}); "beside empty properties")]

@@ -403,5 +403,22 @@
       {"data": {}, "valid": true},
       {"data": "s", "valid": false}
     ]
+  },
+  {
+    "description": "an anchor in a property does not change how if/then members are read",
+    "schemas": [
+      {"type": "object", "allOf": [{"if": {"properties": {"k": {"const": "a"}}, "required": ["k"]}, "then": {"required": ["x"]}}, {"if": {"properties": {"k": {"const": "b"}}, "required": ["k"]}, "then": {"properties": {"x": false}}}], "properties": {"z": {"type": "string"}}},
+      {"type": "object", "allOf": [{"if": {"properties": {"k": {"const": "a"}}, "required": ["k"]}, "then": {"required": ["x"]}}, {"if": {"properties": {"k": {"const": "b"}}, "required": ["k"]}, "then": {"properties": {"x": false}}}], "properties": {"z": {"$anchor": "z", "type": "string"}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "object", "properties": {"k": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "not": {"enum": ["a"]}}]}, "x": false, "z": {"type": "string"}}}, {"type": "object", "properties": {"k": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "not": {"enum": ["b"]}}]}, "z": {"type": "string"}}, "required": ["x"]}]},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"k": "a"}, "valid": false},
+      {"data": {"k": "a", "x": 1}, "valid": true},
+      {"data": {"k": "b"}, "valid": true},
+      {"data": {"k": "b", "x": 1}, "valid": false},
+      {"data": {"z": 1}, "valid": false},
+      {"data": [], "valid": false}
+    ]
   }
 ]

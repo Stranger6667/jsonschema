@@ -3667,5 +3667,28 @@
       {"data": {"b": 1}, "valid": true},
       {"data": [1], "valid": true}
     ]
+  },
+  {
+    "description": "unevaluatedProperties beside an embedded resource of an earlier draft stays as written",
+    "schema": {"allOf": [{"$id": "https://example.com/old", "$schema": "http://json-schema.org/draft-07/schema#", "properties": {"a": {}}}], "unevaluatedProperties": false},
+    "expected": {"allOf": [{"$id": "https://example.com/old", "$schema": "http://json-schema.org/draft-07/schema#", "properties": {"a": {}}}], "unevaluatedProperties": false},
+    "kind": "raw",
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "unevaluatedItems beside an embedded resource of an earlier draft stays as written",
+    "schema": {"allOf": [{"$id": "https://example.com/old", "$schema": "http://json-schema.org/draft-07/schema#", "items": [{}]}], "unevaluatedItems": false},
+    "expected": {"allOf": [{"$id": "https://example.com/old", "$schema": "http://json-schema.org/draft-07/schema#", "items": [{}]}], "unevaluatedItems": false},
+    "kind": "raw",
+    "tests": [
+      {"data": [], "valid": true},
+      {"data": [1], "valid": true},
+      {"data": [1, 2], "valid": false},
+      {"data": 1, "valid": true}
+    ]
   }
 ]

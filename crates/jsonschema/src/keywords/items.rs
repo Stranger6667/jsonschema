@@ -1492,11 +1492,16 @@ mod tests {
         tests_util::assert_schema_location(schema, instance, expected);
     }
 
-    // A non-integer length keyword blocks fusion so the standalone validator still reports it.
-    #[test]
-    fn array_shape_invalid_length_keeps_error() {
-        let schema = json!({"type": "array", "minItems": 1.5, "items": {"type": "number"}});
-        assert!(crate::validator_for(&schema).is_err());
+    // A malformed length keyword blocks fusion so the standalone validator still reports it.
+    #[test_case("minItems", &json!(1.5), "1.5 is not of type \"integer\""; "fractional minItems")]
+    #[test_case("maxItems", &json!("2"), "\"2\" is not of type \"integer\""; "string maxItems")]
+    #[test_case("maxItems", &json!(-1), "-1 is less than the minimum of 0"; "negative maxItems")]
+    fn array_shape_invalid_length_keeps_error(keyword: &str, limit: &Value, message: &str) {
+        tests_util::assert_compile_error(
+            &json!({"type": "array", "items": {"type": "number"}, keyword: limit}),
+            message,
+            &format!("/{keyword}"),
+        );
     }
 
     #[test]

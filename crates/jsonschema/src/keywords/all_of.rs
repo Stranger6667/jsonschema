@@ -363,6 +363,30 @@ mod tests {
         }
     }
 
+    // The branch holding `$recursiveRef` applies beside the two checking object members.
+    #[test_case(&json!({"children": [{"id": 1, "value": 2}]}), true; "every branch accepts")]
+    #[test_case(&json!({"children": [{"id": 1, "value": "x"}]}), false; "recursive branch rejects")]
+    #[test_case(&json!({"children": [{"id": "x", "value": 2}]}), false; "member branch rejects")]
+    #[test_case(&json!({"children": [{"value": 2}]}), false; "required name missing")]
+    fn recursive_reference_beside_member_branches(instance: &Value, valid: bool) {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "properties": {
+                "value": {"type": "integer"},
+                "children": {"items": {"allOf": [
+                    {"$recursiveRef": "#"},
+                    {"properties": {"id": {"type": "integer"}}},
+                    {"required": ["id"]}
+                ]}}
+            }
+        });
+        if valid {
+            tests_util::is_valid(&schema, instance);
+        } else {
+            tests_util::is_not_valid(&schema, instance);
+        }
+    }
+
     #[test]
     fn malformed() {
         tests_util::assert_compile_error(

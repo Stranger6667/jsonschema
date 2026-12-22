@@ -2823,5 +2823,27 @@
       { "data": { "count": 1.5 }, "valid": false },
       { "data": { "name": null }, "valid": false }
     ]
+  },
+  {
+    "description": "a definition written under a canonical URI and a resource identified by it converge",
+    "schemas": [
+      {"$ref": "#/$defs/urn:jsonschema:canonical:thing", "$defs": {"urn:jsonschema:canonical:thing": {"type": "string"}}},
+      {"$ref": "urn:jsonschema:canonical:thing", "$defs": {"x": {"$id": "urn:jsonschema:canonical:thing", "type": "string"}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/urn:jsonschema:canonical:thing", "$defs": {"urn:jsonschema:canonical:thing": {"type": "string"}}},
+    "tests": [
+      {"data": "x", "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a definition name with a space is told apart between a document and its embedded resource",
+    "schema": {"properties": {"p": {"$ref": "https://example.com/in"}, "q": {"$ref": "#/$defs/a%20b"}}, "$defs": {"a b": {"type": "integer"}, "in": {"$id": "https://example.com/in", "$ref": "#/$defs/a%20b", "$defs": {"a b": {"type": "string"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"a b": {"type": "integer"}, "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fin": {"$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fin%2523%252F%2524defs%252Fa%252520b"}, "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fin%23%2F%24defs%2Fa%2520b": {"type": "string"}}, "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"properties": {"p": {"$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fin"}, "q": {"$ref": "#/$defs/a%20b"}}, "type": "object"}]},
+    "tests": [
+      {"data": {"p": "x", "q": 1}, "valid": true},
+      {"data": {"p": 1}, "valid": false},
+      {"data": {"q": "x"}, "valid": false}
+    ]
   }
 ]

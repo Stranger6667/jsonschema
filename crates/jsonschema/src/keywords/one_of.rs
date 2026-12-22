@@ -355,6 +355,31 @@ mod tests {
         );
     }
 
+    // Two of the branches list the same `kind`; only those two are reported.
+    #[test]
+    fn evaluate_reports_each_accepting_branch() {
+        let schema = json!({"oneOf": [
+            {"properties": {"kind": {"enum": ["a", "b"]}}},
+            {"properties": {"kind": {"const": "c"}}},
+            {"properties": {"kind": {"enum": ["b", "d"]}}}
+        ]});
+        assert_eq!(
+            tests_util::evaluation_outline(&schema, &json!({"kind": "b"})),
+            [
+                " @ FAIL",
+                "  /oneOf @ FAIL err=oneOf",
+                "    /oneOf/0 @ ok",
+                "      /oneOf/0/properties @ ok ann=[\"kind\"]",
+                "        /oneOf/0/properties/kind @/kind ok",
+                "          /oneOf/0/properties/kind/enum @/kind ok",
+                "    /oneOf/2 @ ok",
+                "      /oneOf/2/properties @ ok ann=[\"kind\"]",
+                "        /oneOf/2/properties/kind @/kind ok",
+                "          /oneOf/2/properties/kind/enum @/kind ok",
+            ]
+        );
+    }
+
     #[test_case(&json!({"oneOf": [{"type": "string"}]}), &json!(0), "/oneOf")]
     #[test_case(&json!({"oneOf": [{"type": "string"}, {"maxLength": 3}]}), &json!(""), "/oneOf")]
     fn location(schema: &Value, instance: &Value, expected: &str) {

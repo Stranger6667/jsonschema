@@ -1,4 +1,5 @@
 import pytest
+from conftest import DIGITS_PAST_LIMIT, digit_limit_error, requires_digit_limit
 
 import jsonschema_rs
 
@@ -384,6 +385,17 @@ def test_init_error_propagates():
         )
 
     assert "Init failed" in str(exc_info.value)
+
+
+@requires_digit_limit
+def test_parent_schema_with_integer_past_the_digit_limit():
+    with pytest.raises(jsonschema_rs.ValidationError) as exc_info:
+        jsonschema_rs.validator_for(
+            f'{{"even": true, "maximum": {DIGITS_PAST_LIMIT}}}', keywords={"even": EvenValidator}
+        )
+    conversion_error = digit_limit_error(int, DIGITS_PAST_LIMIT)
+    assert exc_info.value.message == f"Failed to convert schema to Python: ValueError: {conversion_error}"
+    assert exc_info.value.schema_path == ["even"]
 
 
 class DomainValidationError(Exception):

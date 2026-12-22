@@ -261,6 +261,8 @@ mod tests {
     #[test_case(r"\u{D800"; "unclosed braced escape")]
     #[test_case(r"a\\u"; "trailing escaped backslash")]
     #[test_case(r"a\"; "trailing backslash")]
+    #[test_case(r"\u0041\"; "trailing backslash after an escape")]
+    #[test_case(r"\uD83X"; "escape with a character that is not a hex digit")]
     fn other_patterns_are_unchanged(pattern: &str) {
         assert_eq!(rewrite_surrogate_escapes(pattern), pattern);
     }

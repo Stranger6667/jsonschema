@@ -272,8 +272,19 @@ impl Draft {
 #[cfg(test)]
 mod tests {
     use crate::Draft;
-    use serde_json::json;
+    use serde_json::{json, Value};
+    use std::sync::LazyLock;
     use test_case::test_case;
+
+    // Only `not` holds a subschema: the other values are not what their keywords take.
+    static MALFORMED: LazyLock<Value> = LazyLock::new(|| {
+        json!({
+            "allOf": {"minimum": 1},
+            "properties": [{"minimum": 1}],
+            "dependencies": [{"minimum": 1}],
+            "not": {"type": "string"}
+        })
+    });
 
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema"}), Draft::Draft202012; "detect Draft 2020-12")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema#"}), Draft::Draft202012; "detect Draft 2020-12 with fragment")]
@@ -332,5 +343,17 @@ mod tests {
         let contents = json!({});
         let result = draft.detect(&contents);
         assert_eq!(result, draft);
+    }
+
+    #[test_case(Draft::Draft6, &json!({"items": [{"type": "string"}, {"type": "integer"}]}), &json!([{"type": "string"}, {"type": "integer"}]); "draft 6 items written as an array")]
+    #[test_case(Draft::Draft6, &json!({"dependencies": {"a": ["b"], "c": {"type": "object"}}}), &json!([{"type": "object"}]); "draft 6 dependencies beside a property list")]
+    #[test_case(Draft::Draft4, &MALFORMED, &json!([{"type": "string"}]); "draft 4 malformed keywords")]
+    #[test_case(Draft::Draft6, &MALFORMED, &json!([{"type": "string"}]); "draft 6 malformed keywords")]
+    #[test_case(Draft::Draft7, &MALFORMED, &json!([{"type": "string"}]); "draft 7 malformed keywords")]
+    #[test_case(Draft::Draft201909, &MALFORMED, &json!([{"type": "string"}]); "draft 2019-09 malformed keywords")]
+    #[test_case(Draft::Draft202012, &MALFORMED, &json!([{"type": "string"}]); "draft 2020-12 malformed keywords")]
+    fn subresources_are_the_subschemas(draft: Draft, contents: &Value, expected: &Value) {
+        let subresources: Value = draft.subresources_of(contents).cloned().collect();
+        assert_eq!(&subresources, expected);
     }
 }

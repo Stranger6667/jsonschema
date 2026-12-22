@@ -36,5 +36,110 @@
                 }
             }
         ]
+    },
+    {
+        "description": "one keyword reports several errors beside unevaluatedProperties",
+        "schema": {
+            "$schema": "https://json-schema.org/v1",
+            "$id": "https://json-schema.org/tests/content/v1-extra/unevaluated_properties/1",
+            "propertyNames": {
+                "maxLength": 3
+            },
+            "required": [
+                "p0",
+                "p1",
+                "p2",
+                "p3",
+                "p4",
+                "p5",
+                "p6",
+                "p7",
+                "p8"
+            ],
+            "unevaluatedProperties": {
+                "type": "integer"
+            }
+        },
+        "tests": [
+            {
+                "description": "every missing name and the name that is too long are reported",
+                "data": {
+                    "long": 1
+                },
+                "output": {
+                    "list": {
+                        "$id": "https://json-schema.org/tests/content/v1-extra/unevaluated_properties/1/tests/0/list",
+                        "$ref": "/v1/output/schema",
+                        "properties": {
+                            "valid": {
+                                "const": false
+                            },
+                            "details": {
+                                "allOf": [
+                                    {
+                                        "contains": {
+                                            "properties": {
+                                                "schemaLocation": {
+                                                    "const": "https://json-schema.org/tests/content/v1-extra/unevaluated_properties/1#/required"
+                                                },
+                                                "instanceLocation": {
+                                                    "const": ""
+                                                },
+                                                "errors": {
+                                                    "const": {
+                                                        "required": [
+                                                            "\"p0\" is a required property",
+                                                            "\"p1\" is a required property",
+                                                            "\"p2\" is a required property",
+                                                            "\"p3\" is a required property",
+                                                            "\"p4\" is a required property",
+                                                            "\"p5\" is a required property",
+                                                            "\"p6\" is a required property",
+                                                            "\"p7\" is a required property",
+                                                            "\"p8\" is a required property"
+                                                        ]
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "schemaLocation",
+                                                "instanceLocation",
+                                                "errors"
+                                            ]
+                                        }
+                                    },
+                                    {
+                                        "contains": {
+                                            "properties": {
+                                                "schemaLocation": {
+                                                    "const": "https://json-schema.org/tests/content/v1-extra/unevaluated_properties/1#/propertyNames/maxLength"
+                                                },
+                                                "instanceLocation": {
+                                                    "const": ""
+                                                },
+                                                "errors": {
+                                                    "const": {
+                                                        "maxLength": "\"long\" is longer than 3 characters"
+                                                    }
+                                                }
+                                            },
+                                            "required": [
+                                                "schemaLocation",
+                                                "instanceLocation",
+                                                "errors"
+                                            ]
+                                        }
+                                    }
+                                ]
+                            }
+                        },
+                        "required": [
+                            "valid",
+                            "details"
+                        ]
+                    }
+                }
+            }
+        ]
     }
 ]
