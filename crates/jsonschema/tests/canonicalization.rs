@@ -1259,6 +1259,23 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
         .contains_key("/$defs/Dead"));
 }
 
+#[test]
+fn a_registry_does_not_turn_an_unknown_dialect_into_an_error() {
+    let registry = Registry::new().prepare().expect("registry build failed");
+    let schema = json!({"$schema": "https://example.com/not-a-dialect", "type": "string"});
+
+    let canonical = options()
+        .with_registry(&registry)
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+
+    assert_eq!(canonical.to_json_schema(), schema);
+    let CanonicalView::Raw(raw) = canonical.view() else {
+        panic!("expected a raw view");
+    };
+    assert_eq!(raw.reason, RawReason::UnknownDialect);
+}
+
 // An unknown draft leaves the document unresolvable, and every selection verbatim.
 #[test]
 fn prepared_document_of_an_unknown_draft_passes_selections_through() {

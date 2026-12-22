@@ -3452,6 +3452,8 @@ const TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
 }"##;
 
 const UNSUPPORTED: &str = r#"{"dependencies": {}, "unevaluatedProperties": false}"#;
+const UNKNOWN_DIALECT: &str =
+    r#"{"$schema": "https://example.com/not-a-dialect", "type": "object"}"#;
 const ANY_OBJECT: &str = r#"{"type": "object"}"#;
 // `dependencies` of the new definition cannot be read beside `unevaluatedProperties` of the old root.
 const CLOSED_BASE: &str = r##"{"$ref": "#/$defs/Base", "unevaluatedProperties": false, "$defs": {"Base": {"type": "object", "properties": {"a": {}}}}}"##;
@@ -3501,6 +3503,7 @@ const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off
 
 #[test_case(UNSUPPORTED, ANY_OBJECT, &[], 4, "compare_unsupported"; "unsupported schema is undecided")]
 #[test_case(UNSUPPORTED, ANY_OBJECT, &["--allow-undecided"], 0, "compare_unsupported"; "unsupported schema allowed")]
+#[test_case(UNKNOWN_DIALECT, ANY_OBJECT, &[], 4, "compare_unknown_dialect"; "unknown dialect is undecided")]
 #[test_case(ANY_OBJECT, UNSUPPORTED, &["--output", "json"], 4, "compare_json_unsupported"; "json report for an unsupported schema")]
 #[test_case(CLOSED_BASE, OPEN_BASE_WITH_DEPENDENCIES, &[], 0, "compare_unsupported_part"; "a part that is unsupported on its own")]
 #[test_case(TREE, TREE_WITH_REQUIRED_VALUE, &[], 1, "compare_definition_narrowed"; "narrowing located in a definition")]

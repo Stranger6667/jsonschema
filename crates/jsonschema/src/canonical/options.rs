@@ -678,9 +678,11 @@ fn detect_draft<'r>(
     if let Some(registry) = registry {
         options = options.with_registry(registry);
     }
-    options
-        .draft_for(value)
-        .map_err(CanonicalizationError::from)
+    match options.draft_for(value) {
+        // A registry without the meta-schema leaves the dialect as unknown as no registry does
+        Err(referencing::Error::Unretrievable { .. }) => Ok(Draft::Unknown),
+        result => result.map_err(CanonicalizationError::from),
+    }
 }
 
 /// Whether the body `key` names is unsatisfiable, reading through a chain of pointers as
