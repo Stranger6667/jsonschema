@@ -531,6 +531,80 @@ fn test_bundle_embeds_resource_with_relative_id_under_its_absolute_uri(
     assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
 }
 
+// In Drafts 4-7 an identifier that is only a fragment names an anchor, and the resource has no URI.
+#[test_case("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-04/schema#", "id"; "draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", "http://json-schema.org/draft-06/schema#", "$id"; "draft 6")]
+#[test_case("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-07/schema#", "$id"; "draft 7")]
+#[test_case("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-04/schema#", "id"; "draft 4 in draft 7")]
+#[test_case("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-07/schema#", "$id"; "draft 7 in draft 4")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-04/schema#", "id"; "draft 4 in draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "http://json-schema.org/draft-07/schema#", "$id"; "draft 7 in draft 2020-12")]
+fn test_bundle_embeds_resource_whose_id_is_only_a_fragment(
+    root_dialect: &str,
+    dialect: &str,
+    id_keyword: &str,
+) {
+    let resources = [(
+        "https://example.com/tree",
+        json!({
+            "$schema": dialect,
+            id_keyword: "#tree",
+            "type": "object",
+            "properties": {"child": {"$ref": "#tree"}},
+            "definitions": {"name": {"type": "string"}}
+        }),
+    )];
+    let root = json!({
+        "$schema": root_dialect,
+        "properties": {
+            "whole": {"$ref": "https://example.com/tree"},
+            "anchor": {"$ref": "https://example.com/tree#tree"},
+            "pointer": {"$ref": "https://example.com/tree#/definitions/name"}
+        }
+    });
+
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"whole": {"child": {}}, "anchor": {"child": {}}, "pointer": "name"})],
+        &[
+            json!({"whole": {"child": 1}}),
+            json!({"anchor": {"child": 1}}),
+            json!({"pointer": 1}),
+        ],
+    );
+}
+
+#[test]
+fn test_bundle_keeps_the_anchor_of_a_resource_whose_id_is_only_a_fragment() {
+    let dialect = "http://json-schema.org/draft-07/schema#";
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": "https://example.com/count#count"}]});
+    let resources = [(
+        "https://example.com/count",
+        json!({"$schema": dialect, "$id": "#count", "type": "integer"}),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": dialect,
+            "allOf": [{"$ref": "https://example.com/count#count"}],
+            "definitions": {
+                "https://example.com/count": {
+                    "$schema": dialect,
+                    "$id": "https://example.com/count",
+                    "type": "integer",
+                    "definitions": {
+                        "https://example.com/count#count": {"$id": "#count", "allOf": [{"$ref": "#"}]}
+                    }
+                }
+            }
+        })
+    );
+}
+
 fn named_schema() -> Value {
     json!({
         "$id": "https://example.com/api/root",
