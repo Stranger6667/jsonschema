@@ -12,7 +12,7 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
       "type": "integer"
     },
     "Duration-2": {
-      "pattern": "^(\\d+)(s|m)$",
+      "pattern": "^\\b(\\d+)(s|m)$",
       "type": "string"
     }
   },
@@ -42,11 +42,11 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
           "allOf": [
             {
               "not": {
-                "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+                "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
               }
             }
           ],
-          "pattern": "^(\\d+)(s|m)$",
+          "pattern": "^\\b(\\d+)(s|m)$",
           "type": "string"
         }
       },
@@ -75,11 +75,11 @@ widened: {FILE_2} accepts values {FILE_1} rejects
       "allOf": [
         {
           "not": {
-            "pattern": "^(\\d+)(s|m)$"
+            "pattern": "^\\b(\\d+)(s|m)$"
           }
         }
       ],
-      "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+      "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
       "type": "string"
     }
   },

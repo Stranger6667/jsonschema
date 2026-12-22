@@ -83,9 +83,12 @@ fn ordered<T: Ord>(a: T, b: T) -> (T, T) {
     }
 }
 
-// `^$` matches only the empty string, the one value `maxLength: 0` leaves.
+// `^$` matches only the empty string, the one value `maxLength: 0` leaves. Some patterns match
+// every string another one matches, with anchors inside alternatives too.
 fn draw_pattern(tc: &TestCase) -> &'static str {
-    tc.draw(gs::sampled_from(vec!["^a", "b$", "[0-9]+", "x", "^$"]))
+    tc.draw(gs::sampled_from(vec![
+        "^a", "b$", "[0-9]+", "x", "^$", "^ab", "^[ab]+$", "a|b", "a$|^b",
+    ]))
 }
 
 fn draw_format(tc: &TestCase) -> &'static str {
@@ -105,7 +108,7 @@ fn draw_key_pattern(tc: &TestCase) -> &'static str {
 
 // A modeled leaf: value sets, type sets, string keywords, integer interval bounds, container sizes.
 fn draw_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(107)) {
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(108)) {
         0 => json!({}),
         1 => json!(true),
         2 => json!(false),
@@ -424,6 +427,9 @@ fn draw_leaf(tc: &TestCase) -> Value {
             { tc.draw(gs::sampled_from(vec!["contentEncoding", "contentMediaType"])).to_owned():
                 tc.draw(gs::sampled_from(vec!["base64", "application/json"])) }
         ] }),
+        108 => {
+            json!({ "type": "string", "pattern": draw_pattern(tc), "not": { "pattern": draw_pattern(tc) } })
+        }
         _ => json!({ "type": ["string", "integer"] }),
     }
 }

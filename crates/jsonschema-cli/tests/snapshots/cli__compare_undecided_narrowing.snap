@@ -11,10 +11,10 @@ widened: {FILE_2} accepts values {FILE_1} rejects
   "allOf": [
     {
       "not": {
-        "pattern": "^(\\d+)(s|m)$"
+        "pattern": "^\\b(\\d+)(s|m)$"
       }
     }
   ],
-  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+  "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
   "type": "string"
 }

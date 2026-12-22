@@ -1659,6 +1659,16 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
         );
     }
 
+    // A string branch whose patterns match only strings another branch's patterns match adds
+    // nothing beside it.
+    // e.g.  anyOf [
+    //         {"type": "string", "pattern": "^a"},
+    //         {"type": "string", "pattern": "^ab"}
+    //       ]  =>  {"type": "string", "pattern": "^a"}
+    strings.drop_covered_by_patterns(|narrow, wide| {
+        narrow == wide || ctx.pattern_within(narrow, wide)
+    });
+
     // An integer branch whose values a real interval also accepts adds nothing beside it. A divisor
     // of one over a whole number leaves every integer a multiple, so an interval spanning the window
     // under such a divisor takes it entire.
@@ -3497,7 +3507,7 @@ fn union_type_sets(left: JsonTypeSet, right: JsonTypeSet) -> JsonTypeSet {
 /// A `String` node, collapsed to `False` when no string fits and to the empty string when
 /// `maxLength: 0` leaves only that one.
 pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -> Schema {
-    if formats_conflict(&leaf) || patterns_conflict(&leaf) || lengths_conflict(&leaf, ctx) {
+    if formats_conflict(&leaf) || patterns_conflict(&leaf, ctx) || lengths_conflict(&leaf, ctx) {
         return Schema::falsy();
     }
     // A format that asserts nothing accepts every string, so excluding it leaves none.
@@ -3511,6 +3521,7 @@ pub(crate) fn string_leaf(mut leaf: StringLeaf, ctx: &CanonicalizationContext) -
     empty_exclusion_as_minimum_length(&mut leaf);
     prune_implied_formats(&mut leaf);
     prune_implied_encodings(&mut leaf);
+    prune_implied_patterns(&mut leaf, ctx);
     // No excluded-pattern counterpart: nothing prunes an excluded pattern that has no effect.
     prune_excluded_formats(&mut leaf);
     prune_excluded(&mut leaf, ctx);
@@ -3809,6 +3820,42 @@ fn prune_implied_encodings(leaf: &mut StringLeaf) {
     let contents = &leaf.encoded_contents;
     leaf.content_encodings
         .retain(|encoding| !contents.iter().any(|content| content.encoding == *encoding));
+}
+
+/// Drop a pattern another pattern of the leaf implies, so one value set keeps one form: a required
+/// pattern every string of another required pattern matches, and an excluded pattern every string
+/// of which another excluded pattern matches.
+/// e.g.  allOf [
+///         {"type": "string", "pattern": "^[a-z]+$"},
+///         {"pattern": "^[a-c]+$"}
+///       ]  =>  {"type": "string", "pattern": "^[a-c]+$"}
+fn prune_implied_patterns(leaf: &mut StringLeaf, ctx: &CanonicalizationContext) {
+    drop_implied_patterns(&mut leaf.patterns, |pattern, other| {
+        ctx.pattern_within(other, pattern)
+    });
+    drop_implied_patterns(&mut leaf.excluded_patterns, |pattern, other| {
+        ctx.pattern_within(pattern, other)
+    });
+}
+
+/// Drop each pattern of `patterns` one of the others makes redundant, one at a time, so of two
+/// patterns matching the same strings one stays.
+fn drop_implied_patterns(
+    patterns: &mut Vec<Arc<str>>,
+    redundant: impl Fn(&Arc<str>, &Arc<str>) -> bool,
+) {
+    let mut index = 0;
+    while index < patterns.len() && patterns.len() > 1 {
+        let implied = patterns
+            .iter()
+            .enumerate()
+            .any(|(other, by)| other != index && redundant(&patterns[index], by));
+        if implied {
+            patterns.remove(index);
+        } else {
+            index += 1;
+        }
+    }
 }
 
 /// Drop an excluded format no string the leaf accepts could match anyway, so one value set keeps
@@ -6837,16 +6884,18 @@ fn lengths_conflict(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> bool {
     window.is_empty()
 }
 
-/// Whether the leaf both requires and excludes one pattern, which no string can satisfy. Syntactic,
-/// so `^a` against `^a.*` is not caught - see [`StringLeaf::excluded_patterns`].
+/// Whether every string one required pattern matches, an excluded pattern matches too, which no
+/// string can satisfy.
 /// e.g.  allOf [
-///         {"type": "string", "pattern": "^a"},
+///         {"type": "string", "pattern": "^ab"},
 ///         {"not": {"pattern": "^a"}}
 ///       ]  =>  false
-fn patterns_conflict(leaf: &StringLeaf) -> bool {
-    leaf.excluded_patterns
-        .iter()
-        .any(|pattern| leaf.patterns.contains(pattern))
+fn patterns_conflict(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> bool {
+    leaf.excluded_patterns.iter().any(|excluded| {
+        leaf.patterns
+            .iter()
+            .any(|pattern| pattern == excluded || ctx.pattern_within(pattern, excluded))
+    })
 }
 
 /// A leaf's compiled patterns, built once so a scan over many members compiles nothing per member.

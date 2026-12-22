@@ -13,7 +13,7 @@ use std::{
 
 use ahash::{AHashMap, AHashSet};
 
-use jsonschema_regex::SearchLengths;
+use jsonschema_regex::{SearchLengths, StringSearch};
 use referencing::Draft;
 
 use crate::{
@@ -117,6 +117,9 @@ pub(crate) struct CanonicalizationContext {
     shared_regexes: Option<SharedRegexes>,
     /// `None` caches a pattern no lengths are derived for.
     pattern_lengths: RefCell<AHashMap<Arc<str>, Option<SearchLengths>>>,
+    /// Whether every string the first pattern finds a match in the second one finds one in too,
+    /// `false` where undecided.
+    pattern_inclusions: RefCell<AHashMap<PatternPair, bool>>,
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
     intersections: RefCell<AHashMap<(Schema, Schema), Remembered>>,
@@ -195,6 +198,7 @@ impl CanonicalizationContext {
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
             pattern_lengths: RefCell::new(AHashMap::new()),
+            pattern_inclusions: RefCell::new(AHashMap::new()),
             intersections: RefCell::new(AHashMap::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_keywords: RefCell::new(AHashMap::new()),
@@ -755,6 +759,42 @@ impl CanonicalizationContext {
         lengths
     }
 
+    /// Whether every string `narrow` finds a match in, `wide` finds one in too. `false` where
+    /// undecided. Decided once per run and cached.
+    pub(crate) fn pattern_within(&self, narrow: &Arc<str>, wide: &Arc<str>) -> bool {
+        let key = PatternPair {
+            narrow: Arc::clone(narrow),
+            wide: Arc::clone(wide),
+        };
+        if let Some(cached) = self.pattern_inclusions.borrow().get(&key) {
+            return *cached;
+        }
+        let within = self.pattern_string(&[narrow], &[wide]) == StringSearch::NoString;
+        self.pattern_inclusions.borrow_mut().insert(key, within);
+        within
+    }
+
+    /// A shortest string every pattern of `matching` finds a match in and no pattern of `failing`
+    /// does, read in the syntax this run's engine reads.
+    pub(crate) fn pattern_string(
+        &self,
+        matching: &[&Arc<str>],
+        failing: &[&Arc<str>],
+    ) -> StringSearch {
+        let translate = |patterns: &[&Arc<str>]| {
+            patterns
+                .iter()
+                .map(|pattern| in_regex_syntax(self.pattern_options, pattern).map(Cow::into_owned))
+                .collect::<Option<Vec<String>>>()
+        };
+        let (Some(matching), Some(failing)) = (translate(matching), translate(failing)) else {
+            return StringSearch::Undecided;
+        };
+        let matching: Vec<&str> = matching.iter().map(String::as_str).collect();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        jsonschema_regex::string_matching(&matching, &failing)
+    }
+
     /// The keywords of `schema` no checker covers, walking the node the first time it is asked
     /// about.
     pub(crate) fn uncheckable_keywords(
@@ -804,6 +844,13 @@ impl CanonicalizationContext {
             );
         }
     }
+}
+
+/// Two patterns asked about: whether every string `narrow` finds a match in, `wide` does too.
+#[derive(PartialEq, Eq, Hash)]
+struct PatternPair {
+    narrow: Arc<str>,
+    wide: Arc<str>,
 }
 
 /// One pair's intersection, beside whether the form could only approximate it.

@@ -1,0 +1,529 @@
+//! A string some patterns find a match in and others do not.
+use std::{
+    collections::{hash_map::Entry, BTreeSet, HashMap, VecDeque},
+    mem, str,
+};
+
+use regex_syntax::hir::{Class, Hir, HirKind, Look};
+
+/// The most automaton states one pattern compiles to. Bounded repetitions are written out, so a
+/// large count costs a state per repeated part.
+const PATTERN_STATES: usize = 2048;
+
+/// The most combinations of automaton states one search visits.
+const SEARCH_STATES: usize = 4096;
+
+/// The most character classes one search steps through, over every combination it visits.
+const SEARCH_STEPS: usize = 262_144;
+
+/// The last Unicode scalar value.
+const LAST_CHARACTER: u32 = 0x0010_FFFF;
+
+/// What a search for a string some patterns find a match in and others do not ends with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StringSearch {
+    /// A shortest such string.
+    Found(String),
+    /// No string is such.
+    NoString,
+    /// A pattern holds a construct the search does not read, or the search ran out of steps.
+    Undecided,
+}
+
+/// A shortest string every pattern of `matching` finds a match in and no pattern of `failing` does.
+///
+/// Every pattern is written in the `regex` syntax, as [`crate::to_rust_regex`] translates it, and is
+/// read as a search: a match may start and end anywhere in the string.
+#[must_use]
+pub fn string_matching(matching: &[&str], failing: &[&str]) -> StringSearch {
+    let compile = |pattern: &&str| {
+        let hir = regex_syntax::parse(pattern).ok()?;
+        Automaton::compile(&hir)
+    };
+    let Some(matching) = matching.iter().map(compile).collect::<Option<Vec<_>>>() else {
+        return StringSearch::Undecided;
+    };
+    let Some(failing) = failing.iter().map(compile).collect::<Option<Vec<_>>>() else {
+        return StringSearch::Undecided;
+    };
+    Search {
+        matching,
+        failing,
+        visited: HashMap::new(),
+        visits: Vec::new(),
+        steps: SEARCH_STEPS,
+    }
+    .run()
+}
+
+/// One state of a pattern automaton.
+#[derive(Debug)]
+enum State {
+    /// Takes one character of a class.
+    Class { class: usize, next: usize },
+    /// Goes on to each target without taking a character.
+    Split(Vec<usize>),
+    /// Goes on where the position is the start of the string.
+    Start(usize),
+    /// Goes on where the position is the end of the string.
+    End(usize),
+    /// The pattern matched.
+    Match,
+}
+
+/// A pattern as states that take characters and states that move between them.
+struct Automaton {
+    states: Vec<State>,
+    /// The ranges of characters each class holds, sorted and apart.
+    classes: Vec<Vec<(u32, u32)>>,
+    start: usize,
+}
+
+impl Automaton {
+    /// The automaton of a pattern, or `None` where it holds a construct other than characters,
+    /// repetition, alternation and the `^` and `$` of a single-line search.
+    fn compile(hir: &Hir) -> Option<Self> {
+        let mut builder = Builder {
+            states: vec![State::Match],
+            classes: Vec::new(),
+            class_indices: HashMap::new(),
+        };
+        let start = compile_into(hir, 0, &mut builder)?;
+        Some(Self {
+            states: builder.states,
+            classes: builder.classes,
+            start,
+        })
+    }
+
+    /// The states taking a character next from `seeds`, beside whether one of them reaches a
+    /// match first. An `$` is held where the position is not the end, to be read at the end.
+    fn close(&self, seeds: &[usize], at_start: bool, at_end: bool) -> Run {
+        let mut seen = vec![false; self.states.len()];
+        let mut pending: Vec<usize> = seeds.to_vec();
+        let mut held = Vec::new();
+        let mut matched = false;
+        while let Some(index) = pending.pop() {
+            if mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            match &self.states[index] {
+                State::Class { .. } => held.push(index),
+                State::Split(targets) => pending.extend(targets),
+                State::Start(next) => {
+                    if at_start {
+                        pending.push(*next);
+                    }
+                }
+                State::End(next) => {
+                    if at_end {
+                        pending.push(*next);
+                    } else {
+                        held.push(index);
+                    }
+                }
+                State::Match => matched = true,
+            }
+        }
+        if matched {
+            return Run::matched();
+        }
+        held.sort_unstable();
+        Run {
+            states: held,
+            matched: false,
+        }
+    }
+
+    /// Where a search stands before reading any character.
+    fn initial(&self) -> Run {
+        self.close(&[self.start], true, false)
+    }
+
+    /// Where a search stands after reading `character` from `run`. A match may start at any
+    /// position, so the start state joins the states the character leads to.
+    fn step(&self, run: &Run, character: u32) -> Run {
+        if run.matched {
+            return Run::matched();
+        }
+        let mut seeds = vec![self.start];
+        for &index in &run.states {
+            if let State::Class { class, next } = &self.states[index] {
+                if takes(&self.classes[*class], character) {
+                    seeds.push(*next);
+                }
+            }
+        }
+        self.close(&seeds, false, false)
+    }
+
+    /// Whether a string ending where the search stands holds a match.
+    fn accepts_at_end(&self, run: &Run, at_start: bool) -> bool {
+        if run.matched {
+            return true;
+        }
+        let ends: Vec<usize> = run
+            .states
+            .iter()
+            .copied()
+            .filter(|index| matches!(self.states[*index], State::End(_)))
+            .collect();
+        !ends.is_empty() && self.close(&ends, at_start, true).matched
+    }
+}
+
+/// Write the states of `hir` in front of `next`, returning the first one.
+fn compile_into(hir: &Hir, next: usize, builder: &mut Builder) -> Option<usize> {
+    if builder.states.len() > PATTERN_STATES {
+        return None;
+    }
+    match hir.kind() {
+        HirKind::Empty => Some(next),
+        HirKind::Literal(literal) => {
+            let text = str::from_utf8(&literal.0).ok()?;
+            Some(text.chars().rev().fold(next, |next, character| {
+                let code = u32::from(character);
+                let class = builder.class(vec![(code, code)]);
+                builder.push(State::Class { class, next })
+            }))
+        }
+        HirKind::Class(Class::Unicode(class)) => {
+            let ranges = class
+                .ranges()
+                .iter()
+                .map(|range| (u32::from(range.start()), u32::from(range.end())))
+                .collect();
+            let class = builder.class(ranges);
+            Some(builder.push(State::Class { class, next }))
+        }
+        // A byte past ASCII stands for part of a character, which a search over characters
+        // cannot take alone.
+        HirKind::Class(Class::Bytes(class)) => {
+            let ranges = class
+                .ranges()
+                .iter()
+                .map(|range| {
+                    range
+                        .end()
+                        .is_ascii()
+                        .then(|| (u32::from(range.start()), u32::from(range.end())))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let class = builder.class(ranges);
+            Some(builder.push(State::Class { class, next }))
+        }
+        HirKind::Look(Look::Start) => Some(builder.push(State::Start(next))),
+        HirKind::Look(Look::End) => Some(builder.push(State::End(next))),
+        HirKind::Look(_) => None,
+        HirKind::Capture(capture) => compile_into(&capture.sub, next, builder),
+        HirKind::Concat(parts) => parts
+            .iter()
+            .rev()
+            .try_fold(next, |next, part| compile_into(part, next, builder)),
+        HirKind::Alternation(branches) => {
+            let targets = branches
+                .iter()
+                .map(|branch| compile_into(branch, next, builder))
+                .collect::<Option<Vec<_>>>()?;
+            Some(builder.push(State::Split(targets)))
+        }
+        HirKind::Repetition(repetition) => {
+            // A part matching only the empty string adds no states, so the count is capped too.
+            let copies = repetition.max.unwrap_or(repetition.min);
+            if usize::try_from(copies).map_or(true, |copies| copies > PATTERN_STATES) {
+                return None;
+            }
+            let mut next = next;
+            if let Some(maximum) = repetition.max {
+                for _ in repetition.min..maximum {
+                    let body = compile_into(&repetition.sub, next, builder)?;
+                    next = builder.push(State::Split(vec![body, next]));
+                }
+            } else {
+                let ahead = next;
+                let looped = builder.push(State::Split(Vec::new()));
+                let body = compile_into(&repetition.sub, looped, builder)?;
+                builder.states[looped] = State::Split(vec![body, ahead]);
+                next = looped;
+            }
+            for _ in 0..repetition.min {
+                next = compile_into(&repetition.sub, next, builder)?;
+            }
+            (builder.states.len() <= PATTERN_STATES).then_some(next)
+        }
+    }
+}
+
+/// The states and classes of an automaton being compiled.
+struct Builder {
+    states: Vec<State>,
+    classes: Vec<Vec<(u32, u32)>>,
+    /// Where each class is, so a class written several times is held once.
+    class_indices: HashMap<Vec<(u32, u32)>, usize>,
+}
+
+impl Builder {
+    /// Add `state`, returning where it is.
+    fn push(&mut self, state: State) -> usize {
+        self.states.push(state);
+        self.states.len() - 1
+    }
+
+    /// Where the class of `ranges` is, added if it is new.
+    fn class(&mut self, ranges: Vec<(u32, u32)>) -> usize {
+        match self.class_indices.entry(ranges) {
+            Entry::Occupied(occupied) => *occupied.get(),
+            Entry::Vacant(vacant) => {
+                self.classes.push(vacant.key().clone());
+                *vacant.insert(self.classes.len() - 1)
+            }
+        }
+    }
+}
+
+/// Where the search over one pattern stands: the states taking a character next, or a match
+/// already found, which every longer string keeps.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Run {
+    states: Vec<usize>,
+    matched: bool,
+}
+
+impl Run {
+    fn matched() -> Self {
+        Self {
+            states: Vec::new(),
+            matched: true,
+        }
+    }
+}
+
+/// Where the search over every pattern stands after one string.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct Combined {
+    /// Whether no character was read, where `^` still holds.
+    at_start: bool,
+    /// The runs of the matching patterns, then of the failing ones.
+    runs: Vec<Run>,
+}
+
+/// A visited combination and how the search reached it.
+struct Visit {
+    combined: Combined,
+    /// The combination before it and the character read from there.
+    reached_from: Option<(usize, char)>,
+}
+
+/// A breadth-first walk over the combinations of states the strings lead to, shortest first.
+struct Search {
+    matching: Vec<Automaton>,
+    failing: Vec<Automaton>,
+    visited: HashMap<Combined, usize>,
+    visits: Vec<Visit>,
+    steps: usize,
+}
+
+impl Search {
+    fn run(mut self) -> StringSearch {
+        let initial = Combined {
+            at_start: true,
+            runs: self.automata().map(Automaton::initial).collect(),
+        };
+        let mut queue = VecDeque::new();
+        self.visit(initial, None, &mut queue);
+        while let Some(index) = queue.pop_front() {
+            let combined = self.visits[index].combined.clone();
+            if self.accepts(&combined) {
+                return StringSearch::Found(self.string_to(index));
+            }
+            let Some(characters) = self.characters(&combined) else {
+                return StringSearch::Undecided;
+            };
+            for character in characters {
+                let runs = self
+                    .automata()
+                    .zip(&combined.runs)
+                    .map(|(automaton, run)| automaton.step(run, u32::from(character)))
+                    .collect();
+                let next = Combined {
+                    at_start: false,
+                    runs,
+                };
+                if !self.visit(next, Some((index, character)), &mut queue) {
+                    return StringSearch::Undecided;
+                }
+            }
+        }
+        StringSearch::NoString
+    }
+
+    fn automata(&self) -> impl Iterator<Item = &Automaton> {
+        self.matching.iter().chain(&self.failing)
+    }
+
+    /// Queue `combined` unless it was visited or no string through it can be found. `false` once
+    /// the search visited all it may.
+    fn visit(
+        &mut self,
+        combined: Combined,
+        reached_from: Option<(usize, char)>,
+        queue: &mut VecDeque<usize>,
+    ) -> bool {
+        // A failing pattern that matched matches every longer string too.
+        if combined.runs[self.matching.len()..]
+            .iter()
+            .any(|run| run.matched)
+        {
+            return true;
+        }
+        let Entry::Vacant(vacant) = self.visited.entry(combined.clone()) else {
+            return true;
+        };
+        if self.visits.len() == SEARCH_STATES {
+            return false;
+        }
+        vacant.insert(self.visits.len());
+        queue.push_back(self.visits.len());
+        self.visits.push(Visit {
+            combined,
+            reached_from,
+        });
+        true
+    }
+
+    /// Whether the string leading to `combined` is one the search looks for.
+    fn accepts(&self, combined: &Combined) -> bool {
+        let (matching, failing) = combined.runs.split_at(self.matching.len());
+        self.matching
+            .iter()
+            .zip(matching)
+            .all(|(automaton, run)| automaton.accepts_at_end(run, combined.at_start))
+            && !self
+                .failing
+                .iter()
+                .zip(failing)
+                .any(|(automaton, run)| automaton.accepts_at_end(run, combined.at_start))
+    }
+
+    /// One character per class of characters every state of `combined` reads alike, or `None`
+    /// once the search stepped through all it may.
+    fn characters(&mut self, combined: &Combined) -> Option<Vec<char>> {
+        let mut held = BTreeSet::new();
+        for (position, (automaton, run)) in self.automata().zip(&combined.runs).enumerate() {
+            for &index in &run.states {
+                if let State::Class { class, next: _ } = automaton.states[index] {
+                    held.insert((position, class));
+                }
+            }
+        }
+        let automata: Vec<&Automaton> = self.automata().collect();
+        let held: Vec<&[(u32, u32)]> = held
+            .into_iter()
+            .map(|(position, class)| automata[position].classes[class].as_slice())
+            .collect();
+        let mut bounds = BTreeSet::from([0, LAST_CHARACTER + 1]);
+        for &(first, last) in held.iter().copied().flatten() {
+            bounds.insert(first);
+            bounds.insert(last + 1);
+        }
+        let bounds: Vec<u32> = bounds.into_iter().collect();
+        // Characters taken by the same states lead to the same combination, so one of them is read.
+        let mut classes: HashMap<Vec<bool>, char> = HashMap::new();
+        for window in bounds.windows(2) {
+            let Some(character) = representative(window[0], window[1] - 1) else {
+                continue;
+            };
+            let taken_by = held.iter().map(|ranges| takes(ranges, window[0])).collect();
+            classes
+                .entry(taken_by)
+                .and_modify(|kept| {
+                    if preference(character) < preference(*kept) {
+                        *kept = character;
+                    }
+                })
+                .or_insert(character);
+        }
+        let mut characters: Vec<char> = classes.into_values().collect();
+        characters.sort_unstable_by_key(|character| (preference(*character), *character));
+        self.steps = self.steps.checked_sub(characters.len())?;
+        Some(characters)
+    }
+
+    /// The string read from the start to the combination at `index`.
+    fn string_to(&self, mut index: usize) -> String {
+        let mut reversed = Vec::new();
+        while let Some((before, character)) = self.visits[index].reached_from {
+            reversed.push(character);
+            index = before;
+        }
+        reversed.into_iter().rev().collect()
+    }
+}
+
+/// Whether `character` lies in one of `ranges`, sorted and apart.
+fn takes(ranges: &[(u32, u32)], character: u32) -> bool {
+    let after = ranges.partition_point(|(first, _)| *first <= character);
+    after > 0 && character <= ranges[after - 1].1
+}
+
+/// The characters a found string is preferably written with, most preferred first.
+const PREFERRED: [(u32, u32); 4] = [
+    (0x61, 0x7A), // a-z
+    (0x30, 0x39), // 0-9
+    (0x20, 0x7E), // printable ASCII
+    (0xA0, LAST_CHARACTER),
+];
+
+/// A character between `first` and `last`, the most preferred one there, or `None` where the
+/// range holds only surrogates.
+fn representative(first: u32, last: u32) -> Option<char> {
+    PREFERRED
+        .iter()
+        .chain([&(first, last)])
+        .find_map(|(start, end)| (first.max(*start)..=last.min(*end)).find_map(char::from_u32))
+}
+
+/// Where `character` stands among the preferred characters; lower is preferred.
+fn preference(character: char) -> usize {
+    let code = u32::from(character);
+    PREFERRED
+        .iter()
+        .position(|(start, end)| (*start..=*end).contains(&code))
+        .unwrap_or(PREFERRED.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use test_case::test_case;
+
+    use super::{string_matching, StringSearch};
+
+    fn found(text: &str) -> StringSearch {
+        StringSearch::Found(text.to_owned())
+    }
+
+    #[test_case(&["^[a-z]+$"], &["^[a-c]+$"], &found("d"); "a wider class")]
+    #[test_case(&["^[a-c]+$"], &["^[a-z]+$"], &StringSearch::NoString; "a narrower class")]
+    #[test_case(&["^[a-z]+$"], &["^[a-z]+$"], &StringSearch::NoString; "the same pattern")]
+    #[test_case(&["^a"], &["^ab"], &found("a"); "a shorter prefix")]
+    #[test_case(&["^ab"], &["^a"], &StringSearch::NoString; "a longer prefix")]
+    #[test_case(&["a"], &["^a"], &found("ba"); "an unanchored search")]
+    #[test_case(&["^(foo|bar)$"], &["^[a-z]{3}$"], &StringSearch::NoString; "alternatives of one length")]
+    #[test_case(&["^[a-z]{3}$"], &["^(foo|bar)$"], &found("aaa"); "a class wider than alternatives")]
+    #[test_case(&["^[0-9]{2,4}$"], &["^[0-9]+$"], &StringSearch::NoString; "a bounded repetition")]
+    #[test_case(&["^[0-9]+$"], &["^[0-9]{2,4}$"], &found("0"); "an unbounded repetition")]
+    #[test_case(&["^a", "b$"], &[], &found("ab"); "two patterns both matching")]
+    #[test_case(&["^a$", "^b$"], &[], &StringSearch::NoString; "two patterns matching apart")]
+    #[test_case(&["$^"], &[], &found(""); "both anchors on the empty string")]
+    #[test_case(&[""], &["x*"], &StringSearch::NoString; "two patterns matching every string")]
+    #[test_case(&[r"\bword"], &[], &StringSearch::Undecided; "a word boundary")]
+    #[test_case(&["^(?:){1000000000}$"], &[], &found(""); "an empty part repeated many times")]
+    #[test_case(&["^a{5000}$"], &[], &StringSearch::Undecided; "a part repeated past the states")]
+    fn finds_a_string_matching_some_patterns_and_not_others(
+        matching: &[&str],
+        failing: &[&str],
+        expected: &StringSearch,
+    ) {
+        assert_eq!(&string_matching(matching, failing), expected);
+    }
+}

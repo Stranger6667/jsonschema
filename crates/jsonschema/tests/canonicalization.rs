@@ -6203,9 +6203,10 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     })
 }
 
+// A word boundary keeps the inclusion between the two patterns undecided.
 #[test_case(
-    &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
-    &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"}),
+    &json!({"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
+    &json!({"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}),
     UnknownContainmentReason::CounterexampleNotFound;
     "two patterns"
 )]
@@ -6222,8 +6223,8 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a size limit next to a choice whose exclusion outgrows the allowance"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+)(s|m)$"})),
     UnknownContainmentReason::TooManyRecursiveReferences;
     "a recursive choice between more kinds than a proof may compare"
 )]
@@ -6236,26 +6237,26 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
 // The receiver accepts every value the argument accepts in each of these, so no restriction taken from
 // it may give `No`.
 #[test_case(
-    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
-    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern under a required key of a property"
 )]
 #[test_case(
-    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
-    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}),
+    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
+    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern beside a property one side refers to"
 )]
 #[test_case(
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern beside a recursive reference"
 )]
 #[test_case(
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern inside a recursive reference"
 )]
@@ -6266,14 +6267,14 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a negated recursive reference beside a required key"
 )]
 #[test_case(
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern in a union beside a recursive reference with a required key"
 )]
 #[test_case(
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern in a union beside two recursive references"
 )]
@@ -8469,7 +8470,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(
     &json!({"type": "object", "propertyNames": {"pattern": "^[a-z]"}}),
     &json!({"type": "object", "propertyNames": {"pattern": "^[a-z].*"}}),
-    Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound);
+    Containment::Yes;
     "key names restricted by two patterns accepting the same names"
 )]
 #[test_case(
@@ -8562,7 +8563,7 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
 #[test_case(
     &json!({"type": "array", "prefixItems": [{"type": "string", "pattern": "^a"}], "items": {"type": "string"}}),
     &json!({"type": "array", "items": {"type": "string", "pattern": "^ab"}}),
-    Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
+    Containment::Yes;
     "a prefixItems entry with a pattern wider than the items it is compared with"
 )]
 #[test_case(
@@ -8582,6 +8583,66 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &recursive_tree_beside_a_choice("integer", &json!({"$ref": "#/$defs/short"})),
     Containment::Yes;
     "a oneOf of disjoint references beside a recursive one, holding one target"
+)]
+#[test_case(
+    &json!({"type": "string", "pattern": "^[a-z]+$"}),
+    &json!({"type": "string", "pattern": "^[a-c]+$"}),
+    Containment::Yes;
+    "a pattern with a wider class"
+)]
+#[test_case(
+    &json!({"type": "string", "pattern": "^[a-c]+$"}),
+    &json!({"type": "string", "pattern": "^[a-z]+$"}),
+    Containment::No;
+    "a pattern with a narrower class"
+)]
+#[test_case(
+    &json!({"type": "string", "pattern": "^(?:foo|bar)$"}),
+    &json!({"type": "string", "pattern": "^[a-z]{3}$"}),
+    Containment::No;
+    "a pattern of alternatives narrower than a class"
+)]
+#[test_case(
+    &json!({"type": "string", "pattern": "^[0-9]+$"}),
+    &json!({"type": "string", "pattern": "^[0-9]{2,4}$"}),
+    Containment::Yes;
+    "a pattern with an unbounded repetition"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    Containment::Yes;
+    "a pattern under a required key of a property"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
+    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}),
+    Containment::Yes;
+    "a pattern beside a property one side refers to"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    Containment::Yes;
+    "a pattern beside a recursive reference"
+)]
+#[test_case(
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    Containment::Yes;
+    "a pattern in a union beside a recursive reference with a required key"
+)]
+#[test_case(
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    Containment::Yes;
+    "a pattern in a union beside two recursive references"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    Containment::Yes;
+    "a pattern inside a recursive reference"
 )]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");

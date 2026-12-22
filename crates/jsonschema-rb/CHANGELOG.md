@@ -29,6 +29,11 @@
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
+- `JSONSchema.canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
+- `JSONSchema.canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
+- `JSONSchema.canonicalize` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.
+- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `pattern` that misses a string the other schema's `pattern` matches.
+- `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `pattern` that matches every string the other schema's `pattern` matches.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.

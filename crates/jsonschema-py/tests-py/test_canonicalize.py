@@ -962,8 +962,8 @@ def test_covers_tells_a_draft_4_integer_from_a_later_one():
     ("receiver", "argument", "expected"),
     [
         (
-            {"type": "string", "pattern": r"^(\d+(?:\.\d+)?)(ms|s|m)?$"},
-            {"type": "string", "pattern": r"^(\d+)(s|m)$"},
+            {"type": "string", "pattern": r"^\b(\d+(?:\.\d+)?)(ms|s|m)?$"},
+            {"type": "string", "pattern": r"^\b(\d+)(s|m)$"},
             UnknownContainmentReason.COUNTEREXAMPLE_NOT_FOUND,
         ),
         (

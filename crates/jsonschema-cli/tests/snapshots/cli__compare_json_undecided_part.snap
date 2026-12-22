@@ -36,11 +36,11 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
         "allOf": [
           {
             "not": {
-              "pattern": "^(\\d+)(s|m)$"
+              "pattern": "^\\b(\\d+)(s|m)$"
             }
           }
         ],
-        "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+        "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
         "type": "string"
       }
     },
@@ -55,7 +55,7 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
         "type": "integer"
       },
       "Duration-2": {
-        "pattern": "^(\\d+)(s|m)$",
+        "pattern": "^\\b(\\d+)(s|m)$",
         "type": "string"
       }
     },
@@ -85,11 +85,11 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
             "allOf": [
               {
                 "not": {
-                  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
+                  "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"
                 }
               }
             ],
-            "pattern": "^(\\d+)(s|m)$",
+            "pattern": "^\\b(\\d+)(s|m)$",
             "type": "string"
           }
         },

@@ -3386,8 +3386,8 @@ const REQUIRED_NAME: &str =
 // `$defs` is not a keyword of Draft 7, so it holds any value.
 const OPTIONAL_NAME_WITH_EMPTY_DEFS: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"name": {"type": "string"}}, "$defs": null}"#;
 const REQUIRED_NAME_WITH_DEFS: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "$defs": {"Id": {"type": "integer"}}}"#;
-const SECONDS_OR_MINUTES: &str = r#"{"type": "string", "pattern": "^(\\d+)(s|m)$"}"#;
-const ANY_DURATION: &str = r#"{"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}"#;
+const SECONDS_OR_MINUTES: &str = r#"{"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}"#;
+const ANY_DURATION: &str = r#"{"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}"#;
 const DRAFT7_STRING: &str =
     r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"}"#;
 const DRAFT4_STRING: &str =
@@ -3449,7 +3449,7 @@ const SETTINGS: &str = r##"{
     "type": "object",
     "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
     "$defs": {
-        "Duration": {"type": "string", "pattern": "^(\\d+)(s|m)$"},
+        "Duration": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"},
         "Count": {"type": "integer"}
     }
 }"##;
@@ -3457,7 +3457,7 @@ const SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
     "type": "object",
     "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
     "$defs": {
-        "Duration": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
+        "Duration": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
         "Count": {"type": "integer", "minimum": 0}
     }
 }"##;
@@ -3465,7 +3465,7 @@ const TITLED_SETTINGS: &str = r##"{
     "type": "object",
     "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
     "$defs": {
-        "Duration": {"title": "Timeout", "type": "string", "pattern": "^(\\d+)(s|m)$"},
+        "Duration": {"title": "Timeout", "type": "string", "pattern": "^\\b(\\d+)(s|m)$"},
         "Count": {"title": "Retries", "type": "integer"}
     }
 }"##;
@@ -3473,7 +3473,7 @@ const TITLED_SETTINGS_WITH_OTHER_DURATIONS_AND_COUNTS: &str = r##"{
     "type": "object",
     "properties": {"timeout": {"$ref": "#/$defs/Duration"}, "retries": {"$ref": "#/$defs/Count"}},
     "$defs": {
-        "Duration": {"title": "Timeout", "type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
+        "Duration": {"title": "Timeout", "type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"},
         "Count": {"title": "Retries", "type": "integer", "minimum": 0}
     }
 }"##;
@@ -3676,8 +3676,8 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) 
     "too many alternatives to combine"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(s|m)$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+)(s|m)$"})),
     "compare_undecided_too_many_recursive_references";
     "too many recursive references"
 )]

@@ -1,14 +1,27 @@
 //! Candidates for a string leaf.
+use jsonschema_regex::StringSearch;
 use serde_json::Value;
 
 use super::{required_length, CANDIDATE_LENGTH};
-use crate::canonical::ir::{BoundCardinality, LengthBounds, StringFormat, StringLeaf};
+use crate::canonical::{
+    context::CanonicalizationContext,
+    ir::{BoundCardinality, LengthBounds, StringFormat, StringLeaf},
+};
 
-/// Strings to try against a string leaf: the per-pattern strings joined, which alone can match a
-/// start-anchored and an end-anchored pattern, then one per pattern and one per format. A leaf
-/// excluding patterns also gets strings an excluded pattern tends to reject.
-pub(super) fn string(leaf: &StringLeaf) -> Vec<Value> {
+/// Strings to try against a string leaf: a shortest string matching every pattern and no excluded
+/// one, the per-pattern strings joined, which alone can match a start-anchored and an end-anchored
+/// pattern, then one per pattern and one per format. A leaf excluding patterns also gets strings an
+/// excluded pattern tends to reject.
+pub(super) fn string(leaf: &StringLeaf, ctx: &CanonicalizationContext) -> Vec<Value> {
     let mut proposals: Vec<String> = Vec::new();
+    // One pattern alone is left to the examples below, which a search would only repeat.
+    if leaf.patterns.len() + leaf.excluded_patterns.len() > 1 {
+        let matching: Vec<_> = leaf.patterns.iter().collect();
+        let failing: Vec<_> = leaf.excluded_patterns.iter().collect();
+        if let StringSearch::Found(text) = ctx.pattern_string(&matching, &failing) {
+            proposals.push(text);
+        }
+    }
     let per_pattern: Vec<String> = leaf
         .patterns
         .iter()

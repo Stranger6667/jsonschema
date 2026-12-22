@@ -11,11 +11,11 @@ widened: {FILE_2} accepts values {FILE_1} rejects
   "allOf": [
     {
       "not": {
-        "pattern": "^(\\d+)(s|m)$"
+        "pattern": "^\\b(\\d+)(s|m)$"
       }
     }
   ],
-  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+  "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
   "type": "string"
 }
 ::error::undecided: {FILE_2} may reject values {FILE_1} accepts, reason: found no value {FILE_1} accepts and {FILE_2} rejects, but could not prove there is none
