@@ -4,7 +4,9 @@ use std::collections::VecDeque;
 
 use serde_json::Value;
 
-use crate::{draft::Draft, path::write_escaped_str, resource::unescape_segment};
+use crate::{
+    draft::Draft, path::write_escaped_str, pointer::parse_index, resource::unescape_segment,
+};
 
 /// An Open API object that holds Schema Objects, directly or not.
 #[derive(Debug, Clone, Copy)]
@@ -126,8 +128,7 @@ pub(crate) fn enter_schema_object<'a, 'p>(
             Position::Document => document_field(&name)?,
             Position::Held(Field::One(object)) => object.field(&name)?,
             Position::Held(Field::Each(object)) => {
-                // Read as the pointer walk reads an index, which takes `00` and `+0` too.
-                contents = contents.as_array()?.get(name.parse::<usize>().ok()?)?;
+                contents = contents.as_array()?.get(parse_index(&name)?)?;
                 position = Position::Held(Field::One(object));
                 continue;
             }
