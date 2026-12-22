@@ -214,9 +214,9 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
-        Value::Object(_) => Some(PropertyNamesObjectValidator::compile(ctx, schema)),
+        Value::Bool(true) => None,
         Value::Bool(false) => Some(PropertyNamesBooleanValidator::compile(ctx)),
-        _ => None,
+        _ => Some(PropertyNamesObjectValidator::compile(ctx, schema)),
     }
 }
 

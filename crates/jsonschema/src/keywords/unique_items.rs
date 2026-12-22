@@ -1,8 +1,9 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{helpers::keyword_type_error, CompilationResult},
     paths::{LazyLocation, Location, RefTracker},
+    types::JsonType,
     validator::{Validate, ValidationContext},
     Array, Json, Node,
 };
@@ -57,15 +58,17 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    if let Value::Bool(value) = schema {
-        if *value {
-            let location = ctx.location().join("uniqueItems");
-            Some(UniqueItemsValidator::compile(location))
-        } else {
-            None
-        }
-    } else {
-        None
+    match schema {
+        Value::Bool(true) => Some(UniqueItemsValidator::compile(
+            ctx.location().join("uniqueItems"),
+        )),
+        Value::Bool(false) => None,
+        _ => Some(Err(keyword_type_error(
+            ctx,
+            "uniqueItems",
+            schema,
+            JsonType::Boolean,
+        ))),
     }
 }
 
