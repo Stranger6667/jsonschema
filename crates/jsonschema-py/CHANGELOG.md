@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
+- `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added

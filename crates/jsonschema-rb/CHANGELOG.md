@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added

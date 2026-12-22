@@ -699,9 +699,13 @@ fn str_ref<'py>(node: PyNode<'py>) -> Option<&'py str> {
     unsafe { str_ref_ptr(node.as_ptr()) }
 }
 
-fn obj_str_number(node: Borrowed<'_, '_, PyAny>) -> Option<Number> {
-    let text = node.str().ok()?;
-    Number::from_str(text.to_str().ok()?).ok()
+// `str` refuses integers past `sys.get_int_max_str_digits()`.
+fn number_text<'py>(node: PyNode<'py>) -> Option<Bound<'py, PyString>> {
+    node.str().map_err(record_error).ok()
+}
+
+fn obj_str_number(node: PyNode<'_>) -> Option<Number> {
+    Number::from_str(number_text(node)?.to_str().ok()?).ok()
 }
 
 fn number_of(node: PyNode<'_>) -> Option<Number> {
@@ -899,17 +903,15 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
             return unsafe { ffi::PyFloat_AsDouble(ptr) }.is_finite();
         }
         if ty == t.int {
-            let value = unsafe { ffi::PyLong_AsLongLong(ptr) };
-            // Fits `i64` -> a number; only oversized ints need the string fallback.
-            if value == -1 && unsafe { !ffi::PyErr_Occurred().is_null() } {
-                unsafe { ffi::PyErr_Clear() };
-                return number_of(*self).is_some();
-            }
             return true;
         }
         match object_type(*self) {
             ObjType::Decimal => number_of(*self).is_some(),
             ObjType::Enum => resolved(*self).is_number(),
+            ObjType::Unknown => {
+                record_unsupported(*self);
+                false
+            }
             _ => false,
         }
     }
@@ -960,6 +962,10 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
         match object_type(*self) {
             ObjType::Str => Some(unsafe { ffi::PyUnicode_GetLength(self.as_ptr()) }.max(0) as u64),
             ObjType::Enum => resolved(*self).string_length(),
+            ObjType::Unknown => {
+                record_unsupported(*self);
+                None
+            }
             _ => None,
         }
     }
@@ -1044,9 +1050,7 @@ impl JsonNumber for PyNumber<'_> {
     }
 
     fn as_str(&self) -> Cow<'_, str> {
-        self.node
-            .str()
-            .ok()
+        number_text(self.node)
             .and_then(|text| text.to_str().map(|text| Cow::Owned(text.to_owned())).ok())
             .unwrap_or(Cow::Borrowed(""))
     }

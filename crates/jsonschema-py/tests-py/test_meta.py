@@ -85,7 +85,8 @@ def test_type_errors(invalid_input):
 
 def test_unsupported_type_in_read_position():
     schema = {"minimum": object()}
-    assert meta.is_valid(schema) is False
+    with pytest.raises(ValueError, match="Unsupported type: 'object'"):
+        meta.is_valid(schema)
     with pytest.raises(ValueError, match="Unsupported type: 'object'"):
         meta.validate(schema)
 
