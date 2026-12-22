@@ -31,6 +31,7 @@
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `YES` for a `pattern` that matches every string the other schema's `pattern` matches.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
+- `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `offline=True` fetching external references when `http_options` is set.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
