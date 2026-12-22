@@ -1918,6 +1918,12 @@ mod tests {
     #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({LONG: 1}), false; "condition fails")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"a": 1}), true; "named recursive reference, declared")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"b": 1}), false; "named recursive reference, undeclared")]
+    #[test_case(&json!({"anyOf": [{"properties": {"a": {}}, "patternProperties": {"^a": {}}}], "unevaluatedProperties": false}), &json!({"a": 1, "ab": 1}), true; "branch with patterns, declared and matching")]
+    #[test_case(&json!({"anyOf": [{"properties": {"a": {}}, "patternProperties": {"^a": {}}}], "unevaluatedProperties": false}), &json!({"a": 1, "b": 1}), false; "branch with patterns, undeclared beside a name both keywords match")]
+    #[test_case(&json!({"$defs": {"c": {"properties": {"c": {}}}}, "$ref": "#/$defs/c", "allOf": [{"$ref": "#"}], "unevaluatedProperties": false}), &json!({"c": 1}), true; "reference beside a cycle, declared")]
+    #[test_case(&json!({"$defs": {"c": {"properties": {"c": {}}}}, "$ref": "#/$defs/c", "allOf": [{"$ref": "#"}], "unevaluatedProperties": false}), &json!({"d": 1}), false; "reference beside a cycle, undeclared")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"b": 1}), true; "self recursive definition beside anyOf, declared")]
+    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"c": 1}), false; "self recursive definition beside anyOf, undeclared")]
     fn names_evaluated_by_properties(schema: &Value, instance: &Value, valid: bool) {
         if valid {
             tests_util::is_valid(schema, instance);
@@ -2059,6 +2065,7 @@ mod tests {
     #[test_case(&json!({"dependentSchemas": {"a": {"properties": {"a": {}}}, "b": true}}), &[]; "dependentSchemas object and true")]
     #[test_case(&json!({"not": false}), A_UNEXPECTED; "not false")]
     #[test_case(&json!({"$defs": {"t": true}, "$ref": "#/$defs/t"}), A_UNEXPECTED; "ref to true")]
+    #[test_case(&json!({"$defs": {"t": true}, "$dynamicRef": "#/$defs/t"}), A_UNEXPECTED; "dynamic ref to true")]
     #[test_case(&json!({"properties": {"a": true}}), &[]; "properties true")]
     #[test_case(&json!({"patternProperties": {"^a": true}}), &[]; "patternProperties true")]
     #[test_case(&json!({"additionalProperties": true}), &[]; "additionalProperties true")]

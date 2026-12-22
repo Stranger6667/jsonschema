@@ -813,6 +813,9 @@ mod tests {
             error.to_string(),
             expected.replace("{path}", &temp.path().display().to_string())
         );
+        // The message ends with the underlying error, which is also the source
+        let source = std::error::Error::source(&error).expect("Has a source");
+        assert!(error.to_string().ends_with(&format!(": {source}")));
     }
 
     #[tokio::test]

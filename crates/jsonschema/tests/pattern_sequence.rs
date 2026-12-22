@@ -86,6 +86,36 @@ fn property_patterns(pattern: &str, key: &str, matches: bool) {
     assert_eq!(property_answers(pattern, key), vec![matches; 6]);
 }
 
+// A name in `properties` is also checked by every pattern it matches.
+#[test_case(r"^abc$", "abc", true; "exact")]
+#[test_case(r"^abc$", "abcd", false; "exact rejects a longer name")]
+#[test_case(r"^(abc|xyz)$", "xyz", true; "alternation")]
+#[test_case(r"^(abc|xyz)$", "xy", false; "alternation rejects a shorter name")]
+#[test_case(r"^\S*$", "abc", true; "no whitespace")]
+#[test_case(r"^\S*$", "a c", false; "no whitespace rejects a space")]
+#[test_case(r"^[a-z]{2}\d$", "ab1", true; "sequence")]
+#[test_case(r"^[a-z]{2}\d$", "ab", false; "sequence rejects a shorter name")]
+fn pattern_applies_to_a_declared_property(pattern: &str, name: &str, matches: bool) {
+    let schema = json!({
+        "properties": {name: {"type": "integer"}},
+        "patternProperties": {pattern: {"minimum": 5}},
+        "additionalProperties": false
+    });
+    let instance = json!({name: 1});
+    let expected: Vec<String> = if matches {
+        vec!["1 is less than the minimum of 5".to_owned()]
+    } else {
+        Vec::new()
+    };
+    for fancy in [true, false] {
+        let messages: Vec<String> = validator(&schema, fancy)
+            .iter_errors(&instance)
+            .map(|error| error.to_string())
+            .collect();
+        assert_eq!(messages, expected);
+    }
+}
+
 #[test_case("café", true; "sequence key on non-ascii")]
 #[test_case("xb", true; "alternation key")]
 #[test_case("Café", false; "neither")]
@@ -254,6 +284,39 @@ fn sequence_beside_an_unfinished_match(
         .map(|error| (error.schema_path().as_str().to_owned(), error.to_string()))
         .collect();
     assert_eq!(errors, vec![(schema_path.to_owned(), message.to_owned())]);
+}
+
+// Patterns decided without the engine keep deciding names while a match beside them is unfinished.
+#[test_case(r"^x-", "x-a", "y-a"; "literal prefix")]
+#[test_case(r"^\p{Lu}{1,1000}$", "\u{c9}", "\u{e9}"; "counted class")]
+fn property_pattern_beside_an_unfinished_match(pattern: &str, matching: &str, other: &str) {
+    let validator = validator(
+        &json!({
+            "properties": {"text": {"pattern": r"^(a|a)+\1$"}},
+            "patternProperties": {pattern: {"type": "integer"}}
+        }),
+        true,
+    );
+    let errors = |name: &str| -> Vec<(String, String)> {
+        validator
+            .iter_errors(&json!({"text": "aaaaaaaaaaaaaaaaaaaaaaaaaaaax", name: "1"}))
+            .map(|error| (error.instance_path().to_string(), error.to_string()))
+            .collect()
+    };
+    assert_eq!(
+        errors(matching),
+        vec![(
+            format!("/{matching}"),
+            r#""1" is not of type "integer""#.to_owned()
+        )]
+    );
+    assert_eq!(
+        errors(other),
+        vec![(
+            "/text".to_owned(),
+            "Error executing regex: Max limit for backtracking count exceeded".to_owned()
+        )]
+    );
 }
 
 // An invalid subschema under a `patternProperties` key fails the build at its own location,

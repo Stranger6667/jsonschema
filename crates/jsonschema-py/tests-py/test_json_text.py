@@ -2,6 +2,7 @@ import json
 import sys
 
 import pytest
+from conftest import requires_digit_limit
 
 import jsonschema_rs
 from jsonschema_rs import JsonTextValidator, ValidationError
@@ -218,7 +219,7 @@ def test_repeated_keys_report_like_json_loads():
 
 
 # `json.loads` raises for integers past `sys.get_int_max_str_digits()`, so a keyword cannot get one.
-@pytest.mark.skipif(not hasattr(sys, "get_int_max_str_digits"), reason="no integer string limit")
+@requires_digit_limit
 @pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors", "evaluate"])
 def test_custom_keywords_raise_for_integers_python_cannot_build(method):
     text = '{"n": ' + "1" * (sys.get_int_max_str_digits() + 1) + "}"
@@ -233,7 +234,7 @@ def test_custom_keywords_raise_for_integers_python_cannot_build(method):
 
 
 # An error builds only its own instance, so values elsewhere in the document never need converting.
-@pytest.mark.skipif(not hasattr(sys, "get_int_max_str_digits"), reason="no integer string limit")
+@requires_digit_limit
 def test_errors_build_only_their_own_instance():
     text = '{"age": 5, "big": ' + "1" * (sys.get_int_max_str_digits() + 1) + ', "tags": [1, 1]}'
     validator = JsonTextValidator(SCHEMA)

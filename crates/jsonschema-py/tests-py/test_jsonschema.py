@@ -3,10 +3,11 @@ import uuid
 from collections import OrderedDict, namedtuple
 from contextlib import suppress
 import enum as E
-from functools import partial
+from functools import partial, reduce
 from decimal import Decimal
 
 import pytest
+from conftest import DIGITS_PAST_LIMIT, digit_limit_error, requires_digit_limit
 from hypothesis import given
 from hypothesis import strategies as st
 
@@ -21,6 +22,7 @@ from jsonschema_rs import (
     Draft7,
     Draft201909,
     Draft202012,
+    ReferencingError,
     Registry,
     ValidationError,
     ValidationErrorKind,
@@ -38,6 +40,9 @@ json = st.recursive(
     st.none() | st.booleans() | st.floats() | st.integers() | st.text(),
     lambda children: st.lists(children, min_size=1) | st.dictionaries(st.text(), children, min_size=1),
 )
+
+
+SURROGATE_ERROR = "'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed"
 
 
 @pytest.mark.parametrize("func", (is_valid, validate))
@@ -82,6 +87,21 @@ def test_lone_surrogate_instance_raises(backend):
 def test_lone_surrogate_nested_raises(backend):
     with pytest.raises(ValueError, match="surrogates not allowed"):
         backend.is_valid({"properties": {"n": {"const": "x"}}}, {"n": "\ud800"})
+
+
+@pytest.mark.parametrize(
+    ("schema", "instance"),
+    [
+        ({"propertyNames": {"maxLength": 2}}, {"\ud800": 1}),
+        ({"uniqueItems": True}, ["\ud800", "a"]),
+        ({"uniqueItems": True}, [["\ud800"], ["a"]]),
+        ({"uniqueItems": True}, [*range(16), "\ud800"]),
+    ],
+)
+def test_lone_surrogate_read_by_keyword_raises(schema, instance):
+    with pytest.raises(UnicodeEncodeError) as exc:
+        is_valid(schema, instance)
+    assert str(exc.value) == SURROGATE_ERROR
 
 
 @pytest.mark.parametrize(
@@ -310,9 +330,11 @@ def test_error_at_cyclic_container(schema, build):
         validate(schema, build())
 
 
-def test_unique_items_with_cyclic_elements():
-    with pytest.raises(ValueError, match="Recursion limit reached"):
-        validate({"uniqueItems": True}, [cyclic_list(), cyclic_list()])
+@pytest.mark.parametrize("build", (cyclic_dict, cyclic_list))
+@pytest.mark.parametrize("siblings", ([], [*range(16)]), ids=("pairwise", "hashed"))
+def test_unique_items_with_cyclic_elements(build, siblings):
+    with pytest.raises(ValueError, match="^Recursion limit reached$"):
+        validate({"uniqueItems": True}, [*siblings, build(), build()])
 
 
 @pytest.mark.parametrize(
@@ -327,6 +349,60 @@ def test_unique_items_with_cyclic_elements():
 )
 def test_unique_items_zero_and_negative_zero(instance):
     assert not is_valid({"uniqueItems": True}, instance)
+
+
+class Payload(E.Enum):
+    OBJECT = {"a": 1}
+    ARRAY = [1, "x"]
+    BOOLEAN = True
+    NULL = None
+    STRING = "abc"
+    NUMBER = 5
+
+
+class StrEnumKey(str, E.Enum):
+    A = "a"
+
+
+@pytest.mark.parametrize("siblings", ([], [*range(100, 116)]), ids=("pairwise", "hashed"))
+@pytest.mark.parametrize(
+    ("items", "unique"),
+    (
+        ([Payload.NUMBER, 5], False),
+        ([5, Payload.NUMBER], False),
+        ([Payload.NUMBER, 6], True),
+        ([None, Payload.NULL], False),
+        ([None, False, 0, "", [], {}], True),
+        ([True, 1], True),
+        ([True, False, True], False),
+        (["a", "b", "a"], False),
+        ([{StrEnumKey.A: 1}, {"a": 1}], False),
+        ([{StrEnumKey.A: 1}, {"a": 2}], True),
+        ([int("1" * 400), int("1" * 400)], False),
+        ([int("1" * 400), int("1" * 399 + "2")], True),
+        ([float("nan"), 1.0], True),
+    ),
+)
+def test_unique_items_across_python_types(siblings, items, unique):
+    assert is_valid({"uniqueItems": True}, [*siblings, *items]) is unique
+
+
+@pytest.mark.parametrize(
+    ("schema", "instance", "messages"),
+    (
+        ({"required": ["b"]}, Payload.OBJECT, ['"b" is a required property']),
+        ({"properties": {"a": {"type": "string"}}}, Payload.OBJECT, ['1 is not of type "string"']),
+        ({"items": {"type": "integer"}}, Payload.ARRAY, ['"x" is not of type "integer"']),
+        ({"minItems": 3}, Payload.ARRAY, ['[1,"x"] has less than 3 items']),
+        ({"const": True}, Payload.BOOLEAN, []),
+        ({"const": False}, Payload.BOOLEAN, ["false was expected"]),
+        ({"minLength": 3}, Payload.STRING, []),
+        ({"maxLength": 2}, Payload.STRING, ['"abc" is longer than 2 characters']),
+        ({"minimum": 6}, Payload.NUMBER, ["5 is less than the minimum of 6"]),
+    ),
+)
+def test_enum_member_is_validated_as_its_value(schema, instance, messages):
+    assert [error.message for error in iter_errors(schema, instance)] == messages
 
 
 class Opaque:
@@ -348,6 +424,27 @@ def test_unsupported_type_raises(backend, schema, instance):
         backend.is_valid(schema, instance)
 
 
+@pytest.mark.parametrize(
+    "schema",
+    ({"required": ["x"]}, {"items": {"type": "string"}}, {"const": True}, {"pattern": "a"}, {"minimum": 1}),
+)
+def test_unsupported_nested_value_raises_when_read(schema):
+    with pytest.raises(ValueError, match="^Unsupported type: 'Opaque'$"):
+        is_valid({"properties": {"a": schema}}, {"a": Opaque()})
+
+
+@pytest.mark.parametrize(
+    ("items", "message"),
+    (
+        ([*range(16), Opaque()], "Unsupported type: 'Opaque'"),
+        ([{1: 2}, {1: 3}], "Dict key must be str or str enum. Got 'int'"),
+    ),
+)
+def test_unique_items_unreadable_element_raises(items, message):
+    with pytest.raises(ValueError, match=f"^{message}$"):
+        is_valid({"uniqueItems": True}, items)
+
+
 @pytest.mark.parametrize("schema", ({"type": "null"}, {"const": None}))
 def test_enum_member_wrapping_none_is_null(backend, schema):
     class Nothing(E.Enum):
@@ -365,20 +462,16 @@ def test_unsupported_type_in_a_property_raises(backend, schema, method):
         getattr(backend, method)({"properties": {"a": schema}}, {"a": Opaque()})
 
 
-# Python refuses to convert integers this long to text.
 INTEGER_PAST_THE_DIGIT_LIMIT = 10**5000
-requires_a_digit_limit = pytest.mark.skipif(
-    not hasattr(sys, "get_int_max_str_digits"), reason="No limit on the number of digits in an integer"
-)
 
 
-@requires_a_digit_limit
+@requires_digit_limit
 @pytest.mark.parametrize("schema", ({"type": "integer"}, {"type": "number"}))
 def test_integer_past_the_digit_limit_is_a_number(backend, schema):
     assert backend.is_valid(schema, INTEGER_PAST_THE_DIGIT_LIMIT)
 
 
-@requires_a_digit_limit
+@requires_digit_limit
 @pytest.mark.parametrize("method", ("is_valid", "validate", "iter_errors"))
 @pytest.mark.parametrize(
     "schema",
@@ -394,14 +487,12 @@ def test_integer_past_the_digit_limit_is_a_number(backend, schema):
     ),
 )
 def test_integer_past_the_digit_limit_raises_when_read(backend, schema, method):
-    with pytest.raises(ValueError) as conversion:
-        str(INTEGER_PAST_THE_DIGIT_LIMIT)
     with pytest.raises(ValueError) as exc:
         getattr(backend, method)(schema, INTEGER_PAST_THE_DIGIT_LIMIT)
-    assert (type(exc.value), str(exc.value)) == (ValueError, str(conversion.value))
+    assert (type(exc.value), str(exc.value)) == (ValueError, digit_limit_error(str, INTEGER_PAST_THE_DIGIT_LIMIT))
 
 
-@requires_a_digit_limit
+@requires_digit_limit
 @pytest.mark.parametrize(
     ("schema", "instance"),
     (
@@ -412,11 +503,9 @@ def test_integer_past_the_digit_limit_raises_when_read(backend, schema, method):
     ids=("in an error", "compared", "hashed"),
 )
 def test_integer_past_the_digit_limit_raises_when_reported_or_compared(schema, instance):
-    with pytest.raises(ValueError) as conversion:
-        str(INTEGER_PAST_THE_DIGIT_LIMIT)
     with pytest.raises(ValueError) as exc:
         validate(schema, instance)
-    assert (type(exc.value), str(exc.value)) == (ValueError, str(conversion.value))
+    assert (type(exc.value), str(exc.value)) == (ValueError, digit_limit_error(str, INTEGER_PAST_THE_DIGIT_LIMIT))
 
 
 def test_self_referential_enum_value_raises(backend):
@@ -608,6 +697,23 @@ def test_validation_error_handles_huge_scientific_numbers():
         validator.validate(0)
     assert isinstance(exc.value.kind, ValidationErrorKind.Constant)
     assert exc.value.kind.expected_value == Decimal("1e10000")
+
+
+@requires_digit_limit
+@pytest.mark.parametrize(
+    "schema",
+    [
+        f'{{"const": [{DIGITS_PAST_LIMIT}]}}',
+        f'{{"anyOf": [{{"const": [{DIGITS_PAST_LIMIT}]}}, {{"type": "string"}}]}}',
+    ],
+    ids=["const", "anyOf"],
+)
+def test_validation_error_with_integer_past_the_digit_limit(schema):
+    validator = validator_for(schema)
+    assert validator.is_valid(1) is False
+    with pytest.raises(ValueError) as exc:
+        validator.validate(1)
+    assert (type(exc.value), str(exc.value)) == (ValueError, digit_limit_error(int, DIGITS_PAST_LIMIT))
 
 
 # A whole float past 2^53 in the schema comes back as the same float, not a `Decimal`
@@ -987,8 +1093,10 @@ def test_invalid_value(method):
 def test_invalid_schema_keyword():
     # An unknown meta-schema URI
     schema = {"$schema": "https://json-schema.org/draft-99/schema"}
-    with pytest.raises(ValidationError, match="Unknown meta-schema: 'https://json-schema.org/draft-99/schema'"):
+    with pytest.raises(ValidationError, match="Unknown meta-schema: 'https://json-schema.org/draft-99/schema'") as exc:
         validator_for(schema)
+    assert exc.value.kind.name == "$ref"
+    assert isinstance(exc.value.kind.value, ReferencingError)
 
 
 def test_error_message():
@@ -1077,6 +1185,12 @@ def test_error_instance_keeps_the_json_form(value, expected):
     assert exc.value.instance == expected
     assert type(exc.value.instance) is type(expected)
     assert [type(item) for item in exc.value.instance] == [type(item) for item in expected]
+
+
+def test_property_names_reads_the_enum_value():
+    with pytest.raises(ValidationError) as exc:
+        validate({"propertyNames": {"maxLength": 2}}, {RenamedStrEnum.A: 1})
+    assert exc.value.message == '"renamed" is longer than 2 characters'
 
 
 def test_property_names_error_instance():
@@ -1450,10 +1564,6 @@ def test_enum_as_keys_invalid(backend, enum_type):
         backend.is_valid(schema, {EnumCls.A: "xyz"})
 
 
-class StrEnumKey(str, E.Enum):
-    A = "a"
-
-
 class BrokenValueStrEnum(str, E.Enum):
     A = "a"
 
@@ -1499,8 +1609,66 @@ def test_enum_lookup_error_in_schema(schema, message):
         validator_for(schema)
 
 
-def test_tuple_in_schema():
-    assert validator_for({"enum": [(1, 2)]}).is_valid([1, 2]) is True
+@pytest.mark.parametrize(
+    ("schema", "accepted", "rejected"),
+    [
+        ({"enum": [(1, 2)]}, [1, 2], [2, 1]),
+        ({"const": ()}, [], [1]),
+        (OrderedDict(properties=OrderedDict(a={"type": "string"})), {"a": "x"}, {"a": 1}),
+    ],
+    ids=["tuple", "empty tuple", "dict subclass"],
+)
+def test_python_containers_in_schema(schema, accepted, rejected):
+    validator = validator_for(schema)
+    assert (validator.is_valid(accepted), validator.is_valid(rejected)) == (True, False)
+
+
+class SurrogateStrEnum(str, E.Enum):
+    A = "\ud800"
+
+
+def nested(wrap, depth):
+    return reduce(lambda inner, _: wrap(inner), range(depth), 1)
+
+
+@pytest.mark.parametrize(
+    ("schema", "message"),
+    [
+        ({"const": "\ud800"}, f"Failed to get UTF-8 representation: UnicodeEncodeError: {SURROGATE_ERROR}"),
+        ({"properties": {"\ud800": {}}}, f"Failed to get key as UTF-8: UnicodeEncodeError: {SURROGATE_ERROR}"),
+        (
+            {"properties": {SurrogateStrEnum.A: {}}},
+            f"Failed to get key as UTF-8: UnicodeEncodeError: {SURROGATE_ERROR}",
+        ),
+        ({"properties": {1: {}}}, "Dict key must be str or str enum. Got 'int'"),
+        ({"minimum": Decimal("NaN")}, "Failed to parse Decimal as number"),
+        ({"minimum": Decimal("Infinity")}, "Failed to parse Decimal as number"),
+        pytest.param(
+            {"minimum": INTEGER_PAST_THE_DIGIT_LIMIT},
+            "Failed to convert large integer to string",
+            marks=requires_digit_limit,
+        ),
+        (nested(lambda inner: {"not": inner}, 256), "Recursion limit reached"),
+        ({"const": nested(lambda inner: [inner], 255)}, "Recursion limit reached"),
+        ({"const": nested(lambda inner: (inner,), 255)}, "Recursion limit reached"),
+    ],
+    ids=[
+        "lone surrogate",
+        "lone surrogate in a key",
+        "lone surrogate in an enum key",
+        "integer key",
+        "decimal nan",
+        "decimal infinity",
+        "integer past the digit limit",
+        "nested dicts",
+        "nested lists",
+        "nested tuples",
+    ],
+)
+def test_schema_without_a_json_form(schema, message):
+    with pytest.raises(ValueError) as exc:
+        validator_for(schema)
+    assert (type(exc.value), str(exc.value)) == (ValueError, message)
 
 
 @pytest.mark.skipif(not hasattr(sys, "getrefcount"), reason="PyPy does not have sys.getrefcount")

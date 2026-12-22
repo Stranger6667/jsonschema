@@ -1146,5 +1146,32 @@
       {"data": {"a": 1, "b": 1}, "valid": true},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "two siblings taking every larger object together drop maxProperties",
+    "schema": {"anyOf": [{"type": "object", "maxProperties": 2, "properties": {"a": {"type": "integer"}}}, {"type": "object", "minProperties": 3, "required": ["b"]}, {"type": "object", "minProperties": 3, "properties": {"b": false}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "object", "properties": {"a": {"type": "integer"}}}, {"type": "object", "minProperties": 3}]},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": "x"}, "valid": false},
+      {"data": {"a": "x", "b": 1}, "valid": false},
+      {"data": {"a": "x", "b": 1, "c": 1}, "valid": true},
+      {"data": {"a": "x", "c": 1, "d": 1}, "valid": true},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a sibling requiring the same key past maxProperties drops the limit",
+    "schema": {"anyOf": [{"type": "object", "maxProperties": 2, "required": ["a"]}, {"type": "object", "minProperties": 2, "properties": {"b": {"type": "string"}}}, {"type": "object", "minProperties": 3, "required": ["a"]}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "object", "required": ["a"]}, {"type": "object", "minProperties": 2, "properties": {"b": {"type": "string"}}}]},
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1, "c": 1}, "valid": true},
+      {"data": {"b": "x", "c": 1}, "valid": true},
+      {"data": {"b": 1, "c": 1}, "valid": false},
+      {"data": {"b": "x"}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]

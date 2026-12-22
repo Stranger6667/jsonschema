@@ -1069,5 +1069,42 @@
       {"data": {"a": "x", "b": 1}, "valid": true},
       {"data": {"a": null, "b": 1}, "valid": false}
     ]
+  },
+  {
+    "description": "patterns matching every key merge into additionalProperties",
+    "schema": {"type": "object", "patternProperties": {".*": {"minLength": 1}, "": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "additionalProperties": {"type": "string", "minLength": 1}},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": "x"}, "valid": true},
+      {"data": {"": "x"}, "valid": true},
+      {"data": {"a": ""}, "valid": false},
+      {"data": {"a": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "negated closed objects beside closed objects each keep a key outside their pattern",
+    "schema": {"type": "object", "allOf": [{"type": "object", "patternProperties": {"^a": {}}, "additionalProperties": false}, {"type": "object", "patternProperties": {"b$": {}}, "additionalProperties": false}, {"not": {"type": "object", "patternProperties": {"c": {}}, "additionalProperties": false}}, {"not": {"type": "object", "patternProperties": {"d": {}}, "additionalProperties": false}}]},
+    "draft": "draft4",
+    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "object", "allOf": [{"patternProperties": {"^a": {}}, "additionalProperties": false}, {"patternProperties": {"b$": {}}, "additionalProperties": false}, {"not": {"patternProperties": {"c": {}}, "additionalProperties": false}}, {"not": {"patternProperties": {"d": {}}, "additionalProperties": false}}]},
+    "tests": [
+      {"data": {"ab": 1}, "valid": true},
+      {"data": {"acb": 1}, "valid": false},
+      {"data": {"acdb": 1}, "valid": false},
+      {"data": {"acb": 1, "adb": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": false},
+      {"data": {}, "valid": false}
+    ]
+  },
+  {
+    "description": "a required key matching a pattern leaves no room for the undeclared key a negation needs",
+    "schema": {"type": "object", "required": ["xa"], "maxProperties": 1, "not": {"type": "object", "patternProperties": {"^x": {}}, "additionalProperties": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
+    "tests": [
+      {"data": {"xa": 1}, "valid": false},
+      {"data": {"xa": 1, "b": 1}, "valid": false},
+      {"data": {"b": 1}, "valid": false}
+    ]
   }
 ]

@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 
@@ -388,6 +389,22 @@ def test_complex_custom_metaschema():
         "extraKeyword": "not allowed",
     }
     assert not meta.is_valid(invalid_schema3, registry=registry)
+
+
+def test_custom_metaschema_in_a_file(tmp_path):
+    path = tmp_path / "meta.json"
+    path.write_text(json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema", "required": ["owner"]}))
+    uri = path.as_uri()
+
+    accepted = {"$schema": uri, "owner": "me"}
+    assert meta.is_valid(accepted) is True
+    assert meta.validate(accepted) is None
+
+    rejected = {"$schema": uri}
+    assert meta.is_valid(rejected) is False
+    with pytest.raises(ValidationError) as exc_info:
+        meta.validate(rejected)
+    assert exc_info.value.message == '"owner" is a required property'
 
 
 def test_custom_metaschema_with_retriever():

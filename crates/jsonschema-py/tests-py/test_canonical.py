@@ -181,10 +181,45 @@ def test_non_string_key_raises(value):
         to_string(value)
 
 
-@pytest.mark.parametrize("value", ["\ud800", {"\ud800": 1}])
-def test_lone_surrogate_raises(value):
-    with pytest.raises(ValueError, match="surrogates not allowed"):
+class SurrogateStrEnum(str, enum.Enum):
+    A = "\ud800"
+
+
+SURROGATE_ERROR = (
+    "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed"
+)
+
+
+@pytest.mark.parametrize(
+    "value, message",
+    [
+        ("\ud800", f"Failed to get UTF-8 representation: {SURROGATE_ERROR}"),
+        ({"\ud800": 1}, f"Failed to get key as UTF-8: {SURROGATE_ERROR}"),
+        ({"\ud800": 1, "b": 2}, f"Failed to get key as UTF-8: {SURROGATE_ERROR}"),
+        ({SurrogateStrEnum.A: 1}, f"Failed to get key as UTF-8: {SURROGATE_ERROR}"),
+        ({SurrogateStrEnum.A: 1, "b": 2}, f"Failed to get key as UTF-8: {SURROGATE_ERROR}"),
+    ],
+)
+def test_lone_surrogate_raises(value, message):
+    with pytest.raises(ValueError) as exc:
         to_string(value)
+    assert str(exc.value) == message
+
+
+def reversed_keys(size):
+    return {f"k{index:05}": index for index in reversed(range(size))}
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        [reversed_keys(17_000), reversed_keys(3)],
+        [reduce(lambda inner, depth: {"next": inner, **reversed_keys(4 * depth**2)}, range(1, 13), 1)] * 2,
+    ],
+    ids=["wide", "each level wider than the one inside it"],
+)
+def test_keys_of_large_objects_are_sorted(value):
+    assert to_string(value) == json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 @pytest.mark.parametrize("siblings", [{}, {"b": 2}])

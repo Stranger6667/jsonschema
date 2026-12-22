@@ -1525,6 +1525,30 @@ mod tests {
         assert_eq!(validator.draft(), Draft::Draft7);
     }
 
+    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
+    #[tokio::test]
+    async fn async_custom_meta_schema_reports_the_draft_it_builds_on() {
+        let registry = crate::Registry::new()
+            .add(
+                "https://example.com/meta",
+                json!({"$schema": "https://example.com/base-meta"}),
+            )
+            .expect("Valid resource")
+            .add(
+                "https://example.com/base-meta",
+                json!({"$schema": "http://json-schema.org/draft-07/schema#"}),
+            )
+            .expect("Valid resource")
+            .prepare()
+            .expect("Valid registry");
+        let validator = crate::async_options()
+            .with_registry(&registry)
+            .build(&schema_declaring(Some("https://example.com/meta")))
+            .await
+            .expect("Valid schema");
+        assert_eq!(validator.draft(), Draft::Draft7);
+    }
+
     #[test]
     fn unknown_meta_schema_is_rejected() {
         let schema = schema_declaring(Some("https://example.com/unknown"));
@@ -2005,6 +2029,35 @@ mod tests {
     }
 
     #[test]
+    fn custom_keyword_factory_forwards_nested_build_error() {
+        fn failing_factory<'a>(
+            _: &'a Map<String, Value>,
+            value: &'a Value,
+            _: Location,
+        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
+            Err(crate::validator_for(value).expect_err("Invalid subschema"))
+        }
+
+        let schema = json!({"properties": {"a": {"inner": {"minLength": "1"}}}});
+        let error = crate::options()
+            .with_keyword("inner", failing_factory)
+            .build(&schema)
+            .expect_err("Should fail");
+        assert_eq!(
+            (
+                error.to_string(),
+                error.kind().keyword(),
+                error.schema_path().as_str(),
+            ),
+            (
+                r#"{"minLength":"1"} is not of type "integer""#.to_string(),
+                "type",
+                "/properties/a/inner",
+            )
+        );
+    }
+
+    #[test]
     fn custom_keyword_forwards_nested_error_kind() {
         struct Delegate(Validator);
 
@@ -2305,6 +2358,92 @@ mod tests {
         let validator = &map["#/x-schemas/Valid/properties/self"];
         assert!(validator.is_valid(&json!({"self": {"self": {}}})));
         assert!(!validator.is_valid(&json!({"self": {"self": 1}})));
+    }
+
+    // `Rejected` compiles first and fails after both targets, so the other entries compile them again
+    #[test]
+    fn test_validator_map_entries_sharing_targets_with_an_invalid_subschema() {
+        let schema = json!({"x-schemas": {
+            "ClosedList": {"$ref": "#/x-schemas/List", "unevaluatedItems": false},
+            "ClosedObject": {"$ref": "#/x-schemas/Object", "unevaluatedProperties": false},
+            "List": {"prefixItems": [{"$ref": "#/x-schemas/ClosedList"}]},
+            "Object": {"properties": {"child": {"$ref": "#/x-schemas/ClosedObject"}}},
+            "Rejected": {"allOf": [
+                {"$ref": "#/x-schemas/ClosedList"},
+                {"$ref": "#/x-schemas/ClosedObject"},
+                {"type": "nope"}
+            ]}
+        }});
+        let map = crate::validator_map_for(&schema).expect("Valid schema");
+        assert!(!map.contains_key("#/x-schemas/Rejected"));
+        let errors = |pointer: &str, instance: &Value| {
+            map[pointer]
+                .iter_errors(instance)
+                .map(|error| (error.schema_path().to_string(), error.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            errors("#/x-schemas/ClosedList", &json!([[], 1])),
+            vec![(
+                "/x-schemas/ClosedList/unevaluatedItems".to_owned(),
+                "Unevaluated items are not allowed ('1' was unexpected)".to_owned()
+            )]
+        );
+        assert_eq!(
+            errors(
+                "#/x-schemas/ClosedObject",
+                &json!({"child": {}, "extra": 1})
+            ),
+            vec![(
+                "/x-schemas/ClosedObject/unevaluatedProperties".to_owned(),
+                "Unevaluated properties are not allowed ('extra' was unexpected)".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_validator_map_entry_with_recursive_reference_to_the_root() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$recursiveAnchor": true,
+            "type": "object",
+            "properties": {"child": {"$recursiveRef": "#"}}
+        });
+        let map = crate::validator_map_for(&schema).expect("Valid schema");
+        let instance = json!({"child": {"child": 1}});
+        let errors: Vec<_> = map["#/properties/child"]
+            .iter_errors(&instance)
+            .map(|error| {
+                (
+                    error.to_string(),
+                    error.instance_path().to_string(),
+                    error.schema_path().to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            vec![(
+                r#"1 is not of type "object""#.to_owned(),
+                "/child/child".to_owned(),
+                "/type".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn test_validator_map_with_registry_and_unretrievable_reference() {
+        let registry = crate::Registry::new()
+            .prepare()
+            .expect("registry build failed");
+        let error = crate::options()
+            .with_registry(&registry)
+            .build_map(&json!({"$defs": {"A": {"$ref": "htt://example.com/a.json"}}}))
+            .expect_err("the reference does not resolve");
+        assert_eq!(
+            error.to_string(),
+            "Resource 'htt://example.com/a.json' is not present in a registry and retrieving it failed: Unknown scheme htt"
+        );
     }
 
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
@@ -2882,6 +3021,22 @@ mod tests {
                 "False schema does not allow [REDACTED]",
             ]
         );
+    }
+
+    #[test_case(&json!({"unevaluatedItems": false}), &json!(["a"]); "masked message reworded")]
+    #[test_case(&json!({"items": {"maxLength": 1}}), &json!(["ab"]); "masked value inside the message")]
+    fn evaluate_message_into_inner_leaves_out_the_masked_message(schema: &Value, instance: &Value) {
+        let validator = crate::validator_for(schema).expect("Valid schema");
+        let evaluation = validator.evaluate(instance);
+        let messages: Vec<_> = evaluation
+            .iter_errors()
+            .map(|entry| entry.error.clone().into_inner())
+            .collect();
+        let displayed: Vec<_> = evaluation
+            .iter_errors()
+            .map(|entry| entry.error.to_string())
+            .collect();
+        assert_eq!(messages, displayed);
     }
 
     #[test_case(|evaluation: &crate::Evaluation| serde_json::to_string(&evaluation.list()).expect("List output"), |evaluation: &crate::Evaluation| serde_json::to_string(&evaluation.list().masked_with("[REDACTED]")).expect("List output"); "list")]

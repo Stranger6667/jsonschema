@@ -910,6 +910,7 @@ mod tests {
     #[test_case(r"\cA(?=\w)", "\u{1}(?=[A-Za-z0-9_])"; "control escape before a lookahead")]
     #[test_case(r"(?=\w)\cA", "(?=[A-Za-z0-9_])\u{1}"; "control escape after a lookahead")]
     #[test_case(r"(?i)(?=a)\d", r"(?i)(?=a)\d"; "lookahead outside ecma 262 is left as written")]
+    #[test_case(r"(?:(?:)(?:))+a", r"(?:(?:)(?:))a"; "repeated sequence of empty groups")]
     fn test_ecma262_to_rust_regex(input: &str, expected: &str) {
         let result = to_rust_regex(input).unwrap();
         assert_eq!(result, expected);
@@ -985,6 +986,7 @@ mod tests {
     #[test_case(r"\c"; "incomplete control character")]
     #[test_case(r"\c?"; "invalid control character")]
     #[test_case(r"\mA"; "another invalid control character")]
+    #[test_case(r"\a"; "bell escape")]
     #[test_case(r"[a-z"; "unclosed character class")]
     #[test_case(r"(abc"; "unclosed parenthesis")]
     #[test_case(r"abc)"; "unmatched closing parenthesis")]

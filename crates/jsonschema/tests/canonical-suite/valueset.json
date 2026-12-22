@@ -1011,5 +1011,20 @@
       {"data": 6, "valid": false},
       {"data": "5", "valid": false}
     ]
+  },
+  {
+    "description": "draft 4 keeps a listed integer when the other members complete a type",
+    "draft": "draft4",
+    "schema": {"anyOf": [{"type": "integer", "enum": [1, 2]}, {"enum": [true]}, {"enum": [false, null]}]},
+    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [{"type": ["null", "boolean"]}, {"type": "integer", "enum": [1, 2]}]},
+    "tests": [
+      {"data": 1, "valid": true},
+      {"data": 1.0, "valid": false},
+      {"data": true, "valid": true},
+      {"data": false, "valid": true},
+      {"data": null, "valid": true},
+      {"data": 3, "valid": false},
+      {"data": "x", "valid": false}
+    ]
   }
 ]

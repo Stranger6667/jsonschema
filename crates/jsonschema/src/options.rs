@@ -2027,6 +2027,18 @@ mod tests {
         assert!(validator.is_valid(&json!(0)));
     }
 
+    #[test_case("user@example.com", true ; "with a top-level domain")]
+    #[test_case("user@localhost", false ; "without a top-level domain")]
+    fn email_options_from_email_address_options(email: &str, expected: bool) {
+        let options = EmailOptions::from(EmailAddressOptions::default().with_required_tld());
+        let validator = crate::options()
+            .with_email_options(options)
+            .should_validate_formats(true)
+            .build(&json!({"format": "email"}))
+            .expect("Valid schema");
+        assert_eq!(validator.is_valid(&json!(email)), expected);
+    }
+
     #[test]
     fn custom_format() {
         let schema = json!({"type": "string", "format": "custom"});

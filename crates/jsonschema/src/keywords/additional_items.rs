@@ -269,6 +269,12 @@ mod tests {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
 
+    #[test_case(&json!({"items": [{}], "additionalItems": {"type": "string"}}); "schema")]
+    #[test_case(&json!({"items": [{}], "additionalItems": false}); "false")]
+    fn non_arrays_are_accepted(schema: &Value) {
+        tests_util::is_valid_with(&validator_with(Draft::Draft7, schema), &json!({"a": 1}));
+    }
+
     fn validator_with(draft: Draft, schema: &Value) -> crate::Validator {
         // Draft 4's metaschema forbids boolean schemas, so meta-validation is off to let one
         // builder cover every draft.

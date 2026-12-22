@@ -1,6 +1,7 @@
 from decimal import Decimal
 
 import pytest
+from conftest import DIGITS_PAST_LIMIT, digit_limit_error, requires_digit_limit
 
 import jsonschema_rs
 from jsonschema_rs import CanonicalSchema, ValidationError, canonical, canonicalize
@@ -449,6 +450,36 @@ def test_view_number_bound_off_the_float_grid():
             assert not jsonschema_rs.is_valid(schema, float(minimum))
         case other:
             pytest.fail(f"unexpected view: {other!r}")
+
+
+# Python refuses to convert integers this long from text, and so does the pure-Python `Decimal`
+PAST_DIGIT_LIMIT = Decimal((0, (1,) * 5000, 0))
+
+
+@requires_digit_limit
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"enum": [1, PAST_DIGIT_LIMIT]},
+        {"type": "string", "minLength": PAST_DIGIT_LIMIT},
+        {"type": "string", "maxLength": PAST_DIGIT_LIMIT},
+        {"type": "number", "minimum": PAST_DIGIT_LIMIT},
+        {"type": "number", "maximum": PAST_DIGIT_LIMIT},
+        {"type": "integer", "minimum": PAST_DIGIT_LIMIT},
+        {"type": "integer", "maximum": PAST_DIGIT_LIMIT},
+        {"type": "array", "minItems": PAST_DIGIT_LIMIT},
+        {"type": "array", "maxItems": PAST_DIGIT_LIMIT},
+        {"type": "array", "contains": {"type": "integer"}, "minContains": PAST_DIGIT_LIMIT},
+        {"type": "array", "contains": {"type": "integer"}, "minContains": 2, "maxContains": PAST_DIGIT_LIMIT},
+        {"type": "object", "minProperties": PAST_DIGIT_LIMIT},
+        {"type": "object", "maxProperties": PAST_DIGIT_LIMIT},
+    ],
+    ids=lambda schema: list(schema)[-1],
+)
+def test_view_integer_past_the_digit_limit(schema):
+    with pytest.raises(ValueError) as exc:
+        canonicalize(schema).view()
+    assert (type(exc.value), str(exc.value)) == (ValueError, digit_limit_error(int, DIGITS_PAST_LIMIT))
 
 
 def test_view_number_bound_on_the_float_grid():
@@ -1335,3 +1366,9 @@ def test_find_unsatisfiable_rejects_offline_with_a_retriever():
 def test_find_unsatisfiable_reports_a_schema_that_fails_meta_validation():
     with pytest.raises(ValidationError):
         find_unsatisfiable({"type": 1})
+
+
+def test_find_unsatisfiable_reports_an_invalid_pattern():
+    with pytest.raises(canonical.InvalidPattern) as exc:
+        find_unsatisfiable({"properties": {"a": {"pattern": "("}}})
+    assert str(exc.value) == 'invalid regular expression: "("'

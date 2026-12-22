@@ -187,7 +187,7 @@ pub fn unescape_segment(mut segment: &str) -> Cow<'_, str> {
 mod tests {
     use std::error::Error;
 
-    use crate::{Draft, Registry};
+    use crate::{Draft, Registry, ResourceRef};
 
     use super::unescape_segment;
     use serde_json::json;
@@ -239,6 +239,18 @@ mod tests {
             .expect("Invalid resources")
             .prepare()
             .expect("Invalid resources")
+    }
+
+    // The keyword naming a resource depends on the draft.
+    #[test_case("http://json-schema.org/draft-04/schema#", "http://example.com/id"; "draft 4 reads id")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "http://example.com/dollar-id"; "draft 7 reads $id")]
+    fn test_resource_ref_takes_the_draft_from_its_contents(meta_schema: &str, expected: &str) {
+        let contents = json!({
+            "$schema": meta_schema,
+            "id": "http://example.com/id",
+            "$id": "http://example.com/dollar-id"
+        });
+        assert_eq!(ResourceRef::from_contents(&contents).id(), Some(expected));
     }
 
     #[test]

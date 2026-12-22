@@ -598,6 +598,20 @@ fn chain_compiled_again_at_its_locations_stays_polynomial() {
     assert!(validator.is_valid(&json!({"next": {}})));
 }
 
+// `A` reaches the chain and fails to compile; the root keeps every node it validates through.
+#[test]
+fn chain_compiled_again_beside_an_unresolvable_map_entry_stays_polynomial() {
+    let mut schema = chain_compiled_again_at_its_locations();
+    schema["$defs"]["A"] =
+        json!({"allOf": [{"$ref": "#/$defs/Tail"}, {"$ref": "#/$defs/Nothing"}]});
+    let map = counted_options(2 * DEFERRED_DEPTH * DEFERRED_DEPTH)
+        .build_map(&schema)
+        .expect("the other entries compile");
+    assert!(!map.contains_key("#/$defs/A"));
+    let entry = map.get("#").expect("the root is an entry");
+    assert!(entry.is_valid(&json!({"next": {}})));
+}
+
 // Definitions `D0` to `D{TREE_DEPTH - 1}` each count a walk, then apply the next one to the `child`
 // member from each of three `keyword` branches told apart by `kind`; the last accepts objects with
 // `p`. `child` comes before `kind`, so a branch walks it before `kind` rejects the object.

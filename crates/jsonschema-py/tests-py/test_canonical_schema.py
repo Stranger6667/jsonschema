@@ -1,5 +1,6 @@
 import sys
 from collections import OrderedDict
+from functools import reduce
 
 import pytest
 from hypothesis import given
@@ -148,6 +149,13 @@ def test_recursion_limit_does_not_raise_at_254():
         node = inner
     # One level short of the limit — must not raise
     clone(value)
+
+
+def test_recursion_limit_of_nested_lists():
+    value = reduce(lambda inner, _: [inner], range(254), [])
+    assert clone(value) == value
+    with pytest.raises(ValueError, match="^Recursion limit reached$"):
+        clone([value])
 
 
 _json_scalars = st.one_of(

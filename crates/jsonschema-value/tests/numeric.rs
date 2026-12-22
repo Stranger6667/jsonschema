@@ -1,6 +1,10 @@
-use std::borrow::Cow;
+use std::{borrow::Cow, cmp::Ordering};
 
-use jsonschema_value::{cmp, numeric, JsonNumber};
+use jsonschema_value::{
+    cmp, numeric,
+    numeric_check::{check_bound, compile_bound, BoundOp},
+    JsonNumber,
+};
 use serde_json::Number;
 use test_case::test_case;
 
@@ -93,6 +97,9 @@ fn multiple_of_integer_divides_a_number_past_f64() {
 #[test_case("1e-300", 0.01, false; "tiny value over cents")]
 #[test_case("1.5e-290", 5e-291, true; "tiny value over a tinier divisor")]
 #[test_case("1e30", 1e-20, true; "value over a divisor far below it")]
+#[test_case("5e20000", 0.5, true; "exponent past ten thousand over a half")]
+#[test_case("1e20000", 0.3, false; "exponent past ten thousand over thirds")]
+#[test_case("1e-20000", 0.5, false; "exponent below minus ten thousand over a half")]
 #[test_case("123456789012345678901e-3", 0.001, true; "negative exponent past 2^53 over its last place")]
 #[test_case("123456789012345678901e-3", 0.002, false; "negative exponent past 2^53 with an odd last digit")]
 fn multiple_of_float_far_apart_operands(text: &'static str, multiple: f64, expected: bool) {
@@ -107,6 +114,22 @@ fn multiple_of_float_far_apart_operands(text: &'static str, multiple: f64, expec
 #[test_case("-0.0", true; "negative zero is zero")]
 fn multiple_of_float_reads_zero_from_the_digits(text: &'static str, expected: bool) {
     assert_eq!(numeric::is_multiple_of_float(&Literal(text), 0.5), expected);
+}
+
+// As `f64`, every instance here from 2^64 - 2 up equals the limit.
+#[test_case("18446744073709551616", Ordering::Greater; "one above")]
+#[test_case("18446744073709551615", Ordering::Equal; "equal")]
+#[test_case("18446744073709551614", Ordering::Less; "one below")]
+#[test_case("1.5", Ordering::Less; "fraction")]
+#[test_case("-1", Ordering::Less; "negative")]
+fn bound_at_the_largest_u64_is_exact(instance: &str, ordering: Ordering) {
+    let limit = Number::from(u64::MAX);
+    let instance: Number = instance.parse().expect("a JSON number");
+    let accepts = |op| check_bound(&compile_bound(op, &limit), &instance);
+    assert_eq!(accepts(BoundOp::Lt), ordering.is_lt());
+    assert_eq!(accepts(BoundOp::Lte), ordering.is_le());
+    assert_eq!(accepts(BoundOp::Gt), ordering.is_gt());
+    assert_eq!(accepts(BoundOp::Gte), ordering.is_ge());
 }
 
 // `serde_json` keeps the literal only with `arbitrary-precision`; without it `1e-400` is `0.0`

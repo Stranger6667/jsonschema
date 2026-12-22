@@ -624,6 +624,7 @@ mod tests {
     #[test_case("\\u{0000000041}"; "braced unicode escape with leading zeros")]
     #[test_case("\\uD83D\\uDE00"; "surrogate pair escape")]
     #[test_case("\\uD83D"; "lone surrogate escape")]
+    #[test_case("\\uD83D\\u0041"; "lead surrogate escape before a scalar value")]
     #[test_case("[\\uD83D\\uDE00-\\u{1F64F}]"; "surrogate pair range")]
     #[test_case("\\p{L}"; "property escape")]
     #[test_case("\\P{Lu}"; "negated property escape")]

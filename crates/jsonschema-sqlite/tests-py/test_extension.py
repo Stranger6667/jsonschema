@@ -267,6 +267,26 @@ def test_iter_errors_null_argument(connection, schema, instance):
             "invalid schema: \"unknown\" is not valid under any of the schemas listed in the 'anyOf' keyword",
         ),
         ('{"pattern": "(["}', '"a"', 'invalid schema: "([" is not a "regex"'),
+        (
+            '{"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 1}',
+            "1",
+            'invalid schema: 1 is not of type "boolean"',
+        ),
+        (
+            '{"$schema": "http://json-schema.org/draft-06/schema#", "exclusiveMinimum": true}',
+            "1",
+            'invalid schema: true is not of type "number"',
+        ),
+        (
+            '{"$schema": "http://json-schema.org/draft-07/schema#", "exclusiveMinimum": true}',
+            "1",
+            'invalid schema: true is not of type "number"',
+        ),
+        (
+            '{"$schema": "https://json-schema.org/draft/2019-09/schema", "exclusiveMinimum": true}',
+            "1",
+            'invalid schema: true is not of type "number"',
+        ),
         (INTEGER, b"1", "instance must be JSON text, wrap JSONB in json()"),
         (INTEGER, 1, "instance must be JSON text"),
         (b"{}", "1", "schema must be JSON text"),
@@ -285,6 +305,26 @@ def test_invalid_input(connection, sql, schema, instance, message):
     with pytest.raises(sqlite3.OperationalError) as error:
         connection.execute(sql, (schema, instance)).fetchall()
     assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
+    ("dialect", "keywords"),
+    [
+        (
+            "http://json-schema.org/draft-04/schema#",
+            {"minimum": 1, "exclusiveMinimum": True},
+        ),
+        ("http://json-schema.org/draft-06/schema#", {"exclusiveMinimum": 1}),
+        ("http://json-schema.org/draft-07/schema#", {"exclusiveMinimum": 1}),
+        ("https://json-schema.org/draft/2019-09/schema", {"exclusiveMinimum": 1}),
+    ],
+)
+def test_older_drafts(connection, dialect, keywords):
+    schema = json.dumps({"$schema": dialect, **keywords})
+    assert [
+        scalar(connection, "SELECT jsonschema_is_valid(?, ?)", schema, instance)
+        for instance in ("1", "2")
+    ] == [0, 1]
 
 
 def test_evaluate_unknown_format(connection):

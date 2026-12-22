@@ -3001,5 +3001,42 @@
       {"data": {}, "valid": false},
       {"data": [], "valid": false}
     ]
+  },
+  {
+    "description": "draft 4 oneOf of an integer list and a string behind references is a union",
+    "draft": "draft4",
+    "schema": {"oneOf": [{"$ref": "#/definitions/a"}, {"$ref": "#/definitions/b"}], "definitions": {"a": {"type": "integer", "enum": [1, 2]}, "b": {"type": "string"}}},
+    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "anyOf": [{"$ref": "#/definitions/a"}, {"$ref": "#/definitions/b"}], "definitions": {"a": {"type": "integer", "enum": [1, 2]}, "b": {"type": "string"}}},
+    "tests": [
+      {"data": 1, "valid": true},
+      {"data": "x", "valid": true},
+      {"data": 1.0, "valid": false},
+      {"data": 3, "valid": false},
+      {"data": null, "valid": false}
+    ]
+  },
+  {
+    "description": "oneOf of many branches sharing a whole type drops that type",
+    "schema": {"oneOf": [{"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v0"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v1"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v2"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v3"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v4"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v5"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v6"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v7"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v8"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v9"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v10"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v11"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v12"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v13"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v14"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v15"}}}, {"type": ["object", "string"], "required": ["k"], "properties": {"k": {"const": "v16"}}}, {"type": "null"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "object", "properties": {"k": {"enum": ["v0", "v1", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"]}}, "required": ["k"]}, {"type": "null"}]},
+    "tests": [
+      {"data": null, "valid": true},
+      {"data": {"k": "v3"}, "valid": true},
+      {"data": {"k": "x"}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": "v3", "valid": false}
+    ]
+  },
+  {
+    "description": "oneOf of every value and many tagged objects rejects the tagged objects",
+    "schema": {"oneOf": [{}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v0"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v1"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v2"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v3"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v4"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v5"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v6"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v7"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v8"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v9"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v10"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v11"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v12"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v13"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v14"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v15"}}}, {"type": "object", "required": ["k"], "properties": {"k": {"const": "v16"}}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"k": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "not": {"enum": ["v0", "v1", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"]}}]}}}]},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"k": "x"}, "valid": true},
+      {"data": {"k": 1}, "valid": true},
+      {"data": {"k": "v3"}, "valid": false},
+      {"data": 1, "valid": true}
+    ]
   }
 ]

@@ -4169,13 +4169,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn malformed_draft7() {
+    #[test_case(crate::Draft::Draft7, "$ref"; "draft 7 ref")]
+    #[test_case(crate::Draft::Draft201909, "$recursiveRef"; "2019-09 recursive ref")]
+    fn malformed_in_earlier_drafts(draft: crate::Draft, keyword: &str) {
         tests_util::assert_compile_error_with(
-            &crate::options().with_draft(crate::Draft::Draft7),
-            &json!({"$ref": 5}),
+            &crate::options().with_draft(draft),
+            &json!({keyword: 5}),
             "5 is not of type \"string\"",
-            "/$ref",
+            &format!("/{keyword}"),
         );
     }
 }

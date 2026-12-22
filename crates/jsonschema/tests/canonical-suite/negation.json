@@ -4893,5 +4893,18 @@
       {"data": 1, "valid": false},
       {"data": {}, "valid": false}
     ]
+  },
+  {
+    "description": "a union with a negated reference drops that reference from a sibling allOf",
+    "schema": {"anyOf": [{"not": {"$ref": "#/$defs/n"}}, {"allOf": [{"$ref": "#/$defs/n"}, {"$ref": "#/$defs/m"}, {"type": "object", "required": ["q"]}]}], "$defs": {"n": {"type": "object", "properties": {"x": {"$ref": "#/$defs/n"}}}, "m": {"properties": {"y": {"$ref": "#/$defs/m"}}, "type": ["object", "array"]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"m": {"anyOf": [{"type": "array"}, {"type": "object", "properties": {"y": {"$ref": "#/$defs/m"}}}]}, "n": {"type": "object", "properties": {"x": {"$ref": "#/$defs/n"}}}}, "anyOf": [{"not": {"$ref": "#/$defs/n"}}, {"allOf": [{"type": "object", "required": ["q"]}, {"$ref": "#/$defs/m"}]}]},
+    "tests": [
+      {"data": 1, "valid": true},
+      {"data": {"q": 1}, "valid": true},
+      {"data": {}, "valid": false},
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1, "q": 1, "y": 2}, "valid": true},
+      {"data": {"q": 1, "y": 2}, "valid": false}
+    ]
   }
 ]

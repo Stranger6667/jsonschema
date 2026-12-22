@@ -44,10 +44,50 @@ use test_case::test_case;
     });
     "negated unevaluated properties reaching itself through a reference"
 )]
+#[test_case(
+    &json!({
+        "$ref": "https://example.com/x",
+        "$defs": {"x": {"$id": "https://example.com/x", "$schema": "https://example.com/unknown", "type": "string"}}
+    });
+    "a reference to an embedded resource of an unknown draft"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "if": {"properties": {"k": {"const": "a"}}, "required": ["k"]},
+        "then": {},
+        "else": {"allOf": independent_conditions("e", 8)},
+        "unevaluatedProperties": false
+    });
+    "unevaluated properties beside too many conditions under else"
+)]
+#[test_case(
+    &json!({
+        "oneOf": [
+            {"required": ["u"], "allOf": independent_conditions("u", 6)},
+            {"required": ["v"], "allOf": independent_conditions("v", 6)},
+            {"required": ["w"], "allOf": independent_conditions("w", 6)}
+        ],
+        "unevaluatedProperties": false
+    });
+    "unevaluated properties beside oneOf branches of too many conditions"
+)]
 fn unsupported_document_round_trips_verbatim(schema: &Value) {
     let canonical = canonicalize(schema).expect("canonicalizes");
     assert_eq!(&canonical.to_json_schema(), schema);
     assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
+}
+
+// Each condition doubles the cases `unevaluatedProperties` has to be read in.
+fn independent_conditions(prefix: &str, count: usize) -> Vec<Value> {
+    (0..count)
+        .map(|index| {
+            json!({
+                "if": {"required": [format!("{prefix}{index}")]},
+                "then": {"properties": {format!("{prefix}-then-{index}"): {}}}
+            })
+        })
+        .collect()
 }
 
 #[test]
@@ -241,33 +281,49 @@ fn pet_document() -> Value {
 }
 
 // Preparing once and selecting many times must give the same results as the one-shot entry points.
-#[test]
-fn prepared_document_returns_what_the_one_shot_entry_points_return() {
-    let document = pet_document();
-    let prepared = options().prepare(&document).expect("prepares");
+#[test_case(
+    &pet_document(),
+    &["/$defs/Pet", "/$defs/Tree", "/$defs/Dead", "/$defs/Opaque", "/properties/pet"];
+    "definitions of every kind"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/root",
+        "properties": {
+            "by_pointer": {"$ref": "#/$defs/node"},
+            "by_anchor": {"$ref": "#named"},
+            "other": {"$ref": "#/$defs/leaf"}
+        },
+        "$defs": {
+            "node": {"$anchor": "named", "type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}},
+            "leaf": {"type": "string"}
+        }
+    }),
+    &["/properties/by_pointer", "/properties/by_anchor", "/properties/other", "/$defs/node", "/$defs/leaf"];
+    "a recursive definition named by its pointer and by its anchor"
+)]
+fn prepared_document_returns_what_the_one_shot_entry_points_return(
+    document: &Value,
+    pointers: &[&str],
+) {
+    let prepared = options().prepare(document).expect("prepares");
 
     assert_eq!(
         prepared
             .canonicalize()
             .expect("canonicalizes")
             .to_json_schema(),
-        canonicalize(&document)
+        canonicalize(document)
             .expect("canonicalizes")
             .to_json_schema()
     );
-    for pointer in [
-        "/$defs/Pet",
-        "/$defs/Tree",
-        "/$defs/Dead",
-        "/$defs/Opaque",
-        "/properties/pet",
-    ] {
+    for pointer in pointers {
         assert_eq!(
             prepared
                 .canonicalize_at(pointer)
                 .expect("canonicalizes")
                 .to_json_schema(),
-            canonicalize_at(&document, pointer)
+            canonicalize_at(document, pointer)
                 .expect("canonicalizes")
                 .to_json_schema(),
             "{pointer}"
@@ -1223,6 +1279,20 @@ fn prepared_document_of_an_unknown_draft_passes_selections_through() {
 }
 
 #[test]
+fn a_selected_resource_of_an_unknown_draft_is_returned_as_written() {
+    let resource = json!({
+        "$id": "https://example.com/x",
+        "$schema": "https://example.com/unknown",
+        "type": "string"
+    });
+    let selected = canonicalize_at(&json!({"properties": {"x": resource}}), "/properties/x")
+        .expect("canonicalizes");
+
+    assert_eq!(selected.kind(), CanonicalKind::Raw);
+    assert_eq!(selected.to_json_schema(), resource);
+}
+
+#[test]
 fn subschema_resolves_references_into_its_document() {
     let canonical =
         canonicalize_at(&pet_document(), "/$defs/Pet").expect("canonicalizes in document context");
@@ -1329,10 +1399,9 @@ fn empty_pointer_selects_the_whole_document() {
 #[test_case("/$defs/Missing"; "no such definition")]
 #[test_case("/nope/deeper"; "no such branch")]
 fn pointer_naming_nothing_is_rejected(pointer: &str) {
-    assert!(matches!(
-        canonicalize_at(&pet_document(), pointer),
-        Err(CanonicalizationError::PointerNotFound(_))
-    ));
+    let error = canonicalize_at(&pet_document(), pointer).expect_err("names nothing");
+    assert!(matches!(error, CanonicalizationError::PointerNotFound(_)));
+    assert_eq!(error.to_string(), format!("no value at pointer: {pointer}"));
 }
 
 #[test]
@@ -2251,6 +2320,49 @@ fn past_range_bound_round_trips(text: &str, kind: CanonicalKind, keyword: &str, 
     let canonical = canonicalize(&schema).expect("canonicalizes");
     assert_eq!(canonical.kind(), kind);
     assert_eq!(canonical.to_json_schema()[keyword].to_string(), bound);
+}
+
+#[cfg(feature = "arbitrary-precision")]
+#[test_case(
+    r#"{"not": {"type": "string", "maxLength": 99999999999999999999999}}"#,
+    r#"{"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "minLength": 100000000000000000000000}]}"#;
+    "string length above a maximum"
+)]
+#[test_case(
+    r#"{"not": {"type": "string", "minLength": 99999999999999999999999}}"#,
+    r#"{"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "maxLength": 99999999999999999999998}]}"#;
+    "string length below a minimum"
+)]
+#[test_case(
+    r#"{"not": {"type": "array", "maxItems": 99999999999999999999999}}"#,
+    r#"{"anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"type": "array", "minItems": 100000000000000000000000}]}"#;
+    "array length above a maximum"
+)]
+#[test_case(
+    r#"{"not": {"type": "object", "maxProperties": 99999999999999999999999}}"#,
+    r#"{"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "minProperties": 100000000000000000000000}]}"#;
+    "object size above a maximum"
+)]
+#[test_case(
+    r#"{"type": "array", "contains": {"const": 1}, "minContains": 99999999999999999999999, "allOf": [{"contains": {"const": 2}}], "maxItems": 100000000000000000000000}"#,
+    r#"{"type": "array", "contains": {"const": 1}, "minContains": 99999999999999999999999, "allOf": [{"contains": {"const": 2}}], "maxItems": 100000000000000000000000}"#;
+    "maxItems leaving room for every element two contains ask for"
+)]
+#[test_case(
+    r#"{"type": "array", "contains": {"const": 1}, "minContains": 99999999999999999999999, "allOf": [{"contains": {"const": 2}}], "maxItems": 99999999999999999999999}"#,
+    r#"{"not": {}}"#;
+    "maxItems one short of the elements two contains ask for"
+)]
+fn past_range_counts_are_computed_exactly(schema: &str, expected: &str) {
+    let schema: Value = serde_json::from_str(schema).expect("valid schema JSON");
+    let mut expected: Value = serde_json::from_str(expected).expect("valid schema JSON");
+    expected["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(
+        canonicalize(&schema)
+            .expect("canonicalizes")
+            .to_json_schema(),
+        expected
+    );
 }
 
 // Without a `type`, arbitrary precision keeps the bound on the number branch of the type split rather
@@ -5003,6 +5115,38 @@ fn intersect_reads_through_two_definitions_of_one_name() {
     );
 }
 
+#[test]
+fn intersect_keeps_the_negation_of_both_definitions_of_one_name() {
+    let without_node = |leaf: &str| {
+        canonicalize(&json!({
+            "not": {"$ref": "#/$defs/node"},
+            "$defs": {"node": {
+                "type": "object",
+                "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": leaf}}
+            }}
+        }))
+        .expect("canonicalizes")
+    };
+    let node = |name: &str, leaf: &str| {
+        json!({
+            "type": "object",
+            "properties": {"next": {"$ref": format!("#/$defs/{name}")}, "leaf": {"type": leaf}}
+        })
+    };
+
+    assert_eq!(
+        without_node("string")
+            .intersect(&without_node("integer"))
+            .expect("intersects")
+            .to_json_schema(),
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "allOf": [{"not": {"$ref": "#/$defs/node"}}, {"not": {"$ref": "#/$defs/node-2"}}],
+            "$defs": {"node": node("node", "integer"), "node-2": node("node-2", "string")}
+        })
+    );
+}
+
 // The side that gives way renames its `$defs` keys, and the root it reads through `#` names those
 // too - one left behind reads the other document's bodies under the old names.
 #[test]
@@ -5704,6 +5848,50 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     &any_of_objects_requiring_one_key_each(1001, "second"),
     UnknownContainmentReason::TooManyCombinations;
     "two choices with more pairs of alternatives than a comparison may intersect"
+)]
+// The receiver accepts every value the argument accepts in each of these, so no restriction taken from
+// it may give `No`.
+#[test_case(
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern under a required key of a property"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
+    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern beside a property one side refers to"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern beside a recursive reference"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern inside a recursive reference"
+)]
+#[test_case(
+    &json!({"type": "object", "required": ["k"], "not": {"$ref": "#/$defs/narrow"}, "$defs": {"narrow": {"type": "object", "properties": {"next": {"$ref": "#/$defs/narrow"}, "leaf": {"type": "string", "maxLength": 3}}}}}),
+    &json!({"type": "object", "required": ["k"], "not": {"$ref": "#/$defs/wide"}, "$defs": {"wide": {"type": "object", "properties": {"next": {"$ref": "#/$defs/wide"}, "leaf": {"type": "string"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a negated recursive reference beside a required key"
+)]
+#[test_case(
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern in a union beside a recursive reference with a required key"
+)]
+#[test_case(
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a pattern in a union beside two recursive references"
 )]
 // The match of the pattern against the value takes more steps than the pattern engine allows.
 #[test_case(
@@ -6905,6 +7093,34 @@ fn an_operand_mismatch_says_what_disagreed(mismatch: OperandMismatch, expected: 
     Satisfiability::No;
     "a window narrower than its own step"
 )]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"$ref": "#/$defs/flag"}, "minContains": 2, "$defs": {"flag": {"type": "boolean"}}}),
+    Satisfiability::Yes;
+    "both booleans fill an array of distinct flags"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": ["null", "boolean"]}, "minContains": 3}),
+    Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
+    "distinct elements needing every value of two types"
+)]
+#[test_case(
+    &json!({"type": "array", "uniqueItems": true, "contains": {"type": ["boolean", "array"]}, "minContains": 4}),
+    Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
+    "more distinct elements than there are booleans"
+)]
+#[test_case(
+    &json!({
+        "$ref": "#/$defs/T",
+        "$defs": {"T": {
+            "type": "object",
+            "required": ["a"],
+            "properties": {"b": {"$ref": "#/$defs/T"}},
+            "not": {"type": "object", "propertyNames": {"pattern": "^a"}}
+        }}
+    }),
+    Satisfiability::Yes;
+    "a recursive object needing a key outside a pattern"
+)]
 fn satisfiability_results(schema: &Value, expected: Satisfiability) {
     assert_eq!(
         canonicalize(schema)
@@ -7921,6 +8137,12 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"type": "array", "items": {"type": "string", "pattern": "^ab"}}),
     Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible);
     "a prefixItems entry with a pattern wider than the items it is compared with"
+)]
+#[test_case(
+    &nested_under_required_properties(json!({"type": "string", "maxLength": 3}), 40),
+    &nested_under_required_properties(json!({"type": "string"}), 40),
+    Containment::No;
+    "a length limit forty properties deep"
 )]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
@@ -9393,6 +9615,8 @@ fn draft_4_holds_a_whole_number_that_is_no_integer(schema: &Value) {
 #[test_case(&json!({"type": "integer", "minimum": 0, "multipleOf": 5}); "a restricted integer")]
 #[test_case(&json!({"type": "object", "properties": {"count": {"$ref": "#/definitions/count"}}, "required": ["count"], "definitions": {"count": {"type": "integer"}}}); "an integer behind a reference")]
 #[test_case(&json!({"type": "array", "items": {"type": "integer"}, "minItems": 1}); "an integer inside an array")]
+#[test_case(&json!({"anyOf": [{"type": "integer", "minimum": 0}, {"type": "string", "maxLength": 3}]}); "an integer in a union of branches")]
+#[test_case(&json!({"allOf": [{"$ref": "#/definitions/node"}, {"type": ["integer", "object"]}], "definitions": {"node": {"properties": {"next": {"$ref": "#/definitions/node"}}}}}); "an integer beside a recursive reference")]
 fn covers_tells_a_draft_4_integer_from_a_later_one(schema: &Value) {
     let draft4 = under(Draft::Draft4, schema);
     let draft7 = under(Draft::Draft7, schema);
@@ -9520,6 +9744,16 @@ fn subtract_writes_a_difference_with_draft_4_under_draft_4() {
     }),
     Draft::Draft7, &json!({"type": "null"});
     "a count in a oneOf branch against draft 7"
+)]
+#[test_case(
+    Draft::Draft7, &json!({"not": {"type": "object", "propertyNames": {"maxLength": 3}}}),
+    Draft::Draft4, &json!({"type": "null"});
+    "a limit on key length under a negated object against draft 4"
+)]
+#[test_case(
+    Draft::Draft202012, &json!({"not": {"type": "object", "patternProperties": {"^x": {"type": "array", "contains": {"type": "string"}, "minContains": 2}}}}),
+    Draft::Draft7, &json!({"type": "null"});
+    "a count under patternProperties of a negated object against draft 7"
 )]
 fn subtract_declines_a_difference_the_earlier_draft_cannot_write(
     left_draft: Draft,

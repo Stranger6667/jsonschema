@@ -78,6 +78,14 @@ def test_pattern_syntax(options, syntax, expected, schema, instance):
 
 
 @pytest.mark.parametrize("options", [FancyRegexOptions, RegexOptions], ids=["fancy_regex", "regex"])
+@pytest.mark.parametrize(("instance", "expected"), [("abcdee", True), ("abcde", False)])
+def test_dfa_size_limit_does_not_change_matches(options, instance, expected):
+    validator = jsonschema_rs.validator_for({"pattern": "^(ab|cd)+e{2,3}$"}, pattern_options=options(dfa_size_limit=1))
+
+    assert validator.is_valid(instance) is expected
+
+
+@pytest.mark.parametrize("options", [FancyRegexOptions, RegexOptions], ids=["fancy_regex", "regex"])
 def test_unknown_pattern_syntax(options):
     with pytest.raises(ValueError, match="Unknown pattern syntax: 'pcre'. Expected 'ecma262' or 'engine'"):
         options(syntax="pcre")
