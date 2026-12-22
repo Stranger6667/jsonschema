@@ -823,8 +823,8 @@ RSpec.describe "JSONSchema.canonicalize" do
   end
 
   it "returns the reason from coverage where it is undecided" do
-    any_duration = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$" })
-    seconds_or_minutes = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^(\\d+)(s|m)$" })
+    any_duration = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$" })
+    seconds_or_minutes = JSONSchema.canonicalize({ "type" => "string", "pattern" => "^\\b(\\d+)(s|m)$" })
     expect(any_duration.covers(seconds_or_minutes))
       .to be(JSONSchema::Canonical::UnknownContainmentReason::COUNTEREXAMPLE_NOT_FOUND)
   end

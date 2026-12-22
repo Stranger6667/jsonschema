@@ -747,5 +747,90 @@
       {"data": "\ud83d\ude00", "valid": true},
       {"data": "a", "valid": false}
     ]
+  },
+  {
+    "description": "a pattern every string of another pattern matches says nothing beside it",
+    "schemas": [
+      {"type": "string", "allOf": [{"pattern": "^[a-z]+$"}, {"pattern": "^[a-c]+$"}]},
+      {"type": "string", "pattern": "^[a-c]+$"}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^[a-c]+$"
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "abc", "valid": true},
+      {"data": "abd", "valid": false},
+      {"data": "", "valid": false}
+    ]
+  },
+  {
+    "description": "a pattern beside the negation of a pattern every string of it matches accepts nothing",
+    "schema": {"type": "string", "pattern": "^ab", "not": {"pattern": "^a"}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
+    "tests": [
+      {"data": "ab", "valid": false},
+      {"data": "b", "valid": false}
+    ]
+  },
+  {
+    "description": "an excluded pattern matching only strings another excluded pattern matches says nothing beside it",
+    "schemas": [
+      {"type": "string", "allOf": [{"not": {"pattern": "^a"}}, {"not": {"pattern": "^ab"}}]},
+      {"type": "string", "allOf": [{"not": {"pattern": "^a"}}]}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "allOf": [{"not": {"pattern": "^a"}}]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "b", "valid": true},
+      {"data": "ab", "valid": false},
+      {"data": "ac", "valid": false}
+    ]
+  },
+  {
+    "description": "a string branch whose pattern matches only strings another branch's pattern matches adds nothing beside it",
+    "schemas": [
+      {"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^ab"}]},
+      {"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^ab", "not": {"pattern": "b$"}}]},
+      {"type": "string", "pattern": "^a"}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^a"
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "ab", "valid": true},
+      {"data": "b", "valid": false}
+    ]
+  },
+  {
+    "description": "a string branch narrower than another under the same number of keywords adds nothing beside it",
+    "schemas": [
+      {"anyOf": [{"type": "string", "pattern": "a|b", "not": {"pattern": "^a"}}, {"type": "string", "maxLength": 1, "pattern": "^[ab]+$", "not": {"pattern": "^a"}}]},
+      {"type": "string", "pattern": "a|b", "not": {"pattern": "^a"}}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "a|b",
+      "allOf": [{"not": {"pattern": "^a"}}]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "b", "valid": true},
+      {"data": "ba", "valid": true},
+      {"data": "a", "valid": false},
+      {"data": "c", "valid": false}
+    ]
   }
 ]

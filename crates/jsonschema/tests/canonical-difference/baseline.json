@@ -34,8 +34,7 @@
       "type": "string",
       "pattern": "^a+$"
     },
-    "relation": "narrow",
-    "pending": ["new-old"]
+    "relation": "narrow"
   },
   {
     "description": "pattern added",

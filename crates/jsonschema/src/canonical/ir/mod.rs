@@ -595,8 +595,8 @@ pub(crate) struct StringLeaf {
     pub(crate) lengths: LengthBounds,
     /// Sorted, deduplicated. A string must match every pattern.
     pub(crate) patterns: Vec<Arc<str>>,
-    /// Sorted, deduplicated. A string must match none of these patterns. Only syntactic equality
-    /// against `patterns` is decided, so a leaf can be built and still accept nothing.
+    /// Sorted, deduplicated. A string must match none of these patterns. A leaf can be built and
+    /// still accept nothing where no inclusion between its patterns is decided.
     pub(crate) excluded_patterns: Vec<Arc<str>>,
     /// Sorted, deduplicated. A string must satisfy every format. Empty unless formats assert.
     pub(crate) formats: Vec<StringFormat>,

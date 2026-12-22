@@ -42,7 +42,7 @@ impl StringLeaves {
                 break;
             }
         }
-        drop_covered(&mut self.leaves);
+        drop_covered(&mut self.leaves, |narrow, wide| narrow == wide);
         self.canonical = true;
         // `is_empty` reads the batch without canonicalizing, which relies on this.
         debug_assert_eq!(
@@ -77,6 +77,16 @@ impl StringLeaves {
     /// Merging never removes the last leaf, so this reads the batch without canonicalizing.
     pub(crate) fn is_empty(&self) -> bool {
         self.leaves.is_empty()
+    }
+
+    /// Drop a leaf whose strings another leaf accepts, reading a required pattern as matching only
+    /// strings another one matches where `within` says so.
+    pub(crate) fn drop_covered_by_patterns(
+        &mut self,
+        within: impl Fn(&Arc<str>, &Arc<str>) -> bool,
+    ) {
+        self.canonicalize();
+        drop_covered(&mut self.leaves, within);
     }
 
     pub(crate) fn as_slice(&mut self) -> &[StringLeaf] {
@@ -293,65 +303,74 @@ fn flush_group(
 ///         {"type": "string", "minLength": 2},
 ///         {"type": "string", "minLength": 2, "pattern": "^a"}
 ///       ]  =>  {"type": "string", "minLength": 2}
-fn drop_covered(leaves: &mut Vec<StringLeaf>) {
+/// `within(narrow, wide)` says whether every string the required pattern `narrow` matches, `wide`
+/// matches too.
+fn drop_covered(leaves: &mut Vec<StringLeaf>, within: impl Fn(&Arc<str>, &Arc<str>) -> bool) {
     if leaves.len() < 2 {
         return;
     }
+    let covers = |wide: &StringLeaf, narrow: &StringLeaf| {
+        wide.lengths.covers(&narrow.lengths)
+            && wide
+                .patterns
+                .iter()
+                .all(|pattern| narrow.patterns.iter().any(|kept| within(kept, pattern)))
+            && wide
+                .excluded_patterns
+                .iter()
+                .all(|pattern| narrow.excluded_patterns.contains(pattern))
+            && wide
+                .formats
+                .iter()
+                .all(|format| narrow.formats.contains(format))
+            && wide
+                .excluded_formats
+                .iter()
+                .all(|format| narrow.excluded_formats.contains(format))
+            && wide
+                .content_media_types
+                .iter()
+                .all(|media_type| narrow.content_media_types.contains(media_type))
+            && wide.content_encodings.iter().all(|encoding| {
+                narrow.content_encodings.contains(encoding)
+                    || narrow
+                        .encoded_contents
+                        .iter()
+                        .any(|content| content.encoding == *encoding)
+            })
+            && wide
+                .encoded_contents
+                .iter()
+                .all(|content| narrow.encoded_contents.contains(content))
+            && wide
+                .excluded
+                .iter()
+                .all(|value| narrow.excluded.contains(value))
+    };
+    // Encoded content counts as two keywords, so an encoding alone, which covers it, always has
+    // fewer.
+    let keyword_count = |leaf: &StringLeaf| {
+        leaf.patterns.len()
+            + leaf.excluded_patterns.len()
+            + leaf.formats.len()
+            + leaf.excluded_formats.len()
+            + leaf.content_media_types.len()
+            + leaf.content_encodings.len()
+            + 2 * leaf.encoded_contents.len()
+            + leaf.excluded.len()
+    };
     let mut keep = vec![true; leaves.len()];
     for (index, leaf) in leaves.iter().enumerate() {
         for (other_index, other) in leaves.iter().enumerate() {
             if index == other_index || !keep[other_index] || !keep[index] {
                 continue;
             }
-            let wider = other.lengths.covers(&leaf.lengths)
-                && other
-                    .patterns
-                    .iter()
-                    .all(|pattern| leaf.patterns.contains(pattern))
-                && other
-                    .excluded_patterns
-                    .iter()
-                    .all(|pattern| leaf.excluded_patterns.contains(pattern))
-                && other
-                    .formats
-                    .iter()
-                    .all(|format| leaf.formats.contains(format))
-                && other
-                    .excluded_formats
-                    .iter()
-                    .all(|format| leaf.excluded_formats.contains(format))
-                && other
-                    .content_media_types
-                    .iter()
-                    .all(|media_type| leaf.content_media_types.contains(media_type))
-                && other.content_encodings.iter().all(|encoding| {
-                    leaf.content_encodings.contains(encoding)
-                        || leaf
-                            .encoded_contents
-                            .iter()
-                            .any(|content| content.encoding == *encoding)
-                })
-                && other
-                    .encoded_contents
-                    .iter()
-                    .all(|content| leaf.encoded_contents.contains(content))
-                && other
-                    .excluded
-                    .iter()
-                    .all(|value| leaf.excluded.contains(value));
-            // Encoded content counts as two keywords, so an encoding alone, which covers it, always
-            // has fewer.
-            let keyword_count = |leaf: &StringLeaf| {
-                leaf.patterns.len()
-                    + leaf.excluded_patterns.len()
-                    + leaf.formats.len()
-                    + leaf.excluded_formats.len()
-                    + leaf.content_media_types.len()
-                    + leaf.content_encodings.len()
-                    + 2 * leaf.encoded_contents.len()
-                    + leaf.excluded.len()
-            };
-            if wider && (keyword_count(other) < keyword_count(leaf) || index > other_index) {
+            // Two leaves accepting the same strings keep the one written with fewer keywords.
+            if covers(other, leaf)
+                && (!covers(leaf, other)
+                    || keyword_count(other) < keyword_count(leaf)
+                    || index > other_index)
+            {
                 keep[index] = false;
             }
         }

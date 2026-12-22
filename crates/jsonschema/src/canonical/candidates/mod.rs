@@ -131,7 +131,9 @@ fn search_on_one_value<'a>(
             .try_for_each(|value| visit(value.as_value().clone())),
         SchemaKind::MultiType(set) => set.iter().try_for_each(|ty| visit(shortest_instance(ty))),
         SchemaKind::TypedGroup { body, .. } => walk.same_value(body, visit),
-        SchemaKind::String(leaf) => string::string(leaf.get()).into_iter().try_for_each(visit),
+        SchemaKind::String(leaf) => string::string(leaf.get(), ctx)
+            .into_iter()
+            .try_for_each(visit),
         SchemaKind::Integer(leaf) => number::integer(leaf.get(), visit),
         SchemaKind::Number(leaf) => number::number(leaf.get(), visit),
         SchemaKind::Array(leaf) => array::array(leaf.get(), &walk, visit),
