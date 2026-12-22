@@ -9480,6 +9480,8 @@ fn covers_reads_a_pointer_through_the_pointers_its_target_holds() {
 #[test_case(&one_of_tagged_objects(19, false, false), &one_of_tagged_objects(18, false, false), Containment::Yes, Containment::No; "an alternative removed from a wide oneOf without type")]
 #[test_case(&one_of_references_to_form_inputs(&[]), &one_of_references_to_form_inputs(&["time"]), Containment::Yes, Containment::Yes; "type added to one referenced alternative of a oneOf")]
 #[test_case(&document_of_nested_documents(20, &["kind", "object", "field"]), &document_of_nested_documents(20, &["kind", "object", "field", "span"]), Containment::Yes, Containment::No; "a required property added to a node of a document that many nodes hold again")]
+#[test_case(&json!({"type": "object", "properties": {"child": {"$ref": "#"}}}), &json!({"type": "object", "properties": {"child": {"type": "string"}}}), Containment::No, Containment::No; "a property holding the root narrowed to a string")]
+#[test_case(&json!({"$dynamicAnchor": "node", "type": "object", "properties": {"children": {"type": "array", "items": {"$dynamicRef": "#node"}}}, "$defs": {"leaf": {"$dynamicAnchor": "leaf", "type": "string"}}}), &json!({"$dynamicAnchor": "node", "type": "object", "properties": {"children": {"type": "array", "items": {"$dynamicRef": "#leaf"}}}, "$defs": {"leaf": {"$dynamicAnchor": "leaf", "type": "string"}}}), Containment::No, Containment::No; "a dynamic reference switched from the root to another anchor")]
 fn covers_results_in_both_directions(
     first: &Value,
     second: &Value,

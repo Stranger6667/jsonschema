@@ -8,6 +8,10 @@
 - `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 
+#### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
+
+- For a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added
