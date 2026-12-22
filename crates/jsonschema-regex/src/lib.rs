@@ -9,8 +9,8 @@ use std::{borrow::Cow, fmt::Write, ops::Range};
 
 use regex_syntax::{
     ast::{
-        self, parse::Parser, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind, GroupKind,
-        Literal, LiteralKind, Repetition, RepetitionKind, RepetitionRange, Span,
+        self, parse::Parser, AssertionKind, Ast, ClassPerl, ClassPerlKind, ClassSetItem, ErrorKind,
+        GroupKind, Literal, LiteralKind, Repetition, RepetitionKind, RepetitionRange, Span,
         SpecialLiteralKind, Visitor,
     },
     hir::{Class, Hir, HirKind},
@@ -24,6 +24,7 @@ pub use syntax::is_valid_ecma_regex;
 use syntax::{Construct, ConstructKind};
 
 /// Convert ECMA Script 262 regex to Rust regex on the best effort basis.
+/// For the `regex` crate, use [`to_standard_regex`].
 ///
 /// Lookarounds and backreferences are written for `fancy-regex`: a backreference to a group that
 /// has not matched matches the empty string, as in ECMA 262.
@@ -33,6 +34,23 @@ use syntax::{Construct, ConstructKind};
 /// Errors are returned on unsupported or invalid regular expressions.
 #[allow(clippy::result_unit_err)]
 pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
+    translate(pattern, false)
+}
+
+/// Convert ECMA Script 262 regex to the syntax of the `regex` crate on the best effort basis.
+///
+/// `\b` and `\B` count only ASCII letters, digits and `_` as word characters. Under `i`, ECMA 262
+/// adds U+017F and U+212A, which the `regex` crate cannot express.
+///
+/// # Errors
+///
+/// Errors are returned on unsupported or invalid regular expressions.
+#[allow(clippy::result_unit_err)]
+pub fn to_standard_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
+    translate(pattern, true)
+}
+
+fn translate(pattern: &str, ascii_word_boundaries: bool) -> Result<Cow<'_, str>, ()> {
     let mut pattern = match surrogates::rewrite_surrogate_escapes(pattern) {
         Cow::Borrowed(pattern) => escape_class_set_syntax(pattern),
         Cow::Owned(written) => Cow::Owned(escape_class_set_syntax(&written).into_owned()),
@@ -81,7 +99,11 @@ pub fn to_rust_regex(pattern: &str) -> Result<Cow<'_, str>, ()> {
     let (edits, lookarounds) = backtracking.map_or_else(Default::default, |backtracking| {
         (backtracking.edits, backtracking.lookarounds)
     });
-    ast::visit(&ast, Ecma262Translator::new(pattern, edits, lookarounds)).map_err(|_| ())
+    ast::visit(
+        &ast,
+        Ecma262Translator::new(pattern, edits, lookarounds, ascii_word_boundaries),
+    )
+    .map_err(|_| ())
 }
 
 /// The bytes of an ECMA 262 character escape the parser rejects, and the character it stands for.
@@ -332,14 +354,22 @@ struct Ecma262Translator<'a> {
     edits: Vec<Edit>,
     /// Where each lookaround starts.
     lookarounds: Vec<usize>,
+    /// Whether `\b` and `\B` are written with the inline flag only the `regex` crate reads.
+    ascii_word_boundaries: bool,
 }
 
 impl<'a> Ecma262Translator<'a> {
-    fn new(pattern: Cow<'a, str>, edits: Vec<Edit>, lookarounds: Vec<usize>) -> Self {
+    fn new(
+        pattern: Cow<'a, str>,
+        edits: Vec<Edit>,
+        lookarounds: Vec<usize>,
+        ascii_word_boundaries: bool,
+    ) -> Self {
         Self {
             pattern,
             edits,
             lookarounds,
+            ascii_word_boundaries,
         }
     }
 
@@ -482,6 +512,11 @@ impl<'a> Visitor for Ecma262Translator<'a> {
     }
     fn visit_post(&mut self, ast: &Ast) -> Result<(), Self::Err> {
         match ast {
+            Ast::Assertion(assertion) if self.ascii_word_boundaries => match assertion.kind {
+                AssertionKind::WordBoundary => self.replace_impl(&assertion.span, r"(?-u:\b)"),
+                AssertionKind::NotWordBoundary => self.replace_impl(&assertion.span, r"(?-u:\B)"),
+                _ => {}
+            },
             Ast::ClassPerl(perl) => {
                 self.replace(perl);
             }

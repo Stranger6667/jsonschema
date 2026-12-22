@@ -381,6 +381,78 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
+    #[test_case(r"^(\w)\b\W$", "aβ", true; "word boundary before a non-ASCII letter")]
+    #[test_case(r"^a\b.$", "ab", false; "no word boundary between ASCII letters")]
+    #[test_case(r"^a\B.$", "aβ", false; "negated word boundary before a non-ASCII letter")]
+    #[test_case(r"^a\B.$", "ab", true; "negated word boundary between ASCII letters")]
+    #[test_case(r"^\bK\b$", "K", true; "word boundary at both ends")]
+    #[test_case(r"^\B\W\B$", "é", true; "negated word boundary at both ends")]
+    #[test_case(r"^\B$", "", true; "negated word boundary on empty input")]
+    #[test_case(r"^\B\W+\B$", "ßéİſ\u{212a}", true; "no folding without ignore case")]
+    #[test_case(r"^\\b\\B$", r"\b\B", true; "escaped backslashes before b and B")]
+    #[test_case(r"^(?i:(?-i:\b)\w)$", "ſ", false; "word boundary inside a disabled modifier")]
+    #[test_case(r"^(?i:\w)\b$", "\u{212a}", false; "word boundary after a modifier group")]
+    #[test_case(r"^a\b(?i:β\b)$", "aβ", false; "ignore case on the last boundary")]
+    #[test_case(r"^(?i:a\B)β\B$", "aβ", false; "ignore case on the first negated boundary")]
+    #[test_case(r"(?i)\bfoo\b", "Fooβ", true; "ignore case before a non-ASCII letter")]
+    #[test_case(r"(?i)^a\B.$", "Aβ", false; "ignore case with a negated word boundary")]
+    #[test_case(r"^a\b(?i:.\b)", "aβa", true; "word boundaries inside and outside a modifier group")]
+    #[test_case(r"^((?i)a)\b.$", "aβ", true; "standalone flag ends with its group")]
+    #[test_case(r"(?i)^a(?-i)\b.$", "aβ", true; "standalone flag disabled")]
+    #[test_case(r"\B", "aβa", false; "no empty match inside a UTF-8 character")]
+    #[test_case(r"^[\b]\ba$", "\x08a", true; "backspace before a word boundary")]
+    fn regex_word_boundary(pattern: &str, text: &str, expected: bool) {
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::regex())
+            .build(&json!({"pattern": pattern}))
+            .unwrap();
+        assert_eq!(validator.is_valid(&json!(text)), expected);
+    }
+
+    #[test]
+    fn engine_syntax_retains_unicode_word_boundary() {
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::regex().syntax(PatternSyntax::Engine))
+            .build(&json!({"pattern": r"^a\b."}))
+            .unwrap();
+        assert!(!validator.is_valid(&json!("aβ")));
+        assert!(validator.is_valid(&json!("a!")));
+    }
+
+    #[test]
+    fn word_boundary_in_property_names() {
+        let schema = json!({"patternProperties": {r"^a\b": false}});
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::regex())
+            .build(&schema)
+            .unwrap();
+        assert!(!validator.is_valid(&json!({"aβ": 1})));
+        assert!(validator.is_valid(&json!({"ab": 1})));
+    }
+
+    #[test]
+    fn fancy_word_boundary_matches_with_backtrack_limit_one() {
+        let schema = json!({"pattern": r"\bfoo\b"});
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
+            .build(&schema)
+            .unwrap();
+        assert!(validator.is_valid(&json!("a foo")));
+    }
+
+    #[test]
+    fn word_boundary_keeps_the_size_limit() {
+        let schema = json!({"pattern": r"^\b[a-z]{256}$"});
+        crate::options()
+            .with_pattern_options(PatternOptions::regex().size_limit(100_000))
+            .build(&schema)
+            .unwrap();
+        assert!(crate::options()
+            .with_pattern_options(PatternOptions::regex().size_limit(100))
+            .build(&schema)
+            .is_err());
+    }
+
     // Leading lookaheads must all hold at the start, then the rest must match from there.
     #[test_case(r"^(?=[^!*,;{}[\]~\n]+$)(?=(.*\w)).+$", "word", true; "class and word")]
     #[test_case(r"^(?=[^!*,;{}[\]~\n]+$)(?=(.*\w)).+$", "a,b", false; "excluded character")]

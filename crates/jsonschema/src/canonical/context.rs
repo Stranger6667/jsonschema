@@ -919,7 +919,7 @@ fn intersection_key(left: Schema, right: Schema) -> (Schema, Schema) {
 fn compile(options: PatternEngineOptions, pattern: &str) -> Option<CompiledMatcher> {
     let syntax = options.syntax();
     let translated = match syntax {
-        PatternSyntax::Ecma262 => jsonschema_regex::to_rust_regex(pattern).ok()?,
+        PatternSyntax::Ecma262 => options.translate(pattern).ok()?,
         PatternSyntax::Engine => Cow::Borrowed(pattern),
     };
     match options {

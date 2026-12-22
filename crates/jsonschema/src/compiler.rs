@@ -783,7 +783,7 @@ impl<'a, F: Json> Context<'a, F> {
             return Ok(Arc::clone(&entry.translated));
         }
         let translated = match self.config.pattern_options().syntax() {
-            PatternSyntax::Ecma262 => Arc::<str>::from(jsonschema_regex::to_rust_regex(pattern)?),
+            PatternSyntax::Ecma262 => Arc::from(self.config.pattern_options().translate(pattern)?),
             PatternSyntax::Engine => Arc::from(pattern),
         };
         self.shared.pattern_cache.borrow_mut().insert(

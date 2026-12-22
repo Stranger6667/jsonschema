@@ -3118,6 +3118,29 @@ struct LookaroundPatternValidator;
 )]
 struct RegexEnginePatternValidator;
 
+#[jsonschema::validator(schema = r#"{"pattern":"^a\\b."}"#)]
+struct FancyWordBoundary;
+
+#[test]
+fn generated_fancy_word_boundary() {
+    assert!(FancyWordBoundary::is_valid(&serde_json::json!("a!")));
+    assert!(!FancyWordBoundary::is_valid(&serde_json::json!("ab")));
+}
+
+#[jsonschema::validator(
+    schema = r#"{"pattern":"^a\\B."}"#,
+    pattern_options = { engine = regex }
+)]
+struct NonWordBoundary;
+
+#[test_case("aβ", true)]
+#[test_case("ab", false)]
+fn generated_word_boundary(text: &str, boundary: bool) {
+    let instance = serde_json::json!(text);
+
+    assert_eq!(NonWordBoundary::is_valid(&instance), !boundary);
+}
+
 #[jsonschema::validator(
     schema = r#"{"type":"string","pattern":"^ab+$"}"#,
     pattern_options = {

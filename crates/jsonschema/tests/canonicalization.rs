@@ -12987,6 +12987,15 @@ fn pattern_syntax(schema: &Value, syntax: PatternSyntax, expected: &Value) {
     assert_eq!(&output, expected);
 }
 
+#[test]
+fn regex_word_boundary_in_a_constant() {
+    let canonical = options()
+        .with_pattern_options(PatternOptions::regex())
+        .canonicalize(&json!({"const": "aβ", "pattern": r"^a\b"}))
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
+
 // The fancy-regex engine reads its own syntax with its own parser, so no length is derived there.
 #[test_case(options(), Satisfiability::No; "default engine")]
 #[test_case(options().with_pattern_options(PatternOptions::regex()), Satisfiability::No; "regex engine")]
