@@ -7989,6 +7989,42 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     "maxContains no longer than maxItems allows"
 )]
 #[test_case(
+    &json!({"type": "array", "contains": {"type": "object", "additionalProperties": false}, "minContains": 0, "maxContains": 1}),
+    &json!({"type": "array", "contains": {"type": "object", "properties": {"value": {"type": "string"}}, "additionalProperties": false}, "minContains": 0, "maxContains": 1}),
+    Containment::Yes;
+    "maxContains beside a contains widened by an optional property"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "object", "properties": {"value": {"type": "string"}}, "additionalProperties": false}, "minContains": 0, "maxContains": 1}),
+    &json!({"type": "array", "contains": {"type": "object", "additionalProperties": false}, "minContains": 0, "maxContains": 1}),
+    Containment::No;
+    "maxContains reached sooner once contains is widened by an optional property"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"const": 1}, "minContains": 0, "maxContains": 2}),
+    &json!({"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}),
+    Containment::Yes;
+    "maxContains over a narrower contains"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}),
+    &json!({"type": "array", "contains": {"const": 1}, "minContains": 0, "maxContains": 1}),
+    Containment::No;
+    "maxContains over a wider contains"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"type": "integer"}, "minContains": 2}),
+    &json!({"type": "array", "contains": {"const": 1}, "minContains": 2}),
+    Containment::Yes;
+    "minContains over a wider contains"
+)]
+#[test_case(
+    &json!({"type": "array", "contains": {"const": 1}, "minContains": 2}),
+    &json!({"type": "array", "contains": {"type": "integer"}, "minContains": 2}),
+    Containment::No;
+    "minContains over a narrower contains"
+)]
+#[test_case(
     &json!({
         "items": {"$ref": "#/$defs/sable"},
         "$defs": {

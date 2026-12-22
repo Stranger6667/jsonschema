@@ -3915,6 +3915,7 @@ pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> 
     if !normalize_contains(&mut leaf) {
         return Schema::falsy();
     }
+    drop_implied_contains(&mut leaf, ctx);
     normalize_items(&mut leaf);
     if !reconcile_contains_window(&mut leaf, ctx) {
         return Schema::falsy();
@@ -4074,6 +4075,68 @@ fn normalize_contains(leaf: &mut ArrayLeaf) -> bool {
         leaf.contains.push(requirement);
     }
     true
+}
+
+/// Drop each `contains` keyword another one implies: one over a narrower schema counts at most as
+/// many elements, and one over a wider schema at least as many.
+/// ```text
+/// e.g.  {"type": "array", "allOf": [
+///         {"contains": {"const": 1}, "minContains": 0, "maxContains": 1},
+///         {"contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
+///       ]}  =>  {"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
+///
+///       {"type": "array", "allOf": [
+///         {"contains": {"type": "integer"}, "minContains": 2},
+///         {"contains": {"const": 1}, "minContains": 2}
+///       ]}  =>  {"type": "array", "contains": {"const": 1}, "minContains": 2}
+/// ```
+fn drop_implied_contains(leaf: &mut ArrayLeaf, ctx: &CanonicalizationContext) {
+    let mut index = 0;
+    while index < leaf.contains.len() {
+        let implied =
+            leaf.contains.iter().enumerate().any(|(other, by)| {
+                other != index && contains_implies(by, &leaf.contains[index], ctx)
+            });
+        if implied {
+            leaf.contains.remove(index);
+        } else {
+            index += 1;
+        }
+    }
+}
+
+/// Whether every array `by` accepts holds a count of elements matching `implied` inside its window.
+fn contains_implies(
+    by: &ContainsConstraint,
+    implied: &ContainsConstraint,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    // Every element matching `implied` matches `by`, so its count stays under `by`'s maximum.
+    let below_maximum = implied.effective_minimum().is_zero()
+        && by
+            .maximum
+            .as_ref()
+            .zip(implied.maximum.as_ref())
+            .is_some_and(|(by_maximum, maximum)| by_maximum <= maximum)
+        && schema_within(&implied.schema, &by.schema, ctx);
+    // Every element matching `by` matches `implied`, so its count stays over `by`'s minimum.
+    let above_minimum = implied.maximum.is_none()
+        && implied.effective_minimum() <= by.effective_minimum()
+        && schema_within(&by.schema, &implied.schema, ctx);
+    below_maximum || above_minimum
+}
+
+/// Whether `wide` accepts every value `narrow` accepts, proven by their exact intersection being
+/// `narrow`.
+fn schema_within(narrow: &Schema, wide: &Schema, ctx: &CanonicalizationContext) -> bool {
+    // A keyword no checker covers reads as satisfied in the intersection, which a validator with
+    // that checker may not do - unless `narrow` holds it too.
+    if !uncheckable_string_keywords(wide, ctx).is_subset(&uncheckable_string_keywords(narrow, ctx))
+    {
+        return false;
+    }
+    let (intersection, inexact) = ctx.probe(|| intersect(narrow.clone(), wide.clone(), ctx));
+    !inexact && intersection == *narrow
 }
 
 /// Check the `contains` keywords against the final length window: matching elements are

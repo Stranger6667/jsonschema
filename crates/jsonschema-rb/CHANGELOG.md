@@ -6,6 +6,9 @@
 
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.
+- `JSONSchema.canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
+- `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `contains` widened beside its `maxContains`.
+- `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.

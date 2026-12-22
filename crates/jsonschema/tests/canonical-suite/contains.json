@@ -632,8 +632,7 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "array",
       "maxItems": 1,
-      "contains": {"type": "integer"},
-      "allOf": [{"contains": {"const": 1}}]
+      "contains": {"const": 1}
     },
     "satisfiable": true,
     "tests": [
@@ -662,6 +661,98 @@
       {"data": [1], "valid": true},
       {"data": [1.0], "valid": false},
       {"data": [2], "valid": false},
+      {"data": [], "valid": false}
+    ]
+  },
+  {
+    "description": "a maxContains over a narrower contains says nothing beside the same maxContains over a wider one",
+    "schemas": [
+      {
+        "type": "array",
+        "allOf": [
+          {"contains": {"const": 1}, "minContains": 0, "maxContains": 1},
+          {"contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
+        ]
+      },
+      {"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "array",
+      "contains": {"type": "integer"},
+      "minContains": 0,
+      "maxContains": 1
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": [], "valid": true},
+      {"data": [1, "a"], "valid": true},
+      {"data": [1, 2], "valid": false},
+      {"data": [2, 3], "valid": false}
+    ]
+  },
+  {
+    "description": "a minContains over a wider contains says nothing beside the same minContains over a narrower one",
+    "schemas": [
+      {
+        "type": "array",
+        "allOf": [
+          {"contains": {"type": "integer"}, "minContains": 2},
+          {"contains": {"const": 1}, "minContains": 2}
+        ]
+      },
+      {"type": "array", "contains": {"const": 1}, "minContains": 2}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "array",
+      "contains": {"const": 1},
+      "minContains": 2
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": [1, 1], "valid": true},
+      {"data": [1, 2], "valid": false},
+      {"data": [2, 3], "valid": false}
+    ]
+  },
+  {
+    "description": "overlapping contains that neither implies both stay, and one element satisfying both leaves the length alone",
+    "schema": {
+      "type": "array",
+      "maxItems": 1,
+      "allOf": [{"contains": {"type": "integer"}}, {"contains": {"type": "number", "minimum": 0}}]
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "array",
+      "maxItems": 1,
+      "contains": {"type": "integer"},
+      "allOf": [{"contains": {"type": "number", "minimum": 0}}]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": [1], "valid": true},
+      {"data": [-1], "valid": false},
+      {"data": [0.5], "valid": false}
+    ]
+  },
+  {
+    "description": "a contains over a format without a checker stays beside a narrower contains",
+    "schema": {
+      "type": "array",
+      "allOf": [{"contains": {"const": "x"}}, {"contains": {"type": "string", "format": "only-ok"}}]
+    },
+    "validate_formats": true,
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "array",
+      "contains": {"type": "string", "format": "only-ok"},
+      "allOf": [{"contains": {"const": "x"}}]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": ["x"], "valid": true},
       {"data": [], "valid": false}
     ]
   }
