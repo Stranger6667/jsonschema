@@ -1,4 +1,4 @@
-use std::{ptr, sync::Arc};
+use std::{mem, ptr, sync::Arc};
 
 use crate::{compiler, options::ValidationOptions};
 use ahash::{AHashMap, AHashSet};
@@ -151,8 +151,12 @@ fn ensure_embedded_ids(
     let uri_value = Value::String(uri.to_owned());
 
     match obj.get_mut(embedded_keyword) {
-        // A fragment alone is an anchor, not the identifier of the resource
-        Some(Value::String(id)) if !id.starts_with('#') => uri.clone_into(id),
+        Some(Value::String(id)) => {
+            let id = mem::replace(id, uri.to_owned());
+            if id.len() > 1 && id.starts_with('#') {
+                keep_anchor(obj, uri, &id, embedded_draft);
+            }
+        }
         Some(_) => {}
         None => {
             obj.insert(embedded_keyword.to_string(), uri_value.clone());
@@ -160,6 +164,22 @@ fn ensure_embedded_ids(
     }
     if root_keyword != embedded_keyword {
         obj.entry(root_keyword.to_string()).or_insert(uri_value);
+    }
+}
+
+/// Keep `anchor`, the identifier of `obj` before `uri` took its place, pointing at `obj`. Drafts 4-7
+/// write an anchor in the identifier keyword, which holds one value.
+fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Draft) {
+    if !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
+        return;
+    }
+    let definitions = obj
+        .entry(definitions_keyword(draft))
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Value::Object(definitions) = definitions {
+        definitions
+            .entry(format!("{uri}{anchor}"))
+            .or_insert_with(|| json!({draft.id_keyword(): anchor, "allOf": [{"$ref": "#"}]}));
     }
 }
 
