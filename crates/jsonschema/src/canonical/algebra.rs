@@ -6790,6 +6790,10 @@ fn string_leaf_accepts_text(
     text: &str,
     uncheckable: UncheckableKeyword,
 ) -> Verdict {
+    debug_assert!(
+        leaf.excluded.windows(2).all(|pair| pair[0] < pair[1]),
+        "excluded strings must be sorted and distinct for the binary search"
+    );
     let length = BoundCardinality::from(bytecount::num_chars(text.as_bytes()) as u64);
     if !leaf.lengths.contains(&length)
         || !matchers
@@ -6800,7 +6804,10 @@ fn string_leaf_accepts_text(
             .excluded_patterns
             .iter()
             .any(|regex| matchers.ctx.matches(regex, text))
-        || leaf.excluded.iter().any(|value| value.as_ref() == text)
+        || leaf
+            .excluded
+            .binary_search_by(|value| value.as_ref().cmp(text))
+            .is_ok()
     {
         return Verdict::Rejects;
     }

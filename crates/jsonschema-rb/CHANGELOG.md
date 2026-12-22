@@ -14,6 +14,10 @@
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 
+### Performance
+
+- `CanonicalSchema#covers` and `CanonicalSchema#subtract` up to 130x faster for string `enum`s with many values.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added
