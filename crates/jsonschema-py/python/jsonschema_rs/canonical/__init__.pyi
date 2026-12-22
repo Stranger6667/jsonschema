@@ -139,6 +139,7 @@ class StringView:
         "content_media_types",
         "content_encodings",
         "excluded",
+        "encoded_contents",
     )
     @property
     def min_length(self) -> int | None: ...
@@ -158,6 +159,18 @@ class StringView:
     def content_encodings(self) -> list[str]: ...
     @property
     def excluded(self) -> list[str]: ...
+    @property
+    def encoded_contents(self) -> list[EncodedContentView]: ...
+
+@final
+class EncodedContentView:
+    """The string decodes from ``encoding`` to a string of ``media_type``."""
+
+    __match_args__ = ("encoding", "media_type")
+    @property
+    def encoding(self) -> str: ...
+    @property
+    def media_type(self) -> str: ...
 
 @final
 class NumberView:
@@ -480,6 +493,7 @@ __all__ = [
     "ConstView",
     "ContainsView",
     "Distinctness",
+    "EncodedContentView",
     "EnumView",
     "FalseView",
     "IncompatibleOperands",

@@ -229,8 +229,9 @@ pub use schema::{
     UnknownSatisfiabilityReason,
 };
 pub use view::{
-    ArrayView, CanonicalKind, CanonicalView, ContainsView, Distinctness, IntegerView, NumberView,
-    ObjectView, ObjectViolationView, RawReason, RawView, StringView, TypedGroupView,
+    ArrayView, CanonicalKind, CanonicalView, ContainsView, Distinctness, EncodedContentView,
+    IntegerView, NumberView, ObjectView, ObjectViolationView, RawReason, RawView, StringView,
+    TypedGroupView,
 };
 
 pub(crate) const CANONICAL_REFERENCE_PREFIX: &str = "urn:jsonschema:canonical:";

@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use crate::canonical::ir::{BoundCardinality, Bounds, LengthBounds, StringFormat, StringLeaf};
+use crate::canonical::ir::{
+    BoundCardinality, Bounds, EncodedContent, LengthBounds, StringFormat, StringLeaf,
+};
 
 /// String leaves merged per pattern set and free of windows another one covers. Inserts are
 /// batched; the form is restored before any read, so the order in which leaves arrive cannot
@@ -129,6 +131,7 @@ fn keep_shared_exclusions(leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
             && left.excluded_formats == right.excluded_formats
             && left.content_media_types == right.content_media_types
             && left.content_encodings == right.content_encodings
+            && left.encoded_contents == right.encoded_contents
     };
     let mut merged: Vec<StringLeaf> = Vec::with_capacity(leaves.len());
     for leaf in leaves {
@@ -158,6 +161,7 @@ struct Group {
     excluded_formats: Vec<StringFormat>,
     content_media_types: Vec<Arc<str>>,
     content_encodings: Vec<Arc<str>>,
+    encoded_contents: Vec<EncodedContent>,
     excluded: Vec<Arc<str>>,
 }
 
@@ -184,6 +188,7 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
             &left.excluded_formats,
             &left.content_media_types,
             &left.content_encodings,
+            &left.encoded_contents,
             &left.excluded,
         )
             .cmp(&(
@@ -193,6 +198,7 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
                 &right.excluded_formats,
                 &right.content_media_types,
                 &right.content_encodings,
+                &right.encoded_contents,
                 &right.excluded,
             ))
     });
@@ -207,6 +213,7 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
                 || group.excluded_formats != leaf.excluded_formats
                 || group.content_media_types != leaf.content_media_types
                 || group.content_encodings != leaf.content_encodings
+                || group.encoded_contents != leaf.encoded_contents
                 || group.excluded != leaf.excluded
         }) {
             flush_group(&mut merged, current.take(), &mut windows);
@@ -217,6 +224,7 @@ fn merge(mut leaves: Vec<StringLeaf>) -> Vec<StringLeaf> {
                 excluded_formats: leaf.excluded_formats,
                 content_media_types: leaf.content_media_types,
                 content_encodings: leaf.content_encodings,
+                encoded_contents: leaf.encoded_contents,
                 excluded: leaf.excluded,
             });
         }
@@ -244,6 +252,7 @@ fn flush_group(
         excluded_formats,
         content_media_types,
         content_encodings,
+        encoded_contents,
         excluded,
     }) = group
     else {
@@ -260,6 +269,7 @@ fn flush_group(
             excluded_formats: excluded_formats.clone(),
             content_media_types: content_media_types.clone(),
             content_encodings: content_encodings.clone(),
+            encoded_contents: encoded_contents.clone(),
             excluded: excluded.clone(),
         });
     }
@@ -271,6 +281,7 @@ fn flush_group(
         excluded_formats,
         content_media_types,
         content_encodings,
+        encoded_contents,
         excluded,
     });
 }
@@ -313,14 +324,23 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>) {
                     .content_media_types
                     .iter()
                     .all(|media_type| leaf.content_media_types.contains(media_type))
+                && other.content_encodings.iter().all(|encoding| {
+                    leaf.content_encodings.contains(encoding)
+                        || leaf
+                            .encoded_contents
+                            .iter()
+                            .any(|content| content.encoding == *encoding)
+                })
                 && other
-                    .content_encodings
+                    .encoded_contents
                     .iter()
-                    .all(|encoding| leaf.content_encodings.contains(encoding))
+                    .all(|content| leaf.encoded_contents.contains(content))
                 && other
                     .excluded
                     .iter()
                     .all(|value| leaf.excluded.contains(value));
+            // Encoded content counts as two keywords, so an encoding alone, which covers it, always
+            // has fewer.
             let keyword_count = |leaf: &StringLeaf| {
                 leaf.patterns.len()
                     + leaf.excluded_patterns.len()
@@ -328,6 +348,7 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>) {
                     + leaf.excluded_formats.len()
                     + leaf.content_media_types.len()
                     + leaf.content_encodings.len()
+                    + 2 * leaf.encoded_contents.len()
                     + leaf.excluded.len()
             };
             if wider && (keyword_count(other) < keyword_count(leaf) || index > other_index) {

@@ -328,6 +328,19 @@ impl PyCanonicalSchema {
                     content_media_types: view.content_media_types,
                     content_encodings: view.content_encodings,
                     excluded: view.excluded,
+                    encoded_contents: view
+                        .encoded_contents
+                        .into_iter()
+                        .map(|content| {
+                            Py::new(
+                                py,
+                                EncodedContentView {
+                                    encoding: content.encoding,
+                                    media_type: content.media_type,
+                                },
+                            )
+                        })
+                        .collect::<PyResult<_>>()?,
                 },
             )?
             .into_any(),
@@ -692,12 +705,15 @@ pub(crate) struct StringView {
     content_encodings: Vec<String>,
     #[pyo3(get)]
     excluded: Vec<String>,
+    #[pyo3(get)]
+    encoded_contents: Vec<Py<EncodedContentView>>,
 }
 
 #[pymethods]
 impl StringView {
     #[classattr]
     fn __match_args__() -> (
+        &'static str,
         &'static str,
         &'static str,
         &'static str,
@@ -718,7 +734,29 @@ impl StringView {
             "content_media_types",
             "content_encodings",
             "excluded",
+            "encoded_contents",
         )
+    }
+}
+
+/// The string decodes from ``encoding`` to a string of ``media_type``.
+#[pyclass(
+    frozen,
+    name = "EncodedContentView",
+    module = "jsonschema_rs.canonical"
+)]
+pub(crate) struct EncodedContentView {
+    #[pyo3(get)]
+    encoding: String,
+    #[pyo3(get)]
+    media_type: String,
+}
+
+#[pymethods]
+impl EncodedContentView {
+    #[classattr]
+    fn __match_args__() -> (&'static str, &'static str) {
+        ("encoding", "media_type")
     }
 }
 
@@ -1316,6 +1354,7 @@ pub(crate) fn init_module(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRes
     canonical_module.add_class::<IntegerView>()?;
     canonical_module.add_class::<ArrayView>()?;
     canonical_module.add_class::<ContainsView>()?;
+    canonical_module.add_class::<EncodedContentView>()?;
     canonical_module.add_class::<ObjectView>()?;
     canonical_module.add_class::<NameFailsView>()?;
     canonical_module.add_class::<UndeclaredValueFailsView>()?;

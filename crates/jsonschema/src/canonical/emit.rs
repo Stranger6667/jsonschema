@@ -216,7 +216,9 @@ impl OtherDrafts {
 }
 
 fn has_content_keywords(leaf: &StringLeaf) -> bool {
-    !leaf.content_media_types.is_empty() || !leaf.content_encodings.is_empty()
+    !leaf.content_media_types.is_empty()
+        || !leaf.content_encodings.is_empty()
+        || !leaf.encoded_contents.is_empty()
 }
 
 /// Whether a form written in `draft` asserts every keyword `leaf` holds. `asserts_formats` says
@@ -743,40 +745,26 @@ fn emit_string(leaf: &StringLeaf) -> Value {
         inner.insert("pattern".into(), Value::String(pattern.as_ref().to_owned()));
         keyed("not", Value::Object(inner))
     }));
-    // Beside `contentEncoding`, `contentMediaType` checks the decoded string (`compile_media_type`
-    // reads its sibling), which the leaf's independent keywords do not mean, so when both are
-    // present each value goes into its own `allOf` branch instead of beside `type`.
-    let both_content_keywords_present =
-        !leaf.content_media_types.is_empty() && !leaf.content_encodings.is_empty();
-    match leaf.content_media_types.as_slice() {
-        [] => {}
-        [media_type] if !both_content_keywords_present => {
-            map.insert(
-                "contentMediaType".into(),
-                Value::String(media_type.as_ref().to_owned()),
-            );
-        }
-        media_types => all_of.extend(media_types.iter().map(|media_type| {
-            keyed(
-                "contentMediaType",
-                Value::String(media_type.as_ref().to_owned()),
+    // In one object, `contentMediaType` checks the string decoded from the `contentEncoding` beside
+    // it. So a single content constraint goes beside `type`, and several each go into their own
+    // `allOf` branch.
+    let mut contents: Vec<Map<String, Value>> =
+        leaf.content_media_types
+            .iter()
+            .map(|media_type| content_keywords(Some(media_type), None))
+            .chain(
+                leaf.content_encodings
+                    .iter()
+                    .map(|encoding| content_keywords(None, Some(encoding))),
             )
-        })),
-    }
-    match leaf.content_encodings.as_slice() {
-        [] => {}
-        [encoding] if !both_content_keywords_present => {
-            map.insert(
-                "contentEncoding".into(),
-                Value::String(encoding.as_ref().to_owned()),
-            );
-        }
-        encodings => all_of.extend(encodings.iter().map(|encoding| {
-            keyed(
-                "contentEncoding",
-                Value::String(encoding.as_ref().to_owned()),
-            )
-        })),
+            .chain(leaf.encoded_contents.iter().map(|content| {
+                content_keywords(Some(&content.media_type), Some(&content.encoding))
+            }))
+            .collect();
+    if contents.len() == 1 {
+        map.extend(contents.remove(0));
+    } else {
+        all_of.extend(contents.into_iter().map(Value::Object));
     }
     // `enum` in every draft, so one form covers Draft 4 as well.
     if !leaf.excluded.is_empty() {
@@ -794,6 +782,21 @@ fn emit_string(leaf: &StringLeaf) -> Value {
         map.insert("allOf".into(), Value::Array(all_of));
     }
     Value::Object(map)
+}
+
+fn content_keywords(
+    media_type: Option<&Arc<str>>,
+    encoding: Option<&Arc<str>>,
+) -> Map<String, Value> {
+    [
+        ("contentMediaType", media_type),
+        ("contentEncoding", encoding),
+    ]
+    .into_iter()
+    .filter_map(|(keyword, name)| {
+        Some((keyword.to_owned(), Value::String(name?.as_ref().to_owned())))
+    })
+    .collect()
 }
 
 /// Emit a number leaf as `{"type":"number"}` plus its interval bounds, using the exclusive keyword

@@ -155,13 +155,31 @@ def test_view_string_formats():
 
 
 def test_view_string_content():
-    # Same-object contentEncoding+contentMediaType decode-then-check and stay raw; separate allOf
-    # branches model independently, which the view then exposes.
+    # In separate `allOf` branches, both keywords check the string itself.
     schema = {"allOf": [{"type": "string", "contentEncoding": "base64"}, {"contentMediaType": "application/json"}]}
     match canonicalize(schema, draft=7).view():
-        case canonical.StringView(content_media_types=content_media_types, content_encodings=content_encodings):
+        case canonical.StringView(
+            content_media_types=content_media_types,
+            content_encodings=content_encodings,
+            encoded_contents=encoded_contents,
+        ):
             assert content_media_types == ["application/json"]
             assert content_encodings == ["base64"]
+            assert encoded_contents == []
+        case other:
+            pytest.fail(f"unexpected view: {other!r}")
+
+
+def test_view_string_encoded_content():
+    schema = {"type": "string", "contentEncoding": "base64", "contentMediaType": "application/json"}
+    match canonicalize(schema, draft=7).view():
+        case canonical.StringView(
+            content_media_types=[],
+            content_encodings=[],
+            encoded_contents=[canonical.EncodedContentView(encoding, media_type)],
+        ):
+            assert encoding == "base64"
+            assert media_type == "application/json"
         case other:
             pytest.fail(f"unexpected view: {other!r}")
 

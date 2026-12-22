@@ -8,8 +8,9 @@ use std::{
 use jsonschema::{
     canonical::{
         options, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions, Cause,
-        Containment, Distinctness, ObjectViolationView, OperandMismatch, RawReason, Satisfiability,
-        UnknownContainmentReason, UnknownSatisfiabilityReason, UnsatisfiableReason,
+        Containment, Distinctness, EncodedContentView, ObjectViolationView, OperandMismatch,
+        RawReason, Satisfiability, StringView, UnknownContainmentReason,
+        UnknownSatisfiabilityReason, UnsatisfiableReason,
     },
     canonicalize, validator_for, CanonicalizationError, Draft, JsonType, PatternOptions,
     PatternSyntax, Registry, Retrieve, Uri,
@@ -3313,6 +3314,17 @@ fn unvalidated_registry_target_keeps_the_document_raw(target: &Value) {
     "draft 7 content of a media type under 2020-12"
 )]
 #[test_case(
+    Draft::Draft202012,
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    }),
+    &[json!("e30="), json!(5)],
+    &[json!("{}"), json!("Zm9v"), json!("not base64!!!")];
+    "draft 7 encoded content of a media type under 2020-12"
+)]
+#[test_case(
     Draft::Draft7,
     &json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -3408,16 +3420,6 @@ fn a_referenced_resource_is_read_under_its_own_draft(
         "minContains": 2
     });
     "a count of matching items under a draft without one"
-)]
-#[test_case(
-    Draft::Draft202012,
-    "https://example.com/target",
-    &json!({
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "contentMediaType": "application/json",
-        "contentEncoding": "base64"
-    });
-    "content decoded and then checked under draft 7"
 )]
 #[test_case(
     Draft::Draft6,
@@ -9914,6 +9916,93 @@ fn subtract_writes_draft_7_encoded_content_under_an_earlier_draft(earlier: Draft
                 "contentEncoding": "base64"
             }]
         })
+    );
+}
+
+#[test_case(&json!({"type": "string"}), Containment::Yes, Containment::No; "every string")]
+#[test_case(&json!({"type": "string", "contentEncoding": "base64"}), Containment::Yes, Containment::No; "the encoding")]
+#[test_case(&json!({"type": "string", "contentMediaType": "application/json"}), Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible), Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible); "the media type of the string itself")]
+#[test_case(&json!({"const": "e30="}), Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound), Containment::Yes; "an encoded document")]
+#[test_case(&json!({"const": "{}"}), Containment::Unknown(UnknownContainmentReason::CounterexampleNotFound), Containment::No; "a document that is not encoded")]
+fn encoded_content_compares_with_other_strings(
+    schema: &Value,
+    covers_encoded: Containment,
+    covered_by_encoded: Containment,
+) {
+    let encoded = under(
+        Draft::Draft7,
+        &json!({
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "application/json"
+        }),
+    );
+    let other = under(Draft::Draft7, schema);
+
+    assert_eq!(other.covers(&encoded).expect("comparable"), covers_encoded);
+    assert_eq!(
+        encoded.covers(&other).expect("comparable"),
+        covered_by_encoded
+    );
+}
+
+// A media type nothing checks reads as satisfied, so the listed string proves no coverage, whatever
+// the other property requires of its own string.
+#[test]
+fn an_unchecked_media_type_of_encoded_content_is_not_that_of_the_string_itself() {
+    let encoded = under(
+        Draft::Draft7,
+        &json!({"type": "object", "properties": {"a": {
+            "type": "string",
+            "contentEncoding": "base64",
+            "contentMediaType": "application/x-nope"
+        }}}),
+    );
+    let listed = under(
+        Draft::Draft7,
+        &json!({"type": "object", "properties": {
+            "a": {"const": "Zm9v"},
+            "b": {"type": "string", "contentMediaType": "application/x-nope"}
+        }}),
+    );
+    assert_eq!(
+        encoded.covers(&listed).expect("comparable"),
+        Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible)
+    );
+}
+
+#[test]
+fn view_exposes_encoded_content_apart_from_the_keywords_of_the_string_itself() {
+    let canonical = under(
+        Draft::Draft7,
+        &json!({"type": "string", "allOf": [
+            {"contentMediaType": "application/json"},
+            {"contentEncoding": "base64", "contentMediaType": "text/plain"},
+            {"contentEncoding": "base64", "contentMediaType": "application/json"},
+            {"contentEncoding": "base16"}
+        ]}),
+    );
+    let CanonicalView::String(view) = canonical.view() else {
+        panic!("expected a string, got {:?}", canonical.kind());
+    };
+    let encoded = |media_type: &str| EncodedContentView {
+        encoding: "base64".to_owned(),
+        media_type: media_type.to_owned(),
+    };
+    assert_eq!(
+        view,
+        StringView {
+            min_length: None,
+            max_length: None,
+            patterns: Vec::new(),
+            excluded_patterns: Vec::new(),
+            formats: Vec::new(),
+            excluded_formats: Vec::new(),
+            content_media_types: vec!["application/json".to_owned()],
+            content_encodings: vec!["base16".to_owned()],
+            encoded_contents: vec![encoded("application/json"), encoded("text/plain")],
+            excluded: Vec::new(),
+        }
     );
 }
 

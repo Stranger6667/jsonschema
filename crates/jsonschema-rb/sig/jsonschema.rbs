@@ -195,6 +195,15 @@ module JSONSchema
       def content_media_types: () -> Array[String]
       def content_encodings: () -> Array[String]
       def excluded: () -> Array[String]
+      def encoded_contents: () -> Array[EncodedContentView]
+      def inspect: () -> String
+      def deconstruct_keys: (untyped keys) -> Hash[Symbol, untyped]
+    end
+
+    # The string decodes from `encoding` to a string of `media_type`.
+    class EncodedContentView
+      def encoding: () -> String
+      def media_type: () -> String
       def inspect: () -> String
       def deconstruct_keys: (untyped keys) -> Hash[Symbol, untyped]
     end

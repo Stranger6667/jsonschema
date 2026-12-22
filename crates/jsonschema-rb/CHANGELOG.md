@@ -2,6 +2,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- `JSONSchema::Canonical::StringView#encoded_contents` for every `contentMediaType` a string decoded from the `contentEncoding` beside it must have.
+
+### Changed
+
+- Canonicalization of Draft 7 `contentMediaType` beside `contentEncoding`, which kept the document `Raw`.
+
 ### Fixed
 
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
