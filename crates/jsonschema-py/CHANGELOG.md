@@ -12,6 +12,10 @@
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 
+#### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
+
+- For a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added

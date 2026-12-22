@@ -409,6 +409,15 @@ fn document_slice(schema: &Schema, document: &Document) -> (Option<Schema>, Defi
     (root, targets)
 }
 
+/// How a schema that is its own document root is written once the root moves under a key.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RootWritten {
+    /// A pointer to the key, so a proof over the two roots compares them by name.
+    AsPointer,
+    /// The root's body, so the restrictions it holds are read where it is compared.
+    AsBody,
+}
+
 /// What a handle's pointers name: `#` its root, every other pointer an entry of its map. The two
 /// travel together, or a handle read on its own binds `#` to itself.
 #[derive(Clone, Debug, Eq)]
@@ -578,7 +587,7 @@ impl CanonicalSchema {
 
     /// This schema reading its document root under a definition key in place of `#`, a key neither
     /// its own map nor `taken` holds. It accepts the same values.
-    fn with_root_under_a_key(&self, taken: &DefinitionMap) -> Self {
+    fn with_root_under_a_key(&self, taken: &DefinitionMap, written: RootWritten) -> Self {
         let definitions = &self.document.definitions;
         // One more suffix than there are keys in play always leaves one free.
         let key = (0..=taken.len() + definitions.len())
@@ -587,7 +596,7 @@ impl CanonicalSchema {
             .expect("more suffixes than keys to avoid");
         let renames = AHashMap::from_iter([(Arc::from(ROOT_DEFINITION_KEY), Arc::clone(&key))]);
         let root = rename::rename_references(&self.document.root, &renames);
-        let inner = if self.inner == self.document.root {
+        let inner = if written == RootWritten::AsPointer && self.inner == self.document.root {
             Schema::new(SchemaKind::Reference(Arc::clone(&key)))
         } else {
             rename::rename_references(&self.inner, &renames)
@@ -1286,15 +1295,36 @@ impl CanonicalSchema {
             return this.covers(&other);
         }
         self.check_operands(other)?;
-        // The result names no target, so where both sides read a root of their own, each reads
-        // its root under a key instead: a containment proof assumes keys, and `#` is none.
-        if self.document != other.document
-            && reads_document_root(&self.inner, &self.document.definitions)
-            && reads_document_root(&other.inner, &other.document.definitions)
-        {
-            let receiver = self.with_root_under_a_key(&other.document.definitions);
-            let argument = other.with_root_under_a_key(&receiver.document.definitions);
-            return receiver.covers(&argument);
+        // The result names no target, so where a side reads a root of its own, it reads its root
+        // under a key instead: a containment proof assumes keys, and a value is read through a key
+        // only, `#` being none.
+        if self.document != other.document {
+            match (
+                reads_document_root(&self.inner, &self.document.definitions),
+                reads_document_root(&other.inner, &other.document.definitions),
+            ) {
+                (true, true) => {
+                    let receiver = self
+                        .with_root_under_a_key(&other.document.definitions, RootWritten::AsPointer);
+                    let argument = other.with_root_under_a_key(
+                        &receiver.document.definitions,
+                        RootWritten::AsPointer,
+                    );
+                    return receiver.covers(&argument);
+                }
+                (true, false) => {
+                    return self
+                        .with_root_under_a_key(&other.document.definitions, RootWritten::AsBody)
+                        .covers(other);
+                }
+                (false, true) => {
+                    return self.covers(
+                        &other
+                            .with_root_under_a_key(&self.document.definitions, RootWritten::AsBody),
+                    );
+                }
+                (false, false) => {}
+            }
         }
         // References resolve through one map, so distinct maps make the two sides incomparable for
         // the same reason they cannot be intersected.
