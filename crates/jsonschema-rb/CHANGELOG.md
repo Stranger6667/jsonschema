@@ -11,6 +11,10 @@
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 
+### Performance
+
+- `CanonicalSchema#covers` and `CanonicalSchema#subtract` up to 130x faster for string `enum`s with many values.
+
 ## [0.67.0] - 2026-12-20
 
 ### Added
