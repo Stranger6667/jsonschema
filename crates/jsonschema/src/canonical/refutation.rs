@@ -1,6 +1,7 @@
 //! Values that refute a containment, built at the places where the two schemas differ.
 use std::{
     cell::{Cell, OnceCell},
+    iter,
     ops::ControlFlow,
     sync::Arc,
 };
@@ -12,7 +13,10 @@ use crate::{
         algebra, candidates,
         containment::{follow, held_among},
         context::CanonicalizationContext,
-        ir::{ArrayLeaf, ObjectLeaf, Schema, SchemaKind, UncheckableKeyword, Verdict},
+        ir::{
+            ArrayLeaf, BoundCardinality, ObjectLeaf, Schema, SchemaKind, UncheckableKeyword,
+            Verdict,
+        },
         schema::CanonicalSchema,
         DefinitionMap,
     },
@@ -554,6 +558,7 @@ fn values_at(
     };
     offer(objects_with_undescribed_keys(sides, operands, ctx));
     offer(values_of_difference(sides, operands, ctx));
+    offer(arrays_past_a_contains_maximum(sides, operands, ctx));
     for side in [place.covering, place.covered] {
         offer(candidates_of(
             side,
@@ -716,6 +721,62 @@ fn objects_with_undescribed_keys(
         }
     }
     objects
+}
+
+/// The accepting side's array with elements added past a `maxContains` of the rejecting side: each
+/// matches that `contains` and no `contains` of the accepting side bounded by a `maxContains`, so
+/// the accepting side still counts what it counted before.
+// e.g.  accepting {"type": "array", "contains": {"const": 1}, "minContains": 0, "maxContains": 1}
+//       rejecting {"type": "array", "contains": {"type": "integer"}, "minContains": 0, "maxContains": 1}
+//       =>  [1, 0, 0]
+fn arrays_past_a_contains_maximum(
+    sides: Sides<'_>,
+    operands: &Operands<'_>,
+    ctx: &CanonicalizationContext,
+) -> Vec<Value> {
+    let (SchemaKind::Array(rejecting), SchemaKind::Array(accepting)) =
+        (sides.rejecting.kind(), sides.accepting.kind())
+    else {
+        return Vec::new();
+    };
+    let counted: Vec<&Schema> = accepting
+        .get()
+        .contains
+        .iter()
+        .filter(|entry| entry.maximum.is_some())
+        .map(|entry| &entry.schema)
+        .collect();
+    let mut arrays = Vec::new();
+    for entry in &rejecting.get().contains {
+        let Some(count) = entry
+            .maximum
+            .as_ref()
+            .and_then(BoundCardinality::to_usize)
+            .and_then(|maximum| maximum.checked_add(1))
+            .filter(|count| *count <= VALUES_PER_SOURCE)
+        else {
+            continue;
+        };
+        let Some(Value::Array(elements)) = candidates_of(
+            sides.accepting,
+            candidates::Keys::Required,
+            operands.definitions,
+            ctx,
+        )
+        .into_iter()
+        .find(Value::is_array) else {
+            continue;
+        };
+        for added in values_left_over(&entry.schema, &counted, operands, ctx) {
+            if arrays.len() == VALUES_PER_SOURCE {
+                return arrays;
+            }
+            let mut array = elements.clone();
+            array.extend(iter::repeat_n(added, count));
+            arrays.push(Value::Array(array));
+        }
+    }
+    arrays
 }
 
 /// The first values a candidate search offers for `node`.
