@@ -51,6 +51,10 @@ struct Token {
 
 pub struct JsonText;
 
+// The estimate from the text length is far above the token count for long strings and numbers,
+// so a large document reserves at most this many tokens, 64 MiB, and grows from there.
+const MAX_RESERVED_TOKENS: usize = 1 << 21;
+
 /// Backs the nodes [`Json::with_string_node`] makes, reused across calls.
 #[derive(Default)]
 pub struct NameBuffer {
@@ -81,7 +85,11 @@ impl JsonText {
         simdutf8::basic::from_utf8(bytes)
             .ok()
             .and_then(|text| {
-                let mut tokens = Vec::with_capacity(bytes.len() / 4 + 2);
+                let mut tokens = Vec::new();
+                // The reservation is a guess, so its failure leaves the vector to grow on demand.
+                tokens
+                    .try_reserve_exact((bytes.len() / 4 + 2).min(MAX_RESERVED_TOKENS))
+                    .ok();
                 check(text, &mut tokens).map(|()| JsonTextDocument { text, tokens })
             })
             .ok_or_else(|| {
