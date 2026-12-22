@@ -105,7 +105,7 @@ fn draw_key_pattern(tc: &TestCase) -> &'static str {
 
 // A modeled leaf: value sets, type sets, string keywords, integer interval bounds, container sizes.
 fn draw_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(105)) {
+    match tc.draw(gs::integers::<u8>().min_value(0).max_value(106)) {
         0 => json!({}),
         1 => json!(true),
         2 => json!(false),
@@ -411,6 +411,14 @@ fn draw_leaf(tc: &TestCase) -> Value {
             { "enum": [[small_int(tc)]] },
             { "not": { "items": { "not": { "type": "integer" } } } }
         ] }),
+        // Only Draft 7 asserts the keyword, so the drafts around it write a resource of that draft.
+        // Below the root: there the draft a test sets wins over `$schema`.
+        106 => json!({ "allOf": [{
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$id": "https://example.com/encoded",
+            "type": "string",
+            "contentEncoding": "base64"
+        }] }),
         _ => json!({ "type": ["string", "integer"] }),
     }
 }

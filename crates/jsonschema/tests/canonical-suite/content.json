@@ -293,5 +293,268 @@
         }
       ]
     }
+  },
+  {
+    "description": "a 2020-12 document writes draft 7 content keywords as resources of draft 7",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "own": { "type": "string", "contentEncoding": "base64" },
+        "encoded": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/encoded",
+          "type": "string",
+          "minLength": 2,
+          "contentEncoding": "base64"
+        },
+        "media": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/media",
+          "type": "string",
+          "contentMediaType": "application/json"
+        }
+      },
+      "required": ["encoded"]
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "encoded": {
+          "$id": "urn:jsonschema:asserted-content:0",
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "string",
+          "minLength": 2,
+          "contentEncoding": "base64"
+        },
+        "media": {
+          "$id": "urn:jsonschema:asserted-content:1",
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "string",
+          "contentMediaType": "application/json"
+        },
+        "own": { "type": "string" }
+      },
+      "required": ["encoded"]
+    },
+    "tests": [
+      { "data": { "encoded": "Zm9v" }, "valid": true },
+      { "data": { "encoded": "not base64!!!" }, "valid": false },
+      { "data": { "encoded": "" }, "valid": false },
+      { "data": { "encoded": "Zm9v", "media": "{}" }, "valid": true },
+      { "data": { "encoded": "Zm9v", "media": "{" }, "valid": false },
+      { "data": { "encoded": "Zm9v", "own": "not base64!!!" }, "valid": true },
+      { "data": {}, "valid": false }
+    ]
+  },
+  {
+    "description": "a draft 4 document writes a referenced draft 7 content keyword as a resource of draft 7",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "id": "https://example.com/root",
+      "type": "object",
+      "properties": {
+        "own": { "type": "string", "contentEncoding": "base64" },
+        "other": { "$ref": "https://example.com/later" }
+      },
+      "definitions": {
+        "later": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/later",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "type": "object",
+      "properties": {
+        "other": {
+          "$ref": "#/definitions/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Flater"
+        },
+        "own": { "type": "string" }
+      },
+      "definitions": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Flater": {
+          "$id": "urn:jsonschema:asserted-content:0",
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "tests": [
+      { "data": { "own": "not base64!!!" }, "valid": true },
+      { "data": { "other": "Zm9v" }, "valid": true },
+      { "data": { "other": "not base64!!!" }, "valid": false },
+      { "data": { "other": 5 }, "valid": false }
+    ]
+  },
+  {
+    "description": "draft 7 encoded content meets a format and a length of the 2020-12 document around it",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "maxLength": 8,
+      "format": "regex",
+      "allOf": [
+        {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/encoded",
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/media",
+          "contentMediaType": "application/json"
+        }
+      ]
+    },
+    "validate_formats": true,
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "allOf": [
+        {
+          "$id": "urn:jsonschema:asserted-content:0",
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "string",
+          "maxLength": 8,
+          "format": "regex",
+          "allOf": [
+            { "contentMediaType": "application/json" },
+            { "contentEncoding": "base64" }
+          ]
+        }
+      ]
+    },
+    "tests": [
+      { "data": "1234", "valid": true },
+      { "data": "123412341234", "valid": false },
+      { "data": "123", "valid": false },
+      { "data": "Zm9v", "valid": false },
+      { "data": 5, "valid": false }
+    ]
+  },
+  {
+    "description": "a format draft 7 does not have beside draft 7 encoded content keeps the document raw",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "format": "duration",
+      "allOf": [
+        {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/encoded",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      ]
+    },
+    "validate_formats": true,
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "format": "duration",
+      "allOf": [
+        {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/encoded",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      ]
+    },
+    "tests": [
+      { "data": "P1Y=", "valid": false },
+      { "data": "P1Y", "valid": false },
+      { "data": "not base64!!!", "valid": false }
+    ]
+  },
+  {
+    "description": "both content keywords in one draft 7 resource of a 2020-12 document decode, then check",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "value": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/value",
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "properties": {
+        "value": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/value",
+          "type": "string",
+          "contentMediaType": "application/json",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "tests": [
+      { "data": { "value": "eyJhIjoxfQ==" }, "valid": true },
+      { "data": { "value": "ezp9Cg==" }, "valid": false },
+      { "data": { "value": "{}" }, "valid": false }
+    ]
+  },
+  {
+    "description": "a negated draft 7 content keyword keeps a 2020-12 document raw",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "not": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/encoded",
+        "type": "string",
+        "contentEncoding": "base64"
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "not": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/encoded",
+        "type": "string",
+        "contentEncoding": "base64"
+      }
+    },
+    "tests": [
+      { "data": "Zm9v", "valid": false },
+      { "data": "not base64!!!", "valid": true },
+      { "data": 5, "valid": true }
+    ]
+  },
+  {
+    "description": "content keywords of a 2020-12 resource stay annotations inside a draft 7 document",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "own": { "type": "string", "contentEncoding": "base64" },
+        "later": {
+          "$schema": "https://json-schema.org/draft/2020-12/schema",
+          "$id": "https://example.com/later",
+          "type": "string",
+          "contentEncoding": "base64"
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "later": { "type": "string" },
+        "own": { "type": "string", "contentEncoding": "base64" }
+      }
+    },
+    "tests": [
+      { "data": { "later": "not base64!!!" }, "valid": true },
+      { "data": { "own": "not base64!!!" }, "valid": false },
+      { "data": { "own": "Zm9v" }, "valid": true }
+    ]
   }
 ]

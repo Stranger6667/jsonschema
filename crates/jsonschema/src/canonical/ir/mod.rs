@@ -588,11 +588,11 @@ pub(crate) struct StringLeaf {
     /// Sorted, deduplicated. A string must satisfy none of these formats. Empty unless formats
     /// assert.
     pub(crate) excluded_formats: Vec<StringFormat>,
-    /// Sorted, deduplicated. A string must satisfy every media type. Empty outside Draft 7, the
-    /// only draft that asserts `contentMediaType`.
+    /// Sorted, deduplicated. A string must satisfy every media type. Only Draft 7 schemas assert
+    /// `contentMediaType`, whichever draft the document around them is written in.
     pub(crate) content_media_types: Vec<Arc<str>>,
-    /// Sorted, deduplicated. A string must satisfy every encoding. Empty outside Draft 7, the only
-    /// draft that asserts `contentEncoding`.
+    /// Sorted, deduplicated. A string must satisfy every encoding. Only Draft 7 schemas assert
+    /// `contentEncoding`, whichever draft the document around them is written in.
     pub(crate) content_encodings: Vec<Arc<str>>,
     /// Sorted, deduplicated. A string must differ from every member. Members the rest of the leaf
     /// already rejects are dropped, so one value set has one form.

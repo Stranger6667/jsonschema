@@ -188,48 +188,79 @@ impl OtherDrafts {
         }
     }
 
-    /// `written`, the keywords of `leaf`, as a resource of a draft that asserts the formats it
-    /// holds, where the draft around it reads `format` as an annotation.
+    /// `written`, the keywords of `leaf`, as a resource of a draft that asserts the formats and
+    /// content keywords it holds, where `draft`, the one around it, reads them as annotations.
     // e.g.  2020-12: {"type": "string", "format": "ipv4"}
     //       =>  {"$id": "urn:jsonschema:asserted-format:0",
     //            "$schema": "http://json-schema.org/draft-07/schema#",
     //            "type": "string", "format": "ipv4"}
-    fn asserting(&self, written: Value, leaf: &StringLeaf) -> Value {
-        if self.asserted || (leaf.formats.is_empty() && leaf.excluded_formats.is_empty()) {
+    fn asserting(&self, written: Value, leaf: &StringLeaf, draft: Draft) -> Value {
+        if asserts_keywords_of(leaf, draft, self.asserted) {
             return written;
         }
         let Value::Object(map) = written else {
             return written;
         };
-        let draft = asserting_draft(leaf);
+        let asserting = asserting_draft(leaf);
         debug_assert!(
-            draft.is_some(),
+            asserting.is_some(),
             "a document whose strings no asserting draft reads alike stays unmodeled"
         );
-        self.resource(map, ASSERTED_FORMAT_PREFIX, draft.unwrap_or(Draft::Draft7))
+        let prefix = if has_content_keywords(leaf) {
+            ASSERTED_CONTENT_PREFIX
+        } else {
+            ASSERTED_FORMAT_PREFIX
+        };
+        self.resource(map, prefix, asserting.unwrap_or(Draft::Draft7))
     }
 }
 
-/// The draft asserting `format` by default that reads every format of `leaf` as the leaf holds
-/// it. A name one draft checks may be unknown to another, or checked differently.
-fn asserting_draft(leaf: &StringLeaf) -> Option<Draft> {
-    [Draft::Draft7, Draft::Draft6, Draft::Draft4]
-        .into_iter()
-        .find(|draft| {
-            leaf.formats
-                .iter()
-                .chain(&leaf.excluded_formats)
-                .all(|format| StringFormat::from_name(*draft, format.as_str()) == *format)
-        })
+fn has_content_keywords(leaf: &StringLeaf) -> bool {
+    !leaf.content_media_types.is_empty() || !leaf.content_encodings.is_empty()
 }
 
-/// Whether each string at or below `schema` holds only formats that one draft asserting `format`
-/// reads as the string does, so a form whose own draft does not assert them can write it.
-pub(crate) fn formats_have_an_asserting_draft(schema: &Schema) -> bool {
+/// Whether a form written in `draft` asserts every keyword `leaf` holds. `asserts_formats` says
+/// whether that form asserts `format`.
+fn asserts_keywords_of(leaf: &StringLeaf, draft: Draft, asserts_formats: bool) -> bool {
+    let asserts_content = matches!(draft, Draft::Draft7);
+    (asserts_formats || (leaf.formats.is_empty() && leaf.excluded_formats.is_empty()))
+        && (asserts_content || !has_content_keywords(leaf))
+}
+
+/// The draft asserting `format` by default that reads every format of `leaf` as the leaf holds
+/// it. A name one draft checks may be unknown to another, or checked differently. Only Draft 7
+/// asserts the content keywords.
+fn asserting_draft(leaf: &StringLeaf) -> Option<Draft> {
+    let candidates: &[Draft] = if has_content_keywords(leaf) {
+        &[Draft::Draft7]
+    } else {
+        &[Draft::Draft7, Draft::Draft6, Draft::Draft4]
+    };
+    candidates.iter().copied().find(|draft| {
+        leaf.formats
+            .iter()
+            .chain(&leaf.excluded_formats)
+            .all(|format| StringFormat::from_name(*draft, format.as_str()) == *format)
+    })
+}
+
+/// Whether a form written in `draft` can write each string at or below `schema`: in that draft
+/// where it asserts every keyword the string holds, else in one that asserts them all and reads
+/// them as the string does. `asserts_formats` says whether the form asserts `format`.
+pub(crate) fn strings_have_an_asserting_draft(
+    schema: &Schema,
+    draft: Draft,
+    asserts_formats: bool,
+) -> bool {
+    if asserts_formats && matches!(draft, Draft::Draft7) {
+        return true;
+    }
     let mut pending = vec![schema];
     while let Some(schema) = pending.pop() {
         if let SchemaKind::String(leaf) = schema.kind() {
-            if asserting_draft(leaf.get()).is_none() {
+            let leaf = leaf.get();
+            if !asserts_keywords_of(leaf, draft, asserts_formats) && asserting_draft(leaf).is_none()
+            {
                 return false;
             }
         }
@@ -243,6 +274,10 @@ const DRAFT4_INTEGER_PREFIX: &str = "urn:jsonschema:draft4-integer:";
 
 /// Starts the `$id` of a string written as a resource of a draft that asserts `format`.
 const ASSERTED_FORMAT_PREFIX: &str = "urn:jsonschema:asserted-format:";
+
+/// Starts the `$id` of a string written as a resource of the draft that asserts `contentEncoding`
+/// and `contentMediaType`.
+const ASSERTED_CONTENT_PREFIX: &str = "urn:jsonschema:asserted-content:";
 
 pub(crate) fn to_json_schema(
     root: &Schema,
@@ -445,7 +480,7 @@ fn emit_holder(
         }
         SchemaKind::Const(value) => keyed("const", value.to_value()),
         SchemaKind::Enum(values) => emit_enum(values.as_slice()),
-        SchemaKind::String(leaf) => resources.asserting(emit_string(leaf.get()), leaf.get()),
+        SchemaKind::String(leaf) => resources.asserting(emit_string(leaf.get()), leaf.get(), draft),
         SchemaKind::Integer(leaf) => emit_integer(leaf.get()),
         SchemaKind::Number(leaf) => {
             resources.naming_integers(emit_number(leaf.get(), draft), leaf.get(), draft)

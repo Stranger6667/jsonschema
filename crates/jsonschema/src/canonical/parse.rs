@@ -647,8 +647,11 @@ fn parse_once<'a>(
             .chain(state.definitions.values())
             .all(|schema| {
                 emit::has_keywords_for(schema, scope.document.draft)
-                    && (scope.document.asserts_formats
-                        || emit::formats_have_an_asserting_draft(schema))
+                    && emit::strings_have_an_asserting_draft(
+                        schema,
+                        scope.document.draft,
+                        scope.document.asserts_formats,
+                    )
             })
     {
         ctx.note_declined(std::ptr::from_ref(value) as usize);
@@ -2073,12 +2076,6 @@ impl<'v> Keywords<'v> {
                 // Together the two decode-then-check the encoded string, which the leaf's
                 // independent keywords cannot express - each alone checks the string it sits beside
                 // directly, so the guard only fires when both keywords share this schema object.
-                // Written under another draft, both would be annotations.
-                ("contentMediaType" | "contentEncoding", Value::String(_))
-                    if scope.draft() == Draft::Draft7 && scope.reads_another_draft() =>
-                {
-                    return Ok(Some(Step::Done(None)));
-                }
                 ("contentMediaType", Value::String(name))
                     if scope.draft() == Draft::Draft7 && !map.contains_key("contentEncoding") =>
                 {

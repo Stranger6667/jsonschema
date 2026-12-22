@@ -3274,6 +3274,92 @@ fn unvalidated_registry_target_keeps_the_document_raw(target: &Value) {
     &[json!(2.5), json!("a"), json!(2)];
     "listed values of a later integer under draft 4"
 )]
+#[test_case(
+    Draft::Draft202012,
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"}),
+    &[json!("Zm9v"), json!(5)],
+    &[json!("not base64!!!")];
+    "draft 7 encoded content under 2020-12"
+)]
+#[test_case(
+    Draft::Draft201909,
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"}),
+    &[json!("Zm9v"), json!(5)],
+    &[json!("not base64!!!")];
+    "draft 7 encoded content under 2019-09"
+)]
+#[test_case(
+    Draft::Draft6,
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"}),
+    &[json!("Zm9v"), json!(5)],
+    &[json!("not base64!!!")];
+    "draft 7 encoded content under draft 6"
+)]
+#[test_case(
+    Draft::Draft4,
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"}),
+    &[json!("Zm9v"), json!(5)],
+    &[json!("not base64!!!")];
+    "draft 7 encoded content under draft 4"
+)]
+#[test_case(
+    Draft::Draft202012,
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "contentMediaType": "application/json"
+    }),
+    &[json!("{}"), json!(5)],
+    &[json!("{")];
+    "draft 7 content of a media type under 2020-12"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    }),
+    &[json!("Zm9v"), json!("not base64!!!")],
+    &[json!(5)];
+    "2020-12 content keywords under draft 7"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    }),
+    &[json!("Zm9v"), json!("not base64!!!")],
+    &[json!(5)];
+    "2019-09 content keywords under draft 7"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    }),
+    &[json!("Zm9v"), json!("not base64!!!")],
+    &[json!(5)];
+    "draft 6 content keywords under draft 7"
+)]
+#[test_case(
+    Draft::Draft7,
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "string",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    }),
+    &[json!("Zm9v"), json!("not base64!!!")],
+    &[json!(5)];
+    "draft 4 content keywords under draft 7"
+)]
 fn a_referenced_resource_is_read_under_its_own_draft(
     draft: Draft,
     target: &Value,
@@ -3326,8 +3412,28 @@ fn a_referenced_resource_is_read_under_its_own_draft(
 #[test_case(
     Draft::Draft202012,
     "https://example.com/target",
-    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"});
-    "a content keyword only draft 7 asserts"
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "contentMediaType": "application/json",
+        "contentEncoding": "base64"
+    });
+    "content decoded and then checked under draft 7"
+)]
+#[test_case(
+    Draft::Draft6,
+    "https://example.com/target",
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "allOf": [
+            {"type": "string", "contentEncoding": "base64"},
+            {
+                "$schema": "http://json-schema.org/draft-06/schema#",
+                "$id": "https://example.com/earlier",
+                "format": "hostname"
+            }
+        ]
+    });
+    "encoded content under a format draft 7 checks differently"
 )]
 #[test_case(
     Draft::Draft202012,
@@ -3892,6 +3998,98 @@ fn a_document_reaching_a_draft4_integer_combines_with_one_of_its_own_draft(swapp
     assert!(either.is_valid(&json!(1.0)));
     assert!(either.is_valid(&json!(-1)));
     assert!(!either.is_valid(&json!(-1.0)));
+}
+
+fn read_under_2020_12_with_formats(schema: &Value) -> CanonicalSchema {
+    options()
+        .with_draft(Draft::Draft202012)
+        .should_validate_formats(true)
+        .canonicalize(schema)
+        .expect("canonicalizes")
+}
+
+fn encoded_content_of_a_draft7_resource() -> CanonicalSchema {
+    read_under_2020_12_with_formats(&json!({
+        "allOf": [{
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$id": "https://example.com/encoded",
+            "type": "string",
+            "contentEncoding": "base64"
+        }]
+    }))
+}
+
+// `contentEncoding` of the document itself is an annotation.
+#[test_case(&json!({"type": "string", "contentEncoding": "base64"}), Containment::Yes, Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible); "every string")]
+#[test_case(&json!({"const": "Zm9v"}), Containment::No, Containment::Yes; "an encoded string")]
+#[test_case(&json!({"const": "not base64!!!"}), Containment::No, Containment::No; "a string that is not encoded")]
+fn a_document_reaching_draft7_encoded_content_compares_with_one_of_its_own_draft(
+    schema: &Value,
+    covers_encoded: Containment,
+    covered_by_encoded: Containment,
+) {
+    let encoded = encoded_content_of_a_draft7_resource();
+    let own = read_under_2020_12_with_formats(schema);
+
+    assert_eq!(own.covers(&encoded).expect("comparable"), covers_encoded);
+    assert_eq!(
+        encoded.covers(&own).expect("comparable"),
+        covered_by_encoded
+    );
+}
+
+#[test_case(false; "the encoded content first")]
+#[test_case(true; "the string of the document first")]
+fn a_document_reaching_draft7_encoded_content_combines_with_one_of_its_own_draft(swapped: bool) {
+    let encoded = encoded_content_of_a_draft7_resource();
+    let short = read_under_2020_12_with_formats(
+        &json!({"type": "string", "maxLength": 4, "contentEncoding": "base64"}),
+    );
+    let (left, right) = if swapped {
+        (&short, &encoded)
+    } else {
+        (&encoded, &short)
+    };
+
+    assert_eq!(
+        left.intersect(right).expect("intersects").to_json_schema(),
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "allOf": [{
+                "$id": "urn:jsonschema:asserted-content:0",
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "string",
+                "maxLength": 4,
+                "contentEncoding": "base64"
+            }]
+        })
+    );
+    assert_eq!(
+        left.union(right).expect("unites").to_json_schema(),
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "anyOf": [
+                {
+                    "$id": "urn:jsonschema:asserted-content:0",
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "type": "string",
+                    "contentEncoding": "base64"
+                },
+                {"type": "string", "maxLength": 4}
+            ]
+        })
+    );
+}
+
+#[test]
+fn encoded_content_and_a_format_draft7_does_not_have_do_not_intersect() {
+    let duration =
+        read_under_2020_12_with_formats(&json!({"type": "string", "format": "duration"}));
+
+    assert!(matches!(
+        encoded_content_of_a_draft7_resource().intersect(&duration),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
 }
 
 #[test]
@@ -9690,6 +9888,32 @@ fn subtract_writes_a_difference_with_draft_4_under_draft_4() {
             .expect("subtracts")
             .satisfiability(),
         Satisfiability::No
+    );
+}
+
+#[test_case(Draft::Draft4, "http://json-schema.org/draft-04/schema#"; "draft 4")]
+#[test_case(Draft::Draft6, "http://json-schema.org/draft-06/schema#"; "draft 6")]
+fn subtract_writes_draft_7_encoded_content_under_an_earlier_draft(earlier: Draft, uri: &str) {
+    let encoded = under(
+        Draft::Draft7,
+        &json!({"type": "string", "contentEncoding": "base64"}),
+    );
+    let short = under(earlier, &json!({"type": "string", "maxLength": 4}));
+    assert_eq!(
+        encoded
+            .subtract(&short)
+            .expect("subtracts")
+            .to_json_schema(),
+        json!({
+            "$schema": uri,
+            "allOf": [{
+                "$id": "urn:jsonschema:asserted-content:0",
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "string",
+                "minLength": 5,
+                "contentEncoding": "base64"
+            }]
+        })
     );
 }
 
