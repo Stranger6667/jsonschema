@@ -926,7 +926,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Bundle,
         reason: "a document is left out when a definition already has its URI as the name",
         covers: |rewrite| rewrite.form == Form::TakenName,
-        failures: [387, 528, 612, 1053, 1062],
+        failures: [22, 23, 25, 12, 5],
     },
     KnownFailure {
         operation: Operation::Bundle,

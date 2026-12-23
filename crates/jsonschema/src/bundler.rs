@@ -33,7 +33,7 @@ fn bundle_from_registry(
         true,
     )?;
     point_at_embedded_resources(&mut root, &references);
-    Ok(merge_defs(root, defs, draft))
+    merge_defs(root, defs, draft, &resolver)
 }
 
 pub(crate) fn bundle_with_options<F: Json>(
@@ -102,19 +102,76 @@ fn definitions_keyword(draft: Draft) -> &'static str {
     }
 }
 
-fn merge_entries(target: &mut Map<String, Value>, defs: Map<String, Value>) {
-    for (k, v) in defs {
-        target.entry(k).or_insert(v);
+fn merge_entries(
+    target: &mut Map<String, Value>,
+    defs: Map<String, Value>,
+    root_draft: Draft,
+    resolver: &Resolver<'_>,
+) -> Result<(), referencing::Error> {
+    let mut unnamed = Vec::new();
+    for (uri, resource) in defs {
+        if target.contains_key(&uri) {
+            unnamed.push((uri, resource));
+        } else {
+            target.insert(uri, resource);
+        }
     }
+    // Every resource with a free URI is in `target` by now, so none of them loses its name here
+    for (uri, resource) in unnamed {
+        let mut name = uri.clone();
+        let mut suffix = 2;
+        let is_embedded = loop {
+            match target.get(&name) {
+                None => break false,
+                Some(definition)
+                    if is_resource(definition, &uri, &resource, root_draft, resolver)? =>
+                {
+                    break true
+                }
+                Some(_) => {
+                    name = format!("{uri}_{suffix}");
+                    suffix += 1;
+                }
+            }
+        };
+        if !is_embedded {
+            target.insert(name, resource);
+        }
+    }
+    Ok(())
 }
 
-fn merge_defs(mut root: Value, defs: Map<String, Value>, root_draft: Draft) -> Value {
+/// Whether `definition` of the root is the resource at `uri`, embedded as `resource`.
+fn is_resource(
+    definition: &Value,
+    uri: &str,
+    resource: &Value,
+    root_draft: Draft,
+    resolver: &Resolver<'_>,
+) -> Result<bool, referencing::Error> {
+    // Drafts 4-7 ignore an identifier beside `$ref`, so only the contents tell that a bundle
+    // already holds such a resource
+    if definition == resource {
+        return Ok(true);
+    }
+    let draft = root_draft.detect(definition);
+    let resolver = resolver.in_subresource(draft.create_resource_ref(definition))?;
+    Ok(resolver.base_uri().as_str() == uri)
+}
+
+fn merge_defs(
+    mut root: Value,
+    defs: Map<String, Value>,
+    root_draft: Draft,
+    resolver: &Resolver<'_>,
+) -> Result<Value, referencing::Error> {
     if !defs.is_empty() {
+        let resolver = resolver.in_subresource(root_draft.create_resource_ref(&root))?;
         if let Some(obj) = root.as_object_mut() {
             let container_keyword = definitions_keyword(root_draft);
             if let Some(Value::Object(existing)) = obj.get_mut(container_keyword) {
-                merge_entries(existing, defs);
-                return root;
+                merge_entries(existing, defs, root_draft, &resolver)?;
+                return Ok(root);
             }
 
             // Draft 2019-09 and later treat `definitions` and `$defs` as schema containers, so an
@@ -129,15 +186,15 @@ fn merge_defs(mut root: Value, defs: Map<String, Value>, root_draft: Draft) -> V
                     "$defs"
                 };
                 if let Some(Value::Object(existing)) = obj.get_mut(alternate) {
-                    merge_entries(existing, defs);
-                    return root;
+                    merge_entries(existing, defs, root_draft, &resolver)?;
+                    return Ok(root);
                 }
             }
 
             obj.insert(container_keyword.to_string(), Value::Object(defs));
         }
     }
-    root
+    Ok(root)
 }
 
 fn ensure_embedded_ids(

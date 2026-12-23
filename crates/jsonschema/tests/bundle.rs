@@ -1174,6 +1174,197 @@ fn test_parity_merge_with_existing_defs() {
     );
 }
 
+const DRAFT_4: &str = "http://json-schema.org/draft-04/schema#";
+const DRAFT_7: &str = "http://json-schema.org/draft-07/schema#";
+const DRAFT_202012: &str = "https://json-schema.org/draft/2020-12/schema";
+const COUNT_URI: &str = "https://example.com/count";
+
+// The definition keeps its name, because other references may point at it.
+#[test_case(
+    &json!({"$schema": DRAFT_4, "allOf": [{"$ref": COUNT_URI}], "definitions": {COUNT_URI: {"type": "string"}}}),
+    &json!({"$schema": DRAFT_4, "type": "integer"}),
+    &json!({"definitions": {
+        COUNT_URI: {"type": "string"},
+        "https://example.com/count_2": {"$schema": DRAFT_4, "id": COUNT_URI, "type": "integer"}
+    }});
+    "draft 4"
+)]
+#[test_case(
+    &json!({"$schema": DRAFT_7, "allOf": [{"$ref": COUNT_URI}], "definitions": {COUNT_URI: {"type": "string"}}}),
+    &json!({"$schema": DRAFT_7, "type": "integer"}),
+    &json!({"definitions": {
+        COUNT_URI: {"type": "string"},
+        "https://example.com/count_2": {"$schema": DRAFT_7, "$id": COUNT_URI, "type": "integer"}
+    }});
+    "draft 7"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": COUNT_URI}], "$defs": {COUNT_URI: {"type": "string"}}}),
+    &json!({"type": "integer"}),
+    &json!({"$defs": {
+        COUNT_URI: {"type": "string"},
+        "https://example.com/count_2": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "draft 2020-12"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": COUNT_URI}], "definitions": {COUNT_URI: {"type": "string"}}}),
+    &json!({"type": "integer"}),
+    &json!({"definitions": {
+        COUNT_URI: {"type": "string"},
+        "https://example.com/count_2": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "definitions in draft 2020-12"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": COUNT_URI}], "$defs": {COUNT_URI: true}}),
+    &json!({"type": "integer"}),
+    &json!({"$defs": {
+        COUNT_URI: true,
+        "https://example.com/count_2": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "boolean definition"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": COUNT_URI}], "$defs": {COUNT_URI: {"type": "integer"}}}),
+    &json!({"type": "integer"}),
+    &json!({"$defs": {
+        COUNT_URI: {"type": "integer"},
+        "https://example.com/count_2": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "definition without the identifier"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": COUNT_URI}], "$defs": {COUNT_URI: {"$id": "https://example.com/name", "type": "string"}}}),
+    &json!({"type": "integer"}),
+    &json!({"$defs": {
+        COUNT_URI: {"$id": "https://example.com/name", "type": "string"},
+        "https://example.com/count_2": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "definition with another identifier"
+)]
+#[test_case(
+    &json!({
+        "allOf": [{"$ref": COUNT_URI}],
+        "$defs": {COUNT_URI: {"type": "string"}, "https://example.com/count_2": {"type": "string"}}
+    }),
+    &json!({"type": "integer"}),
+    &json!({"$defs": {
+        COUNT_URI: {"type": "string"},
+        "https://example.com/count_2": {"type": "string"},
+        "https://example.com/count_3": {"$id": COUNT_URI, "type": "integer"}
+    }});
+    "next name taken"
+)]
+fn test_bundle_embeds_resource_when_another_definition_has_its_uri_as_the_name(
+    root: &Value,
+    resource: &Value,
+    definitions: &Value,
+) {
+    let resources = [(COUNT_URI, resource.clone())];
+
+    let bundled = try_bundle_with_resources(root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    for (keyword, entries) in definitions.as_object().expect("an object") {
+        expected[keyword] = entries.clone();
+    }
+    assert_eq!(bundled, expected);
+    assert_eq!(
+        try_bundle_with_resources(&bundled, &resources).expect("bundle failed"),
+        bundled
+    );
+    assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test]
+fn test_bundle_keeps_the_name_of_a_resource_when_another_one_needs_a_new_name() {
+    let root = json!({
+        "allOf": [{"$ref": COUNT_URI}, {"$ref": "https://example.com/count_2"}],
+        "$defs": {COUNT_URI: {"type": "string"}}
+    });
+    let resources = [
+        (COUNT_URI, json!({"type": "integer"})),
+        ("https://example.com/count_2", json!({"minimum": 1})),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "allOf": [{"$ref": COUNT_URI}, {"$ref": "https://example.com/count_2"}],
+            "$defs": {
+                COUNT_URI: {"type": "string"},
+                "https://example.com/count_2": {"$id": "https://example.com/count_2", "minimum": 1},
+                "https://example.com/count_3": {"$id": COUNT_URI, "type": "integer"}
+            }
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a"), json!(0)]);
+}
+
+#[test_case(
+    &json!({"$ref": COUNT_URI, "$defs": {COUNT_URI: {"$id": COUNT_URI, "type": "integer"}}});
+    "same draft"
+)]
+#[test_case(
+    &json!({"$ref": COUNT_URI, "$defs": {COUNT_URI: {"$schema": DRAFT_4, "id": COUNT_URI, "type": "integer"}}});
+    "draft 4 in draft 2020-12"
+)]
+#[test_case(
+    &json!({
+        "$schema": DRAFT_4,
+        "allOf": [{"$ref": COUNT_URI}],
+        "definitions": {COUNT_URI: {"$schema": DRAFT_7, "$id": COUNT_URI, "type": "integer"}}
+    });
+    "draft 7 in draft 4"
+)]
+#[test_case(
+    &json!({
+        "$schema": DRAFT_4,
+        "id": "https://example.com/root",
+        "allOf": [{"$ref": "count"}],
+        "definitions": {COUNT_URI: {"$schema": DRAFT_202012, "$id": "count", "type": "integer"}}
+    });
+    "relative identifier of draft 2020-12 in draft 4"
+)]
+fn test_bundle_keeps_a_definition_that_is_the_referenced_resource(root: &Value) {
+    let resources = [(COUNT_URI, json!({"type": "integer"}))];
+
+    let bundled = try_bundle_with_resources(root, &resources).expect("bundle failed");
+
+    assert_eq!(&bundled, root);
+    assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+// Drafts 4-7 ignore `$id` beside `$ref`
+#[test_case(&json!({}); "own name")]
+#[test_case(&json!({"https://example.com/total": {"type": "string"}}); "new name")]
+fn test_bundle_of_a_bundle_embeds_no_second_copy_of_a_resource_that_is_a_reference(
+    definitions: &Value,
+) {
+    let root = json!({
+        "$schema": DRAFT_7,
+        "allOf": [{"$ref": "https://example.com/total"}],
+        "definitions": definitions
+    });
+    let resources = [
+        (
+            "https://example.com/total",
+            json!({"$schema": DRAFT_7, "$ref": COUNT_URI}),
+        ),
+        (COUNT_URI, json!({"$schema": DRAFT_7, "type": "integer"})),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        try_bundle_with_resources(&bundled, &resources).expect("bundle failed"),
+        bundled
+    );
+}
+
 // Missing refs reachable from the shared registry fail during registry preparation.
 #[test]
 fn test_registry_prepare_error_propagates_for_missing_transitive_ref() {
