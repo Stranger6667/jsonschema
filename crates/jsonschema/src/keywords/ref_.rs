@@ -215,9 +215,10 @@ fn named_target_base<F: Json>(
 ) -> Result<Location, referencing::Error> {
     let resolver = resolved.resolver();
     let resource = resolver.lookup("")?;
+    // The URI may name another resource with the same `$id`, which does not hold the target
     Ok(ctx
         .anchor_location(resource.contents(), resolved.contents())
-        .expect("A named target lives in its resolver's resource"))
+        .unwrap_or_default())
 }
 
 /// Length of the `pointer` prefix leading to the innermost `$id` subschema it passes through.
@@ -3393,6 +3394,159 @@ mod tests {
         let schema = same_name_dynamic_anchors(root);
         tests_util::is_valid(&schema, valid);
         tests_util::is_not_valid(&schema, invalid);
+    }
+
+    fn tree_with_directory_id(definitions: &Value) -> Value {
+        json!({
+            "$id": "tree/",
+            "$anchor": "named",
+            "$dynamicAnchor": "node",
+            "properties": {
+                "next": {"$dynamicRef": "#node"},
+                "value": {"$ref": "#/$defs/value"}
+            },
+            "$defs": definitions
+        })
+    }
+
+    // `tree/` resolved against itself gives another URI.
+    #[test_case(
+        &json!({"$ref": "#/$defs/tree", "$defs": {"tree": tree_with_directory_id(&json!({"value": {"type": "integer"}}))}});
+        "dynamic anchor found in the scope"
+    )]
+    #[test_case(
+        &json!({"$dynamicRef": "tree/#node", "$defs": {"tree": tree_with_directory_id(&json!({"value": {"type": "integer"}}))}});
+        "dynamic anchor found outside the scope"
+    )]
+    #[test_case(
+        &json!({"$ref": "tree/#named", "$defs": {"tree": tree_with_directory_id(&json!({"value": {"type": "integer"}}))}});
+        "anchor"
+    )]
+    #[test_case(
+        &json!({"$ref": "tree/", "$defs": {"tree": tree_with_directory_id(&json!({
+            "value": {"type": "integer"},
+            "again": {"$id": "tree/", "$defs": {"value": {"type": "string"}}}
+        }))}});
+        "resource below with the same id"
+    )]
+    #[test_case(
+        &json!({"$ref": "tree/", "$defs": {
+            "tree": tree_with_directory_id(&json!({"value": {"type": "integer"}, "again": {"$id": "tree/", "$dynamicAnchor": "node"}}))
+        }});
+        "resource below with the same id and dynamic anchor"
+    )]
+    #[test_case(
+        &json!({"$ref": "tree/", "$defs": {"tree": {
+            "$id": "tree/",
+            "$ref": "#node",
+            "$defs": {
+                "node": {
+                    "$dynamicAnchor": "node",
+                    "properties": {
+                        "next": {"$dynamicRef": "#node"},
+                        "value": {"$ref": "#/$defs/value"}
+                    }
+                },
+                "value": {"type": "integer"}
+            }
+        }}});
+        "target without an id"
+    )]
+    #[test_case(
+        &json!({"$ref": "outer/", "$defs": {"outer": {
+            "$id": "outer/",
+            "$dynamicRef": "tree/#node",
+            "$defs": {"tree": tree_with_directory_id(&json!({"value": {"type": "integer"}}))}
+        }}});
+        "dynamic anchor in a nested resource"
+    )]
+    #[test_case(
+        &json!({"$ref": "outer/", "$defs": {
+            "outer": {
+                "$id": "outer/",
+                "$dynamicAnchor": "node",
+                "$ref": "/tree/",
+                "properties": {"value": {"$ref": "#/$defs/value"}},
+                "$defs": {"value": {"type": "integer"}}
+            },
+            "tree": tree_with_directory_id(&json!({"value": true}))
+        }});
+        "outermost dynamic anchor in another resource"
+    )]
+    #[test_case(
+        &json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$ref": "#/$defs/tree",
+            "$defs": {"tree": {
+                "$id": "tree/",
+                "$recursiveAnchor": true,
+                "properties": {
+                    "next": {"$recursiveRef": "#"},
+                    "value": {"$ref": "#/$defs/value"}
+                },
+                "$defs": {"value": {"type": "integer"}, "again": {"$id": "tree/"}}
+            }}
+        });
+        "recursive ref"
+    )]
+    fn reference_to_a_schema_with_a_directory_id(schema: &Value) {
+        tests_util::is_valid(schema, &json!({"value": 1, "next": {"value": 1}}));
+        tests_util::is_not_valid(schema, &json!({"next": {"next": {"value": "x"}}}));
+    }
+
+    #[test_case(None; "without a base")]
+    #[test_case(Some("https://example.com/root.json"); "with a base")]
+    fn dynamic_ref_to_a_root_with_a_directory_id(base_uri: Option<&str>) {
+        let schema = json!({
+            "$id": "own/",
+            "$dynamicAnchor": "node",
+            "type": ["array", "string"],
+            "items": {"$dynamicRef": "#node"}
+        });
+        let mut options = crate::options();
+        if let Some(base_uri) = base_uri {
+            options = options.with_base_uri(base_uri);
+        }
+        let validator = options.build(&schema).expect("Valid schema");
+        let map = options.build_map(&schema).expect("Valid schema");
+        for validator in [&validator, &map["#"]] {
+            tests_util::is_valid_with(validator, &json!([["a"]]));
+            tests_util::is_not_valid_with(validator, &json!([[1]]));
+        }
+    }
+
+    #[test]
+    fn dynamic_ref_in_a_retrieved_document_with_a_directory_id() {
+        let schema = json!({"$ref": "https://example.com/remote.json"});
+        let registry = Registry::new()
+            .add(
+                "https://example.com/remote.json",
+                tree_with_directory_id(&json!({"value": {"type": "integer"}})),
+            )
+            .expect("Valid resource")
+            .prepare()
+            .expect("Valid registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&schema)
+            .expect("Valid schema");
+        tests_util::is_valid_with(&validator, &json!({"next": {"value": 1}}));
+        tests_util::is_not_valid_with(&validator, &json!({"next": {"value": "x"}}));
+    }
+
+    // The first `tree/` declares the anchor, and the second one is found under the URI.
+    #[test_case("$ref"; "ref")]
+    #[test_case("$dynamicRef"; "dynamic ref")]
+    fn anchor_in_one_of_two_resources_with_one_id(keyword: &str) {
+        let schema = json!({
+            keyword: "tree/#node",
+            "$defs": {
+                "first": {"$id": "tree/", "$defs": {"node": {"$dynamicAnchor": "node", "type": "integer"}}},
+                "second": {"$id": "tree/"}
+            }
+        });
+        tests_util::is_valid(&schema, &json!(1));
+        tests_util::is_not_valid(&schema, &json!("x"));
     }
 
     #[test_case("$ref", &json!({"inner": 1}), &json!({"outer": 1}); "ref, properties")]

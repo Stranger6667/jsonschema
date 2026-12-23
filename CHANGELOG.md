@@ -34,6 +34,7 @@
 - `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it, such as `const` applied in a Draft 4 branch.
 - `propertyNames` ignoring `format` in `#[jsonschema::validator]` validators when it is a `$ref` into a schema with another `$schema`, such as Draft 7.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
+- `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - `minLength` and `maxLength` accepting a value of an unsupported Python or Ruby type, and `type: number` rejecting it as a value of another type in `Pyo3` and `Magnus` validators.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.

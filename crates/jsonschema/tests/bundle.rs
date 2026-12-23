@@ -786,6 +786,25 @@ fn test_bundle_embeds_resource_of_dynamic_reference(
     );
 }
 
+#[test_case("https://example.com/api/remote.json"; "whole resource")]
+#[test_case("https://example.com/api/remote.json#node"; "dynamic anchor")]
+fn test_bundle_embeds_resource_with_dynamic_reference_and_directory_id(reference: &str) {
+    assert_bundle_parity(
+        &json!({"$dynamicRef": reference}),
+        &[(
+            "https://example.com/api/remote.json",
+            json!({
+                "$id": "tree/",
+                "$dynamicAnchor": "node",
+                "type": ["array", "string"],
+                "items": {"$dynamicRef": "#node"}
+            }),
+        )],
+        &[json!([["a"]])],
+        &[json!([[1]])],
+    );
+}
+
 #[test]
 fn test_bundle_points_dynamic_reference_by_another_uri_at_the_id_of_its_resource() {
     let root = json!({"$dynamicRef": "https://example.com/tree.json#node"});

@@ -37,6 +37,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
+- `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - Other Ruby threads stopping while `JSONSchema::Meta.valid?` and `JSONSchema::Meta.validate!` fetch a custom meta-schema.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
