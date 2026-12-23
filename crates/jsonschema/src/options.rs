@@ -1812,6 +1812,71 @@ mod tests {
         assert!(validator.is_valid(&json!(0)));
     }
 
+    #[test_case(
+        json!({"$dynamicRef": "dependency"}),
+        &["https://example.invalid/dependency"];
+        "document"
+    )]
+    #[test_case(
+        json!({"$dynamicRef": "dependency#/$defs/node"}),
+        &["https://example.invalid/dependency"];
+        "pointer in a document"
+    )]
+    #[test_case(
+        json!({"$dynamicRef": "dependency#node"}),
+        &["https://example.invalid/dependency"];
+        "dynamic anchor in a document"
+    )]
+    #[test_case(
+        json!({"$dynamicRef": "#/x-parts/number", "x-parts": {"number": {"$ref": "dependency"}}}),
+        &["https://example.invalid/dependency"];
+        "local target below an unknown keyword"
+    )]
+    #[test_case(
+        json!({"allOf": [{"$ref": "#/x-parts/number"}], "x-parts": {"number": {"$dynamicRef": "dependency"}}}),
+        &["https://example.invalid/dependency"];
+        "in the target of a local reference"
+    )]
+    #[test_case(
+        json!({"$dynamicRef": "#/then", "then": {"$ref": "dependency"}}),
+        &["https://example.invalid/dependency"];
+        "local target in a branch without if"
+    )]
+    // `$dynamicRef` is not a keyword before 2020-12
+    #[test_case(
+        json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$dynamicRef": "dependency", "type": "integer"}),
+        &[];
+        "draft 2019-09"
+    )]
+    fn test_dynamic_reference_retrieval(mut schema: Value, expected: &[&str]) {
+        schema["$id"] = json!("https://example.invalid/root");
+        let retriever = RecordingRetriever::serving(
+            "https://example.invalid/dependency",
+            json!({"type": "integer", "$defs": {"node": {"$dynamicAnchor": "node", "type": "integer"}}}),
+        );
+        let validator = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .expect("Validator should build");
+        assert_eq!(retriever.retrieved(), expected);
+        assert!(validator.is_valid(&json!(0)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
+    #[test_case("https://json-schema.org/draft/2020-12/schema"; "absolute")]
+    #[test_case("/draft/2020-12/schema"; "relative")]
+    fn test_dynamic_reference_to_a_bundled_meta_schema(reference: &str) {
+        let schema = json!({"$id": "https://json-schema.org/custom", "$dynamicRef": reference});
+        let retriever = RecordingRetriever::default();
+        let validator = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .expect("Validator should build");
+        assert_eq!(retriever.retrieved(), Vec::<String>::new());
+        assert!(validator.is_valid(&json!({"type": "string"})));
+        assert!(!validator.is_valid(&json!({"type": "unknown"})));
+    }
+
     // A schema nested deeper than the crawl recursion limit, with `$ref` at the bottom.
     fn nested_reference(depth: usize, reference: &str) -> Value {
         let mut schema = json!({"$ref": reference});

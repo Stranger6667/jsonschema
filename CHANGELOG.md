@@ -41,6 +41,7 @@
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `canonicalize` with a registry and `jsonschema-cli compare` failing on a schema with an unknown `$schema`.
+- `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
 - `canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
