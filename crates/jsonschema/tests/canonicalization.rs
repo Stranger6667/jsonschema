@@ -4314,8 +4314,8 @@ fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(document: 
             }
         }
     }),
-    &[json!({"outer": {"child": "a"}}), json!({"tree": {"child": {"child": {}}}})],
-    &[json!({"outer": {"child": 1}}), json!({"tree": {"child": "a"}})];
+    &[json!({"outer": {"child": {}}}), json!({"tree": {"child": {"child": {}}}})],
+    &[json!({"outer": {"child": "a"}}), json!({"tree": {"child": "a"}})];
     "a recursive anchor written in a resource of a draft that does not read it"
 )]
 fn a_dynamic_scope_crossing_drafts_resolves_as_the_validator_does(

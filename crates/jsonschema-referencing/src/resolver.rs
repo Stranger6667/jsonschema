@@ -271,10 +271,10 @@ impl<'r> Resolver<'r> {
     /// This method can return any error that [`Resolver::lookup`] can return.
     pub fn lookup_recursive_ref(&self) -> Result<Resolved<'r>, Error> {
         let mut resolved = self.lookup("#")?;
-        if self.has_recursive_anchor(resolved.contents) {
+        if self.has_recursive_anchor(resolved.draft, resolved.contents) {
             for uri in &self.dynamic_scope() {
                 let next = self.lookup(uri.as_str())?;
-                if self.has_recursive_anchor(next.contents) {
+                if self.has_recursive_anchor(next.draft, next.contents) {
                     resolved = next;
                 }
             }
@@ -289,12 +289,14 @@ impl<'r> Resolver<'r> {
         self.registry.is_openapi_document(contents)
     }
 
-    /// Whether `contents`, the root of a resource, has `$recursiveAnchor: true`. An Open API
-    /// document is not a schema, so it has none.
+    /// Whether `contents`, the root of a resource in `draft`, has `$recursiveAnchor: true`. An Open
+    /// API document is not a schema, so it has none.
     #[doc(hidden)]
     #[must_use]
-    pub fn has_recursive_anchor(&self, contents: &Value) -> bool {
-        contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
+    pub fn has_recursive_anchor(&self, draft: Draft, contents: &Value) -> bool {
+        // A custom meta-schema may build on Draft 2019-09, the only one with the keyword
+        matches!(draft, Draft::Draft201909 | Draft::Unknown)
+            && contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
             && !self.registry.is_openapi_document(contents)
     }
 
@@ -432,9 +434,9 @@ impl<'r> Resolver<'r> {
     /// is the next to join both scopes.
     fn binds_recursive_anchor_like(&self, outer: &List<Uri<String>>) -> bool {
         let has_anchor = |uri: &&Uri<String>| {
-            self.registry
-                .resource_by_uri(uri)
-                .is_some_and(|resource| self.has_recursive_anchor(resource.contents()))
+            self.registry.resource_by_uri(uri).is_some_and(|resource| {
+                self.has_recursive_anchor(resource.draft(), resource.contents())
+            })
         };
         self.scopes
             .prefix_before(outer)

@@ -1139,8 +1139,8 @@ fn dynamic_scope_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, Canonical
     for uri in &resolver.dynamic_scope() {
         let resource: Arc<str> = Arc::from(uri.as_str());
         resolver.for_each_dynamic_anchor(uri, |name| bind(name, &resource));
-        let (contents, _, _) = resolver.lookup(uri.as_str())?.into_inner();
-        if resolver.has_recursive_anchor(contents) {
+        let (contents, _, draft) = resolver.lookup(uri.as_str())?.into_inner();
+        if resolver.has_recursive_anchor(draft, contents) {
             bind(RECURSIVE_ANCHOR_NAME, &resource);
         }
     }

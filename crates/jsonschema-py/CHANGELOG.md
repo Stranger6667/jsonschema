@@ -58,6 +58,7 @@
 - `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
+- `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 - `instance_path`, `schema_path` and `evaluation_path` of `ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.
 

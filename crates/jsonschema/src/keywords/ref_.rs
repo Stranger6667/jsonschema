@@ -3582,6 +3582,38 @@ mod tests {
         tests_util::is_not_valid(&schema, invalid);
     }
 
+    // `n` holds any value in `inner` and only an object in the resource around it
+    #[test_case("https://json-schema.org/draft/2020-12/schema", true; "draft 2020-12 ignores it")]
+    #[test_case("https://json-schema.org/draft/2019-09/schema", false; "draft 2019-09")]
+    #[test_case("http://json-schema.org/draft-07/schema#", true; "draft 7 ignores it")]
+    fn recursive_anchor_of_a_resource_in_another_draft(dialect: &str, valid: bool) {
+        let schema = json!({
+            "$schema": dialect,
+            "$id": "https://example.com/outer",
+            "$recursiveAnchor": true,
+            "type": "object",
+            "properties": {
+                "c": {
+                    "$id": "inner",
+                    "$schema": "https://json-schema.org/draft/2019-09/schema",
+                    "$recursiveAnchor": true,
+                    "properties": {"n": {"$recursiveRef": "#"}}
+                }
+            }
+        });
+        // The 2020-12 meta-schema rejects `true` here, which a referenced document can still have
+        let validator = crate::options()
+            .without_schema_validation()
+            .build(&schema)
+            .expect("Invalid schema");
+        let instance = json!({"c": {"n": 1}});
+        if valid {
+            tests_util::is_valid_with(&validator, &instance);
+        } else {
+            tests_util::is_not_valid_with(&validator, &instance);
+        }
+    }
+
     // `cycle` is a `$ref` target first reached with no `$recursiveAnchor` around it; `wrap` enters
     // the dynamic scope on the way back to it, and `$recursiveRef` lands there from then on. `hop1`
     // leads back through enough nested `$ref`s for `cycle` to compile in a later round.
