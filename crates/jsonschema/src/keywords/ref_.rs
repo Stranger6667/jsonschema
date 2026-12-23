@@ -12,7 +12,7 @@ use crate::{
     Json, ValidationError,
 };
 use jsonschema_graph::Keyword as EdgeKeyword;
-use referencing::{unescape_segment, uri, Resolved, Uri};
+use referencing::{unescape_segment, uri, Draft, Resolved, Uri};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
@@ -465,11 +465,12 @@ fn compile_reference_validator<'a, F: Json>(
 }
 
 /// Compile the subschema at the escaped JSON Pointer `pointer` as a `$ref` to it from the document
-/// root `ctx` is at compiles it, so the `$ref`s in it that name it share its node.
+/// root `ctx` is at compiles it, so the `$ref`s in it that name it share its node. Returns the draft
+/// it is written in too.
 pub(crate) fn compile_pointer_target<F: Json>(
     ctx: &compiler::Context<F>,
     pointer: &str,
-) -> Result<SchemaNode<F>, ValidationError<'static>> {
+) -> Result<(SchemaNode<F>, Draft), ValidationError<'static>> {
     let reference = uri::pointer_reference(pointer);
     let ((alias, target_base), resolved) =
         ctx.resolve_ref_target(&reference, false, extract_ref_target_base)?;
@@ -483,7 +484,7 @@ pub(crate) fn compile_pointer_target<F: Json>(
         .with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?
         .with_resource_start(resource_start);
     compiler::compile_with_identity(inner_ctx, resource_ref, &identity, Incoming::Written)
-        .map(TargetNode::into_node)
+        .map(|target| (target.into_node(), draft))
         .map_err(ValidationError::to_owned)
 }
 

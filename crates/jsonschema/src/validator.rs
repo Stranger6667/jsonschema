@@ -2335,6 +2335,29 @@ mod tests {
         assert!(map.get("#/$defs/S").unwrap().is_valid(&json!("hello")));
     }
 
+    // Draft 4 has no `const`, so it accepts any value
+    #[test_case(&json!({"$schema": DRAFT202012, "const": 1}), "#"; "root")]
+    #[test_case(&json!({"$schema": DRAFT202012, "$defs": {"a": {"const": 1}}}), "#/$defs/a"; "definition")]
+    fn test_validator_map_with_draft(schema: &Value, pointer: &str) {
+        let options = crate::options().with_draft(Draft::Draft4);
+        let map = options.build_map(schema).expect("Valid schema");
+        assert_eq!(map[pointer].draft(), Draft::Draft4);
+        assert!(map[pointer].is_valid(&json!(2)));
+    }
+
+    #[test_case("#", Draft::Draft202012; "root")]
+    #[test_case("#/$defs/a", Draft::Draft7; "own")]
+    #[test_case("#/$defs/a/definitions/b", Draft::Draft7; "of the schema around it")]
+    #[test_case("#/$defs/c", Draft::Draft202012; "of the root")]
+    fn test_validator_map_entry_draft(pointer: &str, expected: Draft) {
+        let schema = json!({"$schema": DRAFT202012, "$defs": {
+            "a": {"$schema": DRAFT7, "definitions": {"b": {"type": "string"}}},
+            "c": {"type": "string"}
+        }});
+        let map = crate::validator_map_for(&schema).expect("Valid schema");
+        assert_eq!(map[pointer].draft(), expected);
+    }
+
     // A validator outlives the map it is taken from, with `$ref` cycles through other entries
     #[test_case("#/$defs/A")]
     #[test_case("#/$defs/B")]

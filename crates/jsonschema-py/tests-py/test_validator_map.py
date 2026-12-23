@@ -129,15 +129,20 @@ def test_mask_propagated_via_get():
 
 
 @pytest.mark.parametrize(
-    ["schema", "expected_cls"],
+    ["schema", "pointer", "expected_cls"],
     [
-        ({"$schema": "http://json-schema.org/draft-04/schema#"}, jsonschema_rs.Draft4Validator),
-        ({"$schema": "http://json-schema.org/draft-07/schema#"}, jsonschema_rs.Draft7Validator),
-        (SCHEMA, jsonschema_rs.Draft202012Validator),
+        ({"$schema": "http://json-schema.org/draft-04/schema#"}, "#", jsonschema_rs.Draft4Validator),
+        ({"$schema": "http://json-schema.org/draft-07/schema#"}, "#", jsonschema_rs.Draft7Validator),
+        (SCHEMA, "#", jsonschema_rs.Draft202012Validator),
+        (
+            {"$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#"}}},
+            "#/$defs/a",
+            jsonschema_rs.Draft7Validator,
+        ),
     ],
 )
-def test_entries_are_draft_instances(schema, expected_cls):
+def test_entries_are_draft_instances(schema, pointer, expected_cls):
     validator_map = jsonschema_rs.validator_map_for(schema)
-    assert type(validator_map["#"]) is expected_cls
-    assert type(validator_map.get("#")) is expected_cls
-    assert isinstance(validator_map["#"], jsonschema_rs.Validator)
+    assert type(validator_map[pointer]) is expected_cls
+    assert type(validator_map.get(pointer)) is expected_cls
+    assert isinstance(validator_map[pointer], jsonschema_rs.Validator)
