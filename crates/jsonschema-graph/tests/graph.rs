@@ -77,6 +77,7 @@ fn node_at(graph: &SchemaGraph<'_>, pointer: &str) -> NodeId {
 #[test_case(&json!({"$defs": {"a": {}}, "contentSchema": {}, "minimum": 1}), Draft::Draft202012, &[]; "keywords that apply nothing")]
 #[test_case(&json!({"dependencies": {"a": "b"}, "not": 1, "items": [null], "properties": {"p": "q"}}), Draft::Draft4, &[]; "values that are not schemas")]
 #[test_case(&json!(42), Draft::Draft202012, &[]; "a root that is not a schema")]
+#[test_case(&json!({"$id": "directory/", "$defs": {"a": {}}, "$ref": "#/$defs/a"}), Draft::Draft202012, &["Ref at instance -> /$defs/a"]; "a root with a relative $id")]
 fn root_edges(schema: &Value, draft: Draft, expected: &[&str]) {
     with_graph(schema, draft, |graph| {
         assert_eq!(edges_of(graph, graph.root()), expected);
@@ -148,6 +149,32 @@ fn unresolvable_reference_fails() {
         .lookup("")
         .expect("the root resolves");
     assert!(SchemaGraph::build(root).is_err());
+}
+
+// `components` is not a keyword, so the `$id` below it starts no resource.
+#[test]
+fn target_whose_id_does_not_count() {
+    let schema = json!({
+        "$ref": "#/components/a",
+        "components": {"a": {"$id": "https://example.com/a", "not": {}}}
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        let nodes: Vec<(&str, &str)> = graph
+            .nodes()
+            .map(|node| {
+                let node = graph.node(node);
+                (node.resource().as_str(), node.pointer())
+            })
+            .collect();
+        assert_eq!(
+            nodes,
+            [
+                (ROOT, ""),
+                (ROOT, "/components/a"),
+                (ROOT, "/components/a/not")
+            ]
+        );
+    });
 }
 
 // Both branches carry one `$id`: each is the root of its own resource all the same.

@@ -24,6 +24,7 @@ use super::{
         unevaluated_items::unevaluated_items,
         unevaluated_properties::unevaluated_members,
     },
+    object_schema::resource_base_uri,
     parse_nonnegative_integer_keyword,
     refs::resolve_ref,
     stack_emit::{
@@ -276,8 +277,6 @@ struct Tree {
     by_pointer: HashMap<TreePlace, usize>,
     /// Where the resource being added starts, as a prefix of the pointers below it.
     resource_root: String,
-    /// The next schema added is a reference target, whose resolution already applied its `$id`.
-    based: bool,
     /// Each resource a schema sits in, the root's first.
     resources: Vec<TreeResource>,
     /// The resource of the root's document, when the root sits in another one.
@@ -352,7 +351,6 @@ impl Tree {
         schema: &Value,
         pointer: String,
     ) -> syn::Result<usize> {
-        let based = std::mem::take(&mut self.based);
         let place = TreePlace {
             base: ctx.current_base_uri.to_string(),
             pointer,
@@ -382,9 +380,9 @@ impl Tree {
         // The root keeps the configured draft.
         let added = match schema {
             Value::Object(keywords) if index != 0 => ctx.with_dialect_of(keywords, |ctx| {
-                self.add_in_dialect(ctx, schema, index, pointer, based)
+                self.add_in_dialect(ctx, schema, index, pointer)
             }),
-            _ => self.add_in_dialect(ctx, schema, index, pointer, based),
+            _ => self.add_in_dialect(ctx, schema, index, pointer),
         };
         self.inline.pop();
         added
@@ -396,9 +394,8 @@ impl Tree {
         schema: &Value,
         index: usize,
         pointer: String,
-        based: bool,
     ) -> syn::Result<usize> {
-        match resource_base(ctx, schema).filter(|_| index != 0 && !based) {
+        match resource_base(ctx, schema).filter(|_| index != 0) {
             Some(base) => {
                 self.schemas[index].enclosing = Some(self.resource(ctx));
                 let outer = std::mem::replace(&mut self.resource_root, pointer.clone());
@@ -961,7 +958,7 @@ impl Tree {
             draft,
             vocabularies,
         };
-        let added = in_resource(ctx, base.clone(), dialect, |ctx| {
+        let added = ctx.at_schema(schema, base.clone(), dialect, |ctx| {
             self.add(ctx, schema, pointer)
         });
         self.resource_root = outer;
@@ -978,28 +975,15 @@ impl Tree {
         let pointer = location_pointer(ctx, &resolved.location, &resolved.base_uri);
         let root = pointer[..resolved.resource_start].to_string();
         let outer = std::mem::replace(&mut self.resource_root, root);
-        let added = in_resource(ctx, resolved.base_uri, resolved.dialect, |ctx| {
-            self.based = true;
-            self.add(ctx, resolved.schema, pointer)
-        });
+        let added = ctx.at_schema(
+            resolved.schema,
+            resolved.base_uri,
+            resolved.dialect,
+            |ctx| self.add(ctx, resolved.schema, pointer),
+        );
         self.resource_root = outer;
         added
     }
-}
-
-/// `f` with `ctx` at a reference target in the resource at `base`, written in `dialect`.
-fn in_resource<'cfg, E: ValueEmitter, T>(
-    ctx: &mut CompileContext<'cfg, E>,
-    base: Arc<Uri<String>>,
-    dialect: Dialect,
-    f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
-) -> T {
-    let outer_draft = std::mem::replace(&mut ctx.draft, dialect.draft);
-    let outer_vocabularies = std::mem::replace(&mut ctx.vocabularies, dialect.vocabularies);
-    let result = ctx.with_base_uri_scope(base, f);
-    ctx.draft = outer_draft;
-    ctx.vocabularies = outer_vocabularies;
-    result
 }
 
 /// `keywords` without those the active vocabularies leave without effect: the runtime gives them
@@ -1051,24 +1035,8 @@ fn resource_base<E: ValueEmitter>(
     if !ctx.draft.supports_adjacent_validation() && schema.get("$ref").is_some() {
         return None;
     }
-    let id = schema.get(id_keyword(ctx.draft))?.as_str()?;
-    let base = ctx
-        .config
-        .registry
-        .resolver((*ctx.current_base_uri).clone())
-        .lookup(id)
-        .ok()?
-        .resolver()
-        .base_uri();
+    let base = resource_base_uri(ctx, schema.as_object()?);
     (base.as_str() != ctx.current_base_uri.as_str()).then_some(base)
-}
-
-fn id_keyword(draft: Draft) -> &'static str {
-    if draft == Draft::Draft4 {
-        "id"
-    } else {
-        "$id"
-    }
 }
 
 /// The body of the generated `evaluate`. Where every unit can report its own errors, each leaf

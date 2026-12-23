@@ -213,6 +213,7 @@ pub(crate) struct CodegenConfig {
     /// Escaped JSON Pointer of the schema to generate code for, where it is not `schema` itself.
     pub(crate) pointer: Option<String>,
     pub(crate) registry: Registry<'static>,
+    /// The base URI of `schema`, its `$id` included, see [`root_base_uri`].
     pub(crate) base_uri: Arc<Uri<String>>,
     pub(crate) draft: Draft,
     /// Vocabularies the caller declares support for, normalized.
@@ -289,6 +290,8 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) compiling_stack: Vec<String>,
     pub(crate) schema_depth: usize,
     pub(crate) helper_root_depths: Vec<usize>,
+    /// Address of the schema `current_base_uri` was resolved for, whose `$id` it already includes.
+    entered_schema: Option<usize>,
     pub(crate) uses_recursive_ref: bool,
     pub(crate) uses_dynamic_ref: bool,
     pub(crate) uses_ref_cycle: bool,
@@ -391,6 +394,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             compiling_stack: Vec::new(),
             schema_depth: 0,
             helper_root_depths: Vec::new(),
+            entered_schema: config.schema.as_object().map(address),
             uses_recursive_ref: false,
             uses_dynamic_ref: false,
             uses_ref_cycle: false,
@@ -501,9 +505,10 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         f(&mut scope)
     }
 
-    /// `f` in the resource at `schema_base_uri` and the `dialect` its schema is written in.
+    /// [`Self::at_schema`], noting a vocabulary the dialect requires and nothing declares.
     pub(crate) fn with_schema_env<T>(
         &mut self,
+        schema: &serde_json::Value,
         schema_base_uri: Arc<Uri<String>>,
         dialect: Dialect,
         f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
@@ -511,17 +516,37 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         if self.undeclared_vocabulary.is_none() {
             self.undeclared_vocabulary = undeclared_vocabulary(self.config, &dialect.vocabularies);
         }
+        self.at_schema(schema, schema_base_uri, dialect, f)
+    }
+
+    /// `f` at `schema`, whose references resolve against `schema_base_uri`, in the `dialect` it is
+    /// written in.
+    pub(crate) fn at_schema<T>(
+        &mut self,
+        schema: &serde_json::Value,
+        schema_base_uri: Arc<Uri<String>>,
+        dialect: Dialect,
+        f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
+    ) -> T {
         let prev_base_uri = std::mem::replace(&mut self.current_base_uri, schema_base_uri);
         let prev_draft = std::mem::replace(&mut self.draft, dialect.draft);
         let prev_vocabularies = std::mem::replace(&mut self.vocabularies, dialect.vocabularies);
+        let prev_entered_schema =
+            std::mem::replace(&mut self.entered_schema, schema.as_object().map(address));
 
         let mut scope = SchemaEnvGuard {
             ctx: self,
             prev_base_uri,
             prev_draft,
             prev_vocabularies,
+            prev_entered_schema,
         };
         f(&mut scope)
+    }
+
+    /// Whether `current_base_uri` already includes the `$id` of `schema`.
+    pub(crate) fn has_entered(&self, schema: &serde_json::Map<String, serde_json::Value>) -> bool {
+        self.entered_schema == Some(address(schema))
     }
 
     /// The dialect in effect here.
@@ -756,11 +781,24 @@ impl<E: ValueEmitter> Drop for BaseUriGuard<'_, '_, E> {
     }
 }
 
+/// The URI references in the document added under `uri` resolve against.
+pub(crate) fn root_base_uri(
+    registry: &Registry<'_>,
+    uri: Uri<String>,
+) -> Result<Arc<Uri<String>>, referencing::Error> {
+    Ok(registry.resolver(uri).lookup("")?.resolver().base_uri())
+}
+
+fn address(schema: &serde_json::Map<String, serde_json::Value>) -> usize {
+    std::ptr::from_ref(schema).addr()
+}
+
 pub(crate) struct SchemaEnvGuard<'a, 'cfg, E: ValueEmitter> {
     ctx: &'a mut CompileContext<'cfg, E>,
     prev_base_uri: Arc<Uri<String>>,
     prev_draft: Draft,
     prev_vocabularies: VocabularySet,
+    prev_entered_schema: Option<usize>,
 }
 
 impl_scope_guard!(SchemaEnvGuard);
@@ -770,6 +808,7 @@ impl<E: ValueEmitter> Drop for SchemaEnvGuard<'_, '_, E> {
         self.ctx.current_base_uri = self.prev_base_uri.clone();
         self.ctx.draft = self.prev_draft;
         self.ctx.vocabularies = self.prev_vocabularies.clone();
+        self.ctx.entered_schema = self.prev_entered_schema;
     }
 }
 

@@ -1005,6 +1005,7 @@ const USER_DEFINITIONS: &str = r##"{"properties":{"user":{"$ref":"#/$defs/User"}
 // The document root stays in the dynamic scope of the resource the pointer names.
 const DYNAMIC_ANCHOR_AT_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root","$defs":{"item":{"$dynamicAnchor":"item","type":"string"},"list":{"$id":"https://example.com/list","type":"array","items":{"$dynamicRef":"#item"},"$defs":{"item":{"$dynamicAnchor":"item","type":"integer"}}}}}"##;
 const RECURSIVE_REF_TO_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","properties":{"a":{"type":"string"}},"$defs":{"node":{"$recursiveRef":"#","unevaluatedProperties":false}}}"##;
+const DEFINITION_BELOW_ROOT_ID: &str = r#"{"$id":"own/","$defs":{"value":{"type":"integer","$ref":"item.json"},"right":{"$id":"item.json","minimum":1},"wrong":{"$id":"https://example.com/item.json","maximum":0}}}"#;
 const REFERENCE_CYCLE_OUTSIDE_KEYWORDS: &str = r##"{"x-schemas":{"A":{"type":"object","allOf":[{"$ref":"#/x-schemas/B"}]},"B":{"anyOf":[{"$ref":"#/x-schemas/A"},{"minProperties":1}]}}}"##;
 const NEGATED_REFERENCE_CYCLE: &str = r##"{"x-schemas":{"A":{"not":{"$ref":"#/x-schemas/B"}},"B":{"allOf":[{"$ref":"#/x-schemas/A"}]}}}"##;
 const RECURSIVE_ANCHOR_AT_DOCUMENT_ROOT: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","$recursiveAnchor":true,"properties":{"value":{"type":"string"}},"$defs":{"node":{"$id":"https://example.com/node","$recursiveAnchor":true,"properties":{"child":{"$recursiveRef":"#"}}}}}"##;
@@ -1055,8 +1056,17 @@ struct NegatedReferenceCycleAt;
 )]
 struct RecursiveRefToDocumentRootAt;
 
+#[jsonschema::validator(
+    schema = r#"{"$id":"own/","$defs":{"value":{"type":"integer","$ref":"item.json"},"right":{"$id":"item.json","minimum":1},"wrong":{"$id":"https://example.com/item.json","maximum":0}}}"#,
+    base_uri = "https://example.com/schema.json",
+    pointer = "/$defs/value"
+)]
+struct DefinitionBelowRootIdAt;
+
 #[test_case(WholeSchemaAt::is_valid, WholeSchemaAt::validate, WholeSchemaAt::iter_errors, WholeSchemaAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "", serde_json::json!({"user": {"name": "Ann"}}) ; "whole schema")]
 #[test_case(WholeSchemaAt::is_valid, WholeSchemaAt::validate, WholeSchemaAt::iter_errors, WholeSchemaAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "", serde_json::json!({"user": {"name": 1}}) ; "whole schema with a number for a name")]
+#[test_case(DefinitionBelowRootIdAt::is_valid, DefinitionBelowRootIdAt::validate, DefinitionBelowRootIdAt::iter_errors, DefinitionBelowRootIdAt::evaluate, DEFINITION_BELOW_ROOT_ID, "https://example.com/schema.json", "/$defs/value", serde_json::json!(1) ; "definition below a root with an id, one")]
+#[test_case(DefinitionBelowRootIdAt::is_valid, DefinitionBelowRootIdAt::validate, DefinitionBelowRootIdAt::iter_errors, DefinitionBelowRootIdAt::evaluate, DEFINITION_BELOW_ROOT_ID, "https://example.com/schema.json", "/$defs/value", serde_json::json!(0) ; "definition below a root with an id, zero")]
 #[test_case(DefinitionAt::is_valid, DefinitionAt::validate, DefinitionAt::iter_errors, DefinitionAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "/$defs/User", serde_json::json!({"name": "Ann"}) ; "definition")]
 #[test_case(DefinitionAt::is_valid, DefinitionAt::validate, DefinitionAt::iter_errors, DefinitionAt::evaluate, USER_DEFINITIONS, "https://example.com/schema.json", "/$defs/User", serde_json::json!({"name": 1}) ; "definition with a number for a name")]
 #[test_case(DynamicAnchorAtDocumentRootAt::is_valid, DynamicAnchorAtDocumentRootAt::validate, DynamicAnchorAtDocumentRootAt::iter_errors, DynamicAnchorAtDocumentRootAt::evaluate, DYNAMIC_ANCHOR_AT_DOCUMENT_ROOT, "https://example.com/root", "/$defs/list", serde_json::json!(["a"]) ; "dynamic anchor at the document root with a string")]
@@ -1480,6 +1490,11 @@ struct RootWithIdAllOfReferencingItselfDraft7;
 struct RootWithIdNotReferencingItselfDraft201909;
 
 #[jsonschema::validator(
+    schema = r##"{"$id":"schemas/node.json","minProperties":2,"allOf":[{"$ref":"#"}]}"##
+)]
+struct RootWithRelativeIdAllOfReferencingItself;
+
+#[jsonschema::validator(
     schema = r##"{"type": "object", "properties": {"c": {"$ref": "#"}}, "patternProperties": {"^c": {"$ref": "#"}}, "allOf": [{"$ref": "#"}]}"##,
     methods = { evaluate = true }
 )]
@@ -1530,6 +1545,7 @@ struct RootOneOfReferencingItselfBesideAdditionalItemsWithoutItemsArray;
 #[test_case(RootAllOfReferencingItselfDraft4::is_valid, RootAllOfReferencingItselfDraft4::validate, RootAllOfReferencingItselfDraft4::iter_errors, RootAllOfReferencingItselfDraft4::evaluate, jsonschema::options().with_draft(referencing::Draft::Draft4), serde_json::json!({"minProperties": 2, "allOf": [{"$ref": "#"}]}) ; "all_of_draft4")]
 #[test_case(RootWithIdAllOfReferencingItselfDraft7::is_valid, RootWithIdAllOfReferencingItselfDraft7::validate, RootWithIdAllOfReferencingItselfDraft7::iter_errors, RootWithIdAllOfReferencingItselfDraft7::evaluate, jsonschema::options().with_draft(referencing::Draft::Draft7), serde_json::json!({"$id": "https://example.com/x", "minProperties": 2, "allOf": [{"$ref": "#"}]}) ; "all_of_with_id_draft7")]
 #[test_case(RootWithIdNotReferencingItselfDraft201909::is_valid, RootWithIdNotReferencingItselfDraft201909::validate, RootWithIdNotReferencingItselfDraft201909::iter_errors, RootWithIdNotReferencingItselfDraft201909::evaluate, jsonschema::options().with_draft(referencing::Draft::Draft201909), serde_json::json!({"$id": "https://example.com/x", "not": {"$ref": "#"}}) ; "not_with_id_draft2019_09")]
+#[test_case(RootWithRelativeIdAllOfReferencingItself::is_valid, RootWithRelativeIdAllOfReferencingItself::validate, RootWithRelativeIdAllOfReferencingItself::iter_errors, RootWithRelativeIdAllOfReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"$id": "schemas/node.json", "minProperties": 2, "allOf": [{"$ref": "#"}]}) ; "all_of_with_relative_id")]
 #[test_case(RootTreeReferencingItself::is_valid, RootTreeReferencingItself::validate, RootTreeReferencingItself::iter_errors, RootTreeReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"type": "object", "properties": {"c": {"$ref": "#"}}, "patternProperties": {"^c": {"$ref": "#"}}, "allOf": [{"$ref": "#"}]}) ; "tree")]
 #[test_case(RootTreeReferencingItselfDraft7::is_valid, RootTreeReferencingItselfDraft7::validate, RootTreeReferencingItselfDraft7::iter_errors, RootTreeReferencingItselfDraft7::evaluate, jsonschema::options().with_draft(referencing::Draft::Draft7), serde_json::json!({"type": "object", "properties": {"c": {"$ref": "#"}}, "patternProperties": {"^c": {"$ref": "#"}}, "allOf": [{"$ref": "#"}]}) ; "tree_draft7")]
 #[test_case(RootWithDynamicAnchorAllOfReferencingItself::is_valid, RootWithDynamicAnchorAllOfReferencingItself::validate, RootWithDynamicAnchorAllOfReferencingItself::iter_errors, RootWithDynamicAnchorAllOfReferencingItself::evaluate, jsonschema::options(), serde_json::json!({"$dynamicAnchor": "node", "minProperties": 2, "allOf": [{"$ref": "#"}]}) ; "all_of_beside_dynamic_anchor")]
@@ -2054,6 +2070,190 @@ fn test_embedded_resource_reached_from_outside_its_holder_matches_runtime(
         evaluation_outputs(&EmbeddedResourceReachedFromOutsideItsHolder::evaluate(
             &instance
         )),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+const TARGETS_WITH_ID_REFERENCING_IDS: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"value":{"$ref":"#/$defs/a"},"ignored":{"$ref":"#/components/a"}},"components":{"a":{"$id":"https://example.com/other/","$ref":"item.json"}},"$defs":{"a":{"$id":"own/","$ref":"x","$defs":{"x":{"$id":"x","type":"integer"},"b":{"$id":"own/","$defs":{"x":{"$id":"x","type":"string"}}}}},"x":{"$id":"item.json","type":"integer"},"y":{"$id":"other/item.json","type":"string"},"z":{"$id":"https://example.com/other/"}}}"##;
+const TARGETS_WITH_ID: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"pointer":{"$ref":"#/$defs/pointer"},"id":{"$ref":"id/"},"anchor":{"$ref":"anchor/#named"},"nested":{"$ref":"#/$defs/nested"},"chain":{"$ref":"#/$defs/chain"},"members":{"$ref":"#/$defs/members","unevaluatedProperties":false},"items":{"$ref":"#/$defs/items","unevaluatedItems":false},"branch":{"anyOf":[{"$ref":"#/$defs/branch"},true],"unevaluatedProperties":false},"items_branch":{"anyOf":[{"$ref":"#/$defs/items_branch"},true],"unevaluatedItems":false},"composed":{"anyOf":[{"$ref":"#/$defs/composed"},true],"unevaluatedProperties":false},"ignored":{"$ref":"#/components/ignored"},"ignored_absolute":{"$ref":"#/components/ignored_absolute"}},"components":{"ignored":{"$id":"ignored/","$ref":"#/$defs/checked"},"ignored_absolute":{"$id":"https://example.com/ignored/","$ref":"#/$defs/checked"}},"$defs":{"checked":{"type":"integer"},"ignored":{"$id":"ignored/","$defs":{"checked":{"type":"string"}}},"pointer":{"$id":"pointer/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"pointer/","$defs":{"checked":{"type":"string"}}}}},"id":{"$id":"id/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"id/","$defs":{"checked":{"type":"string"}}}}},"anchor":{"$id":"anchor/","$anchor":"named","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"anchor/","$defs":{"checked":{"type":"string"}}}}},"nested":{"$id":"nested/","allOf":[{"$id":"inner/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"}}}],"$defs":{"again":{"$id":"nested/","$defs":{"inner":{"$id":"inner/","$defs":{"checked":{"type":"string"}}}}}}},"chain":{"$id":"chain/","$ref":"next/","$defs":{"next":{"$id":"next/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"next/","$defs":{"checked":{"type":"string"}}}}},"again":{"$id":"chain/","$defs":{"next":{"$id":"next/","type":"string"}}}}},"members":{"$id":"members/","$ref":"#/$defs/checked","$defs":{"checked":{"properties":{"a":true}},"again":{"$id":"members/","$defs":{"checked":{"properties":{"b":true}}}}}},"items":{"$id":"items/","$ref":"#/$defs/checked","$defs":{"checked":{"prefixItems":[true]},"again":{"$id":"items/","$defs":{"checked":{}}}}},"branch":{"anyOf":[{"$id":"branch/","minProperties":1,"$ref":"#/$defs/checked","$defs":{"checked":{"required":["a"],"properties":{"a":true}},"again":{"$id":"branch/","$defs":{"checked":{"required":["b"],"properties":{"b":true}}}}}}]},"items_branch":{"anyOf":[{"$id":"items_branch/","minItems":1,"$ref":"#/$defs/checked","$defs":{"checked":{"prefixItems":[true]},"again":{"$id":"items_branch/","$defs":{"checked":{"maxItems":0}}}}}]},"composed":{"anyOf":[{"$id":"composed/","allOf":[{"minProperties":1}],"$ref":"#/$defs/checked","$defs":{"checked":{"required":["a"],"properties":{"a":true}},"again":{"$id":"composed/","$defs":{"checked":{"required":["b"],"properties":{"b":true}}}}}}]}}}"##;
+const DYNAMIC_REFS_IN_TARGETS_WITH_ID: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"value":{"$ref":"#/$defs/target"},"members":{"$ref":"#/$defs/members","unevaluatedProperties":false}},"$defs":{"target":{"$id":"target/","$dynamicRef":"#node","$defs":{"checked":{"$dynamicAnchor":"node","type":"integer"},"again":{"$id":"target/","$defs":{"checked":{"$dynamicAnchor":"node","type":"string"}}}}},"members":{"$id":"members/","$dynamicRef":"#members","$defs":{"checked":{"$dynamicAnchor":"members","properties":{"a":true}},"again":{"$id":"members/","$defs":{"checked":{"$dynamicAnchor":"members","properties":{"b":true}}}}}}}}"##;
+const RECURSIVE_REF_IN_TARGET_WITH_ID: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root.json","properties":{"tree":{"$ref":"#/$defs/tree"},"extended":{"$ref":"#/$defs/extended"}},"$defs":{"extended":{"$id":"extended/","$recursiveAnchor":true,"$ref":"#/$defs/base","properties":{"value":{"$ref":"#/$defs/checked"}},"$defs":{"checked":{"type":"integer"},"base":{"$id":"base","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#"}}},"again":{"$id":"extended/","$recursiveAnchor":true,"$defs":{"checked":{"type":"string"},"base":{}}}}},"tree":{"$id":"tree/","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#"},"value":{"$ref":"#/$defs/checked"}},"unevaluatedProperties":false,"$defs":{"checked":{"type":"integer"},"again":{"$id":"tree/","$recursiveAnchor":true,"$defs":{"checked":{"type":"string"}}}}}}}"##;
+const TARGETS_WITH_DRAFT4_ID: &str = r##"{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/root.json","properties":{"pointer":{"$ref":"#/definitions/pointer"},"id":{"$ref":"id/"},"ignored":{"$ref":"#/components/ignored"}},"components":{"ignored":{"id":"ignored/","allOf":[{"$ref":"#/definitions/checked"}]}},"definitions":{"checked":{"type":"integer"},"ignored":{"id":"ignored/","definitions":{"checked":{"type":"string"}}},"pointer":{"id":"pointer/","allOf":[{"$ref":"#/definitions/checked"}],"definitions":{"checked":{"type":"integer"},"again":{"id":"pointer/","definitions":{"checked":{"type":"string"}}}}},"id":{"id":"id/","allOf":[{"$ref":"#/definitions/checked"}],"definitions":{"checked":{"type":"integer"},"again":{"id":"id/","definitions":{"checked":{"type":"string"}}}}}}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"value":{"$ref":"#/$defs/a"},"ignored":{"$ref":"#/components/a"}},"components":{"a":{"$id":"https://example.com/other/","$ref":"item.json"}},"$defs":{"a":{"$id":"own/","$ref":"x","$defs":{"x":{"$id":"x","type":"integer"},"b":{"$id":"own/","$defs":{"x":{"$id":"x","type":"string"}}}}},"x":{"$id":"item.json","type":"integer"},"y":{"$id":"other/item.json","type":"string"},"z":{"$id":"https://example.com/other/"}}}"##
+)]
+struct TargetsWithIdReferencingIds;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"pointer":{"$ref":"#/$defs/pointer"},"id":{"$ref":"id/"},"anchor":{"$ref":"anchor/#named"},"nested":{"$ref":"#/$defs/nested"},"chain":{"$ref":"#/$defs/chain"},"members":{"$ref":"#/$defs/members","unevaluatedProperties":false},"items":{"$ref":"#/$defs/items","unevaluatedItems":false},"branch":{"anyOf":[{"$ref":"#/$defs/branch"},true],"unevaluatedProperties":false},"items_branch":{"anyOf":[{"$ref":"#/$defs/items_branch"},true],"unevaluatedItems":false},"composed":{"anyOf":[{"$ref":"#/$defs/composed"},true],"unevaluatedProperties":false},"ignored":{"$ref":"#/components/ignored"},"ignored_absolute":{"$ref":"#/components/ignored_absolute"}},"components":{"ignored":{"$id":"ignored/","$ref":"#/$defs/checked"},"ignored_absolute":{"$id":"https://example.com/ignored/","$ref":"#/$defs/checked"}},"$defs":{"checked":{"type":"integer"},"ignored":{"$id":"ignored/","$defs":{"checked":{"type":"string"}}},"pointer":{"$id":"pointer/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"pointer/","$defs":{"checked":{"type":"string"}}}}},"id":{"$id":"id/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"id/","$defs":{"checked":{"type":"string"}}}}},"anchor":{"$id":"anchor/","$anchor":"named","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"anchor/","$defs":{"checked":{"type":"string"}}}}},"nested":{"$id":"nested/","allOf":[{"$id":"inner/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"}}}],"$defs":{"again":{"$id":"nested/","$defs":{"inner":{"$id":"inner/","$defs":{"checked":{"type":"string"}}}}}}},"chain":{"$id":"chain/","$ref":"next/","$defs":{"next":{"$id":"next/","$ref":"#/$defs/checked","$defs":{"checked":{"type":"integer"},"again":{"$id":"next/","$defs":{"checked":{"type":"string"}}}}},"again":{"$id":"chain/","$defs":{"next":{"$id":"next/","type":"string"}}}}},"members":{"$id":"members/","$ref":"#/$defs/checked","$defs":{"checked":{"properties":{"a":true}},"again":{"$id":"members/","$defs":{"checked":{"properties":{"b":true}}}}}},"items":{"$id":"items/","$ref":"#/$defs/checked","$defs":{"checked":{"prefixItems":[true]},"again":{"$id":"items/","$defs":{"checked":{}}}}},"branch":{"anyOf":[{"$id":"branch/","minProperties":1,"$ref":"#/$defs/checked","$defs":{"checked":{"required":["a"],"properties":{"a":true}},"again":{"$id":"branch/","$defs":{"checked":{"required":["b"],"properties":{"b":true}}}}}}]},"items_branch":{"anyOf":[{"$id":"items_branch/","minItems":1,"$ref":"#/$defs/checked","$defs":{"checked":{"prefixItems":[true]},"again":{"$id":"items_branch/","$defs":{"checked":{"maxItems":0}}}}}]},"composed":{"anyOf":[{"$id":"composed/","allOf":[{"minProperties":1}],"$ref":"#/$defs/checked","$defs":{"checked":{"required":["a"],"properties":{"a":true}},"again":{"$id":"composed/","$defs":{"checked":{"required":["b"],"properties":{"b":true}}}}}}]}}}"##
+)]
+struct TargetsWithId;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root.json","properties":{"value":{"$ref":"#/$defs/target"},"members":{"$ref":"#/$defs/members","unevaluatedProperties":false}},"$defs":{"target":{"$id":"target/","$dynamicRef":"#node","$defs":{"checked":{"$dynamicAnchor":"node","type":"integer"},"again":{"$id":"target/","$defs":{"checked":{"$dynamicAnchor":"node","type":"string"}}}}},"members":{"$id":"members/","$dynamicRef":"#members","$defs":{"checked":{"$dynamicAnchor":"members","properties":{"a":true}},"again":{"$id":"members/","$defs":{"checked":{"$dynamicAnchor":"members","properties":{"b":true}}}}}}}}"##
+)]
+struct DynamicRefsInTargetsWithId;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root.json","properties":{"tree":{"$ref":"#/$defs/tree"},"extended":{"$ref":"#/$defs/extended"}},"$defs":{"extended":{"$id":"extended/","$recursiveAnchor":true,"$ref":"#/$defs/base","properties":{"value":{"$ref":"#/$defs/checked"}},"$defs":{"checked":{"type":"integer"},"base":{"$id":"base","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#"}}},"again":{"$id":"extended/","$recursiveAnchor":true,"$defs":{"checked":{"type":"string"},"base":{}}}}},"tree":{"$id":"tree/","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#"},"value":{"$ref":"#/$defs/checked"}},"unevaluatedProperties":false,"$defs":{"checked":{"type":"integer"},"again":{"$id":"tree/","$recursiveAnchor":true,"$defs":{"checked":{"type":"string"}}}}}}}"##
+)]
+struct RecursiveRefInTargetWithId;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/root.json","properties":{"pointer":{"$ref":"#/definitions/pointer"},"id":{"$ref":"id/"},"ignored":{"$ref":"#/components/ignored"}},"components":{"ignored":{"id":"ignored/","allOf":[{"$ref":"#/definitions/checked"}]}},"definitions":{"checked":{"type":"integer"},"ignored":{"id":"ignored/","definitions":{"checked":{"type":"string"}}},"pointer":{"id":"pointer/","allOf":[{"$ref":"#/definitions/checked"}],"definitions":{"checked":{"type":"integer"},"again":{"id":"pointer/","definitions":{"checked":{"type":"string"}}}}},"id":{"id":"id/","allOf":[{"$ref":"#/definitions/checked"}],"definitions":{"checked":{"type":"integer"},"again":{"id":"id/","definitions":{"checked":{"type":"string"}}}}}}}"##
+)]
+struct TargetsWithDraft4Id;
+
+// Each target declares a resource its `$id` would name if it applied twice, whose `checked` accepts
+// other values.
+#[test_case(TargetsWithIdReferencingIds::is_valid, TargetsWithIdReferencingIds::validate, TargetsWithIdReferencingIds::iter_errors, TargetsWithIdReferencingIds::evaluate, TARGETS_WITH_ID_REFERENCING_IDS, serde_json::json!({"value": 1}) ; "referencing_ids_value_integer")]
+#[test_case(TargetsWithIdReferencingIds::is_valid, TargetsWithIdReferencingIds::validate, TargetsWithIdReferencingIds::iter_errors, TargetsWithIdReferencingIds::evaluate, TARGETS_WITH_ID_REFERENCING_IDS, serde_json::json!({"value": "x"}) ; "referencing_ids_value_string")]
+#[test_case(TargetsWithIdReferencingIds::is_valid, TargetsWithIdReferencingIds::validate, TargetsWithIdReferencingIds::iter_errors, TargetsWithIdReferencingIds::evaluate, TARGETS_WITH_ID_REFERENCING_IDS, serde_json::json!({"ignored": 1}) ; "referencing_ids_ignored_integer")]
+#[test_case(TargetsWithIdReferencingIds::is_valid, TargetsWithIdReferencingIds::validate, TargetsWithIdReferencingIds::iter_errors, TargetsWithIdReferencingIds::evaluate, TARGETS_WITH_ID_REFERENCING_IDS, serde_json::json!({"ignored": "x"}) ; "referencing_ids_ignored_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"pointer": 1}) ; "pointer_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"pointer": "x"}) ; "pointer_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"id": 1}) ; "id_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"id": "x"}) ; "id_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"anchor": 1}) ; "anchor_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"anchor": "x"}) ; "anchor_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"nested": 1}) ; "nested_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"nested": "x"}) ; "nested_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"chain": 1}) ; "chain_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"chain": "x"}) ; "chain_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"ignored": 1}) ; "ignored_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"ignored": "x"}) ; "ignored_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"ignored_absolute": 1}) ; "ignored_absolute_integer")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"ignored_absolute": "x"}) ; "ignored_absolute_string")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"members": {"a": 1}}) ; "members_a")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"members": {"b": 1}}) ; "members_b")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"items": [1]}) ; "items_one")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"branch": {"a": 1}}) ; "branch_a")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"branch": {"b": 1}}) ; "branch_b")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"items_branch": [1]}) ; "items_branch_one")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"composed": {"a": 1}}) ; "composed_a")]
+#[test_case(TargetsWithId::is_valid, TargetsWithId::validate, TargetsWithId::iter_errors, TargetsWithId::evaluate, TARGETS_WITH_ID, serde_json::json!({"composed": {"b": 1}}) ; "composed_b")]
+#[test_case(DynamicRefsInTargetsWithId::is_valid, DynamicRefsInTargetsWithId::validate, DynamicRefsInTargetsWithId::iter_errors, DynamicRefsInTargetsWithId::evaluate, DYNAMIC_REFS_IN_TARGETS_WITH_ID, serde_json::json!({"value": 1}) ; "dynamic_ref_value_integer")]
+#[test_case(DynamicRefsInTargetsWithId::is_valid, DynamicRefsInTargetsWithId::validate, DynamicRefsInTargetsWithId::iter_errors, DynamicRefsInTargetsWithId::evaluate, DYNAMIC_REFS_IN_TARGETS_WITH_ID, serde_json::json!({"value": "x"}) ; "dynamic_ref_value_string")]
+#[test_case(DynamicRefsInTargetsWithId::is_valid, DynamicRefsInTargetsWithId::validate, DynamicRefsInTargetsWithId::iter_errors, DynamicRefsInTargetsWithId::evaluate, DYNAMIC_REFS_IN_TARGETS_WITH_ID, serde_json::json!({"members": {"a": 1}}) ; "dynamic_ref_members_a")]
+#[test_case(DynamicRefsInTargetsWithId::is_valid, DynamicRefsInTargetsWithId::validate, DynamicRefsInTargetsWithId::iter_errors, DynamicRefsInTargetsWithId::evaluate, DYNAMIC_REFS_IN_TARGETS_WITH_ID, serde_json::json!({"members": {"b": 1}}) ; "dynamic_ref_members_b")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"tree": {"value": 1}}) ; "recursive_ref_tree_value")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"tree": {"next": {"value": 1}}}) ; "recursive_ref_tree_nested_integer")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"tree": {"next": {"value": "x"}}}) ; "recursive_ref_tree_nested_string")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"tree": {"other": 1}}) ; "recursive_ref_tree_other")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"extended": {"next": {"value": 1}}}) ; "recursive_ref_extended_nested_integer")]
+#[test_case(RecursiveRefInTargetWithId::is_valid, RecursiveRefInTargetWithId::validate, RecursiveRefInTargetWithId::iter_errors, RecursiveRefInTargetWithId::evaluate, RECURSIVE_REF_IN_TARGET_WITH_ID, serde_json::json!({"extended": {"next": {"value": "x"}}}) ; "recursive_ref_extended_nested_string")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"pointer": 1}) ; "draft4_pointer_integer")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"pointer": "x"}) ; "draft4_pointer_string")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"id": 1}) ; "draft4_id_integer")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"id": "x"}) ; "draft4_id_string")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"ignored": 1}) ; "draft4_ignored_integer")]
+#[test_case(TargetsWithDraft4Id::is_valid, TargetsWithDraft4Id::validate, TargetsWithDraft4Id::iter_errors, TargetsWithDraft4Id::evaluate, TARGETS_WITH_DRAFT4_ID, serde_json::json!({"ignored": "x"}) ; "draft4_ignored_string")]
+fn test_reference_target_with_id_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    schema: &str,
+    instance: serde_json::Value,
+) {
+    let schema = serde_json::from_str(schema).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+const ROOT_WITH_ID: &str = r#"{"$id":"own/","type":"object","properties":{"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"},"again":{"$id":"own/","$defs":{"wrong":{"$id":"item.json","type":"string"}}}}}"#;
+const ROOT_WITH_ABSOLUTE_ID: &str = r#"{"$id":"https://example.org/own/","type":"object","properties":{"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"}}}"#;
+const ROOT_WITH_ID_ENTERED_FROM_REFERENCE: &str = r##"{"$id":"own/","properties":{"value":{"$ref":"item.json"},"next":{"$ref":"#"}},"unevaluatedProperties":false,"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"}}}"##;
+const ROOT_WITH_ID_AND_RECURSIVE_REF: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"own/","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#","unevaluatedProperties":false,"unevaluatedItems":false}},"allOf":[{"$ref":"item.json"}],"$defs":{"right":{"$id":"item.json","properties":{"a":true},"items":[true]},"wrong":{"$id":"https://example.com/item.json","properties":{"b":true},"items":[true,true]}}}"##;
+const ROOT_WITH_ID_AND_DYNAMIC_REF: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.org/own/","$dynamicAnchor":"node","properties":{"next":{"$dynamicRef":"item.json#node"},"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","$dynamicAnchor":"node","type":"integer"},"wrong":{"$id":"https://example.com/item.json","$dynamicAnchor":"node","type":"string"}}}"#;
+const ROOT_WITH_DRAFT4_ID: &str = r#"{"$schema":"http://json-schema.org/draft-04/schema#","id":"own/","properties":{"value":{"$ref":"item.json"}},"definitions":{"right":{"id":"item.json","type":"integer"},"wrong":{"id":"https://example.com/item.json","type":"string"}}}"#;
+
+#[jsonschema::validator(
+    schema = r#"{"$id":"own/","type":"object","properties":{"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"},"again":{"$id":"own/","$defs":{"wrong":{"$id":"item.json","type":"string"}}}}}"#,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithId;
+
+#[jsonschema::validator(
+    schema = r#"{"$id":"https://example.org/own/","type":"object","properties":{"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"}}}"#,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithAbsoluteId;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"own/","properties":{"value":{"$ref":"item.json"},"next":{"$ref":"#"}},"unevaluatedProperties":false,"$defs":{"right":{"$id":"item.json","type":"integer"},"wrong":{"$id":"https://example.com/item.json","type":"string"}}}"##,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithIdEnteredFromReference;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"own/","$recursiveAnchor":true,"properties":{"next":{"$recursiveRef":"#","unevaluatedProperties":false,"unevaluatedItems":false}},"allOf":[{"$ref":"item.json"}],"$defs":{"right":{"$id":"item.json","properties":{"a":true},"items":[true]},"wrong":{"$id":"https://example.com/item.json","properties":{"b":true},"items":[true,true]}}}"##,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithIdAndRecursiveRef;
+
+#[jsonschema::validator(
+    schema = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.org/own/","$dynamicAnchor":"node","properties":{"next":{"$dynamicRef":"item.json#node"},"value":{"$ref":"item.json"}},"$defs":{"right":{"$id":"item.json","$dynamicAnchor":"node","type":"integer"},"wrong":{"$id":"https://example.com/item.json","$dynamicAnchor":"node","type":"string"}}}"#,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithIdAndDynamicRef;
+
+#[jsonschema::validator(
+    schema = r#"{"$schema":"http://json-schema.org/draft-04/schema#","id":"own/","properties":{"value":{"$ref":"item.json"}},"definitions":{"right":{"id":"item.json","type":"integer"},"wrong":{"id":"https://example.com/item.json","type":"string"}}}"#,
+    base_uri = "https://example.com/root.json"
+)]
+struct RootWithDraft4Id;
+
+// `item.json` is another schema under `base_uri` than under the root's `$id`.
+#[test_case(RootWithId::is_valid, RootWithId::validate, RootWithId::iter_errors, RootWithId::evaluate, ROOT_WITH_ID, serde_json::json!({"value": 1}) ; "value_integer")]
+#[test_case(RootWithId::is_valid, RootWithId::validate, RootWithId::iter_errors, RootWithId::evaluate, ROOT_WITH_ID, serde_json::json!({"value": "x"}) ; "value_string")]
+#[test_case(RootWithId::is_valid, RootWithId::validate, RootWithId::iter_errors, RootWithId::evaluate, ROOT_WITH_ID, serde_json::json!(1) ; "number")]
+#[test_case(RootWithAbsoluteId::is_valid, RootWithAbsoluteId::validate, RootWithAbsoluteId::iter_errors, RootWithAbsoluteId::evaluate, ROOT_WITH_ABSOLUTE_ID, serde_json::json!({"value": 1}) ; "absolute_integer")]
+#[test_case(RootWithAbsoluteId::is_valid, RootWithAbsoluteId::validate, RootWithAbsoluteId::iter_errors, RootWithAbsoluteId::evaluate, ROOT_WITH_ABSOLUTE_ID, serde_json::json!({"value": "x"}) ; "absolute_string")]
+#[test_case(RootWithIdEnteredFromReference::is_valid, RootWithIdEnteredFromReference::validate, RootWithIdEnteredFromReference::iter_errors, RootWithIdEnteredFromReference::evaluate, ROOT_WITH_ID_ENTERED_FROM_REFERENCE, serde_json::json!({"next": {"value": 1}}) ; "reference_integer")]
+#[test_case(RootWithIdEnteredFromReference::is_valid, RootWithIdEnteredFromReference::validate, RootWithIdEnteredFromReference::iter_errors, RootWithIdEnteredFromReference::evaluate, ROOT_WITH_ID_ENTERED_FROM_REFERENCE, serde_json::json!({"next": {"value": "x"}}) ; "reference_string")]
+#[test_case(RootWithIdEnteredFromReference::is_valid, RootWithIdEnteredFromReference::validate, RootWithIdEnteredFromReference::iter_errors, RootWithIdEnteredFromReference::evaluate, ROOT_WITH_ID_ENTERED_FROM_REFERENCE, serde_json::json!({"next": {"other": 1}}) ; "reference_other")]
+#[test_case(RootWithIdAndRecursiveRef::is_valid, RootWithIdAndRecursiveRef::validate, RootWithIdAndRecursiveRef::iter_errors, RootWithIdAndRecursiveRef::evaluate, ROOT_WITH_ID_AND_RECURSIVE_REF, serde_json::json!({"next": {"a": 1}}) ; "recursive_ref_a")]
+#[test_case(RootWithIdAndRecursiveRef::is_valid, RootWithIdAndRecursiveRef::validate, RootWithIdAndRecursiveRef::iter_errors, RootWithIdAndRecursiveRef::evaluate, ROOT_WITH_ID_AND_RECURSIVE_REF, serde_json::json!({"next": {"b": 1}}) ; "recursive_ref_b")]
+#[test_case(RootWithIdAndRecursiveRef::is_valid, RootWithIdAndRecursiveRef::validate, RootWithIdAndRecursiveRef::iter_errors, RootWithIdAndRecursiveRef::evaluate, ROOT_WITH_ID_AND_RECURSIVE_REF, serde_json::json!({"next": [1]}) ; "recursive_ref_one_item")]
+#[test_case(RootWithIdAndRecursiveRef::is_valid, RootWithIdAndRecursiveRef::validate, RootWithIdAndRecursiveRef::iter_errors, RootWithIdAndRecursiveRef::evaluate, ROOT_WITH_ID_AND_RECURSIVE_REF, serde_json::json!({"next": [1, 2]}) ; "recursive_ref_two_items")]
+#[test_case(RootWithIdAndDynamicRef::is_valid, RootWithIdAndDynamicRef::validate, RootWithIdAndDynamicRef::iter_errors, RootWithIdAndDynamicRef::evaluate, ROOT_WITH_ID_AND_DYNAMIC_REF, serde_json::json!({"next": {"value": 1}}) ; "dynamic_ref_object")]
+#[test_case(RootWithIdAndDynamicRef::is_valid, RootWithIdAndDynamicRef::validate, RootWithIdAndDynamicRef::iter_errors, RootWithIdAndDynamicRef::evaluate, ROOT_WITH_ID_AND_DYNAMIC_REF, serde_json::json!({"next": {"value": "x"}}) ; "dynamic_ref_string")]
+#[test_case(RootWithDraft4Id::is_valid, RootWithDraft4Id::validate, RootWithDraft4Id::iter_errors, RootWithDraft4Id::evaluate, ROOT_WITH_DRAFT4_ID, serde_json::json!({"value": 1}) ; "draft4_integer")]
+#[test_case(RootWithDraft4Id::is_valid, RootWithDraft4Id::validate, RootWithDraft4Id::iter_errors, RootWithDraft4Id::evaluate, ROOT_WITH_DRAFT4_ID, serde_json::json!({"value": "x"}) ; "draft4_string")]
+fn test_root_id_under_another_base_uri_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    schema: &str,
+    instance: serde_json::Value,
+) {
+    let schema = serde_json::from_str(schema).expect("valid JSON");
+    let runtime = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .build(&schema)
+        .expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
         evaluation_outputs(&runtime.evaluate(&instance)),
     );
 }

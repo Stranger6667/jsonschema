@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeSet, HashMap},
     fs::File,
     path::PathBuf,
-    sync::Arc,
 };
 
 use proc_macro2::TokenStream;
@@ -83,7 +82,7 @@ pub(crate) fn test_config_with_draft(schema: Value, draft: Draft) -> CodegenConf
         .and_then(referencing::RegistryBuilder::prepare)
         .expect("registry build failed");
     let base_uri = referencing::uri::from_str(base_uri_str)
-        .map(Arc::new)
+        .and_then(|uri| crate::context::root_base_uri(&registry, uri))
         .expect("valid uri");
 
     CodegenConfig {

@@ -1,6 +1,4 @@
-use std::{
-    borrow::Cow, collections::HashSet, env, fs::File, io::BufReader, path::PathBuf, sync::Arc,
-};
+use std::{borrow::Cow, collections::HashSet, env, fs::File, io::BufReader, path::PathBuf};
 
 use proc_macro2::TokenStream;
 use proc_macro_crate::{crate_name, FoundCrate};
@@ -38,13 +36,13 @@ pub fn expand(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 #[cfg(feature = "bench")]
 pub mod bench {
-    use std::{collections::HashMap, sync::Arc};
+    use std::collections::HashMap;
 
     use quote::{format_ident, quote};
     use referencing::{Draft, Registry, RegistryBuilder};
     use serde_json::Value;
 
-    use crate::context::{CodegenConfig, MethodGates, PatternEngineConfig};
+    use crate::context::{root_base_uri, CodegenConfig, MethodGates, PatternEngineConfig};
 
     pub struct Input(CodegenConfig);
 
@@ -61,7 +59,7 @@ pub mod bench {
             .and_then(RegistryBuilder::prepare)
             .expect("registry build failed");
         let base_uri = referencing::uri::from_str(base)
-            .map(Arc::new)
+            .and_then(|uri| root_base_uri(&registry, uri))
             .expect("valid uri");
         Input(CodegenConfig {
             pointer: None,
@@ -948,12 +946,13 @@ so the generated methods cannot depend on type parameters",
         .map(|pointer| schema_pointer(&registry, &base_uri_uri, pointer))
         .transpose()?
         .flatten();
+    let base_uri = context::root_base_uri(&registry, base_uri_uri).map_err(registry_error)?;
 
     let config = context::CodegenConfig {
         schema,
         pointer,
         registry,
-        base_uri: Arc::new(base_uri_uri),
+        base_uri,
         draft,
         vocabularies: attr.vocabularies.clone(),
         runtime_crate_alias: Some(runtime_crate_alias),

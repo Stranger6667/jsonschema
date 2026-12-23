@@ -110,6 +110,8 @@ fn compile_guard_validity<E: ValueEmitter>(
     for key in ["allOf", "anyOf", "oneOf", "not", "if", "then", "else"] {
         rest.remove(key);
     }
+    // The base URI includes it, and `rest` is another value than the schema that was entered
+    rest.remove(ctx.draft.id_keyword());
 
     let mut result = if rest.is_empty() {
         CompiledExpr::always_true()
@@ -556,51 +558,56 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
             continue;
         };
         let dialect = subschema.dialect.clone();
-        let evaluates_any = ctx.with_schema_env(subschema.base_uri, subschema.dialect, |ctx| {
-            if own_evaluated(ctx, schema, kind, &mut bound) {
-                return true;
-            }
-            let in_place = ["allOf", "anyOf", "oneOf"]
-                .into_iter()
-                .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
-                .flatten()
-                .chain(
-                    ["if", "then", "else"]
-                        .into_iter()
-                        .filter_map(|keyword| schema.get(keyword)),
-                )
-                .chain(
-                    ["dependentSchemas", "dependencies"]
-                        .into_iter()
-                        .filter_map(|keyword| schema.get(keyword).and_then(Value::as_object))
-                        .flat_map(Map::values),
-                );
-            for nested in in_place {
-                if let Value::Object(nested_object) = nested {
+        let evaluates_any = ctx.with_schema_env(
+            subschema.schema,
+            subschema.base_uri,
+            subschema.dialect,
+            |ctx| {
+                if own_evaluated(ctx, schema, kind, &mut bound) {
+                    return true;
+                }
+                let in_place = ["allOf", "anyOf", "oneOf"]
+                    .into_iter()
+                    .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
+                    .flatten()
+                    .chain(
+                        ["if", "then", "else"]
+                            .into_iter()
+                            .filter_map(|keyword| schema.get(keyword)),
+                    )
+                    .chain(
+                        ["dependentSchemas", "dependencies"]
+                            .into_iter()
+                            .filter_map(|keyword| schema.get(keyword).and_then(Value::as_object))
+                            .flat_map(Map::values),
+                    );
+                for nested in in_place {
+                    if let Value::Object(nested_object) = nested {
+                        pending.push(PendingSubschema {
+                            schema: nested,
+                            base_uri: resource_base_uri(ctx, nested_object),
+                            dialect: dialect.clone(),
+                        });
+                    }
+                }
+                let Some(Value::String(reference)) = schema.get("$ref") else {
+                    return false;
+                };
+                let Ok(referenced) = resolve_ref(ctx, reference) else {
+                    return false;
+                };
+                if let Some(known) = kind.bounds(ctx).get(&referenced.location) {
+                    bound.extend(known);
+                } else if visited.insert(referenced.location) {
                     pending.push(PendingSubschema {
-                        schema: nested,
-                        base_uri: resource_base_uri(ctx, nested_object),
-                        dialect: dialect.clone(),
+                        schema: referenced.schema,
+                        base_uri: referenced.base_uri,
+                        dialect: referenced.dialect,
                     });
                 }
-            }
-            let Some(Value::String(reference)) = schema.get("$ref") else {
-                return false;
-            };
-            let Ok(referenced) = resolve_ref(ctx, reference) else {
-                return false;
-            };
-            if let Some(known) = kind.bounds(ctx).get(&referenced.location) {
-                bound.extend(known);
-            } else if visited.insert(referenced.location) {
-                pending.push(PendingSubschema {
-                    schema: referenced.schema,
-                    base_uri: referenced.base_uri,
-                    dialect: referenced.dialect,
-                });
-            }
-            false
-        });
+                false
+            },
+        );
         if evaluates_any {
             bound = EvaluatedBound::Any;
             break;
