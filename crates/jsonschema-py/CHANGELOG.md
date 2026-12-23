@@ -47,6 +47,7 @@
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `offline=True` fetching external references when `http_options` is set.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
+- `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
 - `canonicalize()` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.

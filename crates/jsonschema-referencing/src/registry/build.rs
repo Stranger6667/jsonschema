@@ -1291,10 +1291,14 @@ fn crawl_schema<'v: 'd, 'd>(
     }
 
     if crawl.state.crawl.ignored_depth == 0 {
-        if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
+        if analysis.dollar_ref.is_some()
+            || analysis.dynamic_ref.is_some()
+            || analysis.meta_schema.is_some()
+        {
             record_refs(
                 &base,
                 analysis.dollar_ref,
+                analysis.dynamic_ref,
                 analysis.meta_schema,
                 &mut crawl.state.crawl,
                 crawl.resolution_cache,
@@ -1534,10 +1538,14 @@ fn crawl_owned_schema<'r, 'doc>(
     }
 
     if state.crawl.ignored_depth == 0 {
-        if analysis.dollar_ref.is_some() || analysis.meta_schema.is_some() {
+        if analysis.dollar_ref.is_some()
+            || analysis.dynamic_ref.is_some()
+            || analysis.meta_schema.is_some()
+        {
             record_refs(
                 &base,
                 analysis.dollar_ref,
+                analysis.dynamic_ref,
                 analysis.meta_schema,
                 &mut state.crawl,
                 resolution_cache,
@@ -1700,6 +1708,7 @@ fn with_owned_child_path<R>(
 fn record_refs<'doc>(
     base: &Arc<Uri<String>>,
     dollar_ref: Option<&'doc str>,
+    dynamic_ref: Option<&'doc str>,
     meta_schema: Option<&'doc str>,
     crawl: &mut CrawlState,
     resolution_cache: &mut UriCache,
@@ -1709,7 +1718,11 @@ fn record_refs<'doc>(
 ) -> Result<(), Error> {
     let meta_schema =
         meta_schema.filter(|_| draft == Draft::Unknown || crawl.retrieve_known_draft_meta_schemas);
-    for (reference, key) in [(dollar_ref, "$ref"), (meta_schema, "$schema")] {
+    for (reference, key) in [
+        (dollar_ref, "$ref"),
+        (dynamic_ref, "$dynamicRef"),
+        (meta_schema, "$schema"),
+    ] {
         let Some(reference) = reference else {
             continue;
         };
@@ -1828,11 +1841,16 @@ fn record_refs_from_object<'doc>(
     }
     if let Some(object) = contents.as_object() {
         let dollar_ref = object.get("$ref").and_then(Value::as_str);
+        let dynamic_ref = object
+            .get("$dynamicRef")
+            .filter(|_| draft.is_known_keyword("$dynamicRef"))
+            .and_then(Value::as_str);
         let meta_schema = object.get("$schema").and_then(Value::as_str);
-        if dollar_ref.is_some() || meta_schema.is_some() {
+        if dollar_ref.is_some() || dynamic_ref.is_some() || meta_schema.is_some() {
             record_refs(
                 base,
                 dollar_ref,
+                dynamic_ref,
                 meta_schema,
                 crawl,
                 resolution_cache,

@@ -80,28 +80,31 @@ pub(crate) struct ObjectAnalysis<'a> {
     pub(crate) id: Option<&'a str>,
     pub(crate) has_anchor: bool,
     pub(crate) dollar_ref: Option<&'a str>,
+    pub(crate) dynamic_ref: Option<&'a str>,
     pub(crate) meta_schema: Option<&'a str>,
 }
 
 /// `analyze_object` implementation for drafts 2019-09 and 2020-12.
 ///
 /// In these drafts anchors are a first-class `"$anchor"` keyword. Draft 2020-12 also has
-/// `$dynamicAnchor`; pass `dynamic_anchor: true` for it.
+/// `$dynamicAnchor` and `$dynamicRef`; pass `dynamic_keywords: true` for them.
 pub(crate) fn analyze_object_modern(
     schema: &Map<String, Value>,
-    dynamic_anchor: bool,
+    dynamic_keywords: bool,
 ) -> ObjectAnalysis<'_> {
     let mut id = None;
     let mut has_anchor = false;
     let mut dollar_ref = None;
+    let mut dynamic_ref = None;
     let mut meta_schema = None;
 
     for (key, value) in schema {
         match key.as_str() {
             "$id" => id = value.as_str(),
             "$anchor" => has_anchor |= value.as_str().is_some(),
-            "$dynamicAnchor" if dynamic_anchor => has_anchor |= value.as_str().is_some(),
+            "$dynamicAnchor" if dynamic_keywords => has_anchor |= value.as_str().is_some(),
             "$ref" => dollar_ref = value.as_str(),
+            "$dynamicRef" if dynamic_keywords => dynamic_ref = value.as_str(),
             "$schema" => meta_schema = value.as_str(),
             _ => {}
         }
@@ -111,6 +114,7 @@ pub(crate) fn analyze_object_modern(
         id,
         has_anchor,
         dollar_ref,
+        dynamic_ref,
         meta_schema,
     }
 }
@@ -149,6 +153,7 @@ pub(crate) fn analyze_object_classic<'a>(
         id,
         has_anchor,
         dollar_ref,
+        dynamic_ref: None,
         meta_schema,
     }
 }
