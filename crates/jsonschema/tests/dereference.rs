@@ -564,6 +564,24 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "circular_schema_named_by_two_references"
 )]
+// Draft 7 ignores the `allOf`, so it stays as written
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"int": {"type": "integer"}},
+        "properties": {"next": {"$ref": "#", "allOf": [{"$ref": "#/definitions/int"}]}}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"int": {"type": "integer"}},
+        "properties": {"next": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"int": {"type": "integer"}},
+            "properties": {"next": {"$ref": "#", "allOf": [{"$ref": "#/definitions/int"}]}}
+        }}
+    });
+    "draft7_reference_beside_circular_reference"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
@@ -824,6 +842,103 @@ fn test_dereference_cycle_under_another_base(schema: Value, expected: Value) {
         assert_eq!(validator.is_valid(&instance), original.is_valid(&instance));
     }
     assert_eq!(dereferenced, expected);
+}
+
+// `other.json#/$defs/a` refers to itself, and other keywords beside that `$ref` hold references
+#[test_case(
+    json!({
+        "a": {"properties": {"n": {"$ref": "#/$defs/a", "allOf": [{"$ref": "#/$defs/b"}]}}},
+        "b": {"required": ["x"]}
+    }),
+    json!({"properties": {"n": {
+        "$ref": "https://example.com/dir/other.json#/$defs/a",
+        "allOf": [{"required": ["x"]}]
+    }}});
+    "reference"
+)]
+#[test_case(
+    json!({
+        "a": {"properties": {"n": {
+            "$ref": "#/$defs/a",
+            "allOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/tree"}]
+        }}},
+        "tree": {"properties": {"n": {"$ref": "#/$defs/tree"}}, "required": ["x"]}
+    }),
+    json!({"properties": {"n": {
+        "$ref": "https://example.com/dir/other.json#/$defs/a",
+        "allOf": [
+            {"$ref": "https://example.com/dir/other.json#/$defs/a"},
+            {
+                "properties": {"n": {"$ref": "https://example.com/dir/other.json#/$defs/tree"}},
+                "required": ["x"]
+            }
+        ]
+    }}});
+    "circular_references"
+)]
+#[test_case(
+    json!({
+        "a": {"properties": {"n": {
+            "$ref": "#/$defs/a",
+            "$anchor": "named",
+            "$defs": {"c": {"$anchor": "inner", "$ref": "#/$defs/b"}},
+            "allOf": [{"$ref": "#inner"}]
+        }}},
+        "b": {"required": ["x"]}
+    }),
+    json!({"properties": {"n": {
+        "$ref": "https://example.com/dir/other.json#/$defs/a",
+        "$anchor": "named",
+        "$defs": {"c": {"$anchor": "inner", "required": ["x"]}},
+        "allOf": [{"$anchor": "inner", "required": ["x"]}]
+    }}});
+    "definitions_and_anchors"
+)]
+#[test_case(
+    json!({"a": {"properties": {"n": {
+        "$id": "own/",
+        "$ref": "../other.json#/$defs/a",
+        "allOf": [{"$ref": "item.json"}]
+    }}}}),
+    json!({"properties": {"n": {
+        "$id": "own/",
+        "$ref": "https://example.com/dir/other.json#/$defs/a",
+        "allOf": [{"required": ["x"]}]
+    }}});
+    "id"
+)]
+#[allow(clippy::needless_pass_by_value)]
+fn test_dereference_beside_circular_reference(definitions: Value, expected: Value) {
+    let registry = Registry::new()
+        .add(
+            "https://example.com/dir/other.json",
+            json!({"$defs": definitions}),
+        )
+        .expect("resource should be accepted")
+        .add(
+            "https://example.com/dir/own/item.json",
+            json!({"required": ["x"]}),
+        )
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .with_registry(&registry);
+    let schema = json!({"$ref": "https://example.com/dir/other.json#/$defs/a"});
+    let dereferenced = options.dereference(&schema).expect("dereferences");
+    assert_eq!(dereferenced, expected);
+    let original = options.build(&schema).expect("original schema builds");
+    let validator = options
+        .build(&dereferenced)
+        .expect("dereferenced schema builds");
+    for instance in [
+        json!({"n": {"x": 1}}),
+        json!({"n": {}}),
+        json!({"n": {"x": 1, "n": {}}}),
+    ] {
+        assert_eq!(validator.is_valid(&instance), original.is_valid(&instance));
+    }
 }
 
 // Each resource that `item.json` can name accepts only its own URI

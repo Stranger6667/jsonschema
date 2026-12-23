@@ -113,6 +113,8 @@ fn walk(
 
                 // Every reference to a schema finds it at the same address in the registry
                 let target = ptr::from_ref(contents);
+                // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
+                let ignores_siblings = draft < Draft::Draft201909;
                 if !visited.insert(target) {
                     // Circular back-edge: leave $ref in place, absolute if it lands under another base
                     let mut back_edge = obj.clone();
@@ -120,14 +122,19 @@ fn walk(
                         let uri = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
                         back_edge.insert("$ref".to_string(), Value::String(uri.to_string()));
                     }
+                    if !ignores_siblings {
+                        for (k, v) in obj.iter().filter(|(k, _)| *k != "$ref") {
+                            let walked =
+                                walk_keyword(v, &subschemas, draft, resolver, &output, visited)?;
+                            back_edge.insert(k.clone(), walked);
+                        }
+                    }
                     return Ok(Value::Object(back_edge));
                 }
 
                 let inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
                 visited.remove(&target);
 
-                // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
-                let ignores_siblings = draft < Draft::Draft201909;
                 let keep_siblings = !ignores_siblings && obj.len() > 1;
                 match inlined {
                     Value::Object(mut merged)
