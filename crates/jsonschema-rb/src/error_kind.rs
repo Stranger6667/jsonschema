@@ -1,4 +1,5 @@
 //! ValidationErrorKind enum for Ruby.
+use jsonschema::JsonType;
 use magnus::{
     gc, method,
     prelude::*,
@@ -250,14 +251,12 @@ impl ValidationErrorKind {
                 value_to_ruby(ruby, property)?,
             )?,
             K::Type { kind } => {
-                let types: Vec<Value> = match kind {
-                    jsonschema::error::TypeKind::Single(ty) => vec![ruby.into_value(ty.as_str())],
-                    jsonschema::error::TypeKind::Multiple(types) => types
-                        .iter()
-                        .map(|ty| ruby.into_value(ty.as_str()))
-                        .collect(),
+                let rb_types = match kind {
+                    jsonschema::error::TypeKind::Single(ty) => ruby.ary_from_iter([ty.as_str()]),
+                    jsonschema::error::TypeKind::Multiple(types) => {
+                        ruby.ary_from_iter(types.iter().map(JsonType::as_str))
+                    }
                 };
-                let rb_types = ruby.ary_from_iter(types);
                 rb_hash1(ruby, ID_TYPES.to_symbol(), rb_types.as_value())?
             }
         };
