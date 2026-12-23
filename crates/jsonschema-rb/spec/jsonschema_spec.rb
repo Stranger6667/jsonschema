@@ -2700,6 +2700,68 @@ RSpec.describe "Type coercion errors" do
   end
 end
 
+RSpec.describe "Unreadable values while enumerators are suspended" do
+  schema = { "allOf" => [{ "properties" => { "x" => { "maxLength" => 3 } } }, { "k" => 1 }] }
+  # The unreadable value is read before the first error is yielded
+  failing = { "allOf" => [{ "properties" => { "x" => { "maxLength" => 3 } } }, { "type" => "string" }] }
+  finish = lambda do |enumerator|
+    enumerator.next
+  rescue StopIteration
+    "finished"
+  rescue TypeError => e
+    e.message
+  end
+  suspend = lambda { |instance|
+    JSONSchema.validator_for(failing).to_enum(:each_error, instance).tap(&:next)
+  }
+
+  {
+    "valid?" => ->(validator, instance) { validator.valid?(instance) },
+    "validate!" => ->(validator, instance) { validator.validate!(instance) },
+    "each_error" => ->(validator, instance) { validator.each_error(instance) },
+    "each_error with a block" => ->(validator, instance) { validator.each_error(instance) { |error| error } },
+    "evaluate" => ->(validator, instance) { validator.evaluate(instance) }
+  }.each do |name, call|
+    { "a readable" => "abc", "an unreadable" => /regex/ }.each do |description, value|
+      it "raises from #{name} when a keyword starts an enumerator over #{description} value" do
+        suspended = []
+        keyword = Class.new do
+          define_method(:initialize) { |_parent_schema, _value, _schema_path| nil }
+          define_method(:validate) { |_instance| suspended << suspend.call({ "x" => value }) }
+        end
+        validator = JSONSchema.validator_for(schema, keywords: { "k" => keyword })
+
+        expect { call.call(validator, { "x" => Object.new }) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+        expect { call.call(validator, { "x" => "abc" }) }.not_to raise_error
+        expected = value == "abc" ? "finished" : "Unsupported type: 'Regexp'"
+        expect(suspended.map(&finish)).to eq([expected, expected])
+      end
+    end
+
+    it "raises from #{name} when a keyword finishes an enumerator started earlier" do
+      outcomes = []
+      suspended = [suspend.call({ "x" => /regex/ }), suspend.call({ "x" => "abc" })]
+      keyword = Class.new do
+        define_method(:initialize) { |_parent_schema, _value, _schema_path| nil }
+        define_method(:validate) { |_instance| outcomes << finish.call(suspended.shift) }
+      end
+      validator = JSONSchema.validator_for(schema, keywords: { "k" => keyword })
+
+      expect { call.call(validator, { "x" => Object.new }) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+      expect { call.call(validator, { "x" => "abc" }) }.not_to raise_error
+      expect(outcomes).to eq(["Unsupported type: 'Regexp'", "finished"])
+    end
+  end
+
+  [0, 1, 2].permutation.each do |order|
+    it "raises from the enumerator that read the value when they finish in order #{order}" do
+      enumerators = [Object.new, "abc", /regex/].map { |value| suspend.call({ "x" => value }) }
+      outcomes = order.to_h { |index| [index, finish.call(enumerators[index])] }
+      expect(outcomes).to eq({ 0 => "Unsupported type: 'Object'", 1 => "finished", 2 => "Unsupported type: 'Regexp'" })
+    end
+  end
+end
+
 RSpec.describe "Invalid option types" do
   it "raises TypeError for invalid pattern_options" do
     expect { JSONSchema.validator_for({ "type" => "string" }, pattern_options: "bad") }

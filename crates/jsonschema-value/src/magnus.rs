@@ -12,7 +12,8 @@
 
 use std::{
     borrow::Cow,
-    cell::RefCell,
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
     hash::{Hash, Hasher},
     marker::PhantomData,
     ops::ControlFlow,
@@ -27,10 +28,11 @@ use std::{
 use ::magnus::{rb_sys::FromRawValue as _, value::ReprValue as _, Value as MagnusValue};
 use ahash::{AHashMap, AHashSet, AHasher};
 use rb_sys::{
-    rb_ary_entry, rb_ary_new_capa, rb_ary_store, rb_big2str, rb_enc_str_coderange, rb_float_value,
-    rb_gc_count, rb_gc_register_mark_object, rb_hash_foreach, rb_hash_lookup2, rb_hash_size,
-    rb_id2sym, rb_intern3, rb_obj_class, rb_obj_is_kind_of, rb_sym2str, rb_utf8_encoding,
-    rb_utf8_str_new, ruby_coderange_type, ruby_value_type, special_consts, VALUE,
+    rb_ary_entry, rb_ary_new_capa, rb_ary_store, rb_big2str, rb_enc_str_coderange,
+    rb_fiber_current, rb_float_value, rb_gc_count, rb_gc_register_mark_object, rb_hash_foreach,
+    rb_hash_lookup2, rb_hash_size, rb_id2sym, rb_intern3, rb_obj_class, rb_obj_id,
+    rb_obj_is_kind_of, rb_sym2str, rb_utf8_encoding, rb_utf8_str_new, ruby_coderange_type,
+    ruby_value_type, special_consts, VALUE,
 };
 use serde_json::{Map, Number, Value};
 
@@ -187,16 +189,27 @@ impl From<PendingError> for ::magnus::Error {
 }
 
 thread_local! {
-    static PENDING_ERROR: RefCell<Option<PendingError>> = const { RefCell::new(None) };
+    // By fiber: calls nest within one fiber, but a call suspended in an `Enumerator` ends in any
+    // order with the calls of other fibers.
+    static PENDING_ERRORS: RefCell<BTreeMap<VALUE, PendingError>> =
+        const { RefCell::new(BTreeMap::new()) };
+    // Whether `PENDING_ERRORS` holds any. Every call checks this several times, and almost none
+    // records an error.
+    static HAS_PENDING_ERRORS: Cell<bool> = const { Cell::new(false) };
+}
+
+// The object id: compaction moves the fiber itself, and a new fiber may reuse a collected one's
+// address.
+fn current_fiber() -> VALUE {
+    unsafe { rb_obj_id(rb_fiber_current()) }
 }
 
 fn record(error: PendingError) {
-    PENDING_ERROR.with(|slot| {
-        let mut slot = slot.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(error);
-        }
+    let fiber = current_fiber();
+    PENDING_ERRORS.with(|errors| {
+        errors.borrow_mut().entry(fiber).or_insert(error);
     });
+    HAS_PENDING_ERRORS.set(true);
 }
 
 fn record_unsupported(value: VALUE) {
@@ -231,9 +244,25 @@ fn class_name(value: VALUE) -> String {
 }
 
 /// Take the error recorded while inspecting an instance, if any.
+#[inline]
 #[must_use]
 pub fn take_pending_error() -> Option<PendingError> {
-    PENDING_ERROR.with(|slot| slot.borrow_mut().take())
+    if HAS_PENDING_ERRORS.get() {
+        remove_pending_error()
+    } else {
+        None
+    }
+}
+
+#[cold]
+fn remove_pending_error() -> Option<PendingError> {
+    let fiber = current_fiber();
+    PENDING_ERRORS.with(|errors| {
+        let mut errors = errors.borrow_mut();
+        let error = errors.remove(&fiber);
+        HAS_PENDING_ERRORS.set(!errors.is_empty());
+        error
+    })
 }
 
 /// RAII scope giving each call its own error slot, so a keyword that re-enters validation cannot
@@ -253,8 +282,10 @@ impl PendingErrorScope {
 
 impl Drop for PendingErrorScope {
     fn drop(&mut self) {
-        let saved = self.saved.take();
-        PENDING_ERROR.with(|slot| *slot.borrow_mut() = saved);
+        drop(take_pending_error());
+        if let Some(error) = self.saved.take() {
+            record(error);
+        }
     }
 }
 
