@@ -21,6 +21,7 @@
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - `CanonicalSchema::subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
 - `canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
+- `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.

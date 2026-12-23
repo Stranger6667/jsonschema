@@ -20,6 +20,7 @@
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - Missing or misplaced errors for values of an unsupported type when an `each_error` enumerator is left unfinished.
 - Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - Retrievers turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a retrieval error, or ignoring them while retrieving a `$schema`.
