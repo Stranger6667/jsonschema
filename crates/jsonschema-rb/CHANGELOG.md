@@ -47,6 +47,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `pattern` that matches every string the other schema's `pattern` matches.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
+- `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it, such as `const` applied in a Draft 4 branch.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.

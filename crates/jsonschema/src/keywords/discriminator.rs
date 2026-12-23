@@ -461,19 +461,33 @@ fn exact_values<'a>(
 /// The resolver inside `schema`, whose own id, if any, rebases the references it holds. Targets
 /// `resolve` returns are already entered.
 fn enter<'a>(resolver: &Resolver<'a>, draft: Draft, schema: &'a Value) -> Option<Resolver<'a>> {
+    if schema.get("$schema").is_some()
+        && !is_read_alike(resolver, draft, draft.detect(schema), schema)
+    {
+        return None;
+    }
     resolver
         .in_subresource(draft.create_resource_ref(schema))
         .ok()
 }
 
-// A target under another draft reads keywords differently, so it contributes nothing.
 fn resolve<'a>(
     resolver: &Resolver<'a>,
     draft: Draft,
     reference: &str,
 ) -> Option<(&'a Value, Resolver<'a>)> {
     let (contents, resolver, target_draft) = resolver.lookup(reference).ok()?.into_inner();
-    (target_draft == draft).then_some((contents, resolver))
+    is_read_alike(&resolver, draft, target_draft, contents).then_some((contents, resolver))
+}
+
+/// Whether the keywords of `schema`, written in `own_draft`, mean what they do beside the union.
+/// A schema in another dialect contributes nothing.
+fn is_read_alike(resolver: &Resolver, draft: Draft, own_draft: Draft, schema: &Value) -> bool {
+    if own_draft != draft || draft < Draft::Draft201909 {
+        return own_draft == draft;
+    }
+    let vocabularies = resolver.find_vocabularies(draft, schema);
+    vocabularies.contains(&Vocabulary::Validation) && vocabularies.contains(&Vocabulary::Applicator)
 }
 
 #[cfg(test)]
@@ -486,7 +500,15 @@ mod tests {
     use serde_json::{json, Map, Value};
     use test_case::test_case;
 
-    use crate::{error::ValidationErrorKind, Draft, Keyword, ValidationError, Validator};
+    use crate::{
+        error::ValidationErrorKind, Draft, Keyword, Retrieve, Uri, ValidationError, Validator,
+    };
+
+    const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
+    const DRAFT7: &str = "http://json-schema.org/draft-07/schema#";
+    const DRAFT202012: &str = "https://json-schema.org/draft/2020-12/schema";
+    const APPLICATOR: &str = "json-schema:///applicator";
+    const VALIDATION: &str = "json-schema:///validation";
 
     // Counts the branches evaluated: members are visited in key order, so `aaa`, and the probe under
     // it, comes before the `kind` that rejects a branch.
@@ -1056,5 +1078,75 @@ mod tests {
     fn draft4_const_does_not_pin(keyword: &str, expected: bool) {
         let (validator, _) = build(&union(keyword), Draft::Draft4);
         assert_eq!(validator.is_valid(&json!({"kind": "z"})), expected);
+    }
+
+    fn pinned_in(dialect: &str) -> Value {
+        json!({"$schema": dialect, "required": ["kind"], "properties": {"kind": {"const": "a"}}})
+    }
+
+    // The first branch accepts any `kind`: its dialect has no `const`, no `type`, or ignores what is
+    // beside `$ref`.
+    #[test_case(DRAFT202012, &pinned_in(DRAFT4); "draft 4")]
+    #[test_case(DRAFT202012, &json!({"allOf": [pinned_in(DRAFT4)]}); "draft 4 in allOf")]
+    #[test_case(
+        DRAFT202012,
+        &json!({"required": ["kind"], "properties": {"kind": {"$schema": DRAFT4, "const": "a"}}});
+        "draft 4 property"
+    )]
+    #[test_case(
+        DRAFT202012,
+        &json!({
+            "$schema": DRAFT7, "$ref": "#/$defs/open",
+            "required": ["kind"], "properties": {"kind": {"const": "a"}}
+        });
+        "beside a draft 7 reference"
+    )]
+    #[test_case(DRAFT202012, &pinned_in(APPLICATOR); "without the validation vocabulary")]
+    #[test_case(
+        DRAFT202012,
+        &json!({"$schema": APPLICATOR, "type": "string"});
+        "type without the validation vocabulary"
+    )]
+    #[test_case(
+        VALIDATION,
+        &json!({"$ref": "json-schema:///pinned"});
+        "reference to a document with another custom meta-schema"
+    )]
+    fn branch_in_another_dialect_does_not_pin(dialect: &str, first: &Value) {
+        let core = "https://json-schema.org/draft/2020-12/vocab/core";
+        let applicator = "https://json-schema.org/draft/2020-12/vocab/applicator";
+        let validation = "https://json-schema.org/draft/2020-12/vocab/validation";
+        let documents = Documents(json!({
+            APPLICATOR: {
+                "$schema": DRAFT202012, "$id": APPLICATOR,
+                "$vocabulary": {core: true, applicator: true}
+            },
+            VALIDATION: {
+                "$schema": DRAFT202012, "$id": VALIDATION,
+                "$vocabulary": {core: true, applicator: true, validation: true}
+            },
+            "json-schema:///pinned": pinned_in(APPLICATOR)
+        }));
+        let schema = json!({
+            "$schema": dialect,
+            "$defs": {"open": {}},
+            "anyOf": [first, pinned_by(&json!({"const": "b"})), pinned_by(&json!({"const": "c"}))]
+        });
+        let validator = crate::options()
+            .with_retriever(documents)
+            .build(&schema)
+            .expect("schema builds");
+        assert!(validator.is_valid(&json!({"kind": "z"})));
+    }
+
+    struct Documents(Value);
+
+    impl Retrieve for Documents {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(self.0[uri.as_str()].clone())
+        }
     }
 }
