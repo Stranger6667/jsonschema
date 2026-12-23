@@ -46,6 +46,7 @@
 - `offline=True` fetching external references when `http_options` is set.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - `canonicalize()` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
+- `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 - `instance_path`, `schema_path` and `evaluation_path` of `ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.

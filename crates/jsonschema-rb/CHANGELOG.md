@@ -39,6 +39,7 @@
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - Other Ruby threads stopping while `JSONSchema::Meta.valid?` and `JSONSchema::Meta.validate!` fetch a custom meta-schema.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
+- `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.

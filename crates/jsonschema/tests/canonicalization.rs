@@ -1914,6 +1914,260 @@ fn base_uri_resolves_a_relative_reference_into_the_registry() {
     assert!(!validator.is_valid(&json!(1)));
 }
 
+fn registry_of_items() -> Registry<'static> {
+    Registry::new()
+        .extend([
+            ("https://example.com/item.json", json!({"type": "string"})),
+            (
+                "https://example.com/own/item.json",
+                json!({"type": "integer"}),
+            ),
+            (
+                "https://example.com/own/nested/item.json",
+                json!({"type": "boolean"}),
+            ),
+        ])
+        .expect("resource URIs are valid")
+        .prepare()
+        .expect("registry prepares")
+}
+
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "https://example.com/own/", "allOf": [{"$ref": "item.json"}]}),
+    "https://example.com/own/item.json"; "draft 4 absolute id"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "own/root.json#", "allOf": [{"$ref": "item.json"}]}),
+    "https://example.com/own/item.json"; "draft 4 relative id with an empty fragment"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-06/schema#", "$id": "own/", "allOf": [{"$ref": "item.json"}]}),
+    "https://example.com/own/item.json"; "draft 6 relative id"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://example.com/own/", "allOf": [{"$ref": "item.json"}]}),
+    "https://example.com/own/item.json"; "draft 7 absolute id"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "#own", "allOf": [{"$ref": "item.json"}]}),
+    "https://example.com/item.json"; "draft 7 fragment id"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://example.com/own/", "$ref": "item.json"}),
+    "https://example.com/item.json"; "draft 7 id a reference overrides"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$id": "own/", "$ref": "item.json"}),
+    "https://example.com/own/item.json"; "draft 2019-09 relative id beside a reference"
+)]
+#[test_case(
+    &json!({"$id": "https://example.com/own/", "$ref": "item.json"}),
+    "https://example.com/own/item.json"; "draft 2020-12 absolute id beside a reference"
+)]
+#[test_case(
+    &json!({"$id": "own/root.json", "$ref": "item.json"}),
+    "https://example.com/own/item.json"; "draft 2020-12 relative id"
+)]
+#[test_case(
+    &json!({"$id": "own/", "allOf": [{"$id": "nested/", "$ref": "item.json"}]}),
+    "https://example.com/own/nested/item.json"; "relative id of a nested resource"
+)]
+#[test_case(
+    &json!({"$id": "own/", "$ref": "#/$defs/item", "$defs": {"item": {"allOf": [{"$ref": "item.json"}]}}}),
+    "https://example.com/own/item.json"; "reference in a definition"
+)]
+#[test_case(
+    &json!({"$id": "own/", "$ref": "#item", "$defs": {"item": {"$anchor": "item", "allOf": [{"$ref": "item.json"}]}}}),
+    "https://example.com/own/item.json"; "reference in an anchored definition"
+)]
+#[test_case(&json!({"$ref": "item.json"}), "https://example.com/item.json"; "no id")]
+fn root_id_resolves_against_the_base_uri(schema: &Value, target: &str) {
+    let registry = registry_of_items();
+    let canonical = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/root.json")
+        .canonicalize(schema)
+        .expect("canonicalizes");
+    let mut absolute = json!({"$ref": target});
+    if let Some(dialect) = schema.get("$schema") {
+        absolute["$schema"] = dialect.clone();
+    }
+    let expected = options()
+        .with_registry(&registry)
+        .canonicalize(&absolute)
+        .expect("canonicalizes");
+    assert_eq!(
+        canonical.covers(&expected).expect("compares"),
+        Containment::Yes
+    );
+    assert_eq!(
+        expected.covers(&canonical).expect("compares"),
+        Containment::Yes
+    );
+
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/root.json")
+        .build(schema)
+        .expect("builds");
+    let emitted = validator_for(&canonical.to_json_schema()).expect("builds");
+    for instance in [json!("a"), json!(1), json!(true)] {
+        assert_eq!(
+            emitted.is_valid(&instance),
+            validator.is_valid(&instance),
+            "{instance}"
+        );
+    }
+}
+
+#[test_case(&json!({"properties": {"value": {"$ref": "item.json"}}}); "reference to another document")]
+#[test_case(&json!({"properties": {"value": {"$ref": "#"}}, "minProperties": 1}); "reference to the root")]
+#[test_case(&json!({"$ref": "#/$defs/a", "$defs": {"a": {"items": {"$ref": "#/$defs/a"}, "maxItems": 2}}}); "recursive definition")]
+#[test_case(&json!({"items": {"$ref": "#a"}, "$defs": {"a": {"$anchor": "a", "items": {"$ref": "#a"}, "maxItems": 2}}}); "recursive anchored definition")]
+#[test_case(&json!({"$dynamicAnchor": "node", "items": {"$dynamicRef": "#node"}, "maxItems": 2}); "dynamic reference to the root")]
+#[test_case(
+    &json!({
+        "$dynamicAnchor": "node",
+        "maxItems": 2,
+        "$ref": "tree.json",
+        "$defs": {"tree": {"$id": "tree.json", "$dynamicAnchor": "node", "items": {"$dynamicRef": "#node"}}}
+    });
+    "dynamic reference from a nested resource"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor": true,
+        "maxItems": 2,
+        "$ref": "tree.json",
+        "$defs": {"tree": {"$id": "tree.json", "$recursiveAnchor": true, "items": {"$recursiveRef": "#"}}}
+    });
+    "recursive reference from a nested resource"
+)]
+fn absolute_root_id_reads_alike_under_any_base_uri(schema: &Value) {
+    let registry = registry_of_items();
+    let mut schema = schema.clone();
+    schema["$id"] = json!("https://example.com/own/");
+    let expected = options()
+        .with_registry(&registry)
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+    assert!(!matches!(expected.kind(), CanonicalKind::Raw));
+    let prepared = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/root.json");
+    let prepared = prepared.prepare(&schema).expect("prepares");
+    let canonical = prepared.canonicalize().expect("canonicalizes");
+    assert_eq!(canonical.to_json_schema(), expected.to_json_schema());
+    let selected = prepared.canonicalize_at("").expect("canonicalizes");
+    assert_eq!(selected.to_json_schema(), expected.to_json_schema());
+}
+
+#[test]
+fn relative_root_id_is_the_base_without_a_base_uri() {
+    let registry = Registry::new()
+        .extend([
+            ("json-schema:///own/item.json", json!({"type": "string"})),
+            (
+                "json-schema:///own/own/item.json",
+                json!({"type": "integer"}),
+            ),
+        ])
+        .expect("resource URIs are valid")
+        .prepare()
+        .expect("registry prepares");
+    let canonical = options()
+        .with_registry(&registry)
+        .canonicalize(&json!({"$id": "own/", "$ref": "item.json"}))
+        .expect("canonicalizes");
+    let validator = validator_for(&canonical.to_json_schema()).expect("builds");
+    assert!(validator.is_valid(&json!("a")));
+    assert!(!validator.is_valid(&json!(1)));
+}
+
+#[test_case("/properties/value", "https://example.com/own/item.json"; "in the root resource")]
+#[test_case("/properties/nested/items", "https://example.com/own/nested/item.json"; "in a nested resource")]
+fn selection_resolves_the_root_id_against_the_base_uri(pointer: &str, target: &str) {
+    let registry = registry_of_items();
+    let schema = json!({
+        "$id": "own/",
+        "properties": {
+            "value": {"$ref": "item.json"},
+            "nested": {"$id": "nested/", "items": {"$ref": "item.json"}}
+        }
+    });
+    let selected = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/root.json")
+        .prepare(&schema)
+        .expect("prepares")
+        .canonicalize_at(pointer)
+        .expect("canonicalizes");
+    let expected = options()
+        .with_registry(&registry)
+        .canonicalize(&json!({"$ref": target}))
+        .expect("canonicalizes");
+    assert_eq!(selected.to_json_schema(), expected.to_json_schema());
+}
+
+#[test]
+fn unsatisfiable_resolves_the_root_id_against_the_base_uri() {
+    let registry = registry_of_items();
+    let schema = json!({
+        "$id": "own/",
+        "properties": {
+            "integer": {"$ref": "item.json", "type": "integer"},
+            "string": {"$ref": "item.json", "type": "string"}
+        }
+    });
+    let reported = options()
+        .with_registry(&registry)
+        .with_base_uri("https://example.com/root.json")
+        .prepare(&schema)
+        .expect("prepares")
+        .unsatisfiable()
+        .expect("reports");
+    assert_eq!(reported.keys().collect::<Vec<_>>(), ["/properties/string"]);
+}
+
+#[test]
+fn set_operations_read_a_relative_root_id_under_two_base_uris() {
+    let registry = Registry::new()
+        .extend([
+            ("https://a.example/own/item.json", json!({"type": "string"})),
+            (
+                "https://b.example/own/item.json",
+                json!({"type": "integer"}),
+            ),
+            ("https://a.example/item.json", json!({"type": "null"})),
+            ("https://b.example/item.json", json!({"type": "null"})),
+        ])
+        .expect("resource URIs are valid")
+        .prepare()
+        .expect("registry prepares");
+    let schema = json!({"$id": "own/", "$ref": "item.json"});
+    let [first, second] = ["https://a.example/", "https://b.example/"].map(|base_uri| {
+        options()
+            .with_registry(&registry)
+            .with_base_uri(base_uri)
+            .canonicalize(&schema)
+            .expect("canonicalizes")
+    });
+    assert_eq!(first.covers(&second).expect("compares"), Containment::No);
+    assert_eq!(
+        first
+            .intersect(&second)
+            .expect("intersects")
+            .satisfiability(),
+        Satisfiability::No
+    );
+    let union = first.union(&second).expect("unites").to_json_schema();
+    let validator = validator_for(&union).expect("builds");
+    assert!(validator.is_valid(&json!("a")));
+    assert!(validator.is_valid(&json!(1)));
+    assert!(!validator.is_valid(&json!(null)));
+}
+
 fn assert_validation_parity(schema: &Value, instances: &[Value]) {
     let canonical = canonicalize(schema)
         .expect("canonicalizes")
