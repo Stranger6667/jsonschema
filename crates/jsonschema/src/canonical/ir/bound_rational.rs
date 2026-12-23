@@ -48,30 +48,16 @@ impl Rational {
         }
     }
 
-    /// The number a JSON number literal writes, `None` for anything else.
-    fn parse_decimal(text: &str) -> Option<Self> {
-        let (mantissa, exponent) = match text.find(['e', 'E']) {
-            Some(position) => (&text[..position], text[position + 1..].parse::<i32>().ok()?),
-            None => (text, 0),
-        };
-        let (negative, mantissa) = match mantissa.strip_prefix('-') {
-            Some(rest) => (true, rest),
-            None => (false, mantissa),
-        };
+    /// The number a fractional `f64` prints as with `{:e}`, `None` for anything else.
+    fn parse_scientific(text: &str) -> Option<Self> {
+        let (mantissa, exponent) = text.split_once('e')?;
         let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        let digits = BigUint::parse_bytes(format!("{whole}{fraction}").as_bytes(), 10)?;
-        let exponent = exponent.checked_sub(i32::try_from(fraction.len()).ok()?)?;
-        let ten = BigUint::from(10_u8);
-        let (numerator, denominator) = if exponent >= 0 {
-            (digits * ten.pow(exponent.unsigned_abs()), BigUint::one())
-        } else {
-            (digits, ten.pow(exponent.unsigned_abs()))
-        };
-        let sign = if negative { Sign::Minus } else { Sign::Plus };
-        Some(Self::new(
-            BigInt::from_biguint(sign, numerator),
-            denominator,
-        ))
+        let numerator = format!("{whole}{fraction}").parse::<BigInt>().ok()?;
+        let places = i32::try_from(fraction.len())
+            .ok()?
+            .checked_sub(exponent.parse().ok()?)?;
+        let denominator = BigUint::from(10_u8).pow(u32::try_from(places).ok()?);
+        Some(Self::new(numerator, denominator))
     }
 
     #[cfg(feature = "arbitrary-precision")]
@@ -409,7 +395,7 @@ fn exact(number: &Number) -> Option<Rational> {
     if value.fract() == 0.0 {
         return BigInt::from_f64(value).map(Rational::whole);
     }
-    Rational::parse_decimal(&format!("{value:e}"))
+    Rational::parse_scientific(&format!("{value:e}"))
 }
 
 /// `value` written as a decimal JSON number, or `None` when no finite decimal writes it.

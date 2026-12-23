@@ -35,26 +35,26 @@ impl<K, V, const N: usize> SmallMap<K, V, N> {
                 // Fits inline (new key with space) or overwrites existing key.
                 if map.len() < N || map.get(&key).is_some() {
                     map.insert(key, value);
-                    return;
+                } else {
+                    let mut promoted = Self::promote(map);
+                    promoted.insert(key, value);
+                    *self = SmallMap::Large(promoted);
                 }
-                // Full and the key is new: promote below.
             }
             SmallMap::Large(map) => {
                 map.insert(key, value);
-                return;
             }
         }
-        // Swap in a `Large` map and move the `Small` entries into it.
-        let old = match mem::replace(self, SmallMap::Large(AHashMap::with_capacity(N + 1))) {
-            SmallMap::Small(m) => m,
-            SmallMap::Large(_) => unreachable!(),
-        };
-        if let SmallMap::Large(new_map) = self {
-            for (k, v) in old {
-                new_map.insert(k, v);
-            }
-            new_map.insert(key, value);
-        }
+    }
+
+    /// Moves the entries of a full inline map into a map with room for one more.
+    fn promote(small: &mut micromap::Map<K, V, N>) -> AHashMap<K, V>
+    where
+        K: Eq + std::hash::Hash,
+    {
+        let mut large = AHashMap::with_capacity(N + 1);
+        large.extend(mem::take(small));
+        large
     }
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &K> {
@@ -74,24 +74,10 @@ impl<K, V, const N: usize> SmallMap<K, V, N> {
         K: Eq + std::hash::Hash,
         V: Default,
     {
-        // Determine whether we need to promote before borrowing map contents.
-        let needs_promotion = match self {
-            SmallMap::Small(map) => map.len() >= N && map.get(&key).is_none(),
-            SmallMap::Large(_) => false,
-        };
-        if needs_promotion {
-            // Promotion (same pattern as insert).
-            let old = match mem::replace(self, SmallMap::Large(AHashMap::with_capacity(N + 1))) {
-                SmallMap::Small(m) => m,
-                SmallMap::Large(_) => unreachable!(),
-            };
-            if let SmallMap::Large(new_map) = self {
-                for (k, v) in old {
-                    new_map.insert(k, v);
-                }
-                return new_map.entry(key).or_default();
+        if let SmallMap::Small(map) = self {
+            if map.len() >= N && map.get(&key).is_none() {
+                *self = SmallMap::Large(Self::promote(map));
             }
-            unreachable!()
         }
         match self {
             SmallMap::Small(map) => map.entry(key).or_default(),

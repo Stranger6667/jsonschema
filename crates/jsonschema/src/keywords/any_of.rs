@@ -26,39 +26,28 @@ impl AnyOfValidator<SerdeJson> {
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
-        schema: &'a Value,
+        items: &'a [Value],
     ) -> CompilationResult<'a, F> {
-        if let Value::Array(items) = schema {
-            let ctx = ctx.new_at_location("anyOf");
-            let mut schemas = Vec::with_capacity(items.len());
-            for (idx, item) in items.iter().enumerate() {
-                let ctx = ctx.new_at_location(idx);
-                let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
-                schemas.push(node);
-            }
-            let location = ctx.location().clone();
-            Ok(match Discriminator::compile(&ctx, items) {
-                Some(dispatch) => Box::new(AnyOfValidator {
-                    schemas,
-                    dispatch,
-                    location,
-                }),
-                None => Box::new(AnyOfValidator {
-                    schemas,
-                    dispatch: NoDispatch,
-                    location,
-                }),
-            })
-        } else {
-            let location = ctx.location().join("anyOf");
-            Err(ValidationError::single_type_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(schema)),
-                JsonType::Array,
-            ))
+        let ctx = ctx.new_at_location("anyOf");
+        let mut schemas = Vec::with_capacity(items.len());
+        for (idx, item) in items.iter().enumerate() {
+            let ctx = ctx.new_at_location(idx);
+            let node = compiler::compile(&ctx, ctx.as_resource_ref(item))?;
+            schemas.push(node);
         }
+        let location = ctx.location().clone();
+        Ok(match Discriminator::compile(&ctx, items) {
+            Some(dispatch) => Box::new(AnyOfValidator {
+                schemas,
+                dispatch,
+                location,
+            }),
+            None => Box::new(AnyOfValidator {
+                schemas,
+                dispatch: NoDispatch,
+                location,
+            }),
+        })
     }
 }
 
@@ -280,7 +269,7 @@ pub(crate) fn compile<'a, F: Json>(
     if let Value::Array(items) = schema {
         match items.as_slice() {
             [item] => Some(SingleAnyOfValidator::compile(ctx, item)),
-            _ => Some(AnyOfValidator::compile(ctx, schema)),
+            items => Some(AnyOfValidator::compile(ctx, items)),
         }
     } else {
         let location = ctx.location().join("anyOf");

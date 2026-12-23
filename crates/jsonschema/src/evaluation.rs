@@ -451,7 +451,8 @@ enum PositionSegment {
         end: u32,
     },
     Index(usize),
-    /// An index into `InstancePositions::prerendered`, for positions whose parent is unknown.
+    /// An index into `InstancePositions::prerendered`, for positions whose parent is unknown. They
+    /// are recorded below the root.
     Rendered(u32),
 }
 
@@ -504,10 +505,7 @@ impl InstancePositions {
             let mut rendered: Vec<Location> = Vec::with_capacity(self.len + 1);
             rendered.push(Location::new());
             for entry in self.entries.iter().flatten() {
-                let location = match entry.segment {
-                    PositionSegment::Rendered(index) => self.prerendered[index as usize].clone(),
-                    segment => self.below(&rendered[entry.parent as usize], segment),
-                };
+                let location = self.below(&rendered[entry.parent as usize], entry.segment);
                 rendered.push(location);
             }
             rendered.into_boxed_slice()
@@ -522,10 +520,7 @@ impl InstancePositions {
         }
         let index = position.0 as usize - 1;
         let entry = self.entries[index / POSITION_CHUNK][index % POSITION_CHUNK];
-        match entry.segment {
-            PositionSegment::Rendered(index) => self.prerendered[index as usize].clone(),
-            segment => self.below(&self.render(InstancePosition(entry.parent)), segment),
-        }
+        self.below(&self.render(InstancePosition(entry.parent)), entry.segment)
     }
 }
 
@@ -644,7 +639,7 @@ impl EvaluationArena {
             .expect("evaluation exceeded u32 positions");
         self.positions.prerendered.push(location);
         self.positions.push(Position {
-            parent: NO_NODE,
+            parent: InstancePosition::ROOT.0,
             segment: PositionSegment::Rendered(index),
         })
     }

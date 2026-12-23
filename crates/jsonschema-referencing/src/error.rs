@@ -109,14 +109,6 @@ impl Error {
         }
     }
 
-    pub(crate) fn uri_parsing_error(uri: impl Into<String>, error: ParseError) -> Error {
-        Error::InvalidUri(UriError::Parse {
-            uri: uri.into(),
-            is_reference: false,
-            error,
-        })
-    }
-
     pub(crate) fn uri_reference_parsing_error(uri: impl Into<String>, error: ParseError) -> Error {
         Error::InvalidUri(UriError::Parse {
             uri: uri.into(),

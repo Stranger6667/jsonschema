@@ -42,15 +42,12 @@ pub fn from_str(uri: &str) -> Result<Uri<String>, Error> {
     let uriref = UriRef::parse(uri)
         .map_err(|error| Error::uri_reference_parsing_error(uri, error))?
         .normalize();
-    if uriref.has_scheme() {
-        Ok(Uri::try_from(uriref.as_str())
-            .map_err(|error| Error::uri_parsing_error(uriref.as_str(), error))?
-            .into())
-    } else {
-        Ok(uriref
+    // Only a reference with no scheme is not a URI already.
+    Uri::try_from(uriref).or_else(|(_, relative)| {
+        relative
             .resolve_against(&DEFAULT_ROOT_URI.borrow())
-            .map_err(|error| Error::uri_resolving_error(uri, DEFAULT_ROOT_URI.borrow(), error))?)
-    }
+            .map_err(|error| Error::uri_resolving_error(uri, DEFAULT_ROOT_URI.borrow(), error))
+    })
 }
 
 pub(crate) static DEFAULT_ROOT_URI: LazyLock<Uri<String>> =

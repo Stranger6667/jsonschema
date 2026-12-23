@@ -397,8 +397,9 @@ impl<T: ItemType> ItemsTypeValidator<T> {
 }
 
 impl<T: ItemType, F: Json> ItemsTypeValidator<T, F> {
-    /// The node `SchemaNode::evaluate_instance_below` builds for the subschema at one element.
-    fn evaluate_item(
+    /// The node `SchemaNode::evaluate_instance_below` builds for the subschema at one element of
+    /// another type.
+    fn evaluate_mismatch(
         &self,
         item: &F::Node<'_>,
         location: &LazyLocation,
@@ -407,69 +408,29 @@ impl<T: ItemType, F: Json> ItemsTypeValidator<T, F> {
     ) -> EvaluationNode {
         let instance_location = ctx.instance_position_below(location);
         let keyword_location = crate::paths::evaluation_path(tracker, &self.items.location, ctx);
-        // A matching element passes `type` with no annotations, so its keyword node needs no call.
-        let type_result = if T::matches::<F>(item) {
-            EvaluationResult::valid_empty()
-        } else {
-            let previous = ctx.enter_instance_location(instance_location);
-            let result = self.type_validator.evaluate_with_location(
-                item,
-                location,
-                instance_location,
-                tracker,
-                ctx,
-            );
-            ctx.leave_instance_location(previous);
-            result
+        let errors = match self.type_validator.evaluate(item, location, tracker, ctx) {
+            EvaluationResult::Invalid { errors, .. } => errors,
+            EvaluationResult::Valid { .. } => Vec::new(),
         };
-        let type_node = match type_result {
-            EvaluationResult::Valid {
-                annotations,
-                children,
-            } => EvaluationNode::valid(
-                crate::paths::evaluation_path(tracker, &self.type_.location, ctx),
-                self.type_.absolute_location().cloned(),
-                self.type_.schema_location(),
-                instance_location,
-                annotations,
-                children,
-            ),
-            EvaluationResult::Invalid {
-                errors,
-                children,
-                annotations,
-            } => EvaluationNode::invalid(
-                crate::paths::evaluation_path(tracker, &self.type_.location, ctx),
-                self.type_.absolute_location().cloned(),
-                self.type_.schema_location(),
-                instance_location,
-                annotations,
-                errors,
-                children,
-            ),
-        };
-        let valid = type_node.valid;
+        let type_node = EvaluationNode::invalid(
+            crate::paths::evaluation_path(tracker, &self.type_.location, ctx),
+            self.type_.absolute_location().cloned(),
+            self.type_.schema_location(),
+            instance_location,
+            None,
+            errors,
+            ChildList::default(),
+        );
         let children = ChildList::of(ctx.arena(), type_node);
-        if valid {
-            EvaluationNode::valid(
-                keyword_location,
-                self.items.absolute_location().cloned(),
-                self.items.schema_location(),
-                instance_location,
-                None,
-                children,
-            )
-        } else {
-            EvaluationNode::invalid(
-                keyword_location,
-                self.items.absolute_location().cloned(),
-                self.items.schema_location(),
-                instance_location,
-                None,
-                Vec::new(),
-                children,
-            )
-        }
+        EvaluationNode::invalid(
+            keyword_location,
+            self.items.absolute_location().cloned(),
+            self.items.schema_location(),
+            instance_location,
+            None,
+            Vec::new(),
+            children,
+        )
     }
 }
 
@@ -559,7 +520,7 @@ impl<T: ItemType, F: Json> Validate<F> for ItemsTypeValidator<T, F> {
                 run.add(idx);
             } else {
                 self.end_run(&mut run, &mut units, parent, &mut children, tracker, ctx);
-                let child = self.evaluate_item(&item, &location.push(idx), tracker, ctx);
+                let child = self.evaluate_mismatch(&item, &location.push(idx), tracker, ctx);
                 children.push(ctx.arena(), child);
             }
         }

@@ -30,12 +30,9 @@ fn hash_nested<H: Hasher>(value: &Value, state: &mut H, depth: u32) {
         Value::Null => state.write_u32(3_221_225_473), // chosen randomly
         Value::Bool(item) => item.hash(state),
         Value::Number(item) => {
+            // `None` only for a number past `f64`.
             if let Some(number) = item.as_f64() {
                 number_bits(number).hash(state);
-            } else if let Some(number) = item.as_u64() {
-                number.hash(state);
-            } else if let Some(number) = item.as_i64() {
-                number.hash(state);
             }
         }
         Value::String(item) => item.hash(state),

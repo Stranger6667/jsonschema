@@ -1551,16 +1551,6 @@ impl<F: Json> Validate<F> for AnnotationOnlyFormatValidator {
         Ok(())
     }
 
-    fn collect_errors<'i>(
-        &self,
-        _instance: &F::Node<'i>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-        _errors: &mut Vec<ValidationError<'i>>,
-    ) {
-    }
-
     fn evaluate(
         &self,
         instance: &F::Node<'_>,

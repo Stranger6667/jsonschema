@@ -5,7 +5,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::{ChildList, ErrorDescription},
-    keywords::{required, CompilationResult},
+    keywords::{required, BoxedValidator, CompilationResult},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -21,21 +21,13 @@ pub(crate) struct DependenciesValidator<F: Json = SerdeJson> {
 /// What a property's presence requires.
 enum Dependency<F: Json> {
     /// Other properties; their absence fails the keyword's own unit.
-    Names(SchemaNode<F>),
+    Names(BoxedValidator<F>),
     Schema(SchemaNode<F>),
 }
 
-impl<F: Json> Dependency<F> {
-    fn node(&self) -> &SchemaNode<F> {
-        match self {
-            Dependency::Names(node) | Dependency::Schema(node) => node,
-        }
-    }
-}
-
-/// The errors of `node`, a `required` check, as errors of the keyword's own unit.
+/// The errors of `names`, a `required` check, as errors of the keyword's own unit.
 fn missing_names<F: Json>(
-    node: &SchemaNode<F>,
+    names: &BoxedValidator<F>,
     instance: &F::Node<'_>,
     location: &LazyLocation,
     tracker: Option<&RefTracker>,
@@ -43,7 +35,7 @@ fn missing_names<F: Json>(
     errors: &mut Vec<ErrorDescription>,
 ) {
     let mut found = Vec::new();
-    node.collect_errors(instance, location, tracker, ctx, &mut found);
+    names.collect_errors(instance, location, tracker, ctx, &mut found);
     errors.extend(found.iter().map(ErrorDescription::from_validation_error));
 }
 
@@ -59,16 +51,10 @@ impl DependenciesValidator {
             for (key, subschema) in map {
                 let ctx = kctx.new_at_location(key.as_str());
                 let s = match subschema {
-                    Value::Array(_) => {
-                        let validators =
-                            vec![
-                                required::compile_with_path(subschema, kctx.location().clone())
-                                    .expect(
-                                        "The required validator compilation does not return None",
-                                    )?,
-                            ];
-                        Dependency::Names(SchemaNode::from_array(&kctx, validators))
-                    }
+                    Value::Array(_) => Dependency::Names(
+                        required::compile_with_path(subschema, kctx.location().clone())
+                            .expect("The required validator compilation does not return None")?,
+                    ),
                     _ => {
                         Dependency::Schema(compiler::compile(&ctx, ctx.as_resource_ref(subschema))?)
                     }
@@ -93,9 +79,14 @@ impl<F: Json> Validate<F> for DependenciesValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
             for (property, dependency) in &self.dependencies {
-                if object.get(property).is_some()
-                    && !dependency.node().is_valid_child(instance, ctx)
-                {
+                if object.get(property).is_none() {
+                    continue;
+                }
+                let is_valid = match dependency {
+                    Dependency::Names(names) => names.is_valid(instance, ctx),
+                    Dependency::Schema(node) => node.is_valid_child(instance, ctx),
+                };
+                if !is_valid {
                     return false;
                 }
             }
@@ -115,9 +106,14 @@ impl<F: Json> Validate<F> for DependenciesValidator<F> {
         if let Some(object) = instance.as_object() {
             for (property, dependency) in &self.dependencies {
                 if object.get(property).is_some() {
-                    dependency
-                        .node()
-                        .validate(instance, location, tracker, ctx)?;
+                    match dependency {
+                        Dependency::Names(names) => {
+                            names.validate(instance, location, tracker, ctx)?;
+                        }
+                        Dependency::Schema(node) => {
+                            node.validate(instance, location, tracker, ctx)?;
+                        }
+                    }
                 }
             }
         }
@@ -137,9 +133,14 @@ impl<F: Json> Validate<F> for DependenciesValidator<F> {
         };
         for (property, dependency) in &self.dependencies {
             if object.get(property).is_some() {
-                dependency
-                    .node()
-                    .collect_errors(instance, location, tracker, ctx, errors);
+                match dependency {
+                    Dependency::Names(names) => {
+                        names.collect_errors(instance, location, tracker, ctx, errors);
+                    }
+                    Dependency::Schema(node) => {
+                        node.collect_errors(instance, location, tracker, ctx, errors);
+                    }
+                }
             }
         }
     }
@@ -162,8 +163,8 @@ impl<F: Json> Validate<F> for DependenciesValidator<F> {
                 continue;
             }
             match dependency {
-                Dependency::Names(node) => {
-                    missing_names(node, instance, location, tracker, ctx, &mut errors);
+                Dependency::Names(names) => {
+                    missing_names(names, instance, location, tracker, ctx, &mut errors);
                 }
                 Dependency::Schema(node) => {
                     let child = node.evaluate_instance_at(
@@ -190,7 +191,7 @@ impl<F: Json> Validate<F> for DependenciesValidator<F> {
 }
 
 pub(crate) struct DependentRequiredValidator<F: Json = SerdeJson> {
-    dependencies: Vec<(F::PreparedKey, SchemaNode<F>)>,
+    dependencies: Vec<(F::PreparedKey, BoxedValidator<F>)>,
 }
 
 impl DependentRequiredValidator {
@@ -214,16 +215,10 @@ impl DependentRequiredValidator {
                             LazyInstance::Ready(Cow::Borrowed(subschema)),
                         ));
                     }
-                    let validators =
-                        vec![
-                            required::compile_with_path(subschema, kctx.location().clone())
-                                .expect(
-                                    "The required validator compilation does not return None",
-                                )?,
-                        ];
                     dependencies.push((
                         F::prepare_key(key),
-                        SchemaNode::from_array(&kctx, validators),
+                        required::compile_with_path(subschema, kctx.location().clone())
+                            .expect("The required validator compilation does not return None")?,
                     ));
                 } else {
                     let location = ictx.location().clone();
@@ -252,8 +247,8 @@ impl DependentRequiredValidator {
 impl<F: Json> Validate<F> for DependentRequiredValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
-            for (property, node) in &self.dependencies {
-                if object.get(property).is_some() && !node.is_valid_child(instance, ctx) {
+            for (property, names) in &self.dependencies {
+                if object.get(property).is_some() && !names.is_valid(instance, ctx) {
                     return false;
                 }
             }
@@ -271,9 +266,9 @@ impl<F: Json> Validate<F> for DependentRequiredValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            for (property, dependency) in &self.dependencies {
+            for (property, names) in &self.dependencies {
                 if object.get(property).is_some() {
-                    dependency.validate(instance, location, tracker, ctx)?;
+                    names.validate(instance, location, tracker, ctx)?;
                 }
             }
         }
@@ -291,9 +286,9 @@ impl<F: Json> Validate<F> for DependentRequiredValidator<F> {
         let Some(object) = instance.as_object() else {
             return;
         };
-        for (property, node) in &self.dependencies {
+        for (property, names) in &self.dependencies {
             if object.get(property).is_some() {
-                node.collect_errors(instance, location, tracker, ctx, errors);
+                names.collect_errors(instance, location, tracker, ctx, errors);
             }
         }
     }
@@ -309,9 +304,9 @@ impl<F: Json> Validate<F> for DependentRequiredValidator<F> {
             return EvaluationResult::valid_empty();
         };
         let mut errors = Vec::new();
-        for (property, dependency) in &self.dependencies {
+        for (property, names) in &self.dependencies {
             if object.get(property).is_some() {
-                missing_names(dependency, instance, location, tracker, ctx, &mut errors);
+                missing_names(names, instance, location, tracker, ctx, &mut errors);
             }
         }
         if errors.is_empty() {

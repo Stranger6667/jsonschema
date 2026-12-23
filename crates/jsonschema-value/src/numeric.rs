@@ -828,9 +828,6 @@ pub mod bignum {
     }
 
     fn pow10_bigint(exp: usize) -> Option<BigInt> {
-        if exp == 0 {
-            return Some(BigInt::from(1));
-        }
         let exp_u32 = u32::try_from(exp).ok()?;
         Some(BigInt::from(10).pow(exp_u32))
     }

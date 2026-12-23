@@ -141,11 +141,6 @@ enum NodeValidators<F: Json> {
     },
     /// The result of compiling a schema which is composed of keywords (almost all schemas)
     Keyword(KeywordValidators<F>),
-    /// The result of compiling a schema which is "array valued", e.g the "dependencies" keyword of
-    /// draft 7 which can take values which are an array of other property names
-    Array {
-        validators: Vec<ArrayValidatorEntry<F>>,
-    },
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
@@ -167,9 +162,6 @@ impl<F: Json> NodeValidators<F> {
                     true
                 }
             },
-            NodeValidators::Array { validators } => validators
-                .iter()
-                .all(|entry| entry.validator.is_valid(instance, ctx)),
             NodeValidators::Boolean { validator: Some(_) } => false,
             NodeValidators::Boolean { validator: None } => true,
         }
@@ -181,7 +173,6 @@ impl<F: Json> fmt::Debug for NodeValidators<F> {
         match self {
             Self::Boolean { .. } => f.debug_struct("Boolean").finish(),
             Self::Keyword(_) => f.debug_tuple("Keyword").finish(),
-            Self::Array { .. } => f.debug_struct("Array").finish(),
         }
     }
 }
@@ -299,23 +290,6 @@ impl KeywordMetadata {
             validator: &entry.validator,
             reports_units: entry.reports_units,
         }
-    }
-}
-
-struct ArrayValidatorEntry<F: Json> {
-    validator: BoxedValidator<F>,
-    location: Location,
-    absolute_location: OnceLock<Arc<Uri<String>>>,
-    schema_location: OnceLock<SchemaLocation>,
-}
-
-impl<F: Json> ArrayValidatorEntry<F> {
-    #[inline]
-    fn absolute_location(
-        &self,
-        base: Option<&DeferredAbsoluteLocation>,
-    ) -> Option<&Arc<Uri<String>>> {
-        absolute_location(base, &self.absolute_location, &self.location)
     }
 }
 
@@ -863,31 +837,6 @@ impl<F: Json> SchemaNode<F> {
         }
     }
 
-    pub(crate) fn from_array(
-        ctx: &Context<'_, F>,
-        validators: Vec<BoxedValidator<F>>,
-    ) -> SchemaNode<F> {
-        let validators = validators
-            .into_iter()
-            .map(|validator| ArrayValidatorEntry {
-                validator,
-                location: ctx.location().clone(),
-                absolute_location: OnceLock::new(),
-                schema_location: OnceLock::new(),
-            })
-            .collect();
-        SchemaNode {
-            inner: Arc::new(SchemaNodeInner {
-                accepted_types: None,
-                validators: NodeValidators::Array { validators },
-                absolute_base: ctx.deferred_absolute_location(),
-                schema_location: OnceLock::new(),
-                memoized: AtomicBool::new(false),
-            }),
-            location: ctx.location().clone(),
-        }
-    }
-
     pub(crate) fn validators(&self) -> impl ExactSizeIterator<Item = &BoxedValidator<F>> {
         match &self.inner.validators {
             NodeValidators::Boolean { validator } => {
@@ -899,9 +848,6 @@ impl<F: Json> SchemaNode<F> {
             }
             NodeValidators::Keyword(kvals) => {
                 NodeValidatorsIter::KeywordValidators(kvals.validators.as_slice().iter())
-            }
-            NodeValidators::Array { validators } => {
-                NodeValidatorsIter::ArrayValidators(validators.iter())
             }
         }
     }
@@ -1326,20 +1272,6 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
                         })?;
                 }
             }
-            NodeValidators::Array { validators } => {
-                for entry in validators {
-                    entry
-                        .validator
-                        .validate(instance, location, tracker, ctx)
-                        .map_err(|e| {
-                            e.with_absolute_keyword_location(
-                                entry
-                                    .absolute_location(self.inner.absolute_base.as_ref())
-                                    .cloned(),
-                            )
-                        })?;
-                }
-            }
             NodeValidators::Boolean { validator: Some(_) } => {
                 return Err(self.false_schema_error(instance, location, tracker));
             }
@@ -1389,17 +1321,6 @@ impl<F: Json> Validate<F> for SchemaNode<F> {
             NodeValidators::Boolean {
                 validator: None, ..
             } => {}
-            NodeValidators::Array { validators } => {
-                for entry in validators {
-                    let start = errors.len();
-                    entry
-                        .validator
-                        .collect_errors(instance, location, tracker, ctx, errors);
-                    stamp_absolute_location(&mut errors[start..], || {
-                        entry.absolute_location(self.inner.absolute_base.as_ref())
-                    });
-                }
-            }
         }
     }
 
@@ -1426,22 +1347,6 @@ impl<F: Json> SchemaNode<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         match &self.inner.validators {
-            NodeValidators::Array { ref validators } => Self::evaluate_subschemas(
-                instance,
-                location,
-                instance_loc,
-                tracker,
-                validators.iter().map(|entry| EntryParts {
-                    location: &entry.location,
-                    absolute_base: self.inner.absolute_base.as_ref(),
-                    absolute_location: &entry.absolute_location,
-                    schema_location: &entry.schema_location,
-                    validator: &entry.validator,
-                    reports_units: false,
-                }),
-                None,
-                ctx,
-            ),
             NodeValidators::Boolean { ref validator } => {
                 if let Some(validator) = validator {
                     validator.evaluate(instance, location, tracker, ctx)
@@ -1499,7 +1404,6 @@ enum NodeValidatorsIter<'a, F: Json> {
     NoValidator,
     BooleanValidators(std::iter::Once<&'a BoxedValidator<F>>),
     KeywordValidators(std::slice::Iter<'a, KeywordValidator<F>>),
-    ArrayValidators(std::slice::Iter<'a, ArrayValidatorEntry<F>>),
 }
 
 impl<'a, F: Json> Iterator for NodeValidatorsIter<'a, F> {
@@ -1510,7 +1414,6 @@ impl<'a, F: Json> Iterator for NodeValidatorsIter<'a, F> {
             Self::NoValidator => None,
             Self::BooleanValidators(i) => i.next(),
             Self::KeywordValidators(v) => v.next().map(|entry| &entry.validator),
-            Self::ArrayValidators(v) => v.next().map(|entry| &entry.validator),
         }
     }
 
@@ -1523,7 +1426,6 @@ impl<'a, F: Json> Iterator for NodeValidatorsIter<'a, F> {
             Self::NoValidator => true,
             Self::BooleanValidators(i) => i.all(f),
             Self::KeywordValidators(v) => v.all(|entry| f(&entry.validator)),
-            Self::ArrayValidators(v) => v.all(|entry| f(&entry.validator)),
         }
     }
 }
@@ -1534,7 +1436,6 @@ impl<F: Json> ExactSizeIterator for NodeValidatorsIter<'_, F> {
             Self::NoValidator => 0,
             Self::BooleanValidators(..) => 1,
             Self::KeywordValidators(v) => v.len(),
-            Self::ArrayValidators(v) => v.len(),
         }
     }
 }
