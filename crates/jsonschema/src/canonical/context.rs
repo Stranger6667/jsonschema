@@ -652,14 +652,18 @@ impl CanonicalizationContext {
         (result, left == 0)
     }
 
-    /// Run `work` without letting it change the run: the budget it spends is given back and the
+    /// Run `work` without letting it change the run: the budgets it spends are given back and the
     /// inexactness it reaches is forgotten. A recording parse must spend exactly what the plain
     /// parse spends. What it remembers stays: a pair the probe could only approximate had less
     /// budget than any later computation of the same pair, so the run reads the same result.
     pub(crate) fn speculate<T>(&self, work: impl FnOnce() -> T) -> T {
         let budget = self.intersections_left.get();
+        let variants = self.variants_left.get();
+        let outgrew_cases = self.outgrew_cases.get();
         let (result, _) = self.probe(work);
         self.intersections_left.set(budget);
+        self.variants_left.set(variants);
+        self.outgrew_cases.set(outgrew_cases);
         result
     }
 
