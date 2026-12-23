@@ -1,5 +1,6 @@
 use crate::codegen::emit::ValueEmitter;
 use referencing::{Draft, Vocabulary};
+use serde_json::{Map, Value};
 
 use crate::context::CompileContext;
 
@@ -181,6 +182,24 @@ impl<E: ValueEmitter> CompileContext<'_, E> {
             _ => return true,
         };
         self.has_vocabulary(&vocabulary)
+    }
+
+    /// The value of `keyword` in `schema`, unless the draft or vocabularies of `schema` ignore it.
+    pub(crate) fn keyword<'s>(
+        &self,
+        schema: &'s Map<String, Value>,
+        keyword: &str,
+    ) -> Option<&'s Value> {
+        let value = schema.get(keyword)?;
+        // Drafts 4-7 ignore every keyword beside `$ref`
+        if keyword != "$ref"
+            && !self.draft.supports_adjacent_validation()
+            && schema.contains_key("$ref")
+        {
+            return None;
+        }
+        (self.draft.is_known_keyword(keyword) && self.keyword_in_vocabulary(keyword))
+            .then_some(value)
     }
 
     #[inline]

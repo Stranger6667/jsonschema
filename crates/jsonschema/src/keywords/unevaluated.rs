@@ -16,7 +16,7 @@ use crate::{
     Json, ValidationError,
 };
 
-use super::{ref_, BuiltinKeyword};
+use super::{get_for_draft, ref_, BuiltinKeyword};
 
 /// Which result the marks feed. A failing `allOf` branch, `$ref` or taken `then`/`else` evaluates
 /// nothing but fails the schema, so the true/false result may count it.
@@ -169,6 +169,21 @@ impl<F: Json, V> Checked<F, V> {
                 .as_ref()
                 .is_none_or(|node| node.is_valid(instance, ctx))
     }
+}
+
+/// The value of `keyword` in `parent`, unless the draft or vocabularies of `parent` ignore it. An
+/// ignored keyword evaluates nothing.
+pub(crate) fn keyword<'a, F: Json>(
+    ctx: &compiler::Context<'_, F>,
+    parent: &'a Map<String, Value>,
+    keyword: &str,
+) -> Option<&'a Value> {
+    let value = parent.get(keyword)?;
+    // Drafts 4-7 ignore every keyword beside `$ref`
+    if keyword != "$ref" && !ctx.supports_adjacent_validation() && parent.contains_key("$ref") {
+        return None;
+    }
+    get_for_draft(ctx, keyword).map(|_| value)
 }
 
 /// The reference keyword `keyword` of `parent` alone, which validates its target.

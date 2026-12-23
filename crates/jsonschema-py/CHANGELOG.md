@@ -35,6 +35,7 @@
 - `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema.subtract()` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
+- `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
 - `canonicalize()` keeping a `pattern` that another `pattern` of the same schema implies.
 - `canonicalize()` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
 - `canonicalize()` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.

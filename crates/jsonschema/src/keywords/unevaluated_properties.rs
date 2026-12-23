@@ -1116,10 +1116,10 @@ fn fill_property_validators<'a, F: Json>(
 }
 
 fn compile_properties<'a, F: Json>(
-    _ctx: &compiler::Context<'_, F>,
+    ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<AHashSet<String>, ValidationError<'a>> {
-    let Some(Value::Object(map)) = parent.get("properties") else {
+    let Some(Value::Object(map)) = unevaluated::keyword(ctx, parent, "properties") else {
         return Ok(AHashSet::new());
     };
     // Only need property names for evaluation tracking, not the validators
@@ -1130,7 +1130,7 @@ fn compile_additional<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<Option<SchemaNode<F>>, ValidationError<'a>> {
-    let Some(subschema) = parent.get("additionalProperties") else {
+    let Some(subschema) = unevaluated::keyword(ctx, parent, "additionalProperties") else {
         return Ok(None);
     };
 
@@ -1144,7 +1144,8 @@ fn compile_pattern_properties<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<Patterns, ValidationError<'a>> {
-    let Some(Value::Object(patterns)) = parent.get("patternProperties") else {
+    let Some(Value::Object(patterns)) = unevaluated::keyword(ctx, parent, "patternProperties")
+    else {
         return Ok(Patterns::default());
     };
 
@@ -1167,7 +1168,7 @@ fn compile_unevaluated<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<Option<SchemaNode<F>>, ValidationError<'a>> {
-    let Some(subschema) = parent.get("unevaluatedProperties") else {
+    let Some(subschema) = unevaluated::keyword(ctx, parent, "unevaluatedProperties") else {
         return Ok(None);
     };
 
@@ -1183,7 +1184,8 @@ fn compile_all_of<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<CompiledPropertySubschemas<F>, ValidationError<'a>> {
-    let Some(Some(subschemas)) = parent.get("allOf").map(Value::as_array) else {
+    let Some(Some(subschemas)) = unevaluated::keyword(ctx, parent, "allOf").map(Value::as_array)
+    else {
         return Ok(Vec::new());
     };
 
@@ -1212,7 +1214,8 @@ fn compile_any_of<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<CompiledPropertySubschemas<F>, ValidationError<'a>> {
-    let Some(Some(subschemas)) = parent.get("anyOf").map(Value::as_array) else {
+    let Some(Some(subschemas)) = unevaluated::keyword(ctx, parent, "anyOf").map(Value::as_array)
+    else {
         return Ok(Vec::new());
     };
 
@@ -1241,7 +1244,8 @@ fn compile_one_of<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
 ) -> Result<CompiledPropertySubschemas<F>, ValidationError<'a>> {
-    let Some(Some(subschemas)) = parent.get("oneOf").map(Value::as_array) else {
+    let Some(Some(subschemas)) = unevaluated::keyword(ctx, parent, "oneOf").map(Value::as_array)
+    else {
         return Ok(Vec::new());
     };
 
@@ -1300,7 +1304,9 @@ fn compile_conditional<'a, F: Json>(
     parent: &'a Map<String, Value>,
     root: bool,
 ) -> Result<Option<Box<ConditionalValidators<F>>>, ValidationError<'a>> {
-    let Some(if_value @ (Value::Object(_) | Value::Bool(_))) = parent.get("if") else {
+    let Some(if_value @ (Value::Object(_) | Value::Bool(_))) =
+        unevaluated::keyword(ctx, parent, "if")
+    else {
         return Ok(None);
     };
     let if_ctx = ctx.new_at_location("if");
@@ -1335,7 +1341,7 @@ fn compile_ref<'a, F: Json>(
     parent: &Map<String, Value>,
     root: bool,
 ) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
-    let Some(Value::String(reference)) = parent.get("$ref") else {
+    let Some(Value::String(reference)) = unevaluated::keyword(ctx, parent, "$ref") else {
         return Ok(None);
     };
 
@@ -1369,7 +1375,7 @@ fn compile_dynamic_ref<'a, F: Json>(
     parent: &Map<String, Value>,
     root: bool,
 ) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
-    let Some(Value::String(reference)) = parent.get("$dynamicRef") else {
+    let Some(Value::String(reference)) = unevaluated::keyword(ctx, parent, "$dynamicRef") else {
         return Ok(None);
     };
 
@@ -1405,7 +1411,7 @@ fn compile_recursive_ref<'a, F: Json>(
     parent: &Map<String, Value>,
     root: bool,
 ) -> Result<Option<PropertyReference<F>>, ValidationError<'a>> {
-    let Some(Value::String(reference)) = parent.get("$recursiveRef") else {
+    let Some(Value::String(reference)) = unevaluated::keyword(ctx, parent, "$recursiveRef") else {
         return Ok(None);
     };
 
@@ -1449,7 +1455,7 @@ fn compile_dependent<'a, F: Json>(
     parent: &'a Map<String, Value>,
     root: bool,
 ) -> Result<Vec<DependentEntry<F>>, ValidationError<'a>> {
-    let Some(Value::Object(map)) = parent.get("dependentSchemas") else {
+    let Some(Value::Object(map)) = unevaluated::keyword(ctx, parent, "dependentSchemas") else {
         return Ok(Vec::new());
     };
 
@@ -2644,5 +2650,35 @@ mod tests {
         .expect("schema compiles");
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    // The target's draft does not read the keyword that would evaluate `x`
+    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"$ref": "#/$defs/any", "properties": {"x": true}}); "properties beside ref in draft 7")]
+    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"$ref": "#/$defs/any", "allOf": [{"properties": {"x": true}}]}); "allOf beside ref in draft 7")]
+    #[test_case("http://json-schema.org/draft-06/schema#", &json!({"if": {"properties": {"x": true}}}); "if in draft 6")]
+    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"dependentSchemas": {"x": {"properties": {"x": true}}}}); "dependentSchemas in draft 7")]
+    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"unevaluatedProperties": true}); "unevaluatedProperties in draft 7")]
+    #[test_case("https://json-schema.org/draft/2019-09/schema", &json!({"$dynamicRef": "#/$defs/x"}); "dynamicRef in draft 2019-09")]
+    fn keywords_the_draft_does_not_read_evaluate_nothing(dialect: &str, target: &Value) {
+        let mut target = target.clone();
+        target["$schema"] = json!(dialect);
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/target",
+            "$defs": {"target": target, "any": {}, "x": {"properties": {"x": true}}},
+            "unevaluatedProperties": false
+        });
+        tests_util::is_valid(&schema, &json!({}));
+        tests_util::is_not_valid(&schema, &json!({"x": 1}));
+    }
+
+    #[test]
+    fn recursive_ref_evaluates_nothing_in_draft_2020_12() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "properties": {"a": true, "b": {"$recursiveRef": "#", "unevaluatedProperties": false}}
+        });
+        tests_util::is_valid(&schema, &json!({"b": {}}));
+        tests_util::is_not_valid(&schema, &json!({"b": {"a": 1}}));
     }
 }

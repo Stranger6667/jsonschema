@@ -458,6 +458,79 @@ fn test_resource_in_its_own_draft_matches_runtime(instance: serde_json::Value) {
     );
 }
 
+// The subschema's draft does not read the keyword that would evaluate or reject the member
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","properties":{"x":true}},"any":{}},"unevaluatedProperties":false}"##
+)]
+struct PropertiesBesideDraft7RefValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-06/schema#","if":{"properties":{"x":true}}},"any":{}},"unevaluatedProperties":false}"##
+)]
+struct ConditionalInDraft6Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-07/schema#","dependentSchemas":{"x":{"properties":{"x":true}}}},"any":{}},"unevaluatedProperties":false}"##
+)]
+struct DependentSchemasInDraft7Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-07/schema#","unevaluatedProperties":true},"any":{}},"unevaluatedProperties":false}"##
+)]
+struct UnevaluatedPropertiesInDraft7Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"https://json-schema.org/draft/2019-09/schema","$dynamicRef":"#/$defs/x"},"any":{},"x":{"properties":{"x":true}}},"unevaluatedProperties":false}"##
+)]
+struct DynamicRefInDraft201909Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","properties":{"a":true,"b":{"$recursiveRef":"#","unevaluatedProperties":false}}}"##
+)]
+struct RecursiveRefInDraft202012Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","items":true},"any":{}},"unevaluatedItems":false}"##
+)]
+struct ItemsBesideDraft7RefValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/target","$defs":{"target":{"$schema":"http://json-schema.org/draft-06/schema#","if":{"items":true}},"any":{}},"unevaluatedItems":false}"##
+)]
+struct ItemsConditionalInDraft6Validator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"a":true},"anyOf":[{"$ref":"#/$defs/any","not":{}}]}],"$defs":{"any":{}},"unevaluatedProperties":false}"##
+)]
+struct NotBesideDraft7RefInBranchValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"$schema":"http://json-schema.org/draft-06/schema#","properties":{"a":true},"allOf":[{}],"if":{},"then":false}],"unevaluatedProperties":false}"##
+)]
+struct ConditionalInDraft6BranchValidator;
+
+#[test_case(PropertiesBesideDraft7RefValidator::is_valid, PropertiesBesideDraft7RefValidator::evaluate, &serde_json::json!({}), &serde_json::json!({"x": 1}) ; "properties beside ref in draft 7")]
+#[test_case(ConditionalInDraft6Validator::is_valid, ConditionalInDraft6Validator::evaluate, &serde_json::json!({}), &serde_json::json!({"x": 1}) ; "if in draft 6")]
+#[test_case(DependentSchemasInDraft7Validator::is_valid, DependentSchemasInDraft7Validator::evaluate, &serde_json::json!({}), &serde_json::json!({"x": 1}) ; "dependentSchemas in draft 7")]
+#[test_case(UnevaluatedPropertiesInDraft7Validator::is_valid, UnevaluatedPropertiesInDraft7Validator::evaluate, &serde_json::json!({}), &serde_json::json!({"x": 1}) ; "unevaluatedProperties in draft 7")]
+#[test_case(DynamicRefInDraft201909Validator::is_valid, DynamicRefInDraft201909Validator::evaluate, &serde_json::json!({}), &serde_json::json!({"x": 1}) ; "dynamicRef in draft 2019-09")]
+#[test_case(RecursiveRefInDraft202012Validator::is_valid, RecursiveRefInDraft202012Validator::evaluate, &serde_json::json!({"b": {}}), &serde_json::json!({"b": {"a": 1}}) ; "recursiveRef in draft 2020-12")]
+#[test_case(ItemsBesideDraft7RefValidator::is_valid, ItemsBesideDraft7RefValidator::evaluate, &serde_json::json!([]), &serde_json::json!([1]) ; "items beside ref in draft 7")]
+#[test_case(ItemsConditionalInDraft6Validator::is_valid, ItemsConditionalInDraft6Validator::evaluate, &serde_json::json!([]), &serde_json::json!([1]) ; "if over items in draft 6")]
+#[test_case(NotBesideDraft7RefInBranchValidator::is_valid, NotBesideDraft7RefInBranchValidator::evaluate, &serde_json::json!({"a": 1}), &serde_json::json!({"b": 1}) ; "not beside ref in a draft 7 branch")]
+#[test_case(ConditionalInDraft6BranchValidator::is_valid, ConditionalInDraft6BranchValidator::evaluate, &serde_json::json!({"a": 1}), &serde_json::json!({"b": 1}) ; "if in a draft 6 branch")]
+fn test_keywords_the_draft_does_not_read_with_unevaluated(
+    is_valid: fn(&serde_json::Value) -> bool,
+    evaluate: EvaluateFn,
+    accepted: &serde_json::Value,
+    rejected: &serde_json::Value,
+) {
+    assert!(is_valid(accepted));
+    assert!(evaluate(accepted).flag().valid);
+    assert!(!is_valid(rejected));
+    assert!(!evaluate(rejected).flag().valid);
+}
+
 // A `$ref` to the bundled meta-schema of another draft than the root's
 #[jsonschema::validator(
     schema = r##"{"$ref":"https://json-schema.org/draft/2020-12/schema"}"##,
