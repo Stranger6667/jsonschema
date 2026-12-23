@@ -12,7 +12,7 @@ use crate::{
     options::{extract_kwargs, CallbackRoots, CompilationRootsRef},
     raise_validation_error,
     ser::to_schema_value,
-    to_ruby_error_value, BuiltValidator, Evaluation, InstanceRoot, KeywordCauseScope,
+    to_ruby_error_value, BuiltValidator, Evaluation, InstanceRoot,
 };
 
 /// A validator for instances given as JSON text, without building Ruby objects for them.
@@ -148,7 +148,6 @@ impl JsonTextValidator {
     fn validate(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<(), Error> {
         let text = json_text(ruby, instance)?;
         let document = parse(ruby, &text)?;
-        let _scope = KeywordCauseScope::enter();
         match catch_unwind_silent(AssertUnwindSafe(|| {
             rb_self.validator.validate(document.root())
         })) {
@@ -166,7 +165,6 @@ impl JsonTextValidator {
     fn iter_errors(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<Value, Error> {
         let text = json_text(ruby, instance)?;
         let document = parse(ruby, &text)?;
-        let _scope = KeywordCauseScope::enter();
         let convert = |error| {
             to_ruby_error_value(
                 ruby,
@@ -208,7 +206,6 @@ impl JsonTextValidator {
     fn evaluate(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<Evaluation, Error> {
         let text = json_text(ruby, instance)?;
         let document = parse(ruby, &text)?;
-        let _scope = KeywordCauseScope::enter();
         catch_unwind_silent(AssertUnwindSafe(|| {
             rb_self.validator.evaluate(document.root())
         }))

@@ -72,7 +72,10 @@ struct ValidationErrorRepr<'a> {
     /// Evaluation path, including `$ref` traversals.
     tracker: LazyEvaluationPath,
     absolute_keyword_location: AbsoluteKeywordLocation,
+    source: Option<ErrorSource>,
 }
+
+type ErrorSource = Box<dyn error::Error + Send + Sync>;
 
 /// Where the schema node that ran the failing keyword located it.
 #[derive(Clone)]
@@ -426,6 +429,8 @@ pub struct ValidationErrorParts<'a> {
     pub schema_path: Location,
     pub evaluation_path: Location,
     pub absolute_keyword_location: Option<Arc<Uri<String>>>,
+    /// See [`ValidationError::with_source`].
+    pub source: Option<Box<dyn error::Error + Send + Sync>>,
 }
 
 impl<'a> ValidationError<'a> {
@@ -447,8 +452,32 @@ impl<'a> ValidationError<'a> {
                 schema_path,
                 tracker: tracker.into(),
                 absolute_keyword_location: AbsoluteKeywordLocation::Unlocated,
+                source: None,
             }),
         }
+    }
+
+    /// Attach the error that led to this one, for [`source`](std::error::Error::source) to return.
+    ///
+    /// # Example
+    ///
+    /// ```rust
+    /// use jsonschema::ValidationError;
+    ///
+    /// fn validate_port(value: &str) -> Result<(), ValidationError<'static>> {
+    ///     match value.parse::<u16>() {
+    ///         Ok(_) => Ok(()),
+    ///         Err(error) => Err(ValidationError::custom("not a port number").with_source(error)),
+    ///     }
+    /// }
+    /// ```
+    #[must_use]
+    pub fn with_source(
+        mut self,
+        source: impl Into<Box<dyn error::Error + Send + Sync>>,
+    ) -> ValidationError<'a> {
+        self.repr.source = Some(source.into());
+        self
     }
 
     /// Returns a reference to the instance that failed validation.
@@ -620,6 +649,7 @@ impl<'a> ValidationError<'a> {
             schema_path: repr.schema_path,
             evaluation_path,
             absolute_keyword_location: repr.absolute_keyword_location.into_uri(),
+            source: repr.source,
         }
     }
 
@@ -665,6 +695,7 @@ impl<'a> ValidationError<'a> {
                 // errors whose evaluation path no `$ref` moved.
                 tracker: repr.tracker,
                 absolute_keyword_location: repr.absolute_keyword_location,
+                source: repr.source,
             }),
         }
     }
@@ -673,14 +704,16 @@ impl<'a> ValidationError<'a> {
     /// to compile is where the problem sits in it.
     pub(crate) fn into_build_error(self) -> ValidationError<'static> {
         let parts = self.into_parts();
-        ValidationError::new(
+        let mut error = ValidationError::new(
             LazyInstance::Ready(Cow::Owned(parts.instance.into_owned())),
             parts.kind,
             parts.schema_path.clone(),
             parts.schema_path,
             parts.evaluation_path,
         )
-        .with_absolute_keyword_location(parts.absolute_keyword_location)
+        .with_absolute_keyword_location(parts.absolute_keyword_location);
+        error.repr.source = parts.source;
+        error
     }
 
     pub(crate) fn additional_items(
@@ -1315,6 +1348,19 @@ impl<'a> ValidationError<'a> {
         )
     }
 
+    /// The kind and the source of an error that `keyword` returned.
+    fn into_keyword_error(self, keyword: &str) -> (ValidationErrorKind, Option<ErrorSource>) {
+        let repr = *self.repr;
+        let kind = match repr.kind {
+            ValidationErrorKind::Custom { message, .. } => ValidationErrorKind::Custom {
+                keyword: keyword.to_string(),
+                message,
+            },
+            other => other,
+        };
+        (kind, repr.source)
+    }
+
     /// Fill in context for a placeholder validation error from a custom keyword.
     pub(crate) fn with_context<'i>(
         self,
@@ -1324,20 +1370,16 @@ impl<'a> ValidationError<'a> {
         evaluation_path: LazyEvaluationPath,
         keyword: &str,
     ) -> ValidationError<'i> {
-        let kind = match self.repr.kind {
-            ValidationErrorKind::Custom { message, .. } => ValidationErrorKind::Custom {
-                keyword: keyword.to_string(),
-                message,
-            },
-            other => other,
-        };
-        ValidationError::new(
+        let (kind, source) = self.into_keyword_error(keyword);
+        let mut error = ValidationError::new(
             LazyInstance::Ready(Cow::Borrowed(instance)),
             kind,
             instance_path.into(),
             schema_path.clone(),
             evaluation_path,
-        )
+        );
+        error.repr.source = source;
+        error
     }
 
     /// [`Self::with_context`] variant for macro-generated code, which tracks the instance path as an owned [`Location`].
@@ -1351,20 +1393,16 @@ impl<'a> ValidationError<'a> {
         schema_path: Location,
         keyword: &str,
     ) -> ValidationError<'i> {
-        let kind = match self.repr.kind {
-            ValidationErrorKind::Custom { message, .. } => ValidationErrorKind::Custom {
-                keyword: keyword.to_string(),
-                message,
-            },
-            other => other,
-        };
-        ValidationError::new(
+        let (kind, source) = self.into_keyword_error(keyword);
+        let mut error = ValidationError::new(
             LazyInstance::Ready(instance),
             kind,
             instance_path,
             schema_path,
             LazyEvaluationPath::SameAsSchemaPath,
-        )
+        );
+        error.repr.source = source;
+        error
     }
 
     /// Fill in context for a placeholder schema error (used in keyword factories).
@@ -1374,20 +1412,16 @@ impl<'a> ValidationError<'a> {
         schema_path: Location,
         keyword: &str,
     ) -> ValidationError<'s> {
-        let kind = match self.repr.kind {
-            ValidationErrorKind::Custom { message, .. } => ValidationErrorKind::Custom {
-                keyword: keyword.into(),
-                message,
-            },
-            other => other,
-        };
-        ValidationError::new(
+        let (kind, source) = self.into_keyword_error(keyword);
+        let mut error = ValidationError::new(
             LazyInstance::Ready(Cow::Borrowed(schema_value)),
             kind,
             Location::new(),
             schema_path.clone(),
             schema_path,
-        )
+        );
+        error.repr.source = source;
+        error
     }
 
     pub(crate) fn compile_error(
@@ -1410,7 +1444,14 @@ impl<'a> ValidationError<'a> {
     }
 }
 
-impl error::Error for ValidationError<'_> {}
+impl error::Error for ValidationError<'_> {
+    fn source(&self) -> Option<&(dyn error::Error + 'static)> {
+        match &self.repr.source {
+            Some(source) => Some(&**source),
+            None => None,
+        }
+    }
+}
 impl From<referencing::Error> for ValidationError<'_> {
     #[inline]
     fn from(err: referencing::Error) -> Self {

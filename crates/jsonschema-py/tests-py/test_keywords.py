@@ -173,6 +173,27 @@ def test_iter_errors_cause_not_leaked_by_evaluate():
     assert errors[0].__cause__.args[0] == "5 is not even"
 
 
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+def test_iter_errors_cause_after_failed_branches(keyword):
+    schema = {"allOf": [{keyword: [{"x": "a"}, {"x": "b"}]}, {"x": "last"}]}
+    errors = jsonschema_rs.iter_errors(schema, 0, keywords={"x": PairValidator})
+    assert [error.__cause__ and error.__cause__.args[0] for error in errors] == [None, "last 0", "last 1"]
+
+
+@pytest.mark.parametrize("keyword", ["anyOf", "oneOf"])
+def test_nested_errors_keep_their_cause(keyword):
+    errors = list(
+        jsonschema_rs.iter_errors(
+            {keyword: [{"x": "a"}, {"type": "string"}, {"x": "b"}]}, 0, keywords={"x": PairValidator}
+        )
+    )
+    assert [[error.__cause__ and error.__cause__.args[0] for error in branch] for branch in errors[0].kind.context] == [
+        ["a 0", "a 1"],
+        [None],
+        ["b 0", "b 1"],
+    ]
+
+
 @pytest.mark.parametrize(
     "instance, expected",
     [
