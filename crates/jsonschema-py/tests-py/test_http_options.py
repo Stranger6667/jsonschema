@@ -182,6 +182,12 @@ def test_http_fetch_schema(schema_server):
     assert not validator.is_valid(42)
 
 
+def test_offline_wins_over_http_options(schema_server):
+    schema = {"$ref": f"{schema_server()}/schema.json"}
+    with pytest.raises(ValidationError, match="Retrieval is disabled"):
+        validator_for(schema, offline=True, http_options=HttpOptions(timeout=5.0))
+
+
 @pytest.fixture
 def slow_server():
     # Server that delays response to test timeout behavior
