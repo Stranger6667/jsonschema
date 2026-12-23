@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
+- `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - Missing errors for values of an unsupported type, or reads of freed memory, when a custom keyword, format or `Enum` value switches greenlets during validation.

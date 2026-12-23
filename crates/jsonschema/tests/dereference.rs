@@ -508,6 +508,62 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "defs_beside_ref_to_resource_with_id_stay_in_their_resource"
 )]
+#[test_case(
+    json!({
+        "$defs": {"a": {"$id": "own.json", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}},
+        "properties": {"value": {"$ref": "#/$defs/a"}}
+    }),
+    json!({
+        "$defs": {"a": {"$id": "own.json", "$defs": {"a": {"type": "string"}}, "type": "string"}},
+        "properties": {
+            "value": {"$id": "own.json", "$defs": {"a": {"type": "string"}}, "type": "string"}
+        }
+    });
+    "definition_of_nested_resource_with_same_pointer"
+)]
+#[test_case(
+    json!({
+        "$defs": {"a": {
+            "$id": "own.json",
+            "$ref": "#/$defs/a",
+            "$defs": {"a": {"properties": {"next": {"$ref": "#/$defs/a"}}}}
+        }},
+        "properties": {"value": {"$ref": "#/$defs/a"}}
+    }),
+    json!({
+        "$defs": {"a": {
+            "$id": "own.json",
+            "$defs": {"a": {"properties": {"next": {"properties": {"next": {"$ref": "#/$defs/a"}}}}}},
+            "properties": {"next": {"$ref": "#/$defs/a"}}
+        }},
+        "properties": {"value": {
+            "$id": "own.json",
+            "$defs": {"a": {"properties": {"next": {"properties": {"next": {"$ref": "#/$defs/a"}}}}}},
+            "properties": {"next": {"$ref": "#/$defs/a"}}
+        }}
+    });
+    "circular_definition_of_nested_resource_with_same_pointer"
+)]
+#[test_case(
+    json!({
+        "$id": "https://example.com/node.json",
+        "properties": {"left": {"$ref": "#"}, "right": {"$ref": "node.json"}}
+    }),
+    json!({
+        "$id": "https://example.com/node.json",
+        "properties": {
+            "left": {
+                "$id": "https://example.com/node.json",
+                "properties": {"left": {"$ref": "#"}, "right": {"$ref": "node.json"}}
+            },
+            "right": {
+                "$id": "https://example.com/node.json",
+                "properties": {"left": {"$ref": "#"}, "right": {"$ref": "node.json"}}
+            }
+        }
+    });
+    "circular_schema_named_by_two_references"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);

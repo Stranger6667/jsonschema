@@ -93,7 +93,7 @@ fn walk(
     draft: Draft,
     resolver: &Resolver<'_>,
     output: &Resolver<'_>,
-    visited: &mut AHashSet<String>,
+    visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
     match value {
         Value::Object(obj) => {
@@ -111,29 +111,20 @@ fn walk(
                 let resolved = resolver.lookup(ref_str)?;
                 let (contents, inner_resolver, inner_draft) = resolved.into_inner();
 
-                // Key cycles by resolved document URI plus the reference's fragment, so
-                // `./other.json#/$defs/Foo` and `./other.json#/$defs/Bar` stay distinct
-                let visited_key = match ref_str.split_once('#') {
-                    Some((_, fragment)) => {
-                        format!("{}#{}", inner_resolver.base_uri().as_str(), fragment)
-                    }
-                    None => inner_resolver.base_uri().as_str().to_string(),
-                };
-
-                if visited.contains(&visited_key) {
+                // Every reference to a schema finds it at the same address in the registry
+                let target = ptr::from_ref(contents);
+                if !visited.insert(target) {
                     // Circular back-edge: leave $ref in place, absolute if it lands under another base
                     let mut back_edge = obj.clone();
                     if output.base_uri() != resolver.base_uri() {
-                        let target =
-                            resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
-                        back_edge.insert("$ref".to_string(), Value::String(target.to_string()));
+                        let uri = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+                        back_edge.insert("$ref".to_string(), Value::String(uri.to_string()));
                     }
                     return Ok(Value::Object(back_edge));
                 }
 
-                visited.insert(visited_key.clone());
                 let inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
-                visited.remove(&visited_key);
+                visited.remove(&target);
 
                 // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
                 let ignores_siblings = draft < Draft::Draft201909;
@@ -211,7 +202,7 @@ fn walk_keyword(
     draft: Draft,
     resolver: &Resolver<'_>,
     output: &Resolver<'_>,
-    visited: &mut AHashSet<String>,
+    visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
         let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
