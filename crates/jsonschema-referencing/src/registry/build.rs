@@ -125,8 +125,19 @@ enum ReferenceKind {
 enum CrawlTarget<'a> {
     /// A JSON Pointer relative to the document root (`""` means root).
     Pointer(String),
+    /// The JSON Pointer in a reference to a retrieved document.
+    Reference(String),
     /// A Schema Object of a borrowed Open API document.
     Borrowed(&'a Value),
+}
+
+/// Where the crawl of an owned document meets a schema.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SchemaPosition {
+    DocumentRoot,
+    /// The target of a reference whose own `$id` does not count.
+    IgnoredId,
+    Subschema,
 }
 
 /// An entry in the processing queue.
@@ -154,6 +165,8 @@ struct VisitedSchemaContext {
 
 struct DeferredTarget<'a> {
     base: Arc<Uri<String>>,
+    /// The base URI around the target, which differs from `base` when the target's own `$id` counts.
+    enclosing_base: Arc<Uri<String>>,
     draft: Draft,
     contents: &'a Value,
 }
@@ -749,6 +762,19 @@ fn drain_queue<'r>(
         };
         let pointer_path = match target {
             CrawlTarget::Pointer(pointer_path) => pointer_path,
+            CrawlTarget::Reference(pointer_path) => {
+                crawl_reference_target(
+                    &root_uri,
+                    document,
+                    &pointer_path,
+                    draft,
+                    state,
+                    known_resources,
+                    resolution_cache,
+                    visited_local_refs,
+                )?;
+                continue;
+            }
             CrawlTarget::Borrowed(subschema) => {
                 mark_schema_object_visited(
                     &base,
@@ -797,6 +823,11 @@ fn drain_queue<'r>(
             &root_uri,
             document,
             &pointer_path,
+            if pointer_path.is_empty() {
+                SchemaPosition::DocumentRoot
+            } else {
+                SchemaPosition::Subschema
+            },
             draft,
             state,
             known_resources,
@@ -958,6 +989,7 @@ fn process_deferred_refs<'a>(
                 base: effective_base_uri,
                 draft,
                 contents,
+                ..
             }) = resolve_deferred_target(
                 &doc_key,
                 root,
@@ -1038,7 +1070,7 @@ fn fetch_external_resources<'a>(
                 &mut state.index,
                 &mut state.custom_metaschemas,
             );
-            enqueue_fragment_entry(&uri, &key, default_draft, documents, &mut state.queue);
+            enqueue_fragment_entry(&uri, &key, draft, &mut state.queue);
             state.queue.push_back(CrawlTask {
                 base_uri: Arc::clone(&key),
                 document_root_uri: key,
@@ -1052,6 +1084,16 @@ fn fetch_external_resources<'a>(
     Ok(())
 }
 
+/// The JSON Pointer in the fragment of `uri`, percent-decoded.
+fn pointer_of(uri: &Uri<String>) -> Option<String> {
+    let fragment = uri.fragment()?.as_str();
+    if !fragment.starts_with('/') {
+        return None;
+    }
+    let pointer = percent_decode_str(fragment).decode_utf8().ok()?;
+    Some(pointer.into_owned())
+}
+
 /// Defer the walk of the JSON Pointer target of `uri`, a reference into a document that needs no
 /// retrieval: a target no keyword leads to was not walked with its document.
 fn defer_known_target(
@@ -1060,16 +1102,9 @@ fn defer_known_target(
     documents: &ResourceStore<'_>,
     crawl: &mut CrawlState,
 ) {
-    let Some(fragment) = uri.fragment() else {
+    let Some(pointer) = pointer_of(&uri) else {
         return;
     };
-    if !fragment.as_str().starts_with('/') {
-        return;
-    }
-    let Ok(pointer) = percent_decode_str(fragment.as_str()).decode_utf8() else {
-        return;
-    };
-    let pointer = pointer.into_owned();
     if !crawl.known_targets.insert(uri) {
         return;
     }
@@ -1138,7 +1173,7 @@ async fn fetch_external_resources_async<'a>(
             &mut state.custom_metaschemas,
         );
         for (_, uri, _) in &refs {
-            enqueue_fragment_entry(uri, &key, default_draft, documents, &mut state.queue);
+            enqueue_fragment_entry(uri, &key, draft, &mut state.queue);
         }
         state.queue.push_back(CrawlTask {
             base_uri: Arc::clone(&key),
@@ -1346,6 +1381,7 @@ fn crawl_owned_at<'r, 'doc>(
     document_root_uri: &Arc<Uri<String>>,
     document: &'doc Arc<StoredResource<'r>>,
     pointer_path: &str,
+    position: SchemaPosition,
     draft: Draft,
     state: &mut BuildState<'r>,
     known_resources: &mut KnownResources,
@@ -1377,7 +1413,7 @@ fn crawl_owned_at<'r, 'doc>(
         current_base_uri,
         subschema,
         draft,
-        pointer_path.is_empty(),
+        position,
         &root_pointer.segments,
         &JsonPointerNode::new(),
         0,
@@ -1403,7 +1439,7 @@ fn crawl_owned_at<'r, 'doc>(
             base,
             subschema,
             draft,
-            false,
+            SchemaPosition::Subschema,
             &pointer.segments,
             &JsonPointerNode::new(),
             0,
@@ -1441,7 +1477,7 @@ fn crawl_owned_schema<'r, 'doc>(
     mut base: Arc<Uri<String>>,
     subschema: &'doc Value,
     draft: Draft,
-    is_document_root: bool,
+    position: SchemaPosition,
     base_pointer: &[ParsedPointerSegment],
     path: &JsonPointerNode<'_, '_>,
     depth: usize,
@@ -1456,6 +1492,7 @@ fn crawl_owned_schema<'r, 'doc>(
     let Some(object) = subschema.as_object() else {
         return Ok(());
     };
+    let is_document_root = position == SchemaPosition::DocumentRoot;
     let (draft, analysis) = analyze_child(draft, object, depth != 0);
     if analysis.meta_schema.is_some() {
         index_nested_dialect(
@@ -1467,7 +1504,10 @@ fn crawl_owned_schema<'r, 'doc>(
         );
     }
 
-    if let Some(id) = analysis.id {
+    if let Some(id) = analysis
+        .id
+        .filter(|_| position != SchemaPosition::IgnoredId)
+    {
         let ResolvedId {
             base: new_base,
             uri_changed,
@@ -1532,7 +1572,7 @@ fn crawl_owned_schema<'r, 'doc>(
                         Arc::clone(&base),
                         child_value,
                         child_draft,
-                        false,
+                        SchemaPosition::Subschema,
                         base_pointer,
                         child_path,
                         depth + 1,
@@ -1566,7 +1606,7 @@ fn crawl_owned_schema<'r, 'doc>(
                         Arc::clone(&base),
                         child_value,
                         child_draft,
-                        false,
+                        SchemaPosition::Subschema,
                         base_pointer,
                         child_path,
                         depth + 1,
@@ -1918,30 +1958,86 @@ fn record_refs_in_schema<'doc>(
     })
 }
 
+/// Queue the target of `uri`, a reference to the document retrieved from `key`: a target no keyword
+/// leads to is not crawled with its document.
 fn enqueue_fragment_entry(
     uri: &Uri<String>,
     key: &Arc<Uri<String>>,
-    default_draft: Draft,
-    documents: &ResourceStore<'_>,
+    document_draft: Draft,
     queue: &mut VecDeque<CrawlTask<'_>>,
 ) {
-    if let Some(fragment) = uri.fragment() {
-        let Some(document) = documents.get(key) else {
-            return;
-        };
-        let Ok(decoded) = percent_decode_str(fragment.as_str()).decode_utf8() else {
-            return;
-        };
-        if let Some(resolved) = pointer(document.contents(), &decoded) {
-            let fragment_draft = default_draft.detect(resolved);
-            queue.push_back(CrawlTask {
-                base_uri: Arc::clone(key),
-                document_root_uri: Arc::clone(key),
-                target: CrawlTarget::Pointer(decoded.into_owned()),
-                draft: fragment_draft,
-            });
-        }
+    if let Some(pointer) = pointer_of(uri) {
+        queue.push_back(CrawlTask {
+            base_uri: Arc::clone(key),
+            document_root_uri: Arc::clone(key),
+            target: CrawlTarget::Reference(pointer),
+            draft: document_draft,
+        });
     }
+}
+
+/// Crawl the target of a reference with the base URI and draft `Resolver::lookup` gives it.
+fn crawl_reference_target<'r, 'doc>(
+    document_root_uri: &Arc<Uri<String>>,
+    document: &'doc Arc<StoredResource<'r>>,
+    pointer_path: &str,
+    document_draft: Draft,
+    state: &mut BuildState<'r>,
+    known_resources: &mut KnownResources,
+    resolution_cache: &mut UriCache,
+    visited_local_refs: &mut VisitedLocalRefs<'doc>,
+) -> Result<(), Error> {
+    let Some(DeferredTarget {
+        base,
+        enclosing_base,
+        draft,
+        contents,
+    }) = resolve_deferred_target(
+        document_root_uri,
+        document.contents(),
+        pointer_path,
+        document_draft,
+        None,
+        resolution_cache,
+    )?
+    else {
+        return Ok(());
+    };
+    let mut position = SchemaPosition::Subschema;
+    if enter_id(&enclosing_base, draft, contents, resolution_cache)? != base {
+        // The target is not based at its ignored `$id`, but a reference may name that URI or what is
+        // below it. Index them as in an ignored `then` or `else`, without scanning references.
+        let mut indexing_only = CrawlState::new(false, true);
+        indexing_only.ignored_depth = 1;
+        let crawl = std::mem::replace(&mut state.crawl, indexing_only);
+        let indexed = crawl_owned_at(
+            Arc::clone(&enclosing_base),
+            document_root_uri,
+            document,
+            pointer_path,
+            position,
+            draft,
+            state,
+            known_resources,
+            resolution_cache,
+            &mut VisitedLocalRefs::new(),
+        );
+        state.crawl = crawl;
+        indexed?;
+        position = SchemaPosition::IgnoredId;
+    }
+    crawl_owned_at(
+        enclosing_base,
+        document_root_uri,
+        document,
+        pointer_path,
+        position,
+        draft,
+        state,
+        known_resources,
+        resolution_cache,
+        visited_local_refs,
+    )
 }
 
 fn inject_metaschemas<'a>(
@@ -2064,6 +2160,7 @@ fn resolve_deferred_target<'a>(
     let mut contents = document_root;
     let mut draft = document_draft;
     let mut base = Arc::clone(openapi_base_uri.unwrap_or(document_root_uri));
+    let mut enclosing_base = Arc::clone(&base);
     let mut rest = pointer_path.strip_prefix('/');
 
     if openapi_base_uri.is_none() {
@@ -2096,6 +2193,7 @@ fn resolve_deferred_target<'a>(
             return Ok(None);
         };
         contents = next;
+        enclosing_base = Arc::clone(&base);
         if draft.is_subschema(&segments, contents) {
             let own = draft.detect(contents);
             let own_base = enter_id(&base, own, contents, resolution_cache)?;
@@ -2110,6 +2208,7 @@ fn resolve_deferred_target<'a>(
 
     Ok(Some(DeferredTarget {
         base,
+        enclosing_base,
         draft,
         contents,
     }))
@@ -2694,21 +2793,47 @@ mod tests {
     #[test_case(json!({"$defs": {"a": {"$id": "own/", "$ref": "remote.json"}}}), "#/$defs/a", "http://a/own/remote.json"; "id of the target among definitions")]
     #[test_case(json!({"components": {"$schema": "http://json-schema.org/draft-04/schema#", "a": {"id": "nested/", "allOf": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://a/remote.json"; "draft under an unknown keyword")]
     #[test_case(json!({"openapi": "3.1.0", "components": {"$id": "nested/", "schemas": {"a": {"$ref": "remote.json"}}}}), "#/components/schemas/a", "http://a/remote.json"; "id outside of Open API schema objects")]
+    #[test_case(json!({"components": {"a": {"$id": "urn:example:own", "$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "URN of the target under an unknown keyword")]
+    #[test_case(json!({"$id": "http://b/dir/root.json", "components": {"a": {"$ref": "remote.json"}}}), "#/components/a", "http://b/dir/remote.json"; "absolute id of the document")]
+    #[test_case(json!({"$id": "http://b/dir/root.json", "paths": {"{id}": {"$ref": "remote.json"}}}), "#/paths/%7Bid%7D", "http://b/dir/remote.json"; "percent-encoded pointer")]
+    #[test_case(json!({"$id": "nested/", "components": {"a": {"$ref": "remote.json"}}}), "#/components/a", "http://a/nested/remote.json"; "relative id of the document")]
+    #[test_case(json!({"$id": "http://b/dir/root.json", "$defs": {"a": {"$ref": "remote.json"}}}), "#/$defs/a", "http://b/dir/remote.json"; "id of the document with the target among definitions")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "http://b/dir/root.json", "components": {"a": {"allOf": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://b/dir/remote.json"; "id of a draft 4 document")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "definitions": {"p": {"id": "nested/", "parts": {"a": {"allOf": [{"$ref": "remote.json"}]}}}}}), "#/definitions/p/parts/a", "http://a/nested/remote.json"; "id on the way in a draft 4 document")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "components": {"a": {"additionalItems": {"$ref": "remote.json"}}}}), "#/components/a", "http://a/remote.json"; "keyword of the draft of the document")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"parts": {"a": {"$id": "own/", "allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/own/remote.json"; "id of the target under an unknown keyword of draft 7 items")]
     #[allow(clippy::needless_pass_by_value)]
-    fn test_prepare_resolves_refs_under_local_ref_targets_as_lookup_does(
+    fn test_prepare_resolves_refs_under_ref_targets_as_lookup_does(
         mut document: Value,
         reference: &str,
         expected: &str,
     ) {
+        let remote = (expected, json!({"type": "integer"}));
         let is_openapi = document.get("openapi").is_some();
+        if !is_openapi {
+            let root = json!({"$ref": format!("http://a/other.json{reference}")});
+            let registry = Registry::new()
+                .retriever(create_test_retriever(&[
+                    ("http://a/other.json", document.clone()),
+                    remote.clone(),
+                ]))
+                .add("http://a/root.json", &root)
+                .expect("Schema should be accepted")
+                .prepare()
+                .expect("Registry should prepare");
+            assert_eq!(
+                uri_of_remote_under(&registry, "http://a/other.json", reference),
+                expected
+            );
+        }
+
         let referrer = json!({"$ref": reference});
         if is_openapi {
             document["components"]["schemas"]["referrer"] = referrer;
         } else {
             document["allOf"] = json!([referrer]);
         }
-        let retriever = create_test_retriever(&[(expected, json!({"type": "integer"}))]);
-        let builder = Registry::new().retriever(retriever);
+        let builder = Registry::new().retriever(create_test_retriever(&[remote]));
         let builder = if is_openapi {
             builder.add("http://a/root.json", OpenApi::document(&document))
         } else {
@@ -2718,19 +2843,57 @@ mod tests {
             .expect("Document should be accepted")
             .prepare()
             .expect("Registry should prepare");
-
-        let resolver = registry.resolver(from_str("http://a/root.json").expect("Invalid URI"));
-        let target = resolver.lookup(reference).expect("Unresolved pointer");
         assert_eq!(
-            target
-                .resolver()
-                .lookup("remote.json")
-                .expect("Unresolved reference")
-                .resolver()
-                .base_uri()
-                .as_str(),
+            uri_of_remote_under(&registry, "http://a/root.json", reference),
             expected
         );
+    }
+
+    // The URI `remote.json` resolves to in the target of `reference` in the document at `uri`.
+    fn uri_of_remote_under(registry: &Registry<'_>, uri: &str, reference: &str) -> String {
+        let resolver = registry.resolver(from_str(uri).expect("Invalid URI"));
+        let target = resolver.lookup(reference).expect("Unresolved pointer");
+        target
+            .resolver()
+            .lookup("remote.json")
+            .expect("Unresolved reference")
+            .resolver()
+            .base_uri()
+            .to_string()
+    }
+
+    // What is identified below the target of a reference into a retrieved document
+    #[test_case(json!({"$defs": {"x": {"$anchor": "found"}}}), "#found"; "anchor")]
+    #[test_case(json!({"$defs": {"x": {"$id": "embedded.json", "$anchor": "found"}}}), "embedded.json"; "embedded resource")]
+    #[test_case(json!({"$id": "http://c/own.json", "$anchor": "found"}), "http://c/own.json"; "id of the target")]
+    #[test_case(json!({"$id": "own.json", "$anchor": "found"}), "own.json"; "relative id of the target")]
+    #[test_case(json!({"$id": "http://c/own.json", "$anchor": "found"}), "#found"; "anchor of the target with an id")]
+    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$anchor": "found"}}}), "#found"; "anchor below an id")]
+    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$anchor": "found"}}}), "http://c/own.json#found"; "anchor below an id by its URI")]
+    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$id": "embedded.json", "$anchor": "found"}}}), "embedded.json"; "embedded resource below an id")]
+    fn test_prepare_indexes_what_a_reference_into_a_retrieved_document_reaches(
+        mut target: Value,
+        reference: &str,
+    ) {
+        target["properties"] = json!({"p": {"$ref": reference}});
+        let document = json!({"$id": "http://b/dir/other.json", "components": {"a": target}});
+        let root = json!({"$ref": "http://a/other.json#/components/a"});
+        let registry = Registry::new()
+            .retriever(create_test_retriever(&[("http://a/other.json", document)]))
+            .add("http://a/root.json", &root)
+            .expect("Schema should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        let resolver = registry.resolver(from_str("http://a/root.json").expect("Invalid URI"));
+        let resolved = resolver
+            .lookup("http://a/other.json#/components/a")
+            .expect("Unresolved pointer");
+        let found = resolved
+            .resolver()
+            .lookup(reference)
+            .expect("Unresolved reference");
+        assert_eq!(found.contents()["$anchor"], json!("found"));
     }
 
     #[test]
@@ -4735,6 +4898,44 @@ mod async_tests {
             .lookup("http://example.com/schema2")
             .expect("Lookup failed");
         assert_eq!(resolved.contents(), &json!({"type": "object"}));
+    }
+
+    // Two references into one document, retrieved together
+    #[tokio::test]
+    async fn test_async_prepare_resolves_refs_under_ref_targets_as_lookup_does() {
+        let retriever = TestAsyncRetriever {
+            schemas: AHashMap::from_iter([
+                (
+                    "http://a/other.json".to_string(),
+                    json!({
+                        "$schema": "http://json-schema.org/draft-07/schema#",
+                        "$id": "http://b/dir/other.json",
+                        "components": {
+                            "first": {"additionalItems": {"$ref": "first.json"}},
+                            "second": {"$id": "own/", "allOf": [{"$ref": "second.json"}]}
+                        }
+                    }),
+                ),
+                ("http://b/dir/first.json".to_string(), json!({})),
+                ("http://b/dir/second.json".to_string(), json!({})),
+            ]),
+        };
+        let registry = Registry::new()
+            .async_retriever(retriever)
+            .add(
+                "http://a/root.json",
+                json!({"allOf": [
+                    {"$ref": "http://a/other.json#/components/first"},
+                    {"$ref": "http://a/other.json#/components/second"}
+                ]}),
+            )
+            .expect("Resource should be accepted")
+            .async_prepare()
+            .await
+            .expect("Registry should prepare");
+
+        assert!(registry.contains_resource("http://b/dir/first.json"));
+        assert!(registry.contains_resource("http://b/dir/second.json"));
     }
 
     #[tokio::test]

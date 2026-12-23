@@ -1992,6 +1992,42 @@ mod tests {
         assert!(!validator.is_valid(&json!("string")));
     }
 
+    // References under the target resolve against the `$id` of the retrieved document
+    #[test_case(&json!({"$ref": "http://a/document.json#/components/integer"}); "one reference")]
+    #[test_case(&json!({"$ref": "http://a/document.json#/$defs/integer"}); "target among definitions")]
+    #[test_case(&json!({"allOf": [
+        {"$ref": "http://a/document.json#/components/integer"},
+        {"$ref": "http://a/document.json#/components/positive"}
+    ]}); "two references")]
+    fn test_ref_into_retrieved_document_with_another_id(schema: &Value) {
+        let validator = crate::options()
+            .with_retriever(TestRetrieve {
+                storage: HashMap::from_iter([
+                    (
+                        "/document.json".to_string(),
+                        json!({
+                            "$id": "http://b/nested/document.json",
+                            "$defs": {"integer": {"$ref": "integer.json"}},
+                            "components": {
+                                "integer": {"$ref": "integer.json"},
+                                "positive": {"$ref": "positive.json"}
+                            }
+                        }),
+                    ),
+                    (
+                        "/nested/integer.json".to_string(),
+                        json!({"type": "integer"}),
+                    ),
+                    ("/nested/positive.json".to_string(), json!({"minimum": 1})),
+                ]),
+            })
+            .build(schema)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(42)));
+        assert!(!validator.is_valid(&json!("string")));
+    }
+
     struct CrossFileRetrieve;
 
     impl Retrieve for CrossFileRetrieve {
