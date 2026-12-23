@@ -1,9 +1,10 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod bench {
-    use std::hint::black_box;
+    use std::{collections::BTreeMap, hint::black_box};
 
     pub(crate) use benchmark::Benchmark;
     pub(crate) use codspeed_criterion_compat::{criterion_group, BenchmarkId, Criterion};
+    pub(crate) use jsonschema::{Registry, RegistryBuilder};
     pub(crate) use serde_json::{json, Value};
 
     pub(crate) fn bench_build(c: &mut Criterion, name: &str, schema: &Value) {
@@ -100,7 +101,52 @@ mod bench {
 
     const REF_CYCLE_DEPTH: usize = 16;
 
-    criterion_group!(jsonschema, run_benchmarks, run_synthetic_benchmarks);
+    // Every document refers to one shared document next to its own definitions.
+    pub(crate) fn run_multi_document_benchmarks(c: &mut Criterion) {
+        let mut documents = BTreeMap::from([(
+            "https://example.com/common.json".to_string(),
+            json!({"$defs": {
+                "id": {"type": "string", "pattern": "^[a-z0-9]+$"},
+                "link": {"type": "object", "properties": {"to": {"$ref": "#/$defs/id"}}}
+            }}),
+        )]);
+        let mut properties = json!({});
+        for index in 0..DOCUMENTS {
+            let uri = format!("https://example.com/records/{index}.json");
+            properties[format!("record{index}")] = json!({"$ref": uri});
+            let record = json!({
+                "type": "object",
+                "properties": {
+                    "id": {"$ref": "../common.json#/$defs/id"},
+                    "links": {"type": "array", "items": {"$ref": "../common.json#/$defs/link"}},
+                    "size": {"$ref": "#/$defs/size", "description": "In bytes"}
+                },
+                "$defs": {"size": {"type": "integer", "minimum": 0}}
+            });
+            documents.insert(uri, record);
+        }
+        let schema = json!({"type": "object", "properties": properties});
+        let registry = Registry::new()
+            .extend(&documents)
+            .and_then(RegistryBuilder::prepare)
+            .expect("Valid documents");
+        let options = jsonschema::options().with_registry(&registry);
+        c.bench_function(&format!("bundle/{DOCUMENTS} documents"), |b| {
+            b.iter_with_large_drop(|| options.bundle(&schema).expect("Valid references"));
+        });
+        c.bench_function(&format!("dereference/{DOCUMENTS} documents"), |b| {
+            b.iter_with_large_drop(|| options.dereference(&schema).expect("Valid references"));
+        });
+    }
+
+    const DOCUMENTS: usize = 100;
+
+    criterion_group!(
+        jsonschema,
+        run_benchmarks,
+        run_synthetic_benchmarks,
+        run_multi_document_benchmarks
+    );
 }
 
 #[cfg(not(target_arch = "wasm32"))]

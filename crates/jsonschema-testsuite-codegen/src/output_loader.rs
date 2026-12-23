@@ -1,9 +1,7 @@
 use std::{collections::BTreeMap, fs::File, io::BufReader, path::Path};
 
 use serde_json::Value;
-use testsuite_internal::OutputCase;
-
-use crate::files;
+use testsuite_internal::{files, OutputCase};
 
 pub(crate) type OutputCaseTree = BTreeMap<String, OutputCaseNode>;
 

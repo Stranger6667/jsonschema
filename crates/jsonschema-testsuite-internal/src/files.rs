@@ -3,7 +3,11 @@ use std::path::{Path, PathBuf};
 use walkdir::{DirEntry, WalkDir};
 
 /// Every `*.json` file under `dir`, in a stable order.
-pub(crate) fn json_files(dir: &Path) -> Result<impl Iterator<Item = PathBuf>, String> {
+///
+/// # Errors
+///
+/// Returns an error if `dir` does not exist.
+pub fn json_files(dir: &Path) -> Result<impl Iterator<Item = PathBuf>, String> {
     if !dir.exists() {
         return Err(format!("Path does not exist: {}", dir.display()));
     }

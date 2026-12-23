@@ -3,5 +3,6 @@ pub use codegen::{
     pyo3_suite, suite,
 };
 pub use internal::{
-    CodegenValidator, ErrorReport, EvaluateOutputs, OutputFormat, OutputRemote, OutputTest, Test,
+    loader, Case, CodegenValidator, ErrorReport, EvaluateOutputs, OutputFormat, OutputRemote,
+    OutputTest, Test,
 };
