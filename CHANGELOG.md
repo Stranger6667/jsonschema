@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- `dereference` leaving references beside a circular `$ref` in place.
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.

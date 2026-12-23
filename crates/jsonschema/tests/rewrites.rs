@@ -997,12 +997,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Dereference,
-        reason: "references beside a circular `$ref` are left as written",
-        covers: |rewrite| rewrite.form == Form::RecursiveBeside,
-        failures: [0, 0, 0, 1035, 1057],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
         reason: "inlining into `allOf` moves the branches that references name",
         covers: |rewrite| rewrite.form == Form::RecursiveBranch,
         failures: [0, 0, 0, 311, 322],
@@ -1027,7 +1021,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
         covers: |rewrite| rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor"),
-        failures: [0, 0, 0, 0, 170],
+        failures: [0, 0, 0, 0, 149],
     },
 ];
 
