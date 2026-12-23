@@ -259,13 +259,26 @@ impl Draft {
     }
 
     pub(crate) fn default_vocabularies(self) -> VocabularySet {
+        VocabularySet::from_known(self.known_vocabularies())
+    }
+
+    #[inline]
+    fn known_vocabularies(self) -> u16 {
         match self {
-            Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => VocabularySet::new(),
-            Draft::Draft201909 => VocabularySet::from_known(DRAFT_2019_09_VOCABULARIES),
-            Draft::Draft202012 | Draft::Unknown => {
-                VocabularySet::from_known(DRAFT_2020_12_VOCABULARIES)
-            }
+            Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => 0,
+            Draft::Draft201909 => DRAFT_2019_09_VOCABULARIES,
+            Draft::Draft202012 | Draft::Unknown => DRAFT_2020_12_VOCABULARIES,
         }
+    }
+
+    /// Whether the meta-schema of this draft declares exactly `vocabularies`.
+    ///
+    /// Always `false` for `Draft::Unknown`, which has no meta-schema.
+    #[doc(hidden)]
+    #[inline]
+    #[must_use]
+    pub fn declares(self, vocabularies: &VocabularySet) -> bool {
+        self != Draft::Unknown && vocabularies.is_only(self.known_vocabularies())
     }
 }
 

@@ -20,6 +20,7 @@
 - Names rejected by `propertyNames` left unmasked in error messages with `mask`.
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.
 - Wrong or missing `cause` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or when several `each_error` enumerators take turns.
+- Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.

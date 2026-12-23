@@ -43,8 +43,9 @@ fn cycle_guarded_dispatch(node_address: &TokenStream, call: &TokenStream) -> Tok
 }
 
 /// Branch validity guard for unevaluated* evaluation tracking. Non-trivial subschemas become
-/// shared helper fns keyed by (base URI, draft, schema content) so guards compose from further
-/// guard calls instead of re-inlining subtrees (which grows code quadratically with nesting depth).
+/// shared helper fns keyed by (base URI, draft, vocabularies, schema content) so guards compose
+/// from further guard calls instead of re-inlining subtrees (which grows code quadratically with
+/// nesting depth).
 fn compile_branch_guard<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     subschema: &Value,
@@ -57,10 +58,12 @@ fn compile_branch_guard<E: ValueEmitter>(
         return compile_schema(ctx, subschema);
     }
     let base_uri = resource_base_uri(ctx, obj);
+    let dialect = ctx.dialect_of(subschema);
     let location = format!(
-        "json-schema-guard:{}|{:?}|{}",
+        "json-schema-guard:{}|{:?}|{:?}|{}",
         base_uri,
-        ctx.draft,
+        dialect.draft,
+        dialect.vocabularies,
         serde_json::to_string(subschema).expect("schema is valid JSON"),
     );
     let func_name = get_or_create_is_valid_fn_with(
@@ -69,7 +72,7 @@ fn compile_branch_guard<E: ValueEmitter>(
         0,
         subschema,
         base_uri,
-        ctx.dialect_of(subschema),
+        dialect,
         compile_guard_validity,
     );
     let func_ident = format_ident!("{}", func_name);

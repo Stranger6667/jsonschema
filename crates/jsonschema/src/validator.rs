@@ -2313,6 +2313,34 @@ mod tests {
     }
 
     #[test]
+    fn test_validator_map_entry_vocabularies() {
+        const DRAFT202012: &str = "https://json-schema.org/draft/2020-12/schema";
+        let meta_schema = json!({
+            "$id": "http://x/meta",
+            "$schema": DRAFT202012,
+            "$vocabulary": {
+                "https://json-schema.org/draft/2020-12/vocab/core": true,
+                "https://json-schema.org/draft/2020-12/vocab/applicator": true
+            }
+        });
+        let registry = crate::Registry::new()
+            .add("http://x/meta", &meta_schema)
+            .expect("Valid resource")
+            .prepare()
+            .expect("Valid registry");
+        let schema = json!({
+            "$schema": "http://x/meta",
+            "allOf": [{"$id": "http://x/nested.json", "$schema": DRAFT202012, "type": "boolean"}]
+        });
+        let map = crate::options()
+            .with_registry(&registry)
+            .build_map(&schema)
+            .expect("Valid schema");
+        assert!(map["#/allOf/0"].is_valid(&json!(true)));
+        assert!(!map["#/allOf/0"].is_valid(&json!(1)));
+    }
+
+    #[test]
     fn test_validator_map_index() {
         let schema = json!({"$defs": {"Bar": {"type": "integer"}}});
         let map = crate::validator_map_for(&schema).unwrap();

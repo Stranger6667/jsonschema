@@ -481,8 +481,8 @@ impl<'r> Builder<'r> {
             root
         };
         let resolver = resolver.in_subresource(resource)?;
-        // A `$schema` below the root switches the draft, and its vocabularies with it
-        let vocabularies = if child_draft == draft {
+        // A `$schema` below the root names its own vocabularies, even in the same draft
+        let vocabularies = if child_draft == draft && contents.get("$schema").is_none() {
             vocabularies.clone()
         } else {
             resolver.find_vocabularies(child_draft, contents)

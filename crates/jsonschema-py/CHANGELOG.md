@@ -20,6 +20,7 @@
 - Names rejected by `propertyNames` left unmasked in error messages with `mask`.
 - Missing errors for values of an unsupported type, or reads of freed memory, when a custom keyword, format or `Enum` value switches greenlets during validation.
 - Wrong or missing `__cause__` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or that its `context` lists.
+- Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `instance_path`, `schema_path` and `evaluation_path` of `ValidationError`, and the schema path passed to custom keywords, listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
