@@ -4,7 +4,7 @@ use magnus::{block::Proc, prelude::*, value::Opaque, Error, Ruby, Value};
 use serde_json::Value as JsonValue;
 use std::{ffi::c_void, panic::AssertUnwindSafe};
 
-use crate::ser::to_value;
+use crate::{rescue_standard_error, ser::to_value};
 
 #[derive(Debug)]
 pub enum RubyRetrieverError {
@@ -70,15 +70,15 @@ impl Retrieve for RubyRetriever {
                         uri: uri_str.to_owned(),
                     }));
                 }
-                to_value(&ruby, value).map_err(|e| {
+                to_value(&ruby, value).map_err(|error| {
                     Box::new(RubyRetrieverError::ConversionFailed {
-                        message: e.to_string(),
+                        message: rescue_standard_error(error).to_string(),
                     }) as Box<dyn std::error::Error + Send + Sync>
                 })
             }
-            Err(e) => Err(Box::new(RubyRetrieverError::CallbackFailed {
+            Err(error) => Err(Box::new(RubyRetrieverError::CallbackFailed {
                 uri: uri_str.to_owned(),
-                message: e.to_string(),
+                message: rescue_standard_error(error).to_string(),
             })),
         }
     }

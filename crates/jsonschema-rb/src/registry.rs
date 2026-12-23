@@ -10,6 +10,7 @@ use magnus::{
 };
 
 use crate::{
+    catch_callback_exit,
     options::parse_draft_symbol,
     retriever::make_retriever,
     ser::{to_value, value_to_ruby},
@@ -186,8 +187,7 @@ impl Registry {
                 .add(uri, OpenApi::document(document))
                 .map_err(|e| Error::new(ruby.exception_arg_error(), format!("{e}")))?;
         }
-        let registry = builder
-            .prepare()
+        let registry = catch_callback_exit(|| builder.prepare())?
             .map_err(|e| Error::new(ruby.exception_arg_error(), format!("{e}")))?;
 
         Ok(Registry {

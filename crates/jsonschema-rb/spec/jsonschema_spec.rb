@@ -3175,6 +3175,70 @@ RSpec.describe "A custom keyword that raises" do
   end
 end
 
+RSpec.describe "A retriever that leaves its callback without a StandardError" do
+  def outcome(&block)
+    catch(:done, &block)
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    [e.class, e.message]
+  end
+
+  uri = "https://example.com/item"
+  schema = { "$ref" => uri }
+
+  {
+    "validator_for" => ->(retriever) { JSONSchema.validator_for(schema, retriever: retriever) },
+    "validator_map_for" => ->(retriever) { JSONSchema.validator_map_for(schema, retriever: retriever) },
+    "validator_at" => ->(retriever) { JSONSchema.validator_at(uri, "", retriever: retriever) },
+    "bundle" => ->(retriever) { JSONSchema.bundle(schema, retriever: retriever) },
+    "dereference" => ->(retriever) { JSONSchema.dereference(schema, retriever: retriever) },
+    "Registry.new" => ->(retriever) { JSONSchema::Registry.new([["https://example.com/root", schema]], retriever: retriever) },
+    "canonicalize" => ->(retriever) { JSONSchema.canonicalize(schema, retriever: retriever) },
+    "find_unsatisfiable" => ->(retriever) { JSONSchema::Canonical.find_unsatisfiable(schema, retriever: retriever) }
+  }.each do |target_name, call|
+    it "passes throw through #{target_name}" do
+      expect(outcome { call.call(->(_uri) { throw :done, 7 }) }).to eq(7)
+    end
+  end
+
+  it "passes Interrupt through" do
+    expect(outcome { JSONSchema.validator_for(schema, retriever: ->(_uri) { raise Interrupt, "stop" }) })
+      .to eq([Interrupt, "stop"])
+  end
+
+  it "is interrupted by Timeout.timeout" do
+    expect { Timeout.timeout(0.05) { JSONSchema.validator_for(schema, retriever: ->(_uri) { sleep }) } }
+      .to raise_error(Timeout::Error, "execution expired")
+  end
+
+  it "ends a killed thread" do
+    continued = false
+    Thread.new do
+      JSONSchema.validator_for(schema, retriever: ->(_uri) { Thread.exit })
+      continued = true
+    end.join
+    expect(continued).to be false
+  end
+
+  it "stops at the first reference" do
+    retrieved = []
+    retriever = lambda do |reference|
+      retrieved << reference
+      throw :done, 7
+    end
+    # A meta-schema that cannot be retrieved does not fail the build
+    subschemas = Array.new(3) { |index| { "$schema" => "https://example.com/#{index}" } }
+    resources = [["https://example.com/root", { "allOf" => subschemas }]]
+    result = outcome { JSONSchema::Registry.new(resources, retriever: retriever) }
+    expect([result, retrieved.size]).to eq([7, 1])
+  end
+
+  it "reports a later StandardError as a failure" do
+    expect(outcome { JSONSchema.validator_for(schema, retriever: ->(_uri) { throw :done, 7 }) }).to eq(7)
+    expect { JSONSchema.validator_for(schema, retriever: ->(_uri) { raise Timeout::Error, "slow" }) }
+      .to raise_error(ArgumentError, "Retriever failed for #{uri}: slow")
+  end
+end
+
 RSpec.describe "A custom keyword that leaves its method without a StandardError" do
   def keyword(method, &body)
     base = Class.new do

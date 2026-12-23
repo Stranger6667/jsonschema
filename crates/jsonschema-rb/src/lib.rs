@@ -673,7 +673,7 @@ pub(crate) fn rescue_standard_error(error: Error) -> Error {
 }
 
 /// Run `run`, returning the error a Ruby callback left it with through `exit_callback`.
-fn catch_callback_exit<T>(run: impl FnOnce() -> T) -> Result<T, Error> {
+pub(crate) fn catch_callback_exit<T>(run: impl FnOnce() -> T) -> Result<T, Error> {
     panic::catch_unwind(AssertUnwindSafe(run)).map_err(|payload| {
         match LAST_CALLBACK_ERROR.with(|last| last.borrow_mut().take()) {
             Some(error) => error,
@@ -1001,7 +1001,7 @@ fn bundle(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
     if let Some(registry) = parsed.registry {
         options = options.with_registry(registry);
     }
-    match options.bundle(&json_schema) {
+    match catch_callback_exit(|| options.bundle(&json_schema))? {
         Ok(bundled) => ser::value_to_ruby(ruby, &bundled),
         Err(e @ jsonschema::ReferencingError::Unretrievable { .. }) => {
             Err(referencing_error(ruby, e.to_string()))
@@ -1024,7 +1024,7 @@ fn dereference(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
     if let Some(registry) = parsed.registry {
         options = options.with_registry(registry);
     }
-    match options.dereference(&json_schema) {
+    match catch_callback_exit(|| options.dereference(&json_schema))? {
         Ok(result) => ser::value_to_ruby(ruby, &result),
         Err(e @ jsonschema::ReferencingError::Unretrievable { .. }) => {
             Err(referencing_error(ruby, e.to_string()))
