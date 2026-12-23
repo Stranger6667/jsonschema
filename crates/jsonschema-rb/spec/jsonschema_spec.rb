@@ -1389,6 +1389,12 @@ RSpec.describe "Custom keywords" do
   end
 
   describe "lifetime management" do
+    # A collected object is noticed only once another one takes its slot.
+    def reclaim_garbage
+      GC.start(full_mark: true, immediate_sweep: true)
+      10_000.times { [Object.new, +"x"] }
+    end
+
     it "does not leak keyword validator instances after validator disposal" do
       keyword_class = Class.new do
         def initialize(parent_schema, value, schema_path); end
@@ -1516,6 +1522,100 @@ RSpec.describe "Custom keywords" do
         expect(validator.valid?(1)).to be true
         expect(observed_alive).to be(true), "keyword class was collected on iteration #{iteration}"
       end
+    end
+
+    {
+      "JSONSchema" => lambda { |schema, keywords, &block|
+        JSONSchema.each_error(schema, 1, keywords: keywords, &block)
+      },
+      "Validator" => lambda { |schema, keywords, &block|
+        JSONSchema.validator_for(schema, keywords: keywords).each_error(1, &block)
+      },
+      "JsonTextValidator" => lambda { |schema, keywords, &block|
+        JSONSchema::JsonTextValidator.new(schema, keywords: keywords).each_error("1", &block)
+      }
+    }.each do |target_name, each_error|
+      it "keeps exceptions from validate alive until #{target_name}.each_error returns" do
+        reclaim = method(:reclaim_garbage)
+        keyword = Class.new do
+          define_method(:initialize) { |_parent_schema, value, _schema_path| @value = value }
+          define_method(:validate) do |_instance|
+            reclaim.call
+            raise ArgumentError, "error #{@value}"
+          end
+        end
+
+        errors = each_error.call({ "a" => 1, "b" => 2, "c" => 3 }, { "a" => keyword, "b" => keyword, "c" => keyword })
+        expect(errors.map { |error| [error.cause.class, error.cause.message] })
+          .to eq([[ArgumentError, "error 1"], [ArgumentError, "error 2"], [ArgumentError, "error 3"]])
+      end
+
+      it "keeps exceptions from iter_errors alive while #{target_name}.each_error yields" do
+        keyword = Class.new do
+          def initialize(_parent_schema, _value, _schema_path); end
+
+          def validate(_instance) = nil
+
+          def iter_errors(_instance) = [ArgumentError.new("first"), "second", ArgumentError.new("third")]
+        end
+
+        causes = []
+        each_error.call({ "k" => 1 }, { "k" => keyword }) do |error|
+          reclaim_garbage
+          causes << [error.cause.class, error.cause.message]
+        end
+        expect(causes).to eq([[ArgumentError, "first"], [RuntimeError, "second"], [ArgumentError, "third"]])
+      end
+    end
+
+    it "keeps exceptions alive across a nested validation" do
+      reclaim = method(:reclaim_garbage)
+      raising = Class.new do
+        define_method(:initialize) { |_parent_schema, value, _schema_path| @value = value }
+        define_method(:validate) { |_instance| raise ArgumentError, "error #{@value}" }
+      end
+      validating = Class.new do
+        def initialize(_parent_schema, _value, _schema_path); end
+
+        define_method(:validate) do |_instance|
+          JSONSchema.each_error({ "k" => 0 }, 1, keywords: { "k" => raising }) { |_error| reclaim.call }
+        end
+      end
+
+      keywords = { "a" => raising, "b" => raising, "c" => raising, "nested" => validating }
+      errors = JSONSchema.each_error({ "a" => 1, "b" => 2, "c" => 3, "nested" => true }, 1, keywords: keywords)
+      expect(errors.map { |error| [error.cause.class, error.cause.message] })
+        .to eq([[ArgumentError, "error 1"], [ArgumentError, "error 2"], [ArgumentError, "error 3"]])
+    end
+
+    it "exits normally after an abandoned enumerator" do
+      script = <<~RUBY
+        require "jsonschema_rs"
+        keyword = Class.new do
+          def initialize(*); end
+          def validate(_instance) = nil
+          def iter_errors(_instance) = [ArgumentError.new("first"), ArgumentError.new("second")]
+        end
+        validator = JSONSchema.validator_for({ "k" => 1 }, keywords: { "k" => keyword })
+        print validator.enum_for(:each_error, 1).next.message
+      RUBY
+      output = IO.popen([RbConfig.ruby, *$LOAD_PATH.map { |path| "-I#{path}" }, "-e", script], &:read)
+      expect([output, Process.last_status.exitstatus]).to eq(["first", 0])
+    end
+
+    it "keeps exceptions valid across GC.compact", compaction: true do
+      keyword = Class.new do
+        define_method(:initialize) { |_parent_schema, value, _schema_path| @value = value }
+        define_method(:validate) do |_instance|
+          GC.verify_compaction_references(expand_heap: false, toward: :empty)
+          raise ArgumentError, "error #{@value}"
+        end
+      end
+
+      schema = (1..4).to_h { |i| ["k#{i}", i] }
+      errors = JSONSchema.each_error(schema, 1, keywords: schema.transform_values { keyword })
+      expect(errors.map { |error| [error.cause.class, error.cause.message] })
+        .to eq((1..4).map { |i| [ArgumentError, "error #{i}"] })
     end
 
     it "keeps direct retriever callbacks alive during keyword compilation" do
@@ -1707,6 +1807,18 @@ RSpec.describe JSONSchema::ValidationErrorKind do
   rescue JSONSchema::ValidationError => e
     expect(e.kind.name).to eq("type")
     expect(e.kind.value[:types]).to eq(%w[number string])
+  end
+
+  it "keeps every expected type under GC stress" do
+    types = %w[boolean string array object]
+    validator = JSONSchema.validator_for({ "type" => types })
+    original_stress = GC.stress
+    GC.stress = true
+    errors = validator.each_error(1)
+    GC.stress = original_stress
+    expect(errors.map { |error| error.kind.value[:types] }).to eq([types])
+  ensure
+    GC.stress = original_stress
   end
 
   it "has name and value for required error" do
@@ -2944,6 +3056,17 @@ RSpec.describe "GC compaction", compaction: true do
 
     expect(validator.valid?(BigDecimal("1.5"))).to be true
     expect(validator.valid?(BigDecimal("0.5"))).to be false
+  end
+
+  [4, 20].each do |size|
+    it "serializes a hash with #{size} strings to canonical JSON while its values move" do
+      strings = (10...(10 + size)).to_h { |i| ["k#{i}", "v#{i}"] }
+      compactor = TracePoint.new(:c_call) do |event|
+        GC.verify_compaction_references(expand_heap: false, toward: :empty) if event.method_id == :frac
+      end
+      text = compactor.enable { JSONSchema::Canonical::JSON.to_string({ "a" => BigDecimal("1.5"), **strings }) }
+      expect(text).to eq(%({"a":1.5,#{strings.map { |key, string| %("#{key}":"#{string}") }.join(',')}}))
+    end
   end
 end
 

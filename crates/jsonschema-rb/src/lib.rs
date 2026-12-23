@@ -33,14 +33,14 @@ use magnus::{
     r_hash::ForEach,
     rb_sys::AsRawValue,
     scan_args::scan_args,
-    value::{Lazy, ReprValue},
+    value::{BoxValue, Lazy, ReprValue},
     DataTypeFunctions, Error, Exception, ExceptionClass, RArray, RClass, RHash, RModule, RObject,
     RString, Ruby, Value,
 };
 use referencing::{parse_index, unescape_segment};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
+    mem::ManuallyDrop,
     panic::{self, AssertUnwindSafe},
     sync::Arc,
 };
@@ -179,9 +179,40 @@ thread_local! {
     static LAST_CALLBACK_ERROR: RefCell<Option<Error>> = const { RefCell::new(None) };
     // Stores the original Ruby exceptions from a custom keyword's validate()/iter_errors() calls so
     // each can be set as the `cause` on the resulting ValidationError, in FIFO order.
-    pub(crate) static CUSTOM_KEYWORD_CAUSE: RefCell<VecDeque<Error>> = const { RefCell::new(VecDeque::new()) };
+    // `ManuallyDrop` because a Fiber abandoned inside `each_error` never leaves its scope, and the
+    // causes left here must not be released at thread exit, where the Ruby VM may be gone.
+    pub(crate) static CUSTOM_KEYWORD_CAUSE: RefCell<ManuallyDrop<KeywordCauses>> =
+        const { RefCell::new(ManuallyDrop::new(KeywordCauses(None))) };
     /// When `true`, the custom panic hook suppresses output (inside `catch_unwind` blocks).
     static SUPPRESS_PANIC_OUTPUT: RefCell<bool> = const { RefCell::new(false) };
+}
+
+/// Exceptions waiting to become the `cause` of the errors they produced, oldest first.
+///
+/// Ruby's GC does not scan the Rust heap, so they live in a Ruby `Array`, created for the first one.
+/// Unregistering an address from the GC is linear in the number of registered ones, hence a single
+/// address for all exceptions.
+#[derive(Default)]
+pub(crate) struct KeywordCauses(Option<BoxValue<RArray>>);
+
+impl KeywordCauses {
+    #[allow(clippy::needless_pass_by_value)]
+    pub(crate) fn push_back(&mut self, error: Error) {
+        let ruby = Ruby::get().expect("Ruby VM should be initialized");
+        let cause = match error.error_type() {
+            ErrorType::Exception(exception) => exception.as_value(),
+            // Keeps the causes after it aligned with their errors.
+            _ => ruby.qnil().as_value(),
+        };
+        self.0
+            .get_or_insert_with(|| BoxValue::new(ruby.ary_new()))
+            .push(cause)
+            .expect("The array is not frozen");
+    }
+
+    fn pop_front(&mut self) -> Option<Value> {
+        self.0.as_ref()?.shift().ok()?
+    }
 }
 
 // RAII scope giving each validation call its own keyword-cause queue and restoring the caller's on
@@ -189,7 +220,7 @@ thread_local! {
 // panic — the drop still runs) and lets a keyword re-enter validation without clobbering the outer
 // call's pending causes.
 pub(crate) struct KeywordCauseScope {
-    saved: VecDeque<Error>,
+    saved: ManuallyDrop<KeywordCauses>,
 }
 
 impl KeywordCauseScope {
@@ -203,7 +234,8 @@ impl KeywordCauseScope {
 impl Drop for KeywordCauseScope {
     fn drop(&mut self) {
         let saved = std::mem::take(&mut self.saved);
-        CUSTOM_KEYWORD_CAUSE.with(|cell| *cell.borrow_mut() = saved);
+        let finished = CUSTOM_KEYWORD_CAUSE.with(|cell| cell.replace(saved));
+        drop(ManuallyDrop::into_inner(finished));
     }
 }
 
@@ -560,9 +592,7 @@ fn into_ruby_error(
 
     if is_custom {
         if let Some(cause) = CUSTOM_KEYWORD_CAUSE.with(|cell| cell.borrow_mut().pop_front()) {
-            if let ErrorType::Exception(cause_exc) = cause.error_type() {
-                exc.ivar_set(*ID_CAUSE, cause_exc.as_value())?;
-            }
+            exc.ivar_set(*ID_CAUSE, cause)?;
         }
     }
 

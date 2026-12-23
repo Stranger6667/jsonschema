@@ -352,10 +352,13 @@ fn symbol_name_from_value(value: Value) -> Result<String, Error> {
 
 const MAX_CANONICAL_SCRATCH_POOL_SIZE: usize = 8;
 const MAX_CANONICAL_SCRATCH_CAPACITY: usize = 16_384;
+/// Hash values kept on the stack; those of a larger hash go to a Ruby `Array`.
+const INLINE_HASH_VALUES: usize = 16;
 
 struct HashEntry {
     key: String,
-    value: Value,
+    /// Position of the value in the hash.
+    index: usize,
 }
 
 struct HashEntryScratch<'a> {
@@ -504,9 +507,19 @@ impl Serialize for CanonicalRubyValue<'_> {
                 };
                 let len = hash.len();
                 let mut scratch = HashEntryScratch::with_capacity(self.scratch_pool, len);
+                // The Rust heap cannot hold the values: GC compaction moves objects without updating
+                // references there. It updates those in an `Array` and pins what is on the stack.
+                let mut inline_values = [self.ruby.qnil().as_value(); INLINE_HASH_VALUES];
+                let array_values = (len > INLINE_HASH_VALUES).then(|| self.ruby.ary_new_capa(len));
+                let mut index = 0;
                 hash.foreach(|key: Value, value: Value| {
                     let key = hash_key_to_string(self.ruby, key)?;
-                    scratch.entries_mut().push(HashEntry { key, value });
+                    match array_values {
+                        Some(values) => values.push(value)?,
+                        None => inline_values[index] = value,
+                    }
+                    scratch.entries_mut().push(HashEntry { key, index });
+                    index += 1;
                     Ok(magnus::r_hash::ForEach::Continue)
                 })
                 .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?;
@@ -524,11 +537,18 @@ impl Serialize for CanonicalRubyValue<'_> {
 
                 let mut map = serializer.serialize_map(Some(len))?;
                 for entry in scratch.entries() {
+                    let value = match array_values {
+                        Some(values) => isize::try_from(entry.index)
+                            .ok()
+                            .and_then(|index| values.entry(index).ok())
+                            .expect("The array holds every value of the hash"),
+                        None => inline_values[entry.index],
+                    };
                     map.serialize_entry(
                         entry.key.as_str(),
                         &CanonicalRubyValue::new(
                             self.ruby,
-                            entry.value,
+                            value,
                             self.depth + 1,
                             self.scratch_pool,
                         ),
