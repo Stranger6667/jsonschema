@@ -79,8 +79,8 @@ impl StringLeaves {
         self.leaves.is_empty()
     }
 
-    /// Drop a leaf whose strings another leaf accepts, reading a required pattern as matching only
-    /// strings another one matches where `within` says so.
+    /// Drop a leaf whose strings another leaf accepts, reading a pattern as matching only strings
+    /// another one matches where `within` says so.
     pub(crate) fn drop_covered_by_patterns(
         &mut self,
         within: impl Fn(&Arc<str>, &Arc<str>) -> bool,
@@ -303,8 +303,8 @@ fn flush_group(
 ///         {"type": "string", "minLength": 2},
 ///         {"type": "string", "minLength": 2, "pattern": "^a"}
 ///       ]  =>  {"type": "string", "minLength": 2}
-/// `within(narrow, wide)` says whether every string the required pattern `narrow` matches, `wide`
-/// matches too.
+/// `within(narrow, wide)` says whether every string the pattern `narrow` matches, `wide` matches
+/// too. An excluded pattern constrains no more than another one that matches every string it does.
 fn drop_covered(leaves: &mut Vec<StringLeaf>, within: impl Fn(&Arc<str>, &Arc<str>) -> bool) {
     if leaves.len() < 2 {
         return;
@@ -315,10 +315,12 @@ fn drop_covered(leaves: &mut Vec<StringLeaf>, within: impl Fn(&Arc<str>, &Arc<st
                 .patterns
                 .iter()
                 .all(|pattern| narrow.patterns.iter().any(|kept| within(kept, pattern)))
-            && wide
-                .excluded_patterns
-                .iter()
-                .all(|pattern| narrow.excluded_patterns.contains(pattern))
+            && wide.excluded_patterns.iter().all(|pattern| {
+                narrow
+                    .excluded_patterns
+                    .iter()
+                    .any(|kept| within(pattern, kept))
+            })
             && wide
                 .formats
                 .iter()

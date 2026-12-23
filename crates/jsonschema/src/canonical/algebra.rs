@@ -1660,11 +1660,16 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
     }
 
     // A string branch whose patterns match only strings another branch's patterns match adds
-    // nothing beside it.
+    // nothing beside it, and so does one whose excluded patterns match every string the other
+    // branch's excluded patterns match.
     // e.g.  anyOf [
     //         {"type": "string", "pattern": "^a"},
     //         {"type": "string", "pattern": "^ab"}
     //       ]  =>  {"type": "string", "pattern": "^a"}
+    // e.g.  anyOf [
+    //         {"type": "string", "not": {"pattern": "^a"}},
+    //         {"type": "string", "not": {"pattern": "a|b"}}
+    //       ]  =>  {"type": "string", "not": {"pattern": "^a"}}
     strings.drop_covered_by_patterns(|narrow, wide| {
         narrow == wide || ctx.pattern_within(narrow, wide)
     });
