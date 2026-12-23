@@ -6,6 +6,8 @@ use serde_json::{json, Map, Value};
 use test_case::test_case;
 
 const ROOT: &str = "json-schema:///root";
+const ONLY_APPLICATOR: &str = "json-schema:///meta/only-applicator";
+const ONLY_CORE: &str = "json-schema:///meta/only-core";
 /// Definitions in the generated `$ref` chain.
 const CHAIN_LENGTH: usize = 1000;
 /// Stack of the thread that builds the graph: far below what one frame per hop would need.
@@ -16,6 +18,13 @@ fn with_graph<T>(schema: &Value, draft: Draft, check: impl FnOnce(&SchemaGraph<'
         .draft(draft)
         .add(ROOT, schema)
         .expect("the URI is valid")
+        .add(
+            ONLY_APPLICATOR,
+            meta_schema(ONLY_APPLICATOR, &["core", "applicator"]),
+        )
+        .expect("the URI is valid")
+        .add(ONLY_CORE, meta_schema(ONLY_CORE, &["core"]))
+        .expect("the URI is valid")
         .prepare()
         .expect("the registry builds");
     let root = registry
@@ -24,6 +33,17 @@ fn with_graph<T>(schema: &Value, draft: Draft, check: impl FnOnce(&SchemaGraph<'
         .expect("the root resolves");
     let graph = SchemaGraph::build(root).expect("the graph builds");
     check(&graph)
+}
+
+fn meta_schema(uri: &str, vocabularies: &[&str]) -> Value {
+    let vocabularies: Map<String, Value> = vocabularies
+        .iter()
+        .map(|name| {
+            let vocabulary = format!("https://json-schema.org/draft/2020-12/vocab/{name}");
+            (vocabulary, json!(true))
+        })
+        .collect();
+    json!({"$id": uri, "$schema": "https://json-schema.org/draft/2020-12/schema", "$vocabulary": vocabularies})
 }
 
 fn describe_position(position: Position<'_>) -> String {
@@ -81,6 +101,15 @@ fn node_at(graph: &SchemaGraph<'_>, pointer: &str) -> NodeId {
 fn root_edges(schema: &Value, draft: Draft, expected: &[&str]) {
     with_graph(schema, draft, |graph| {
         assert_eq!(edges_of(graph, graph.root()), expected);
+    });
+}
+
+#[test_case(ONLY_CORE, &[]; "without applicators")]
+#[test_case(ONLY_APPLICATOR, &["Not at instance -> /allOf/0/not"]; "with applicators")]
+fn edges_follow_the_vocabularies_a_subschema_declares(declared: &str, expected: &[&str]) {
+    let schema = json!({"$schema": ONLY_APPLICATOR, "allOf": [{"$schema": declared, "not": {}}]});
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(edges_of(graph, node_at(graph, "/allOf/0")), expected);
     });
 }
 

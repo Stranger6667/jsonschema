@@ -678,12 +678,15 @@ impl<'a, F: Json> Context<'a, F> {
     {
         let resolver = resolve(&self.resolver, resource)?;
         let draft = resource.draft();
-        // A `$schema` below the root switches the draft, and its vocabularies with it: Draft 4-7
-        // roots have none, so a nested Draft 2019-09+ subschema would compile no keywords.
-        let vocabularies = if draft == self.draft {
+        // A `$schema` below the root names its own vocabularies, even in the same draft: a custom
+        // meta-schema around it may turn some off.
+        let contents = resource.contents();
+        let vocabularies = if draft == self.draft
+            && (draft.declares(&self.vocabularies) || contents.get("$schema").is_none())
+        {
             self.vocabularies.clone()
         } else {
-            resolver.find_vocabularies(draft, resource.contents())
+            resolver.find_vocabularies(draft, contents)
         };
         let resource_start = if resource.id().is_some() {
             self.location.as_str().len()

@@ -113,6 +113,12 @@ impl VocabularySet {
         Self::default()
     }
 
+    /// Whether these are the `known` vocabularies, without custom ones.
+    #[inline]
+    pub(crate) fn is_only(&self, known: u16) -> bool {
+        self.known == known && self.custom.is_empty()
+    }
+
     pub(crate) fn from_known(known: u16) -> Self {
         Self {
             known,

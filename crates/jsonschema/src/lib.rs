@@ -5632,6 +5632,9 @@ mod tests {
     }
 
     const NO_VALIDATION: &str = "json-schema:///meta/no-validation";
+    /// Declares no vocabularies, so the default ones are in effect.
+    const NO_VOCABULARIES: &str = "json-schema:///meta/no-vocabularies";
+    const ONLY_VALIDATION: &str = "json-schema:///meta/only-validation";
 
     // The vocabularies a subschema's `$schema` declares hold for its children, inline and
     // through a `$ref`: the meta-schema turns `minimum` off.
@@ -5639,6 +5642,10 @@ mod tests {
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom through ref")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom child through ref")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT201909, "allOf": [{"minimum": 5}]}}}), false ; "standard under custom inline")]
+    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT202012, "allOf": [{"minimum": 5}]}}}), false ; "standard of the same draft under custom inline")]
+    #[test_case(&json!({"$schema": NO_VALIDATION, "$ref": "#/$defs/x", "$defs": {"x": {"properties": {"a": {"$schema": DRAFT202012, "minimum": 5}}}}}), false ; "standard of the same draft under custom below ref")]
+    #[test_case(&json!({"properties": {"a": {"$schema": NO_VALIDATION, "allOf": [{"$schema": ONLY_VALIDATION, "minimum": 5}]}}}), false ; "custom under another custom inline")]
+    #[test_case(&json!({"properties": {"a": {"$schema": NO_VOCABULARIES, "allOf": [{"$schema": NO_VALIDATION, "minimum": 5}]}}}), true ; "custom under another custom without vocabularies inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": DRAFT201909, "allOf": [{"minimum": 5}]}}}), false ; "standard under custom child through ref")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#c"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$anchor": "c", "minimum": 5}]}}}), true ; "custom child through anchor")]
     #[test_case(&json!({"properties": {"a": {"$dynamicRef": "#c"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$dynamicAnchor": "c", "minimum": 5}]}}}), true ; "custom child through dynamic anchor")]
@@ -5667,6 +5674,23 @@ mod tests {
         });
         let registry = Registry::new()
             .add(NO_VALIDATION, meta_schema)
+            .expect("Valid resource")
+            .add(
+                NO_VOCABULARIES,
+                json!({"$id": NO_VOCABULARIES, "$schema": DRAFT202012}),
+            )
+            .expect("Valid resource")
+            .add(
+                ONLY_VALIDATION,
+                json!({
+                    "$id": ONLY_VALIDATION,
+                    "$schema": DRAFT202012,
+                    "$vocabulary": {
+                        "https://json-schema.org/draft/2020-12/vocab/core": true,
+                        "https://json-schema.org/draft/2020-12/vocab/validation": true
+                    }
+                }),
+            )
             .expect("Valid resource");
         match deep {
             Some(document) => registry.add("https://example.com/deep", document),

@@ -588,9 +588,6 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             return f(self);
         };
         let draft = Draft::from_schema_uri(dialect);
-        if draft == self.draft {
-            return f(self);
-        }
         let (vocabularies, undeclared_vocabulary) = find_vocabularies(
             self.config,
             draft,

@@ -25,6 +25,7 @@
 - `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
+- Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - `CanonicalSchema::subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
 - `canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
