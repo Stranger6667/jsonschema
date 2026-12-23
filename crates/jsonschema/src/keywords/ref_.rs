@@ -2950,6 +2950,44 @@ mod tests {
         assert!(!validator.is_valid(&json!("text")));
     }
 
+    // Before Draft 2019-09 `$ref` overrides the identifier beside it, so `integer` has the anchor
+    #[test_case("http://json-schema.org/draft-04/schema#", "id"; "draft 4")]
+    #[test_case("http://json-schema.org/draft-06/schema#", "$id"; "draft 6")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id"; "draft 7")]
+    fn anchor_beside_ref_gives_way_to_the_same_name_elsewhere(meta_schema: &str, id: &str) {
+        let schema = json!({
+            "$schema": meta_schema,
+            "allOf": [{"$ref": "#name"}],
+            "definitions": {
+                "integer": {id: "#name", "type": "integer"},
+                "another": {id: "#name", "$ref": "#/definitions/string"},
+                "reference": {id: "#name", "$ref": "#/definitions/string"},
+                "string": {"type": "string"}
+            }
+        });
+        tests_util::is_valid(&schema, &json!(1));
+        tests_util::is_not_valid(&schema, &json!("a"));
+
+        // The same document in a registry that owns it, with the overridden anchor at its root too
+        let mut remote = schema.clone();
+        let object = remote.as_object_mut().expect("Schema is an object");
+        object.remove("allOf");
+        object.insert(id.to_owned(), json!("#name"));
+        object.insert("$ref".to_owned(), json!("#/definitions/string"));
+        let registry = Registry::new()
+            .add("https://example.com/remote", remote)
+            .expect("Invalid URI")
+            .prepare()
+            .expect("Registry should prepare");
+        let root = json!({"$schema": meta_schema, "$ref": "https://example.com/remote#name"});
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&root)
+            .expect("Validator should build");
+        assert!(validator.is_valid(&json!(1)));
+        assert!(!validator.is_valid(&json!("a")));
+    }
+
     /// An `$anchor` declared inside a nested `$id` resource uses the same base URI machinery
     /// through a different lookup path, and must not be shadowed by a same-named outer anchor.
     #[test]
