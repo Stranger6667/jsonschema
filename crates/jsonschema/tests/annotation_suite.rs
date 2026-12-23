@@ -1,6 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use ahash::HashMap;
+use jsonschema::{uri, Registry, RegistryBuilder};
+use referencing::{pointer, Resolver};
 use serde::Deserialize;
 use serde_json::Value;
 use std::{fs, path::Path};
@@ -52,38 +54,54 @@ struct Assertion {
     expected: HashMap<String, Value>,
 }
 
-fn collect_annotations(
+/// An annotation, with the schema that has its keyword.
+struct Annotation<'r> {
+    instance_location: String,
+    keyword: String,
+    schema: &'r Value,
+    value: Value,
+}
+
+fn collect_annotations<'r>(
     evaluation: &jsonschema::Evaluation,
-) -> HashMap<(String, String), Vec<Value>> {
-    let mut result: HashMap<(String, String), Vec<Value>> = HashMap::default();
-
+    root: &Resolver<'r>,
+) -> Vec<Annotation<'r>> {
+    let mut result = Vec::new();
     for entry in evaluation.iter_annotations() {
-        let instance_loc = entry.instance_location.as_str().to_string();
         let annotations = entry.annotations.value();
-        let keyword = keyword_from_schema_location(entry.schema_location);
-
-        if is_schema_valued_keyword(keyword) {
-            push_annotation(&mut result, &instance_loc, keyword, annotations);
-        } else if let Some(annotation_bundle) = annotations.as_object() {
-            for (bundle_keyword, value) in annotation_bundle {
-                push_annotation(&mut result, &instance_loc, bundle_keyword, value);
+        let location = entry.schema_location;
+        let keyword = keyword_from_schema_location(location);
+        let mut push = |location: &str, keyword: &str, value: &Value| {
+            result.push(Annotation {
+                instance_location: entry.instance_location.to_string(),
+                keyword: keyword.to_owned(),
+                schema: schema_at(root, location),
+                value: value.clone(),
+            });
+        };
+        match annotations.as_object() {
+            Some(bundle) if !is_schema_valued_keyword(keyword) => {
+                for (keyword, value) in bundle {
+                    push(location, keyword, value);
+                }
             }
-        } else {
-            push_annotation(&mut result, &instance_loc, keyword, annotations);
+            _ => {
+                let parent = &location[..location.len() - keyword.len() - 1];
+                push(parent, keyword, annotations);
+            }
         }
     }
-
     result
 }
 
-fn push_annotation(
-    result: &mut HashMap<(String, String), Vec<Value>>,
-    instance_location: &str,
-    keyword: &str,
-    value: &Value,
-) {
-    let key = (instance_location.to_owned(), keyword.to_owned());
-    result.entry(key).or_default().push(value.clone());
+/// The schema at a pointer into the root resource, or at an absolute location.
+fn schema_at<'r>(root: &Resolver<'r>, location: &str) -> &'r Value {
+    if location.contains('#') {
+        root.lookup(location).expect("a schema").contents()
+    } else {
+        let root = root.lookup("#").expect("the root schema").contents();
+        pointer(root, location).expect("a schema")
+    }
 }
 
 fn keyword_from_schema_location(schema_location: &str) -> &str {
@@ -158,6 +176,13 @@ fn test_annotation_suite() {
                 }
             };
 
+            let base_uri = schema["$id"].as_str().unwrap_or("json-schema:///");
+            let registry = Registry::new()
+                .add(base_uri, schema)
+                .and_then(RegistryBuilder::prepare)
+                .expect("Valid schema");
+            let root = registry.resolver(uri::from_str(base_uri).expect("Valid base URI"));
+
             let generated = generated_evaluate(filename, description);
             for (test_idx, test_case) in suite_case.tests.iter().enumerate() {
                 let test_id = format!("{filename} / {description} / {test_idx}");
@@ -168,7 +193,7 @@ fn test_annotation_suite() {
                         failures.push(format!("FAILED: {test_id}\nGenerated `evaluate` differs"));
                     }
                 }
-                let collected = collect_annotations(&evaluation);
+                let collected = collect_annotations(&evaluation, &root);
 
                 let mut test_failed = false;
                 let mut test_errors: Vec<String> = Vec::new();
@@ -177,26 +202,35 @@ fn test_annotation_suite() {
                     let location = &assertion.location;
                     let keyword = &assertion.keyword;
                     let expected = &assertion.expected;
-
-                    let key = (location.clone(), keyword.clone());
-                    let actual_values = collected.get(&key).cloned().unwrap_or_default();
-
-                    if expected.is_empty() {
-                        if !actual_values.is_empty() {
-                            test_failed = true;
-                            test_errors.push(format!(
-                                "  Expected no annotation for keyword '{keyword}' at '{location}', but got: {actual_values:?}"
-                            ));
-                        }
-                    } else {
-                        for (schema_loc, expected_value) in expected {
-                            if !actual_values.contains(expected_value) {
-                                test_failed = true;
-                                test_errors.push(format!(
-                                    "  Keyword: {keyword:?}\n  Instance: {location:?}\n  Schema: {schema_loc:?}\n  Expected: {expected_value}\n  Got: {actual_values:?}"
-                                ));
-                            }
-                        }
+                    let actual: Vec<_> = collected
+                        .iter()
+                        .filter(|found| {
+                            found.instance_location == *location && found.keyword == *keyword
+                        })
+                        .collect();
+                    let expected: Vec<_> = expected
+                        .iter()
+                        .map(|(location, value)| (schema_at(&root, location), value))
+                        .collect();
+                    let is_same = |found: &Annotation<'_>, (schema, value): &(&Value, &Value)| {
+                        std::ptr::eq(found.schema, *schema) && found.value == **value
+                    };
+                    let has_all = expected
+                        .iter()
+                        .all(|expected| actual.iter().any(|found| is_same(found, expected)));
+                    let has_no_other = actual
+                        .iter()
+                        .all(|found| expected.iter().any(|expected| is_same(found, expected)));
+                    if !has_all || !has_no_other {
+                        let actual: Vec<_> = actual
+                            .iter()
+                            .map(|found| format!("{} in {}", found.value, found.schema))
+                            .collect();
+                        test_failed = true;
+                        test_errors.push(format!(
+                            "  Keyword: {keyword:?}\n  Instance: {location:?}\n  Expected: {:?}\n  Got: {actual:?}",
+                            assertion.expected
+                        ));
                     }
                 }
 

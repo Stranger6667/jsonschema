@@ -1,9 +1,16 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use jsonschema::{validator_for, Draft, Evaluation, Retrieve, Uri, Validator};
-use serde_json::Value;
-use std::sync::OnceLock;
-use testsuite::{output_suite, EvaluateOutputs, OutputRemote, OutputTest};
+use jsonschema::{
+    paths::Location, validator_for, Draft, Evaluation, Keyword, PatternOptions, Registry,
+    RegistryBuilder, Retrieve, Uri, ValidationError, Validator,
+};
+use locations::{known_failure, Problem, ProblemKind};
+use serde_json::{json, Map, Value};
+use std::{collections::BTreeSet, sync::OnceLock};
+use test_case::test_case;
+use testsuite::{output_suite, EvaluateOutputs, OutputRemote, OutputTest, BASE_URI};
+
+mod locations;
 
 #[output_suite(
     path = "crates/jsonschema/tests/output-extra",
@@ -49,6 +56,17 @@ fn run_output_case(test: OutputTest) {
             "Generated `evaluate` differs for {file} (case: `{case}`, test: `{description}`)"
         );
     }
+    let draft = version_draft_override(version).unwrap_or_default();
+    let unexpected = locations::unexpected(&location_problems(
+        draft,
+        &prepared_schema,
+        &data,
+        &validator,
+    ));
+    assert!(
+        unexpected.is_empty(),
+        "Wrong locations for {file} (case: `{case}`, test: `{description}`):\n{unexpected}"
+    );
     let retriever = output_schema_retriever(remotes);
 
     for expected in outputs {
@@ -77,6 +95,114 @@ fn run_output_case(test: OutputTest) {
             );
         }
     }
+}
+
+fn location_problems(
+    draft: Draft,
+    schema: &Value,
+    instance: &Value,
+    validator: &Validator,
+) -> Vec<Problem> {
+    let base_uri = schema[draft.id_keyword()].as_str().unwrap_or(BASE_URI);
+    let registry = Registry::new()
+        .draft(draft)
+        .add(base_uri, schema)
+        .and_then(RegistryBuilder::prepare)
+        .expect("Valid schema");
+    locations::check(&registry, base_uri, validator, instance)
+}
+
+struct RejectsAll;
+
+impl<'i> Keyword<'i> for RejectsAll {
+    fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+        Err(ValidationError::custom("rejected"))
+    }
+
+    fn is_valid(&self, _: &'i Value) -> bool {
+        false
+    }
+}
+
+#[allow(clippy::unnecessary_wraps)]
+fn rejects_all<'a>(
+    _: &'a Map<String, Value>,
+    _: &'a Value,
+    _: Location,
+) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
+    Ok(Box::new(RejectsAll))
+}
+
+fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator {
+    jsonschema::options()
+        .with_draft(draft)
+        .with_base_uri(base_uri)
+        .with_keyword("rejectsAll", rejects_all)
+        // A match with a lookbehind does not finish
+        .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
+        .build(schema)
+        .expect("Valid schema")
+}
+
+#[test_case(Draft::Draft202012, &json!({"properties": {"": {"type": "string"}}}), &json!({"": 1}), "a name that is empty or a number is not listed as a name"; "empty name")]
+#[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is empty or a number is not listed as a name"; "number as name")]
+#[test_case(Draft::Draft202012, &json!({"if": {"title": "T"}}), &json!(1), "`if` without `then` and `else` has no unit"; "lone if")]
+#[test_case(Draft::Draft202012, &json!({"additionalProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "true subschema")]
+#[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]
+#[test_case(Draft::Draft202012, &json!({"unevaluatedItems": {}}), &json!([1]), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated items")]
+#[test_case(Draft::Draft202012, &json!({"contains": {}, "minContains": 0}), &json!([]), "`contains` has no annotation for an empty array"; "contains and empty array")]
+#[test_case(Draft::Draft202012, &json!({"patternProperties": {"a": {}, "b": {}}}), &json!({"ab": 1}), "a name that several patterns match is repeated in the annotation"; "overlapping patterns")]
+#[test_case(Draft::Draft4, &json!({"minimum": 1, "exclusiveMinimum": true}), &json!(1), "a boolean `exclusiveMinimum` or `exclusiveMaximum` is located at the limit"; "boolean exclusive minimum")]
+#[test_case(Draft::Draft4, &json!({"maximum": 1, "exclusiveMaximum": true}), &json!(1), "a boolean `exclusiveMinimum` or `exclusiveMaximum` is located at the limit"; "boolean exclusive maximum")]
+#[test_case(Draft::Draft7, &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}), &json!("!!!"), "`contentEncoding` is located at `contentMediaType`"; "content encoding beside media type")]
+#[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "min contains")]
+#[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!(["a", "b"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "max contains")]
+#[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!([1]), "an array without a match for `contains` is reported at `maxContains`"; "no match beside max contains")]
+#[test_case(Draft::Draft202012, &json!({"propertyNames": false}), &json!({"a": 1}), "`propertyNames: false` rejects the object in one output and a name in the other"; "false property names")]
+fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason: &str) {
+    let validator = located_validator(draft, BASE_URI, schema);
+    let problems = location_problems(draft, schema, instance, &validator);
+    let reasons: BTreeSet<_> = problems.iter().map(known_failure).collect();
+    assert_eq!(reasons, BTreeSet::from([Some(reason)]));
+}
+
+#[test_case("https://example.com/base.json", &json!({"$id": "https://example.com/other/id.json", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}), &json!(1), &[]; "base URI unlike the identifier")]
+#[test_case(BASE_URI, &json!({"$ref": "nested", "$defs": {"a b": {"$id": "nested", "properties": {"a%b/c~d": {"type": "string"}}}}}), &json!({"a%b/c~d": 1}), &[]; "encoded name below an identifier")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"rejectsAll": true}}}), &json!(1), &[]; "custom keyword through a reference")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a/properties/x", "properties": {"x": {"properties": {"y": {"$ref": "#/$defs/s"}}}}}, "s": {"type": "string"}}}), &json!({"y": 1, "x": {"y": 1}}), &[]; "subschema in place and through a reference")]
+#[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "resource without an absolute location")]
+#[test_case(BASE_URI, &json!({"propertyNames": {"$ref": "#/$defs/s"}, "$defs": {"s": {"pattern": "^a"}}}), &json!({"b": 1}), &[]; "property names through a reference")]
+#[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[ProblemKind::WrongLocation]; "long reference chain into an embedded resource")]
+#[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "unfinished match")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under not")]
+#[test_case(BASE_URI, &json!({"contains": {"pattern": "(?<=ab)c"}}), &json!(["abc"]), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under contains")]
+fn location_problems_outside_the_suite(
+    base_uri: &str,
+    schema: &Value,
+    instance: &Value,
+    expected: &[ProblemKind],
+) {
+    let draft = Draft::Draft202012;
+    let validator = located_validator(draft, base_uri, schema);
+    assert!(validator.validate(instance).is_err());
+    let problems = location_problems(draft, schema, instance, &validator);
+    let kinds: BTreeSet<_> = problems.iter().map(|problem| problem.kind).collect();
+    assert_eq!(kinds, expected.iter().copied().collect());
+}
+
+/// Nine references, the last one to a place inside a resource that is embedded in the schema.
+fn chain_into_embedded_resource() -> Value {
+    let mut schema = json!({
+        "$ref": "#/$defs/0",
+        "$defs": {
+            "7": {"$ref": "#/$defs/leaf/properties/x"},
+            "leaf": {"$id": "leaf", "properties": {"x": {"type": "string"}}}
+        }
+    });
+    for index in 0..7 {
+        schema["$defs"][index.to_string()] = json!({"$ref": format!("#/$defs/{}", index + 1)});
+    }
+    schema
 }
 
 fn evaluate_outputs(evaluation: &jsonschema::Evaluation) -> EvaluateOutputs {

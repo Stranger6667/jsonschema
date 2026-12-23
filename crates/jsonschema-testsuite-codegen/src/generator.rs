@@ -91,6 +91,14 @@ fn generate_nested_structure(
                         _ => quote! { referencing::Draft::Draft202012 },
                     };
 
+                    let id_keyword = if draft == "draft4" { "id" } else { "$id" };
+                    let base_uri_attr = if case.schema[id_keyword].is_string() {
+                        quote! {}
+                    } else {
+                        let base_uri = testsuite_internal::BASE_URI;
+                        quote! { , base_uri = #base_uri }
+                    };
+
                     let test_functions = case.tests.iter().map(|test| {
                         let base_test_name = testsuite::sanitize_name(test.description.to_snake_case());
                         let test_name = idents::get_unique(&base_test_name, functions);
@@ -150,6 +158,7 @@ fn generate_nested_structure(
                             #[jsonschema::validator(
                                 schema = #schema,
                                 draft = #draft_variant
+                                #base_uri_attr
                                 #resources_attr
                                 #validate_formats_attr
                             )]
@@ -176,6 +185,7 @@ fn generate_nested_structure(
                                     Self::iter_errors(instance)
                                         .map(|e| testsuite::ErrorReport {
                                             message: e.to_string(),
+                                            kind: format!("{:?}", e.kind()),
                                             schema_path: e.schema_path().to_string(),
                                             evaluation_path: e.evaluation_path().to_string(),
                                             absolute_keyword_location: e
