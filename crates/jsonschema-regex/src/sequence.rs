@@ -477,9 +477,6 @@ fn parallel(branches: &[Vec<Atom>], anchored_end: bool) -> Option<Form> {
                 }
             }
         }
-        if layout.slots > MAX_SLOTS {
-            return None;
-        }
         accept |= 1 << layout.slots;
         layout.slots += 1;
     }

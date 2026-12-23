@@ -605,6 +605,34 @@ fn test_bundle_keeps_the_anchor_of_a_resource_whose_id_is_only_a_fragment() {
     );
 }
 
+// From Draft 2019-09 on, `$id` names no anchor, so the fragment is not kept.
+#[test_case("https://json-schema.org/draft/2019-09/schema"; "draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema"; "draft 2020-12")]
+fn test_bundle_drops_an_id_that_is_only_a_fragment(dialect: &str) {
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": "https://example.com/count"}]});
+    let resources = [(
+        "https://example.com/count",
+        json!({"$schema": dialect, "$id": "#count", "type": "integer"}),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": dialect,
+            "allOf": [{"$ref": "https://example.com/count"}],
+            "$defs": {
+                "https://example.com/count": {
+                    "$schema": dialect,
+                    "$id": "https://example.com/count",
+                    "type": "integer"
+                }
+            }
+        })
+    );
+}
+
 fn named_schema() -> Value {
     json!({
         "$id": "https://example.com/api/root",

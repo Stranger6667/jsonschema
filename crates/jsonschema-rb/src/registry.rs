@@ -59,16 +59,6 @@ impl DataTypeFunctions for Registry {
     }
 }
 
-impl TryConvert for Registry {
-    fn try_convert(val: Value) -> Result<Self, Error> {
-        let typed: &Registry = TryConvert::try_convert(val)?;
-        Ok(Registry {
-            inner: Arc::clone(&typed.inner),
-            retriever_root: typed.retriever_root,
-        })
-    }
-}
-
 struct ResolverData {
     registry: Arc<jsonschema::Registry<'static>>,
     retriever_root: Option<Opaque<Value>>,

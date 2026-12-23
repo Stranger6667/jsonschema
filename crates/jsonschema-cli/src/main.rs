@@ -560,14 +560,7 @@ impl std::fmt::Display for ReadJsonError {
     }
 }
 
-impl std::error::Error for ReadJsonError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { file: _, err } => Some(err),
-            Self::Json { file: _, err } => Some(err),
-        }
-    }
-}
+impl std::error::Error for ReadJsonError {}
 
 fn read_json(path: &Path) -> Result<Value, ReadJsonError> {
     let bytes = read_bytes(path).map_err(|err| ReadJsonError::Io {
@@ -616,15 +609,7 @@ impl std::fmt::Display for ReadJsonOrYamlError {
     }
 }
 
-impl std::error::Error for ReadJsonOrYamlError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::Io { file: _, err } => Some(err),
-            Self::Json { file: _, err } => Some(err),
-            Self::Yaml { file: _, err } => Some(err),
-        }
-    }
-}
+impl std::error::Error for ReadJsonOrYamlError {}
 
 fn read_json_or_yaml(path: &Path) -> Result<Value, ReadJsonOrYamlError> {
     let bytes = read_bytes(path).map_err(|err| ReadJsonOrYamlError::Io {

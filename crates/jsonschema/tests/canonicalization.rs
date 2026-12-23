@@ -13007,6 +13007,32 @@ fn pattern_longer_than_max_length(options: CanonicalizeOptions<'static>, expecte
     assert_eq!(canonical.satisfiability(), expected);
 }
 
+// `fancy-regex` parses a syntax of its own, so its patterns are not compared.
+#[test_case(
+    &json!({"type": "string", "pattern": "^a", "not": {"pattern": "^b"}}),
+    &json!({"type": "string", "pattern": "^a", "allOf": [{"not": {"pattern": "^b"}}]});
+    "an excluded pattern"
+)]
+#[test_case(
+    &json!({"type": "string", "allOf": [{"pattern": "^a"}, {"pattern": "^b"}]}),
+    &json!({"type": "string", "allOf": [{"pattern": "^a"}, {"pattern": "^b"}]});
+    "two required patterns"
+)]
+#[test_case(
+    &json!({"type": "string", "anyOf": [{"pattern": "^a"}, {"pattern": "^b"}]}),
+    &json!({"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^b"}]});
+    "a union of patterns"
+)]
+fn fancy_regex_syntax_keeps_every_pattern(schema: &Value, expected: &Value) {
+    let canonical = options()
+        .with_pattern_options(PatternOptions::fancy_regex().syntax(PatternSyntax::Engine))
+        .canonicalize(schema)
+        .expect("canonicalizes");
+    let mut output = canonical.to_json_schema();
+    output.as_object_mut().expect("an object").remove("$schema");
+    assert_eq!(&output, expected);
+}
+
 #[test]
 fn engine_syntax_rejects_ecma_only_pattern() {
     let error = options()

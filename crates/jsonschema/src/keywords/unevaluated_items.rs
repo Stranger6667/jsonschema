@@ -138,13 +138,6 @@ impl<F: Json> Clone for ConditionalValidators<F> {
     }
 }
 
-impl<F: Json> fmt::Debug for ConditionalValidators<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConditionalValidators")
-            .finish_non_exhaustive()
-    }
-}
-
 impl<F: Json> ItemsValidators<F> {
     /// Core implementation for marking evaluated indexes.
     ///

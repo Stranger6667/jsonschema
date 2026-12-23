@@ -942,6 +942,22 @@ fn test_validate_valid_schema() {
     assert!(stdout.contains("Schema is valid"));
 }
 
+#[test_case(&[]; "text")]
+#[test_case(&["--output", "flag"]; "flag")]
+fn test_errors_only_prints_nothing_for_a_valid_schema(output_args: &[&str]) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
+
+    let output = cli()
+        .arg(&schema)
+        .args(output_args)
+        .arg("--errors-only")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "");
+}
+
 #[test]
 fn test_validate_invalid_schema() {
     let dir = tempdir().unwrap();
