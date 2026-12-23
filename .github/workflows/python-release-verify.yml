@@ -47,10 +47,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # `greenlet` has no wheels for the entries with `install_compiler`.
           - target: armv7
             manylinux: auto
             platform: linux/arm/v7
             image: slim
+            install_compiler: apt-get update && apt-get install -y --no-install-recommends g++
           - target: ppc64le
             manylinux: auto
             platform: linux/ppc64le
@@ -67,10 +69,12 @@ jobs:
             manylinux: musllinux_1_2
             platform: linux/arm/v7
             image: alpine
+            install_compiler: apk add --no-cache g++
           - target: i686
             manylinux: musllinux_1_2
             platform: linux/386
             image: alpine
+            install_compiler: apk add --no-cache g++
           # Entries with `interpreter` build for it instead of the stable ABI.
           # The container downloads free-threaded CPython.
           - target: ppc64le
@@ -138,6 +142,7 @@ jobs:
             pip install dist/jsonschema_rs-*.whl
             python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
             if [ "${{ github.event_name }}" != "pull_request" ]; then
+              ${{ matrix.install_compiler }}
               pip install "$(ls dist/jsonschema_rs-*.whl)[tests]" dist/jsonschema_testsuite_pyo3-*.whl
               cd crates/jsonschema-py
               python -m pytest tests-py
