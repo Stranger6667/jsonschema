@@ -211,6 +211,17 @@ RSpec.describe JSONSchema do
         .to raise_error(EncodingError, /String is not valid UTF-8/)
     end
 
+    [
+      ["a symbol that is not valid UTF-8", "\xFF".b.to_sym, EncodingError, "expected utf-8, got ASCII-8BIT"],
+      # `10**n` is infinite before Ruby 3.4 and raises since
+      ["a BigDecimal too large to write out", BigDecimal("1e4000000000000000000"), ArgumentError,
+       /\A(?:Infinity|exponent is too large)\z/]
+    ].each do |label, value, error, message|
+      it "raises #{error} for #{label}" do
+        expect { JSONSchema::Canonical::JSON.to_string(value) }.to raise_error(error, message)
+      end
+    end
+
     it "raises TypeError for duplicate keys after normalization" do
       expect { JSONSchema::Canonical::JSON.to_string({ a: 1, "a" => 2 }) }
         .to raise_error(TypeError, /duplicate keys after normalization/)
@@ -415,7 +426,7 @@ RSpec.describe JSONSchema do
       expect(JSONSchema.validator_cls_for(schema)).to eq(JSONSchema::Draft202012Validator)
     end
 
-    [true, false, nil, 42, []].each do |input|
+    [true, false, nil, 42, [], "true"].each do |input|
       it "defaults to Draft202012Validator for #{input.inspect}" do
         expect(JSONSchema.validator_cls_for(input)).to eq(JSONSchema::Draft202012Validator)
       end
@@ -742,7 +753,9 @@ RSpec.describe JSONSchema::ValidationError do
       ["a string in another encoding", [String.new("\xE9t\xE9", encoding: "ISO-8859-1")], EncodingError,
        /String is not valid UTF-8/],
       ["an unsupported type", [Object.new], TypeError, /Unsupported type: 'Object'/],
-      ["an integer hash key", { 1 => 2 }, TypeError, /Hash keys must be strings or symbols/]
+      ["an integer hash key", { 1 => 2 }, TypeError, /Hash keys must be strings or symbols/],
+      ["an array holding itself", [].tap { |array| array << array }, ArgumentError,
+       "Exceeded maximum nesting depth (255)"]
     ].each do |label, value, error, message|
       it "raises #{error} for #{label}" do
         schema = { "properties" => { "a" => { "type" => "string" } } }
@@ -966,6 +979,28 @@ RSpec.describe JSONSchema::Meta do
 
     it "checks it with validate!" do
       expect(JSONSchema::Meta.validate!(schema)).to be_nil
+    end
+  end
+
+  describe "with a meta-schema outside the bundled ones" do
+    it "checks the schema against the document $schema names" do
+      Tempfile.create(["meta", ".json"]) do |file|
+        file.write(JSON.generate({ "$schema" => "https://json-schema.org/draft/2020-12/schema", "required" => ["x"] }))
+        file.close
+        uri = "file:///#{file.path.delete_prefix('/')}"
+        expect(JSONSchema::Meta.valid?({ "$schema" => uri, "x" => 1 })).to be true
+        expect(JSONSchema::Meta.valid?({ "$schema" => uri })).to be false
+        expect(JSONSchema::Meta.validate!({ "$schema" => uri, "x" => 1 })).to be_nil
+        expect { JSONSchema::Meta.validate!({ "$schema" => uri }) }
+          .to raise_error(JSONSchema::ValidationError, '"x" is a required property')
+      end
+    end
+
+    it "raises ReferencingError when it cannot be retrieved" do
+      schema = { "$schema" => "urn:example:missing" }
+      message = "Resource 'urn:example:missing' is not present in a registry and retrieving it failed: Unknown scheme urn"
+      expect { JSONSchema::Meta.valid?(schema) }.to raise_error(JSONSchema::ReferencingError, message)
+      expect { JSONSchema::Meta.validate!(schema) }.to raise_error(JSONSchema::ReferencingError, message)
     end
   end
 
@@ -2186,6 +2221,18 @@ RSpec.describe "Evaluation output structure" do
     end
   end
 
+  it "gives the absolute location of a keyword under $id" do
+    evaluation = JSONSchema.evaluate({ "$id" => "https://example.com/s", "type" => "string" }, 1)
+    expect(evaluation.errors).to eq(
+      [
+        {
+          schemaLocation: "https://example.com/s#/type", absoluteKeywordLocation: "https://example.com/s#/type",
+          instanceLocation: "", error: '1 is not of type "string"'
+        }
+      ]
+    )
+  end
+
   describe "#annotations" do
     it "has complete annotation structure" do
       eval = JSONSchema.evaluate(schema, { "name" => "Alice" })
@@ -2239,6 +2286,11 @@ RSpec.describe "BigDecimal and large numbers" do
         expect(backend.valid?(schema, BigDecimal("-1.5"))).to be false
       end
 
+      it "raises for a BigDecimal too large to write out" do
+        expect { backend.valid?({ "type" => "number", "minimum" => 0 }, BigDecimal("1e4000000000000000000")) }
+          .to raise_error(ArgumentError, "Cannot convert BigDecimal to JSON")
+      end
+
       it "handles BigDecimal values nested in input data" do
         require "bigdecimal"
         schema = {
@@ -2249,6 +2301,21 @@ RSpec.describe "BigDecimal and large numbers" do
         expect(backend.valid?(schema, { "price" => BigDecimal("1234567890.123456789") })).to be true
       end
     end
+  end
+
+  it "reads a BigDecimal when the library is loaded after an earlier validation" do
+    script = <<~RUBY
+      begin
+        JSONSchema.valid?({}, Time.now)
+      rescue TypeError => e
+        puts e.message, defined?(BigDecimal).inspect
+      end
+      require "bigdecimal"
+      puts JSONSchema.valid?({ "maximum" => 1 }, BigDecimal("0.5")), JSONSchema.valid?({ "maximum" => 1 }, BigDecimal("1.5"))
+    RUBY
+    command = [RbConfig.ruby, "-I", File.expand_path("../lib", __dir__), "-r", "jsonschema_rs", "-e", script]
+    output = IO.popen(command, err: %i[child out], &:read)
+    expect(output.lines(chomp: true)).to eq(["Unsupported type: 'Time'", "nil", "true", "false"])
   end
 
   # Integers beyond the i64/u64 range stay exact only with `arbitrary-precision`, which the compiled
@@ -2675,6 +2742,12 @@ RSpec.describe "Custom formats" do
       )
     end.to raise_error(TypeError, /must be a callable/)
   end
+
+  it "raises TypeError for a Method" do
+    formats = { "my-format" => "abc".method(:include?) }
+    expect { JSONSchema.validator_for({ "format" => "my-format" }, validate_formats: true, formats: formats) }
+      .to raise_error(TypeError, "Failed to convert format checker 'my-format' to Proc")
+  end
 end
 
 RSpec.describe JSONSchema::Registry do
@@ -2742,6 +2815,11 @@ RSpec.describe "draft: symbol validation errors" do
   it "raises ArgumentError for unknown draft symbol" do
     expect { JSONSchema.valid?({ "type" => "string" }, "hello", draft: :draft99) }
       .to raise_error(ArgumentError, /Unknown draft/)
+  end
+
+  it "raises ArgumentError for a draft symbol that is not valid UTF-8" do
+    expect { JSONSchema.valid?({ "type" => "string" }, "hello", draft: "\xFF".b.to_sym) }
+      .to raise_error(ArgumentError, "Failed to read draft symbol name")
   end
 end
 
@@ -2825,6 +2903,14 @@ RSpec.describe "Native instance validation" do
       expect(backend.valid?(schema, { name: 42 })).to be false
       expect(backend.valid?(schema, {})).to be false
     end
+  end
+
+  it "checks symbol keys against propertyNames" do
+    schema = { "propertyNames" => { "maxLength" => 3 } }
+    expect(JSONSchema.valid?(schema, { abc: 1 })).to be true
+    expect(JSONSchema.valid?(schema, { abcd: 1 })).to be false
+    expect(JSONSchema.each_error(schema, { abc: 1, abcd: 1 }).map(&:message))
+      .to eq(['"abcd" is longer than 3 characters'])
   end
 end
 
@@ -3036,6 +3122,11 @@ RSpec.describe "A format checker that raises" do
       expect { call.call(validator, "a") }.to raise_error(ArgumentError, "boom")
     end
 
+    it "surfaces the exception from JsonTextValidator##{name}" do
+      validator = JSONSchema::JsonTextValidator.new(schema, **options)
+      expect { call.call(validator, '"a"') }.to raise_error(ArgumentError, "boom")
+    end
+
     it "surfaces the exception from JSONSchema.#{name}" do
       expect { call.call(JSONSchema, schema, "a", **options) }.to raise_error(ArgumentError, "boom")
     end
@@ -3072,11 +3163,15 @@ RSpec.describe "A custom keyword that raises" do
     keyword = Class.new do
       def initialize(*); end
       def validate(_instance) = nil
-      def iter_errors(_instance) = ["first", :second]
+      def iter_errors(_instance) = ["first", :second, "\xFF".b]
     end
     errors = JSONSchema.validator_for({ "k" => 1 }, keywords: { "k" => keyword }).each_error(1).to_a
     expect(errors.map { |e| [e.message, e.cause.class, e.cause.message] })
-      .to eq([["first", RuntimeError, "first"], ["second", RuntimeError, "second"]])
+      .to eq([
+               ["first", RuntimeError, "first"],
+               ["second", RuntimeError, "second"],
+               ["custom keyword error", RuntimeError, "custom keyword error"]
+             ])
   end
 end
 
@@ -3207,6 +3302,16 @@ RSpec.describe "An error instance that is a Hash subclass" do
         expect(e.instance).to eq({ "a" => 1 })
         expect(e.instance).to be_instance_of(Hash)
       }
+  end
+
+  it "is not searched for the value of a nested error" do
+    nested = [1]
+    instance = Class.new(Hash).new
+    instance["a"] = nested
+    schema = { "additionalProperties" => { "additionalProperties" => { "type" => "string" } } }
+    error = JSONSchema.each_error(schema, { "x" => instance }).first
+    expect(error.instance).to eq(nested)
+    expect(error.instance).not_to equal(nested)
   end
 end
 

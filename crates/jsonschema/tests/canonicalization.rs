@@ -90,19 +90,35 @@ fn independent_conditions(prefix: &str, count: usize) -> Vec<Value> {
         .collect()
 }
 
-#[test]
-fn a_custom_vocabulary_reached_through_a_reference_stays_raw() {
-    let dialect = "https://example.com/applicator-only";
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true
+    });
+    "standard vocabularies left out"
+)]
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+        "https://json-schema.org/draft/2020-12/vocab/unevaluated": true,
+        "https://json-schema.org/draft/2020-12/vocab/validation": true,
+        "https://json-schema.org/draft/2020-12/vocab/meta-data": true,
+        "https://json-schema.org/draft/2020-12/vocab/format-annotation": true,
+        "https://json-schema.org/draft/2020-12/vocab/content": true,
+        "https://example.com/vocab/units": true
+    });
+    "a vocabulary beside the standard ones"
+)]
+fn a_custom_vocabulary_reached_through_a_reference_stays_raw(vocabulary: &Value) {
+    let dialect = "https://example.com/dialect";
     let registry = Registry::new()
         .add(
             dialect,
             json!({
                 "$schema": "https://json-schema.org/draft/2020-12/schema",
                 "$id": dialect,
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": true
-                }
+                "$vocabulary": vocabulary
             }),
         )
         .expect("the dialect URI is valid")
@@ -182,6 +198,23 @@ fn a_custom_vocabulary_reached_through_a_reference_stays_raw() {
     Some("/properties/a");
     "a node the run rewrote names itself, not the rewrite"
 )]
+#[test_case(
+    &json!({"oneOf": [
+        {"patternProperties": {"^a": {"type": "integer"}}},
+        {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}
+    ]}),
+    RawReason::InexactIntersection,
+    None;
+    "a oneOf whose shared values the form cannot write exactly"
+)]
+// Read as the document reads numbers, `k` accepts nothing and so does the resource. Read as Draft 4
+// does, `k` accepts `1.0`, and the two objects need an intersection the form cannot write.
+#[test_case(
+    &draft4_resource_accepting_only_whole_floats(),
+    RawReason::InexactIntersection,
+    None;
+    "a draft 4 resource that only the reading of its own integers leaves unwritable"
+)]
 fn a_raw_document_reports_what_stopped_it(
     schema: &Value,
     reason: RawReason,
@@ -249,6 +282,23 @@ fn an_unfinished_regex_match_keeps_the_document_raw(schema: &Value, instance: &V
     assert_eq!(finishing(&emitted), finishing(schema));
     assert_eq!(&emitted, schema);
     assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
+}
+
+// The match decides whether the first `k` lies inside the second, so the two branches stay apart.
+#[test]
+fn an_unfinished_regex_match_keeps_two_properties_apart() {
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+            {"type": "object", "properties": {"k": {"type": "string", "pattern": "(?<=ab)c"}}},
+            {"type": "object", "properties": {"k": {"const": "abc"}, "m": {"type": "integer"}}}
+        ]
+    });
+    let canonical = options()
+        .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+    assert_eq!(canonical.to_json_schema(), schema);
 }
 
 const PET_DOCUMENT: &str = r##"{
@@ -344,6 +394,25 @@ fn prepared_document_rejects_the_same_pointers() {
         prepared.canonicalize_at("/$defs/Named/required/0"),
         Err(CanonicalizationError::InvalidSchemaType(_))
     ));
+}
+
+fn draft4_resource_accepting_only_whole_floats() -> Value {
+    json!({
+        "$ref": "https://example.com/old",
+        "$defs": {"old": {
+            "id": "https://example.com/old",
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "allOf": [
+                {
+                    "type": "object",
+                    "required": ["k"],
+                    "properties": {"k": {"type": "number", "not": {"type": "integer"}, "multipleOf": 1}},
+                    "patternProperties": {"^a": {"type": "integer"}}
+                },
+                {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}
+            ]
+        }}
+    })
 }
 
 fn document_with_embedded_resource(min_length: u64) -> Value {
@@ -2739,6 +2808,34 @@ fn numerals_without_exact_comparison_stay_raw(text: &str) {
     assert_eq!(canonical.to_json_schema(), schema);
 }
 
+// The `f64` nearest to `1e-20000` is 0, a whole number, while `0.5` is a multiple of the divisor.
+#[cfg(feature = "arbitrary-precision")]
+#[test_case(&json!({}); "any number")]
+#[test_case(&json!({"minimum": 0.25, "maximum": 0.75}); "numbers between two whole ones")]
+fn a_divisor_with_too_many_digits_for_a_fraction_keeps_fractional_multiples(bounds: &Value) {
+    let dividing_by = |divisor: &str| {
+        let divisor: Value = serde_json::from_str(divisor).expect("valid number");
+        with_keywords(json!({"type": "number", "multipleOf": divisor}), bounds)
+    };
+    let schema = dividing_by("1e-20000");
+    let mut expected = dividing_by(&format!("0.{}1", "0".repeat(19_999)));
+    expected["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
+
+    let form = canonicalize(&schema)
+        .expect("canonicalizes")
+        .to_json_schema();
+
+    assert_eq!(form, expected);
+    assert_eq!(
+        canonicalize(&form).expect("canonicalizes").to_json_schema(),
+        form
+    );
+    for written in [&schema, &form] {
+        let validator = validator_for(written).expect("the schema builds");
+        assert!(validator.is_valid(&json!(0.5)));
+    }
+}
+
 // A `contains` count bound with no modeled form keeps the document raw: past `u64` in the default
 // build, a form without an exact integer reading under arbitrary precision.
 #[cfg(not(feature = "arbitrary-precision"))]
@@ -4237,6 +4334,13 @@ fn a_prepared_document_keeps_draft4_integers_in_every_read() {
 }
 
 #[test]
+fn a_draft4_resource_only_its_own_integers_leave_unwritable_is_not_reported_empty() {
+    let document = draft4_resource_accepting_only_whole_floats();
+    let prepared = options().prepare(&document).expect("prepares");
+    assert_eq!(prepared.unsatisfiable().expect("reports"), BTreeMap::new());
+}
+
+#[test]
 fn a_draft4_subschema_accepting_only_an_integer_valued_float_is_not_reported_empty() {
     let document = json!({
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -4335,6 +4439,26 @@ fn definition_looks_up_one_target() {
     let (uri, expected) = schema.definitions().next().expect("one definition");
     assert_eq!(schema.definition(&uri), Some(expected));
     assert_eq!(schema.definition("#/$defs/absent"), None);
+}
+
+// The two objects of the `oneOf` share values the form cannot write, so the document keeps the
+// pointer it would otherwise read as accepting everything.
+#[test]
+fn a_definition_naming_only_itself_has_no_known_satisfiability() {
+    let schema = canonicalize(&json!({
+        "oneOf": [
+            {"$ref": "#/$defs/loop"},
+            {"patternProperties": {"^a": {"type": "integer"}}},
+            {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}
+        ],
+        "$defs": {"loop": {"$ref": "#/$defs/loop"}}
+    }))
+    .expect("canonicalizes");
+    let target = schema.definition("#/$defs/loop").expect("one definition");
+    assert_eq!(
+        target.satisfiability(),
+        Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound)
+    );
 }
 
 // A target naming `#` keeps the document it was written in, so the pointer resolves to that
@@ -6131,6 +6255,13 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     }),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pointer under contains read against the items through a pattern match that does not finish"
+)]
+// No `f64` lies between the bounds `named` sets, so the search holds no value of that branch.
+#[test_case(
+    &json!({"oneOf": [{"$ref": "#/$defs/list"}, {"$ref": "#/$defs/named"}], "$defs": {"list": {"type": "array"}, "named": {"type": "array", "contains": between_adjacent_floats()}}}),
+    &json!({"oneOf": [{"$ref": "#/$defs/list"}, {"$ref": "#/$defs/named"}], "$defs": {"list": {"type": "array", "items": {"type": "integer"}}, "named": {"type": "array", "contains": between_adjacent_floats()}}}),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "array branches of a oneOf beside a branch no value is found for"
 )]
 fn covers_says_why_it_is_undecided(
     receiver: &Value,
@@ -8395,10 +8526,38 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     Containment::No;
     "a length limit forty properties deep"
 )]
+#[test_case(
+    &recursive_tree_beside_a_choice("number", &json!({"oneOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/count"}]})),
+    &recursive_tree_beside_a_choice("integer", &json!({"anyOf": [{"$ref": "#/$defs/short"}, {"$ref": "#/$defs/positive"}]})),
+    Containment::Yes;
+    "a oneOf of disjoint references beside a recursive one, holding a union"
+)]
+#[test_case(
+    &recursive_tree_beside_a_choice("number", &json!({"oneOf": [{"$ref": "#/$defs/text"}, {"$ref": "#/$defs/count"}]})),
+    &recursive_tree_beside_a_choice("integer", &json!({"$ref": "#/$defs/short"})),
+    Containment::Yes;
+    "a oneOf of disjoint references beside a recursive one, holding one target"
+)]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");
     let inner = canonicalize(inner).expect("canonicalizes");
     assert_eq!(outer.covers(&inner).expect("compares"), expected);
+}
+
+fn recursive_tree_beside_a_choice(size: &str, choice: &Value) -> Value {
+    let requiring =
+        |value: Value| json!({"type": "object", "required": ["k"], "properties": {"k": value}});
+    json!({
+        "type": "object",
+        "properties": {"tree": {"$ref": "#/$defs/tree"}, "choice": choice},
+        "$defs": {
+            "tree": {"type": "object", "properties": {"next": {"$ref": "#/$defs/tree"}, "size": {"type": size}}},
+            "text": requiring(json!({"type": "string"})),
+            "count": requiring(json!({"type": "integer"})),
+            "short": requiring(json!({"type": "string", "maxLength": 5})),
+            "positive": requiring(json!({"type": "integer", "minimum": 0}))
+        }
+    })
 }
 
 // An array of records whose `detail` is exactly one of a removal, anything at all, a transfer or
@@ -8560,6 +8719,11 @@ fn undecided_choice() -> Value {
     &json!({"type": "object", "properties": {"inner": {"$ref": "#/$defs/Inner"}}, "$defs": {"Inner": {"type": "object", "properties": {"size": {"type": "integer"}}}}}),
     &json!({"type": "object", "properties": {"inner": {"type": "object", "properties": {"size": {"type": "string"}}}}});
     "a property of a referenced property"
+)]
+#[test_case(
+    &json!({"type": "object", "required": ["b", "c"], "properties": {"c": nested_under_required_properties(json!({"type": "integer"}), 10)}}),
+    &json!({"type": "object", "required": ["c"], "properties": {"c": nested_under_required_properties(json!({"type": "integer"}), 10)}});
+    "a required key beside deeply nested objects both sides share"
 )]
 fn covers_refutes_through_one_restriction_next_to_an_undecided_choice(
     outer: &Value,
@@ -8739,6 +8903,30 @@ fn covers_refutes_only_with_a_value_that_reaches_no_format_without_a_checker(
     assert_eq!(
         read(&[]).covers(&read(&["custom_id"])).expect("compares"),
         expected
+    );
+}
+
+// `snowflake` has no checker, and only the pointer to the document root says a value holds it.
+#[test]
+fn covers_stays_undecided_where_the_document_root_may_hold_a_format_without_a_checker() {
+    let read = |schema: &Value| {
+        options()
+            .should_validate_formats(true)
+            .canonicalize(schema)
+            .expect("canonicalizes")
+    };
+    let outer = read(&json!({
+        "type": "object",
+        "properties": {"child": {"$ref": "#"}, "id": {"type": "string", "format": "snowflake"}}
+    }));
+    let inner = read(&json!({
+        "type": "object",
+        "required": ["child"],
+        "properties": {"child": {"type": "object", "required": ["id"], "properties": {"id": {"type": "string"}}}}
+    }));
+    assert_eq!(
+        outer.covers(&inner).expect("compares"),
+        Containment::Unknown(UnknownContainmentReason::DifferenceNotExpressible)
     );
 }
 
@@ -12164,31 +12352,57 @@ fn an_edited_entry_is_renamed_apart_wherever_it_is_reached_from(shape: &Value) {
     );
 }
 
+fn document_read_back_by_a_resource(ty: &str) -> Value {
+    json!({
+        "$id": "https://example.com/root",
+        "properties": {"x": {"$ref": "https://example.com/shared"}, "y": {"$ref": "#/$defs/a"}},
+        "$defs": {"a": {"type": ty}}
+    })
+}
+
 // A resource is named by its URI rather than by a key private to one document, so two documents
 // resolving one to different schemas disagree about the resource itself and cannot be combined.
-#[test]
-fn operands_resolving_one_resource_two_ways_are_refused() {
-    fn shared(ty: &str) -> Value {
-        json!({"$id": "https://example.com/shared", "$anchor": "v", "type": ty})
-    }
-    fn prepared(source: &Value) -> Registry<'_> {
-        Registry::new()
-            .add("https://example.com/shared", source)
-            .expect("the resource URI is valid")
+#[test_case(
+    |_| json!({"$ref": "https://example.com/shared#v"}),
+    |ty| vec![(
+        "https://example.com/shared",
+        json!({"$id": "https://example.com/shared", "$anchor": "v", "type": ty}),
+    )];
+    "a resource retrieved with two bodies"
+)]
+// Telling the two definitions of `a` apart would rename the pointer inside the shared resource.
+#[test_case(
+    document_read_back_by_a_resource,
+    |ty| vec![
+        (
+            "https://example.com/shared",
+            json!({"type": "object", "properties": {"z": {"$ref": "https://example.com/root#/$defs/a"}}}),
+        ),
+        ("https://example.com/root", document_read_back_by_a_resource(ty)),
+    ];
+    "one resource reading a definition of each document"
+)]
+fn operands_resolving_one_resource_two_ways_are_refused(
+    document: fn(&str) -> Value,
+    resources: fn(&str) -> Vec<(&'static str, Value)>,
+) {
+    let canonicalize = |ty: &str| {
+        let registry = resources(ty)
+            .into_iter()
+            .fold(Registry::new(), |registry, (uri, resource)| {
+                registry
+                    .add(uri, resource)
+                    .expect("the resource URI is valid")
+            })
             .prepare()
-            .expect("the registry prepares")
-    }
-
-    let (first, second) = (shared("string"), shared("integer"));
-    let (left_registry, right_registry) = (prepared(&first), prepared(&second));
-    let canonicalize = |registry: &Registry<'_>| {
+            .expect("the registry prepares");
         options()
-            .with_registry(registry)
-            .canonicalize(&json!({"$ref": "https://example.com/shared#v"}))
+            .with_registry(&registry)
+            .canonicalize(&document(ty))
             .expect("canonicalizes")
     };
-    let left = canonicalize(&left_registry);
-    let right = canonicalize(&right_registry);
+    let left = canonicalize("string");
+    let right = canonicalize("integer");
 
     for outcome in [
         left.intersect(&right).map(|_| ()),

@@ -3038,5 +3038,29 @@
       {"data": {"k": "v3"}, "valid": false},
       {"data": 1, "valid": true}
     ]
+  },
+  {
+    "description": "a oneOf whose branch has no negation keeps the allOf of references in it",
+    "schema": {"oneOf": [{"allOf": [{"$ref": "#/$defs/tuple"}, {"$ref": "#/$defs/short"}]}, {"type": "array", "minItems": 2}], "$defs": {"tuple": {"type": "array", "prefixItems": [{}], "items": {"type": "string"}}, "short": {"type": "array", "maxItems": 4}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"type": "array", "minItems": 2}, {"allOf": [{"$ref": "#/$defs/short"}, {"$ref": "#/$defs/tuple"}]}], "$defs": {"short": {"type": "array", "maxItems": 4}, "tuple": {"type": "array", "prefixItems": [true], "items": {"type": "string"}}}},
+    "tests": [
+      {"data": [], "valid": true},
+      {"data": [1], "valid": true},
+      {"data": [1, 2], "valid": true},
+      {"data": [1, "a", "b", "c", "d"], "valid": true},
+      {"data": [1, "a"], "valid": false},
+      {"data": "x", "valid": false}
+    ]
+  },
+  {
+    "description": "oneOf of many objects each requiring a key of its own stays as written",
+    "schema": {"oneOf": [{"required": ["k0"]}, {"required": ["k1"]}, {"required": ["k2"]}, {"required": ["k3"]}, {"required": ["k4"]}, {"required": ["k5"]}, {"required": ["k6"]}, {"required": ["k7"]}, {"required": ["k8"]}, {"required": ["k9"]}, {"required": ["k10"]}, {"required": ["k11"]}, {"required": ["k12"]}, {"required": ["k13"]}, {"required": ["k14"]}, {"required": ["k15"]}, {"required": ["k16"]}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k0"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k1"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k10"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k11"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k12"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k13"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k14"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k15"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k16"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k2"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k3"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k4"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k5"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k6"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k7"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k8"]}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": ["k9"]}]}]},
+    "tests": [
+      {"data": {"k3": 1}, "valid": true},
+      {"data": {"k3": 1, "k4": 1}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]

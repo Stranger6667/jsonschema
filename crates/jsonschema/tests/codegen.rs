@@ -35,6 +35,32 @@ impl<'i> jsonschema::Keyword<'i> for EvenKeyword {
     }
 }
 
+// Reports the errors of the schema written as its value.
+struct NestedSchemaKeyword(jsonschema::Validator);
+
+impl<'i> jsonschema::Keyword<'i> for NestedSchemaKeyword {
+    fn validate(
+        &self,
+        instance: &'i serde_json::Value,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        self.0.validate(instance)
+    }
+
+    fn is_valid(&self, instance: &'i serde_json::Value) -> bool {
+        self.0.is_valid(instance)
+    }
+}
+
+fn nested_schema_factory<'a>(
+    _parent: &'a serde_json::Map<String, serde_json::Value>,
+    value: &'a serde_json::Value,
+    _path: jsonschema::paths::Location,
+) -> Result<Box<dyn for<'i> jsonschema::Keyword<'i>>, jsonschema::ValidationError<'a>> {
+    Ok(Box::new(NestedSchemaKeyword(jsonschema::validator_for(
+        value,
+    )?)))
+}
+
 fn even_factory<'a>(
     _parent: &'a serde_json::Map<String, serde_json::Value>,
     value: &'a serde_json::Value,
@@ -2186,6 +2212,35 @@ fn test_custom_keyword_iter_errors_multi() {
         .expect("valid schema");
     assert_iter_errors_parity(
         MultiErrorCustomValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
+#[jsonschema::validator(
+    schema = r#"{"properties":{"a":{"nested":{"type":"string","minLength":2}}}}"#,
+    keywords = { "nested" => crate::nested_schema_factory }
+)]
+struct CustomKeywordForwardingErrors;
+
+// A custom keyword's own error keeps the kind another validator gave it.
+#[test_case(serde_json::json!({"a": "xy"}) ; "accepted")]
+#[test_case(serde_json::json!({"a": "x"}) ; "rejected by minLength")]
+#[test_case(serde_json::json!({"a": 1}) ; "rejected by type")]
+fn test_custom_keyword_forwarding_errors_matches_runtime(instance: serde_json::Value) {
+    let schema = serde_json::json!({"properties":{"a":{"nested":{"type":"string","minLength":2}}}});
+    let runtime = jsonschema::options()
+        .with_keyword("nested", nested_schema_factory)
+        .build(&schema)
+        .expect("valid schema");
+    assert_validate_parity(
+        CustomKeywordForwardingErrors::is_valid(&instance),
+        CustomKeywordForwardingErrors::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        CustomKeywordForwardingErrors::iter_errors(&instance),
         &runtime,
         &instance,
     );
@@ -10506,7 +10561,17 @@ fn test_evaluate_properties_annotation_matches_runtime() {
         .iter_annotations()
         .map(|entry| entry.annotations.clone().into_inner())
         .collect();
-    assert_eq!(unread, [names]);
+    assert_eq!(unread, std::slice::from_ref(&names));
+
+    let outliving_the_evaluation: Vec<_> = EvaluatePropertiesAnnotation::evaluate(&instance)
+        .iter_annotations()
+        .map(|entry| entry.annotations.clone())
+        .collect();
+    let outliving_the_evaluation: Vec<_> = outliving_the_evaluation
+        .into_iter()
+        .map(jsonschema::output::Annotations::into_inner)
+        .collect();
+    assert_eq!(outliving_the_evaluation, [names]);
 }
 
 fn assert_evaluations_match(evaluate: EvaluateFn, runtime: &jsonschema::Validator) {

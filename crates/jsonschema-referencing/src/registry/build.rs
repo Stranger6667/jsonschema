@@ -2372,6 +2372,34 @@ mod tests {
         );
     }
 
+    // Scanning `then` covers `a` as well; `else` is still scanned after both.
+    #[test]
+    fn test_ignored_branches_are_scanned_after_a_reference_inside_another_one() {
+        let registry = Registry::new()
+            .skip_ignored_conditionals()
+            .retriever(create_test_retriever(&[
+                ("http://example.com/a.json", json!({"type": "integer"})),
+                ("http://example.com/else.json", json!({"type": "string"})),
+            ]))
+            .add(
+                "http://example.com/root.json",
+                json!({
+                    "allOf": [
+                        {"$ref": "#/then"},
+                        {"$ref": "#/then/properties/a"},
+                        {"$ref": "#/else"}
+                    ],
+                    "then": {"properties": {"a": {"$ref": "a.json"}}},
+                    "else": {"$ref": "else.json"}
+                }),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        assert!(registry.contains_resource("http://example.com/a.json"));
+        assert!(registry.contains_resource("http://example.com/else.json"));
+    }
+
     #[test]
     fn test_lookup_unresolvable_url() {
         let schema = Draft::Draft202012.create_resource(json!({
@@ -4146,6 +4174,34 @@ mod tests {
         let error = result.expect_err("Should fail");
         assert_eq!(error.to_string(), "Resource 'http://example.com/schema2' is not present in a registry and retrieving it failed: Default retriever does not fetch resources");
         assert!(error.source().is_some());
+    }
+
+    #[test]
+    fn test_cloned_registry_resolves_references_without_the_original() {
+        let original = Registry::new()
+            .add(
+                "http://example.com/root",
+                json!({"$ref": "nested/item.json"}),
+            )
+            .expect("Resource should be accepted")
+            .add(
+                "http://example.com/nested/item.json",
+                json!({"type": "string"}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let registry = original.clone();
+        drop(original);
+
+        let resolver =
+            registry.resolver(from_str("http://example.com/root").expect("Invalid base URI"));
+        let item = resolver.lookup("nested/item.json").expect("Should resolve");
+        assert_eq!(item.contents(), &json!({"type": "string"}));
+        assert_eq!(
+            item.resolver().base_uri().as_str(),
+            "http://example.com/nested/item.json"
+        );
     }
 
     #[test]

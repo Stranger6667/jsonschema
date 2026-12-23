@@ -7,6 +7,7 @@ use jsonschema::{
     AsyncRetrieve, JsonType, Keyword, Uri, ValidationError,
 };
 use serde_json::{json, Value};
+use test_case::test_case;
 
 #[derive(Default)]
 enum ToyValue {
@@ -17,6 +18,26 @@ enum ToyValue {
     String(String),
     Array(Vec<ToyValue>),
     Object(Vec<(String, ToyValue)>),
+}
+
+impl ToyValue {
+    fn from_value(value: &Value) -> Self {
+        match value {
+            Value::Null => ToyValue::Null,
+            Value::Bool(boolean) => ToyValue::Boolean(*boolean),
+            Value::Number(number) => ToyValue::Number(number.as_f64().expect("fits in f64")),
+            Value::String(string) => ToyValue::String(string.clone()),
+            Value::Array(items) => {
+                ToyValue::Array(items.iter().map(ToyValue::from_value).collect())
+            }
+            Value::Object(members) => ToyValue::Object(
+                members
+                    .iter()
+                    .map(|(name, value)| (name.clone(), ToyValue::from_value(value)))
+                    .collect(),
+            ),
+        }
+    }
 }
 
 struct ToyJson;
@@ -133,10 +154,9 @@ impl<'a> Node<'a, ToyJson> for &'a ToyValue {
             ),
         })
     }
+    // Opts out of cycle detection and of keeping results per node.
     fn identity(&self) -> Option<NodeIdentity> {
-        Some(NodeIdentity::new(
-            std::ptr::from_ref::<ToyValue>(*self) as usize
-        ))
+        None
     }
 }
 
@@ -358,4 +378,110 @@ async fn meta_schema_rejection_with_custom_representation() {
             )
         );
     }
+}
+
+fn describe(error: &ValidationError<'_>) -> [Value; 5] {
+    [
+        json!(error.to_string()),
+        json!(error.instance_path().as_str()),
+        json!(error.schema_path().as_str()),
+        json!(error.evaluation_path().as_str()),
+        error.instance().clone().into_owned(),
+    ]
+}
+
+fn tree() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "children": {"type": "array", "items": {"$ref": "#"}}
+        },
+        "required": ["name"]
+    })
+}
+
+// Every item reaches `c` four times, and one walk of `c` is long enough to keep its result.
+fn shared_definitions() -> Value {
+    let repeated = |target: &str, times: usize| {
+        let reference = json!({"$ref": format!("#/$defs/{target}")});
+        json!({"allOf": vec![reference; times]})
+    };
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "items": {"$ref": "#/$defs/a"},
+        "$defs": {
+            "a": repeated("b", 2),
+            "b": repeated("c", 2),
+            "c": repeated("d", 16),
+            "d": repeated("leaf", 2),
+            "leaf": {"minLength": 2, "required": ["name"]}
+        }
+    })
+}
+
+fn unevaluated_properties() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/named",
+        "properties": {"child": {"$ref": "#"}},
+        "unevaluatedProperties": false,
+        "$defs": {"named": {"properties": {"name": {"type": "string"}}}}
+    })
+}
+
+fn unevaluated_items() -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$ref": "#/$defs/named",
+        "unevaluatedItems": {"type": "array", "$ref": "#"},
+        "$defs": {"named": {"prefixItems": [{"type": "string"}]}}
+    })
+}
+
+#[test_case(&tree(), &json!({"name": "a", "children": [{"name": "b", "children": [{"name": "c"}]}]}), &[]; "recursive reference, accepted")]
+#[test_case(&tree(), &json!({"name": "a", "children": [{"children": [{"name": null}]}]}), &["/children/0", "/children/0/children/0/name"]; "recursive reference, rejected")]
+#[test_case(&shared_definitions(), &json!(["ab", {"name": true}]), &[]; "shared definitions, accepted")]
+#[test_case(&shared_definitions(), &json!(["ab", "a"]), &["/1"; 128]; "shared definitions, rejected string")]
+#[test_case(&shared_definitions(), &json!([{"name": true}, {}]), &["/1"; 128]; "shared definitions, rejected object")]
+#[test_case(&unevaluated_properties(), &json!({"name": "a", "child": {"name": "b"}}), &[]; "unevaluated properties, accepted")]
+#[test_case(&unevaluated_properties(), &json!({"name": "a", "child": {"other": "b"}}), &["/child"]; "unevaluated properties, rejected")]
+#[test_case(&unevaluated_items(), &json!(["a", ["b", ["c"]]]), &[]; "unevaluated items, accepted")]
+#[test_case(&unevaluated_items(), &json!(["a", ["b", "c"]]), &[""]; "unevaluated items, rejected")]
+fn nodes_without_identity_validate_like_serde_json(
+    schema: &Value,
+    instance: &Value,
+    rejected: &[&str],
+) {
+    let expected = jsonschema::validator_for(schema).expect("valid schema");
+    let actual = jsonschema::options_for::<ToyJson>()
+        .build(schema)
+        .expect("valid schema");
+    let toy = ToyValue::from_value(instance);
+
+    let errors: Vec<_> = actual.iter_errors(&toy).collect();
+    let paths: Vec<_> = errors
+        .iter()
+        .map(|error| error.instance_path().as_str())
+        .collect();
+    assert_eq!(paths, rejected);
+    assert_eq!(
+        errors.iter().map(describe).collect::<Vec<_>>(),
+        expected
+            .iter_errors(instance)
+            .map(|error| describe(&error))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(actual.is_valid(&toy), rejected.is_empty());
+    assert_eq!(
+        actual.validate(&toy).map_err(|error| describe(&error)),
+        expected
+            .validate(instance)
+            .map_err(|error| describe(&error))
+    );
+    assert_eq!(
+        json!(actual.evaluate(&toy).hierarchical()),
+        json!(expected.evaluate(instance).hierarchical())
+    );
 }

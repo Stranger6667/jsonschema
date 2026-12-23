@@ -240,5 +240,16 @@
       "not": {}
     },
     "satisfiability": "no"
+  },
+  {
+    "description": "a recursive reference no value satisfies stays in a oneOf the form cannot write without it",
+    "schema": {"oneOf": [{"$ref": "#/$defs/node"}, {"patternProperties": {"^a": {"type": "integer"}}}, {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}], "$defs": {"node": {"type": "object", "required": ["next"], "properties": {"next": {"$ref": "#/$defs/node"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "patternProperties": {"^a": {"type": "integer"}}}]}, {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}]}, {"$ref": "#/$defs/node"}], "$defs": {"node": {"type": "object", "required": ["next"], "properties": {"next": {"$ref": "#/$defs/node"}}}}},
+    "tests": [
+      {"data": {"b": 1}, "valid": true},
+      {"data": {"a1": "s"}, "valid": false},
+      {"data": {"a1": 5}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]
