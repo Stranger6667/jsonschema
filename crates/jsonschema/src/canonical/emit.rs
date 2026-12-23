@@ -295,12 +295,8 @@ pub(crate) fn to_json_schema(
     if matches!(root.kind(), SchemaKind::Raw(_)) {
         return value;
     }
-    // The root takes the `$schema` of the form, so a resource of another draft goes below it.
-    let value = if value.get("$schema").is_some() {
-        keyed("allOf", Value::Array(vec![value]))
-    } else {
-        value
-    };
+    // The root takes the `$schema` of the form.
+    let value = with_resource_below(value);
     let value = attach_definitions(value, definitions, draft, resources);
     match schema_uri(draft) {
         Some(uri) => with_schema_uri(value, uri),
@@ -544,6 +540,18 @@ fn emit_reference(uri: &str, draft: Draft) -> Value {
     keyed("$ref", Value::String(reference))
 }
 
+/// `value`, with a resource of another draft moved into an `allOf` branch, for a place that cannot
+/// hold the `$schema` of that resource.
+// e.g.  {"$id": "...", "$schema": "...", "type": "integer"}
+//       =>  {"allOf": [{"$id": "...", "$schema": "...", "type": "integer"}]}
+fn with_resource_below(value: Value) -> Value {
+    if value.get("$schema").is_some() {
+        keyed("allOf", Value::Array(vec![value]))
+    } else {
+        value
+    }
+}
+
 fn attach_definitions(
     mut value: Value,
     definitions: &DefinitionMap,
@@ -558,11 +566,19 @@ fn attach_definitions(
     };
     let generated_keyword = definition_keyword(draft);
     for (keyword, prefix) in [("$defs", "#/$defs/"), ("definitions", "#/definitions/")] {
+        // A `$ref` reads the `$schema` of its target only under a keyword of the draft around it.
+        let reads_schema_uri = draft.is_known_keyword(keyword);
         let mut entries: Map<_, _> = definitions
             .iter()
             .filter_map(|(uri, schema)| {
-                definition_name(uri, prefix)
-                    .map(|name| (name, emit(schema.kind(), draft, resources)))
+                let name = definition_name(uri, prefix)?;
+                let value = emit(schema.kind(), draft, resources);
+                let value = if reads_schema_uri {
+                    value
+                } else {
+                    with_resource_below(value)
+                };
+                Some((name, value))
             })
             .collect();
         if keyword == generated_keyword {
