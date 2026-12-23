@@ -1,8 +1,10 @@
 //! `oneOf` / `anyOf` branches that fix one property to their own strings or integers via `const`
 //! or `enum`. Against an object holding that property only the branches listing its value, and
 //! those that do not fix it, can pass.
+use std::sync::Arc;
+
 use ahash::{AHashMap, AHashSet};
-use referencing::{Draft, Resolver, Vocabulary};
+use referencing::{Draft, Resolver, Uri, Vocabulary};
 use serde_json::{Map, Value};
 
 use crate::{compiler, json::JsonNumber, Json, Node, Object};
@@ -240,6 +242,16 @@ struct Pins<'a> {
     rejects_objects: bool,
     required: AHashSet<&'a str>,
     properties: Vec<(&'a Map<String, Value>, Resolver<'a>, Draft)>,
+    // The smallest depth each `$ref` target was read at. Read again at the same depth or a greater
+    // one, a target adds nothing.
+    depths: AHashMap<Target, usize>,
+}
+
+/// A `$ref` target: the address of its schema and the URI its own references resolve against.
+#[derive(PartialEq, Eq, Hash)]
+struct Target {
+    schema: usize,
+    base_uri: Arc<Uri<String>>,
 }
 
 impl<'a> Pins<'a> {
@@ -257,7 +269,9 @@ impl<'a> Pins<'a> {
         }
         if let Some(Value::String(reference)) = map.get("$ref") {
             if let Some((contents, resolver)) = resolve(resolver, draft, reference) {
-                self.collect(&resolver, draft, contents, depth + 1);
+                if self.is_new_at(&resolver, contents, depth + 1) {
+                    self.collect(&resolver, draft, contents, depth + 1);
+                }
             }
             // Drafts 4 to 7 ignore everything next to `$ref`.
             if matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
@@ -283,6 +297,20 @@ impl<'a> Pins<'a> {
                 }
             }
         }
+    }
+
+    /// Whether the `$ref` target `schema` was not read at `depth` or a smaller one yet.
+    fn is_new_at(&mut self, resolver: &Resolver<'a>, schema: &'a Value, depth: usize) -> bool {
+        let target = Target {
+            schema: std::ptr::from_ref(schema) as usize,
+            base_uri: resolver.base_uri(),
+        };
+        let smallest = self.depths.entry(target).or_insert(usize::MAX);
+        if depth >= *smallest {
+            return false;
+        }
+        *smallest = depth;
+        true
     }
 
     fn names(&self) -> AHashSet<&'a str> {
@@ -709,6 +737,28 @@ mod tests {
         let (validator, _) = build(&schema, Draft::Draft202012);
         assert!(!validator.is_valid(&json!({"kind": "b"})));
         assert!(validator.is_valid(&json!({"kind": "z"})));
+    }
+
+    // Every definition refers to all the others, so the paths through them multiply at each step.
+    #[test_case(&json!({}), true; "object")]
+    #[test_case(&json!(1), false; "number")]
+    fn branches_referring_to_each_other(instance: &Value, expected: bool) {
+        let reference = |idx: usize| json!({"$ref": format!("#/$defs/{idx}")});
+        let definitions: Map<String, Value> = (0..12)
+            .map(|idx| {
+                let others: Vec<Value> = (0..12)
+                    .filter(|other| *other != idx)
+                    .map(reference)
+                    .collect();
+                (idx.to_string(), json!({"type": "object", "allOf": others}))
+            })
+            .collect();
+        let schema = json!({
+            "$defs": definitions,
+            "anyOf": [reference(0), reference(1), reference(2)]
+        });
+        let (validator, _) = build(&schema, Draft::Draft202012);
+        assert_eq!(validator.is_valid(instance), expected);
     }
 
     // Draft 4 has no `const`; a one-item `enum` pins instead.
