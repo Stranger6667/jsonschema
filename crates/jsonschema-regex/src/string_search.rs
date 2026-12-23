@@ -494,6 +494,8 @@ fn preference(character: char) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use hegel::{generators as gs, TestCase};
+    use regex::Regex;
     use test_case::test_case;
 
     use super::{string_matching, StringSearch};
@@ -518,12 +520,110 @@ mod tests {
     #[test_case(&[""], &["x*"], &StringSearch::NoString; "two patterns matching every string")]
     #[test_case(&[r"\bword"], &[], &StringSearch::Undecided; "a word boundary")]
     #[test_case(&["^(?:){1000000000}$"], &[], &found(""); "an empty part repeated many times")]
+    #[test_case(&["^ab$"], &["a$"], &found("ab"); "an end anchor before the end")]
+    #[test_case(&["a", "$^"], &[], &StringSearch::NoString; "both anchors on a longer string")]
+    #[test_case(&["^a+$"], &["^a{0,2}$"], &found("aaa"); "one more than a bounded repetition")]
+    #[test_case(&["^ab?c$"], &["b"], &found("ac"); "an optional part left out")]
+    #[test_case(&["(?-u:[a-c])"], &["[ab]"], &found("c"); "a class of bytes")]
+    #[test_case(&[r"^[\x00-\x1F]$"], &[], &found("\0"); "a class of control characters")]
+    #[test_case(&[r"^[\x{E000}-\x{F8FF}]$"], &[r"[\x00-\x{D7FF}]"], &found("\u{E000}"); "classes on both sides of the surrogates")]
+    #[test_case(&["("], &[], &StringSearch::Undecided; "an invalid pattern")]
+    #[test_case(&["a"], &["("], &StringSearch::Undecided; "an invalid failing pattern")]
     #[test_case(&["^a{5000}$"], &[], &StringSearch::Undecided; "a part repeated past the states")]
+    #[test_case(&["^(a{3000}|b)$"], &[], &StringSearch::Undecided; "a count past the states beside a short string")]
+    #[test_case(&["^((a{1500}){2}|b)$"], &[], &StringSearch::Undecided; "nested counts past the states beside a short string")]
+    // Telling the strings apart takes the last 13 characters, 2^13 combinations of states.
+    #[test_case(&["^[ab]*a[ab]{12}$"], &["^[ab]{13,}$"], &StringSearch::Undecided; "more combinations than a search visits")]
     fn finds_a_string_matching_some_patterns_and_not_others(
         matching: &[&str],
         failing: &[&str],
         expected: &StringSearch,
     ) {
         assert_eq!(&string_matching(matching, failing), expected);
+    }
+
+    fn draw_pattern(tc: &TestCase, depth: u8) -> String {
+        let nested = if depth == 0 { 0 } else { 3 };
+        match tc.draw(gs::integers::<u8>().max_value(2 + nested)) {
+            0..=2 => tc
+                .draw(gs::sampled_from(vec![
+                    "a",
+                    "b",
+                    "ab",
+                    "[ab]",
+                    "[^a]",
+                    ".",
+                    "(?s:.)",
+                    "(?-u:[bc])",
+                    "^",
+                    "$",
+                    "",
+                ]))
+                .to_owned(),
+            3 => draw_pattern(tc, depth - 1) + &draw_pattern(tc, depth - 1),
+            4 => format!(
+                "({}|{})",
+                draw_pattern(tc, depth - 1),
+                draw_pattern(tc, depth - 1)
+            ),
+            _ => format!(
+                "({}){}",
+                draw_pattern(tc, depth - 1),
+                tc.draw(gs::sampled_from(vec![
+                    "*", "+", "?", "{2}", "{1,2}", "{2,}"
+                ]))
+            ),
+        }
+    }
+
+    fn draw_patterns(tc: &TestCase) -> Vec<String> {
+        let count = tc.draw(gs::integers::<u8>().max_value(2));
+        (0..count).map(|_| draw_pattern(tc, 3)).collect()
+    }
+
+    /// Every string of up to `length` characters the drawn patterns tell apart, shortest first.
+    fn strings_up_to(length: usize) -> Vec<String> {
+        let mut strings = vec![String::new()];
+        let mut start = 0;
+        for _ in 0..length {
+            let end = strings.len();
+            for index in start..end {
+                for character in ['a', 'b', 'c', 'd', '\n'] {
+                    strings.push(format!("{}{character}", strings[index]));
+                }
+            }
+            start = end;
+        }
+        strings
+    }
+
+    #[hegel::test(test_cases = 2_000)]
+    fn agrees_with_the_regex_engine(tc: TestCase) {
+        let matching = draw_patterns(&tc);
+        let failing = draw_patterns(&tc);
+        let compile = |patterns: &[String]| -> Vec<Regex> {
+            patterns
+                .iter()
+                .map(|pattern| Regex::new(pattern).expect("a valid pattern"))
+                .collect()
+        };
+        let (matching_regexes, failing_regexes) = (compile(&matching), compile(&failing));
+        let is_such = |text: &str| {
+            matching_regexes.iter().all(|regex| regex.is_match(text))
+                && !failing_regexes.iter().any(|regex| regex.is_match(text))
+        };
+        let shortest = strings_up_to(4).into_iter().find(|text| is_such(text));
+        let matching: Vec<&str> = matching.iter().map(String::as_str).collect();
+        let failing: Vec<&str> = failing.iter().map(String::as_str).collect();
+        match string_matching(&matching, &failing) {
+            StringSearch::Found(text) => {
+                assert!(is_such(&text), "{text:?} is not such a string");
+                if let Some(shortest) = shortest {
+                    assert_eq!(text.chars().count(), shortest.chars().count());
+                }
+            }
+            StringSearch::NoString => assert_eq!(shortest, None),
+            StringSearch::Undecided => panic!("undecided"),
+        }
     }
 }
