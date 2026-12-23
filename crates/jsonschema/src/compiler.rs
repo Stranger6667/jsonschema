@@ -2508,14 +2508,14 @@ fn compile_without_cache<'a, F: Json>(
 ///
 /// Each subschema is compiled with its own fresh [`Context`] so that caches from
 /// sibling compilations do not interfere, and below the root as a `$ref` from the root to its
-/// pointer compiles it. Nodes that fail to compile (e.g. unresolvable `$ref`) are silently
-/// skipped.
+/// pointer compiles it. Subschemas below the root that fail to compile (e.g. unresolvable `$ref`)
+/// are skipped.
 fn collect_validators<'a, F: Json>(
     config: &'a dyn CompilationOptions<F>,
     resolver: &Resolver<'a>,
     vocabularies: &VocabularySet,
     document: ResourceRef<'a>,
-) -> AHashMap<String, Validator<F>> {
+) -> Result<AHashMap<String, Validator<F>>, ValidationError<'static>> {
     let schema = document.contents();
     let mut validators: AHashMap<String, Validator<F>> = AHashMap::new();
     // Every subschema compiles against one state, so each `$ref` target compiles once
@@ -2560,6 +2560,7 @@ fn collect_validators<'a, F: Json>(
                         },
                     );
                 }
+                Err(error) if pointer == "#" => return Err(error),
                 Err(_) => ctx.discard_schema(&start),
             }
         }
@@ -2591,7 +2592,7 @@ fn collect_validators<'a, F: Json>(
     for validator in validators.values_mut() {
         validator.map_nodes = Some(Arc::clone(&nodes));
     }
-    validators
+    Ok(validators)
 }
 
 /// Compile a schema with `root`, then the `$ref` targets it deferred.
@@ -2748,7 +2749,7 @@ fn build_validator_map_with_registry<R, F: Json>(
     let vocabularies = registry.find_vocabularies(draft, schema);
     ensure_vocabularies_supported(config, &vocabularies)?;
     let resolver = registry.resolver(base_uri);
-    let validators = collect_validators::<F>(config, &resolver, &vocabularies, resource);
+    let validators = collect_validators::<F>(config, &resolver, &vocabularies, resource)?;
     Ok(ValidatorMap { validators })
 }
 
