@@ -72,7 +72,7 @@ impl<'a> Scanner<'a> {
                 self.class();
                 continue;
             }
-            let atom = self.atom();
+            let atom = self.atom(c);
             if atom.is_surrogate() {
                 self.edits.push((atom.span, Cow::Borrowed(NOTHING)));
             } else {
@@ -92,11 +92,14 @@ impl<'a> Scanner<'a> {
                 self.position += 1;
                 return;
             }
-            let start = self.atom();
-            let rest = &self.pattern[self.position..];
-            if rest.starts_with('-') && !rest[1..].starts_with(']') && rest.len() > 1 {
+            let start = self.atom(c);
+            let range_end = self.pattern[self.position..]
+                .strip_prefix('-')
+                .and_then(|rest| rest.chars().next())
+                .filter(|end| *end != ']');
+            if let Some(end) = range_end {
                 self.position += 1;
-                let end = self.atom();
+                let end = self.atom(end);
                 self.range(&start, &end);
             } else if start.is_surrogate() {
                 self.remove(start.span);
@@ -149,16 +152,9 @@ impl<'a> Scanner<'a> {
         }
     }
 
-    /// The atom at the current position, a character or an escape.
-    fn atom(&mut self) -> Atom {
+    /// The atom at the current position, which holds `c`: a character or an escape.
+    fn atom(&mut self, c: char) -> Atom {
         let start = self.position;
-        let Some(c) = self.peek() else {
-            return Atom {
-                span: start..start,
-                value: None,
-                pair: false,
-            };
-        };
         self.position += c.len_utf8();
         if c != '\\' {
             return Atom {

@@ -708,6 +708,7 @@ fn obj_str_number(node: PyNode<'_>) -> Option<Number> {
     Number::from_str(number_text(node)?.to_str().ok()?).ok()
 }
 
+/// The number `node` holds, for a node already classified as one.
 fn number_of(node: PyNode<'_>) -> Option<Number> {
     match object_type(node) {
         ObjType::Int => {
@@ -724,11 +725,6 @@ fn number_of(node: PyNode<'_>) -> Option<Number> {
             crate::numeric::number_from_f64(value)
         }
         ObjType::Decimal => obj_str_number(node),
-        ObjType::Enum => number_of(resolved(node)),
-        ObjType::Unknown => {
-            record_unsupported(node);
-            None
-        }
         _ => None,
     }
 }
@@ -781,9 +777,9 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Value {
     }
 }
 
-fn key_to_string(key: PyNode<'_>) -> String {
+/// The text of a key whose class is not `str` itself.
+fn other_key_to_string(key: PyNode<'_>) -> String {
     match object_type(key) {
-        ObjType::Str => str_ref(key).unwrap_or_default().to_owned(),
         ObjType::Enum if is_str_instance(key) => {
             let value = resolved(key);
             if object_type(value) == ObjType::Str {
@@ -1093,7 +1089,7 @@ impl<'py> Iterator for PyMembers<'py> {
         let name = if unsafe { ffi::Py_TYPE(key) } == types(py).str_ {
             Cow::Borrowed(unsafe { str_ref_ptr(key) }.unwrap_or(""))
         } else {
-            Cow::Owned(key_to_string(unsafe { Borrowed::from_ptr(py, key) }))
+            Cow::Owned(other_key_to_string(unsafe { Borrowed::from_ptr(py, key) }))
         };
         let value = unsafe { Borrowed::from_ptr(py, value) };
         Some((name, value))
@@ -1137,7 +1133,7 @@ impl<'py> Object<'py, Pyo3> for Borrowed<'py, 'py, PyDict> {
                     None => Pyo3::with_string_node(buffer, "", &mut f),
                 }
             } else {
-                let name = key_to_string(unsafe { Borrowed::from_ptr(py, key) });
+                let name = other_key_to_string(unsafe { Borrowed::from_ptr(py, key) });
                 Pyo3::with_string_node(buffer, &name, &mut f)
             };
             if let ControlFlow::Break(value) = flow {
@@ -1309,7 +1305,7 @@ fn equal_typed(
             let mut cursor = DictCursor::new(unsafe { left.cast_unchecked::<PyDict>() });
             while let Some((key, value)) = cursor.next() {
                 let key_node = unsafe { Borrowed::from_ptr(left.py(), key) };
-                // Legal keys hash as their JSON name, so lookup agrees with `key_to_string`.
+                // Legal keys hash as their JSON name, so lookup agrees with `other_key_to_string`.
                 if !key_is_usable(key_node) {
                     record_unusable_key(key_node);
                     return false;
@@ -1343,14 +1339,8 @@ fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) {
         ObjType::Null => state.write_u32(3_221_225_473),
         ObjType::Bool => (node.as_ptr() == types(node.py()).true_).hash(state),
         ObjType::Int | ObjType::Float | ObjType::Decimal => {
-            if let Some(number) = number_of(node) {
-                if let Some(number) = number.as_f64() {
-                    crate::unique::number_bits(number).hash(state);
-                } else if let Some(number) = number.as_u64() {
-                    number.hash(state);
-                } else if let Some(number) = number.as_i64() {
-                    number.hash(state);
-                }
+            if let Some(number) = number_of(node).and_then(|number| number.as_f64()) {
+                crate::unique::number_bits(number).hash(state);
             }
         }
         ObjType::Str => str_ref(node).unwrap_or_default().hash(state),

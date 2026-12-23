@@ -40,93 +40,26 @@ enum DecimalKind {
     Fractional,
 }
 
+/// The kind of a `Decimal` from the text `str` gives for it.
 #[inline]
-fn classify_decimal_kind(bytes: &[u8]) -> DecimalKind {
-    if bytes.is_empty() {
-        return DecimalKind::Fractional;
-    }
-
-    let mut idx = 0;
-    if matches!(bytes[idx], b'+' | b'-') {
-        idx += 1;
-        if idx == bytes.len() {
-            return DecimalKind::Fractional;
-        }
-    }
-
+fn classify_decimal_kind(text: &str) -> DecimalKind {
+    let unsigned = text.strip_prefix('-').unwrap_or(text);
     // Decimal string specials are ascii words: NaN / sNaN / Infinity.
-    if bytes[idx].is_ascii_alphabetic() {
+    if unsigned.starts_with(|first: char| first.is_ascii_alphabetic()) {
         return DecimalKind::Special;
     }
-
-    let mut seen_digit = false;
-    let mut seen_dot = false;
-    let mut frac_digits: i64 = 0;
-    let mut suffix_zeros: i64 = 0;
-    let mut all_digits_zero = true;
-
-    while idx < bytes.len() {
-        let byte = bytes[idx];
-        if byte.is_ascii_digit() {
-            seen_digit = true;
-            if byte == b'0' {
-                suffix_zeros = suffix_zeros.saturating_add(1);
-            } else {
-                suffix_zeros = 0;
-                all_digits_zero = false;
-            }
-            if seen_dot {
-                frac_digits = frac_digits.saturating_add(1);
-            }
-            idx += 1;
-            continue;
-        }
-        if byte == b'.' && !seen_dot {
-            seen_dot = true;
-            idx += 1;
-            continue;
-        }
-        break;
+    let (digits, exponent) = unsigned.split_once(['E', 'e']).unwrap_or((unsigned, "0"));
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    // Digits left after the decimal point once the exponent moves it.
+    let shifted = exponent.parse::<i64>().map_or(i64::MAX, |exponent| {
+        (fraction.len() as i64).saturating_sub(exponent)
+    });
+    let zeros = |digits: &str| digits.len() - digits.trim_end_matches('0').len();
+    let mut trailing = zeros(fraction);
+    if trailing == fraction.len() {
+        trailing += zeros(whole);
     }
-
-    if !seen_digit {
-        return DecimalKind::Fractional;
-    }
-
-    let mut exponent: i64 = 0;
-    if idx < bytes.len() && matches!(bytes[idx], b'e' | b'E') {
-        idx += 1;
-        let mut negative = false;
-        if idx < bytes.len() && matches!(bytes[idx], b'+' | b'-') {
-            negative = bytes[idx] == b'-';
-            idx += 1;
-        }
-        let mut has_exp_digit = false;
-        while idx < bytes.len() && bytes[idx].is_ascii_digit() {
-            has_exp_digit = true;
-            exponent = exponent
-                .saturating_mul(10)
-                .saturating_add(i64::from(bytes[idx] - b'0'));
-            idx += 1;
-        }
-        if !has_exp_digit {
-            return DecimalKind::Fractional;
-        }
-        if negative {
-            exponent = -exponent;
-        }
-    }
-
-    if idx != bytes.len() {
-        return DecimalKind::Fractional;
-    }
-
-    if exponent >= frac_digits {
-        return DecimalKind::Integral;
-    }
-
-    let required_zeros = frac_digits.saturating_sub(exponent);
-    if all_digits_zero || suffix_zeros >= required_zeros {
+    if trailing == whole.len() + fraction.len() || trailing as i64 >= shifted {
         DecimalKind::Integral
     } else {
         DecimalKind::Fractional
@@ -174,8 +107,7 @@ where
 
     // Classify from string representation in one pass:
     // special values -> null, integral values -> integer path.
-    let bytes = slice.as_bytes();
-    match classify_decimal_kind(bytes) {
+    match classify_decimal_kind(slice) {
         DecimalKind::Special => {
             unsafe { ffi::Py_DECREF(str_obj) };
             serializer.serialize_unit()

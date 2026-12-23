@@ -278,9 +278,8 @@ struct Walk<F: Json> {
     path: Vec<usize>,
     /// A cycle was cut below the schema collecting now, so what it contributes depends on the path.
     cut: bool,
-    /// Contributions of schemas reached along several paths, `None` if they depend on the instance
-    /// in a way parts cannot express.
-    done: AHashMap<usize, Option<Relative<F>>>,
+    /// Contributions of schemas reached along several paths.
+    done: AHashMap<usize, Relative<F>>,
 }
 
 impl<F: Json> Walk<F> {
@@ -595,14 +594,9 @@ impl<F: Json> PropertyValidators<F> {
         walk: &mut Walk<F>,
     ) -> bool {
         let id = std::ptr::from_ref(self) as usize;
-        if let Some(done) = walk.done.get(&id) {
-            return match done {
-                Some(relative) => {
-                    relative.add_to(out, conditions, collected);
-                    true
-                }
-                None => false,
-            };
+        if let Some(relative) = walk.done.get(&id) {
+            relative.add_to(out, conditions, collected);
+            return true;
         }
         let mut relative = Relative {
             evaluated: StaticEvaluated::default(),
@@ -621,9 +615,9 @@ impl<F: Json> PropertyValidators<F> {
         walk.cut |= cut;
         if collected_all {
             relative.add_to(out, conditions, collected);
-        }
-        if !cut {
-            walk.done.insert(id, collected_all.then_some(relative));
+            if !cut {
+                walk.done.insert(id, relative);
+            }
         }
         collected_all
     }
@@ -816,46 +810,6 @@ impl<F: Json> PropertyValidators<F> {
             evaluated,
         });
         true
-    }
-
-    /// Collects evaluated properties into `out`; `false` if any applicator makes the set
-    /// instance-dependent. `root` skips the `unevaluatedProperties` being optimized.
-    fn collect_static(
-        &self,
-        root: bool,
-        out: &mut StaticEvaluated,
-        visited: &mut Vec<usize>,
-    ) -> bool {
-        if !self.any_of.is_empty()
-            || !self.one_of.is_empty()
-            || !self.dependent.is_empty()
-            || self.conditional.is_some()
-            || self.dynamic_ref.is_some()
-            || self.recursive_ref.is_some()
-            || (!root && self.unevaluated.is_some())
-        {
-            return false;
-        }
-        // A cycle returns to a node already folded into `out`.
-        let id = std::ptr::from_ref(self) as usize;
-        if visited.contains(&id) {
-            return true;
-        }
-        visited.push(id);
-
-        out.names.extend(self.properties.iter().cloned());
-        out.patterns.extend(&self.pattern_properties);
-        out.saturated |= self.additional.is_some();
-
-        for (_, branch) in &self.all_of {
-            if !branch.collect_static(false, out, visited) {
-                return false;
-            }
-        }
-        match &self.ref_ {
-            Some(ref_) => ref_.validators.get().collect_static(false, out, visited),
-            None => true,
-        }
     }
 
     /// Core implementation for marking evaluated properties.
@@ -1538,7 +1492,6 @@ pub(crate) struct UnevaluatedPropertiesValidator<F: Json = SerdeJson> {
     /// The sibling `properties`, which `is_valid` checks in its own walk instead of `properties`.
     own: Option<SmallPropertiesValidator<F>>,
     /// Filled on first use: `$ref` targets are wired up only after compilation.
-    static_evaluated: OnceLock<Option<StaticEvaluated>>,
     contributions: OnceLock<Option<Contributions<F>>>,
     report_contributions: OnceLock<Option<Contributions<F>>>,
 }
@@ -1557,18 +1510,6 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
 
     /// Only for callers that need the true/false result. A failing `allOf` branch fails the
     /// schema anyway, so including it cannot change that result, but it can drop errors.
-    fn static_evaluated(&self) -> Option<&StaticEvaluated> {
-        self.static_evaluated
-            .get_or_init(|| {
-                let mut evaluated = StaticEvaluated::default();
-                self.validators
-                    .collect_static(true, &mut evaluated, &mut Vec::new())
-                    .then(|| evaluated.freeze())
-            })
-            .as_ref()
-    }
-
-    /// Only for callers that need the true/false result, as [`Self::static_evaluated`].
     fn contributions(&self) -> Option<&Contributions<F>> {
         self.contributions
             .get_or_init(|| self.collect_contributions(Marking::Verdict))
@@ -1653,7 +1594,6 @@ impl UnevaluatedPropertiesValidator {
             location: ctx.location().join("unevaluatedProperties"),
             validators,
             own,
-            static_evaluated: OnceLock::new(),
             contributions: OnceLock::new(),
             report_contributions: OnceLock::new(),
         }))
@@ -1736,28 +1676,6 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                                 && part.evaluated.covers(property, ctx, MatchSite::schema)
                         })
                     {
-                        continue;
-                    }
-                    match &self.validators.unevaluated {
-                        Some(schema) if schema.is_valid(&value, ctx) => {}
-                        _ => return false,
-                    }
-                }
-                return true;
-            }
-            if let Some(evaluated) = self.static_evaluated() {
-                if evaluated.saturated {
-                    return self.own_valid(instance, ctx);
-                }
-                for (property, value) in object.members() {
-                    let property = property.as_ref();
-                    if let Some(node) = self.own_node(property) {
-                        if !node.is_valid_child(&value, ctx) {
-                            return false;
-                        }
-                        continue;
-                    }
-                    if evaluated.covers(property, ctx, MatchSite::schema) {
                         continue;
                     }
                     match &self.validators.unevaluated {

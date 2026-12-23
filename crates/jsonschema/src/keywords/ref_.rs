@@ -2130,7 +2130,6 @@ mod tests {
 
     #[test]
     fn test_dependencies_with_array_form() {
-        // Tests NodeValidators::Array branch via dependencies with array form
         let schema = json!({
             "dependencies": {
                 "foo": ["bar", "baz"]
@@ -2153,7 +2152,6 @@ mod tests {
 
     #[test]
     fn test_dependent_required_array_form() {
-        // Tests NodeValidators::Array branch via dependentRequired (Draft 2019-09+)
         let schema = json!({
             "$schema": "https://json-schema.org/draft/2019-09/schema",
             "dependentRequired": {

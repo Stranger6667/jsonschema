@@ -193,12 +193,6 @@ impl From<BuiltinKeyword> for Keyword {
     }
 }
 
-impl fmt::Display for Keyword {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
 /// Returns the execution priority for a keyword (lower = execute first).
 /// This enables "fail fast" by running cheap validators before expensive ones.
 ///

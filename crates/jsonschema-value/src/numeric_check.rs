@@ -92,15 +92,6 @@ where
 }
 
 #[cfg(feature = "arbitrary-precision")]
-#[inline]
-fn infinity_cmp(op: BoundOp, is_negative: bool) -> bool {
-    match op {
-        BoundOp::Gte | BoundOp::Gt => !is_negative,
-        BoundOp::Lte | BoundOp::Lt => is_negative,
-    }
-}
-
-#[cfg(feature = "arbitrary-precision")]
 fn holds(op: BoundOp, ordering: std::cmp::Ordering) -> bool {
     match op {
         BoundOp::Lt => ordering.is_lt(),
@@ -164,17 +155,12 @@ fn check_bigint_bound(op: BoundOp, limit: &num_bigint::BigInt, value: &Number) -
         };
     }
 
-    if let Some(instance_bigfrac) = numeric::bignum::try_parse_bigfraction(value) {
-        let limit_frac = numeric::bignum::whole(limit.clone());
-        return match op {
-            BoundOp::Lt => instance_bigfrac < limit_frac,
-            BoundOp::Lte => instance_bigfrac <= limit_frac,
-            BoundOp::Gt => instance_bigfrac > limit_frac,
-            BoundOp::Gte => instance_bigfrac >= limit_frac,
-        };
-    }
-
-    infinity_cmp(op, value.as_str().starts_with('-'))
+    numeric::bignum::try_parse_bigfraction(value).is_some_and(|instance_bigfrac| {
+        holds(
+            op,
+            instance_bigfrac.cmp(&numeric::bignum::whole(limit.clone())),
+        )
+    })
 }
 
 #[cfg(feature = "arbitrary-precision")]

@@ -448,20 +448,6 @@ impl PartialEq for Document {
     }
 }
 
-impl Ord for Document {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.definitions
-            .cmp(&other.definitions)
-            .then_with(|| self.root.cmp(&other.root))
-    }
-}
-
-impl PartialOrd for Document {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
 /// A canonicalized schema, with the document its references resolve through.
 #[derive(Clone, Debug)]
 pub struct CanonicalSchema {

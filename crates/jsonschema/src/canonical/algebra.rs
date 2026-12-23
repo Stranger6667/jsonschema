@@ -3640,7 +3640,15 @@ fn narrow_branch_entries(
                 .as_slice()
                 .iter()
                 .filter(|alternative| {
-                    !alternative_is_covered(branches, index, slot, key, alternative, ctx)
+                    !alternative_is_covered(
+                        branches,
+                        index,
+                        slot,
+                        leaf.get(),
+                        key,
+                        alternative,
+                        ctx,
+                    )
                 })
                 .cloned()
                 .collect();
@@ -3665,21 +3673,19 @@ fn narrow_branch_entries(
     Some(conjoin(rebuilt, ctx))
 }
 
-/// Whether the values one alternative adds - this branch with the entry pinned to it - are all held
-/// by a sibling.
+/// Whether the values one alternative adds - this branch with the entry of `leaf`, its member at
+/// `slot`, pinned to it - are all held by a sibling.
 fn alternative_is_covered(
     branches: &[Schema],
     index: usize,
     slot: usize,
+    leaf: &ObjectLeaf,
     key: &Arc<str>,
     alternative: &Schema,
     ctx: &CanonicalizationContext,
 ) -> bool {
     let mut restricted = all_of_members(&branches[index]).to_vec();
-    let SchemaKind::Object(leaf) = restricted[slot].kind() else {
-        return false;
-    };
-    let mut pinned = leaf.get().clone();
+    let mut pinned = leaf.clone();
     pinned
         .properties
         .insert(Arc::clone(key), alternative.clone());

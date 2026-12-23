@@ -63,11 +63,9 @@ impl<'a> Iterator for ChildIterInner<'a> {
     type Item = &'a Value;
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            ChildIterInner::Once(_) => {
-                let ChildIterInner::Once(value) = std::mem::replace(self, ChildIterInner::Empty)
-                else {
-                    unreachable!()
-                };
+            ChildIterInner::Once(value) => {
+                let value = *value;
+                *self = ChildIterInner::Empty;
                 Some(value)
             }
             ChildIterInner::Array(iter) => iter.next(),

@@ -144,24 +144,26 @@ impl OtherDrafts {
     /// A draft after 4 means the same by both, and its own documents say `integer`.
     // e.g.  2020-12: {"type": "number", "multipleOf": 1, "minimum": 0}
     //       =>  {"type": "integer", "minimum": 0}
-    fn naming_integers(&self, written: Value, leaf: &NumberLeaf, draft: Draft) -> Value {
+    fn naming_integers(
+        &self,
+        mut written: Map<String, Value>,
+        leaf: &NumberLeaf,
+        draft: Draft,
+    ) -> Value {
         let whole_only = leaf
             .multiple_of
             .sole()
             .is_some_and(BoundRational::accepts_only_whole);
-        let Value::Object(mut map) = written else {
-            return written;
-        };
         if !matches!(draft, Draft::Draft4)
             && self.integers == IntegerRule::WrittenWithoutFraction
             && whole_only
         {
-            map.insert("type".into(), Value::String("integer".into()));
-            if map.get("multipleOf").and_then(Value::as_u64) == Some(1) {
-                map.remove("multipleOf");
+            written.insert("type".into(), Value::String("integer".into()));
+            if written.get("multipleOf").and_then(Value::as_u64) == Some(1) {
+                written.remove("multipleOf");
             }
         }
-        Value::Object(map)
+        Value::Object(written)
     }
 
     /// `kind` as a Draft 4 resource where it tells `1` from `1.0` and the draft around it cannot.
@@ -194,13 +196,10 @@ impl OtherDrafts {
     //       =>  {"$id": "urn:jsonschema:asserted-format:0",
     //            "$schema": "http://json-schema.org/draft-07/schema#",
     //            "type": "string", "format": "ipv4"}
-    fn asserting(&self, written: Value, leaf: &StringLeaf, draft: Draft) -> Value {
+    fn asserting(&self, written: Map<String, Value>, leaf: &StringLeaf, draft: Draft) -> Value {
         if asserts_keywords_of(leaf, draft, self.asserted) {
-            return written;
+            return Value::Object(written);
         }
-        let Value::Object(map) = written else {
-            return written;
-        };
         let asserting = asserting_draft(leaf);
         debug_assert!(
             asserting.is_some(),
@@ -211,7 +210,7 @@ impl OtherDrafts {
         } else {
             ASSERTED_FORMAT_PREFIX
         };
-        self.resource(map, prefix, asserting.unwrap_or(Draft::Draft7))
+        self.resource(written, prefix, asserting.unwrap_or(Draft::Draft7))
     }
 }
 
@@ -687,7 +686,7 @@ const fn definition_keyword(draft: Draft) -> &'static str {
 /// Emit a string leaf as `{"type":"string"}` plus its length bounds and keywords. A single pattern
 /// or format is inline; the rest become `allOf` branches, since one leaf holds only one `pattern`,
 /// one `format`, and one `not`.
-fn emit_string(leaf: &StringLeaf) -> Value {
+fn emit_string(leaf: &StringLeaf) -> Map<String, Value> {
     debug_assert!(
         leaf.excluded_formats
             .iter()
@@ -793,12 +792,12 @@ fn emit_string(leaf: &StringLeaf) -> Value {
     if !all_of.is_empty() {
         map.insert("allOf".into(), Value::Array(all_of));
     }
-    Value::Object(map)
+    map
 }
 
 /// Emit a number leaf as `{"type":"number"}` plus its interval bounds, using the exclusive keyword
 /// for an endpoint the interval excludes.
-fn emit_number(leaf: &NumberLeaf, draft: Draft) -> Value {
+fn emit_number(leaf: &NumberLeaf, draft: Draft) -> Map<String, Value> {
     debug_assert!(
         !leaf.excludes_integers || matches!(draft, Draft::Draft4),
         "the integer exclusion survives normalization only under Draft 4"
@@ -831,7 +830,7 @@ fn emit_number(leaf: &NumberLeaf, draft: Draft) -> Value {
         &leaf.not_multiple_of,
         leaf.excludes_integers,
     );
-    Value::Object(map)
+    map
 }
 
 /// Emit an array leaf as `{"type":"array"}` plus its length bounds, distinctness and element schemas.

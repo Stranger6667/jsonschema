@@ -57,34 +57,26 @@ pub fn equal_numbers<L: crate::JsonNumber>(left: &L, right: &serde_json::Number)
         if bignum::exceeds_digit_budget(&left_text) || bignum::exceeds_digit_budget(right_text) {
             return bignum::Decimal::parse(&left_text) == bignum::Decimal::parse(right_text);
         }
-        // Check BigInt/BigFraction first to avoid precision loss from f64 conversion
+        // Within the budget a number is an `i64`, a BigInt or a BigFraction, checked before `f64` to
+        // avoid its precision loss.
         if let Some(left_bigint) = bignum::try_parse_bigint(&left.to_number()) {
             if let Some(right_bigint) = bignum::try_parse_bigint(right) {
                 left_bigint == right_bigint
-            } else if let Some(b) = right.as_u64() {
-                left_bigint == num_bigint::BigInt::from(b)
             } else if let Some(b) = right.as_i64() {
                 left_bigint == num_bigint::BigInt::from(b)
-            } else if let Some(right_frac) = bignum::try_parse_bigfraction(right) {
-                bignum::whole(left_bigint) == right_frac
-            } else if let Some(b) = right.as_f64() {
-                bignum::whole(left_bigint) == BigFraction::from(b)
             } else {
-                unreachable!("Right is not parseable as any numeric type - should not happen for valid JSON numbers")
+                bignum::try_parse_bigfraction(right)
+                    .is_some_and(|right_frac| bignum::whole(left_bigint) == right_frac)
             }
         } else if let Some(left_frac) = bignum::try_parse_bigfraction(&left.to_number()) {
             if let Some(right_frac) = bignum::try_parse_bigfraction(right) {
                 left_frac == right_frac
             } else if let Some(right_bigint) = bignum::try_parse_bigint(right) {
                 left_frac == bignum::whole(right_bigint)
-            } else if let Some(b) = right.as_u64() {
-                left_frac == BigFraction::from(b)
-            } else if let Some(b) = right.as_i64() {
-                left_frac == BigFraction::from(b)
-            } else if let Some(b) = right.as_f64() {
-                left_frac == BigFraction::from(b)
             } else {
-                unreachable!("Right is not parseable as any numeric type - should not happen for valid JSON numbers")
+                right
+                    .as_i64()
+                    .is_some_and(|b| left_frac == BigFraction::from(b))
             }
         } else if let Some(a) = left.as_u64() {
             num_cmp!(a, right)
