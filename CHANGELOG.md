@@ -16,6 +16,7 @@
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.

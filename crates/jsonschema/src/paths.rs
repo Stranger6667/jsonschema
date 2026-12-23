@@ -7,7 +7,8 @@ use std::{
 };
 
 use referencing::{
-    unescape_segment, write_escaped_str, write_index, JsonPointerNode, JsonPointerSegment,
+    parse_index, unescape_segment, write_escaped_str, write_index, JsonPointerNode,
+    JsonPointerSegment,
 };
 
 use crate::keywords::Keyword;
@@ -701,8 +702,8 @@ impl Location {
     /// An empty property name is a segment of its own: `/` has one segment, the property `""`.
     pub fn segments(&self) -> impl Iterator<Item = LocationSegment<'_>> + Clone {
         self.as_str().split('/').skip(1).map(|p| {
-            p.parse::<usize>().map_or_else(
-                |_| LocationSegment::Property(unescape_segment(p)),
+            parse_index(p).map_or_else(
+                || LocationSegment::Property(unescape_segment(p)),
                 LocationSegment::Index,
             )
         })
@@ -859,6 +860,12 @@ mod tests {
         LocationSegment::from("b"),
         LocationSegment::from("")
     ]; "empty properties between and after others")]
+    #[test_case("/0/01/+1/10", &[
+        LocationSegment::Index(0),
+        LocationSegment::from("01"),
+        LocationSegment::from("+1"),
+        LocationSegment::Index(10)
+    ]; "names with a leading zero or plus between indices")]
     fn test_into_iter(location: &str, expected_segments: &[LocationSegment]) {
         let loc = Location(Arc::from(location.to_string()));
         assert_eq!(loc.into_iter().collect::<Vec<_>>(), expected_segments);
