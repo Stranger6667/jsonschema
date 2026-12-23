@@ -3053,6 +3053,13 @@ RSpec.describe "Masking" do
       expect(error.message).to include("[MASKED]")
     end
   end
+
+  it "masks property names rejected by propertyNames" do
+    errors = JSONSchema.each_error({ "propertyNames" => { "maxLength" => 3 } }, { "abcd" => 1 }, mask: "***").to_a
+    expect(errors.map { |error| [error.message, error.kind.value] }).to eq(
+      [["*** is longer than 3 characters", { error: "*** is longer than 3 characters" }]]
+    )
+  end
 end
 
 RSpec.describe "Native instance validation" do

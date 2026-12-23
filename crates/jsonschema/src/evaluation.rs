@@ -283,6 +283,10 @@ fn to_u32(position: usize) -> u32 {
 /// Formats into a stack buffer first, so a message that fits `MESSAGE_BUFFER` is allocated once
 /// at its final length instead of growing through every power of two below it.
 fn render_message(error: &ValidationError<'_>) -> (String, Masked) {
+    // The message is the nested error's, whose instance is the name.
+    if let ValidationErrorKind::PropertyNames { error } = error.kind() {
+        return render_message(error);
+    }
     let written = Cell::new(0);
     let span = Cell::new(None);
     let mut writer = MessageWriter {

@@ -72,6 +72,15 @@ def test_masking_with_multiple_errors():
     assert all("123" not in str(error) and "invalid" not in str(error) for error in errors)
 
 
+def test_masking_property_names():
+    validator = jsonschema_rs.validator_for({"propertyNames": {"maxLength": 3}}, mask="***")
+
+    (error,) = validator.iter_errors({"abcd": 1})
+
+    assert error.message == "*** is longer than 3 characters"
+    assert error.kind.error.message == "*** is longer than 3 characters"
+
+
 SCHEMA = {"properties": {"password": {"minLength": 8}, "code": {"type": "integer"}}}
 
 
