@@ -8,7 +8,7 @@ use jsonschema::{
     paths::{Location, LocationSegment},
     Draft, Evaluation, OutputUnit, Registry, ValidationError, Validator,
 };
-use referencing::{uri, Resolved, Resolver};
+use referencing::{parse_index, uri, Resolved, Resolver};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -473,9 +473,9 @@ impl<'r> Checker<'r> {
         if segments != reached.segments {
             let message = format!("`{path}` is listed as {segments:?}");
             let without_values: Vec<_> = tokens(path.as_str())
-                .map(|token| match token.parse() {
-                    Ok(index) => LocationSegment::Index(index),
-                    Err(_) => LocationSegment::Property(token.into()),
+                .map(|token| match parse_index(&token) {
+                    Some(index) => LocationSegment::Index(index),
+                    None => LocationSegment::Property(token.into()),
                 })
                 .collect();
             let kind = if segments == without_values {
