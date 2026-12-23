@@ -19,6 +19,7 @@
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
+- `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 
 ### Performance
