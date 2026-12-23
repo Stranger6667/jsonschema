@@ -185,7 +185,7 @@ validator = JSONSchema.validator_for(
 
 Each custom keyword class must implement:
 - `initialize(parent_schema, value, schema_path)`: called once when the validator is built
-- `validate(instance)`: raise to reject the value, return to accept it
+- `validate(instance)`: raise a `StandardError` to reject the value, return to accept it
 
 To report several problems from one keyword, also implement `iter_errors(instance)` returning an array of exceptions. `each_error` yields each of them. Without it, `each_error` yields the single error from `validate`:
 

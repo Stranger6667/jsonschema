@@ -5,6 +5,7 @@
 ### Fixed
 
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.
 - `JSONSchema.canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `contains` widened beside its `maxContains`.

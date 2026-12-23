@@ -3,6 +3,7 @@
 require "spec_helper"
 require "bigdecimal"
 require "tempfile"
+require "timeout"
 require "weakref"
 require_relative "support/codegen_backend"
 
@@ -3076,6 +3077,124 @@ RSpec.describe "A custom keyword that raises" do
     errors = JSONSchema.validator_for({ "k" => 1 }, keywords: { "k" => keyword }).each_error(1).to_a
     expect(errors.map { |e| [e.message, e.cause.class, e.cause.message] })
       .to eq([["first", RuntimeError, "first"], ["second", RuntimeError, "second"]])
+  end
+end
+
+RSpec.describe "A custom keyword that leaves its method without a StandardError" do
+  def keyword(method, &body)
+    base = Class.new do
+      define_method(:initialize) { |*| nil }
+      define_method(:validate) { |_instance| nil }
+    end
+    Class.new(base) { define_method(method, &body) }
+  end
+
+  def outcome(&block)
+    catch(:done, &block)
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    [e.class, e.message]
+  end
+
+  exits = {
+    "throw" => [->(*) { throw :done, 7 }, 7],
+    "Interrupt" => [->(*) { raise Interrupt, "stop" }, [Interrupt, "stop"]]
+  }
+  targets = {
+    "JSONSchema" => ->(name, keywords, &block) { JSONSchema.public_send(name, { "k" => 1 }, 1, keywords: keywords, &block) },
+    "Validator" => lambda { |name, keywords, &block|
+      JSONSchema.validator_for({ "k" => 1 }, keywords: keywords).public_send(name, 1, &block)
+    },
+    "JsonTextValidator" => lambda { |name, keywords, &block|
+      JSONSchema::JsonTextValidator.new({ "k" => 1 }, keywords: keywords).public_send(name, "1", &block)
+    }
+  }
+  ignore_error = ->(_error) {}
+
+  exits.each do |exit_name, (body, expected)|
+    targets.each do |target_name, call|
+      [[:valid?, nil], [:validate!, nil], [:each_error, nil], [:each_error, ignore_error], [:evaluate, nil]].each do |name, block|
+        it "passes #{exit_name} from validate through #{target_name} #{name}#{' with a block' if block}" do
+          keywords = { "k" => keyword(:validate, &body) }
+          expect(outcome { call.call(name, keywords, &block) }).to eq(expected)
+        end
+      end
+
+      [nil, ignore_error].each do |block|
+        it "passes #{exit_name} from iter_errors through #{target_name} each_error#{' with a block' if block}" do
+          keywords = { "k" => keyword(:iter_errors, &body) }
+          expect(outcome { call.call(:each_error, keywords, &block) }).to eq(expected)
+        end
+      end
+    end
+
+    {
+      "validator_for" => ->(keywords) { JSONSchema.validator_for({ "k" => 1 }, keywords: keywords) },
+      "validator_map_for" => ->(keywords) { JSONSchema.validator_map_for({ "k" => 1 }, keywords: keywords) },
+      "validator_at" => lambda { |keywords|
+        registry = JSONSchema::Registry.new([["https://example.com/s", { "k" => 1 }]])
+        JSONSchema.validator_at("https://example.com/s", "", registry: registry, keywords: keywords)
+      },
+      "Draft7Validator" => ->(keywords) { JSONSchema::Draft7Validator.new({ "k" => 1 }, keywords: keywords) },
+      "JsonTextValidator" => ->(keywords) { JSONSchema::JsonTextValidator.new({ "k" => 1 }, keywords: keywords) },
+      "valid?" => ->(keywords) { JSONSchema.valid?({ "k" => 1 }, 1, keywords: keywords) }
+    }.each do |target_name, build|
+      it "passes #{exit_name} from the constructor through #{target_name}" do
+        expect(outcome { build.call({ "k" => keyword(:initialize, &body) }) }).to eq(expected)
+      end
+    end
+  end
+
+  {
+    "exit" => [->(*) { exit }, [SystemExit, "exit"]],
+    "NotImplementedError" => [->(*) { raise NotImplementedError, "later" }, [NotImplementedError, "later"]]
+  }.each do |exit_name, (body, expected)|
+    it "passes #{exit_name} through" do
+      expect(outcome { JSONSchema.valid?({ "k" => 1 }, 1, keywords: { "k" => keyword(:validate, &body) }) }).to eq(expected)
+    end
+  end
+
+  it "is interrupted by Timeout.timeout" do
+    validator = JSONSchema.validator_for({ "k" => 1 }, keywords: { "k" => keyword(:validate) { |_instance| sleep } })
+    expect { Timeout.timeout(0.05) { validator.valid?(1) } }.to raise_error(Timeout::Error, "execution expired")
+  end
+
+  it "reports an explicitly raised Timeout::Error as a failure" do
+    keywords = { "k" => keyword(:validate) { |_instance| raise Timeout::Error, "slow" } }
+    expect { JSONSchema.validate!({ "k" => 1 }, 1, keywords: keywords) }
+      .to raise_error(JSONSchema::ValidationError, "slow") { |e| expect(e.cause).to be_a(Timeout::Error) }
+  end
+
+  it "ends a killed thread" do
+    validator = JSONSchema.validator_for({ "k" => 1 }, keywords: { "k" => keyword(:validate) { |_instance| Thread.exit } })
+    continued = false
+    Thread.new do
+      validator.valid?(1)
+      continued = true
+    end.join
+    expect(continued).to be false
+  end
+
+  it "passes a throw through when another value cannot be read" do
+    schema = { "properties" => { "a" => { "type" => "string" }, "b" => { "k" => 1 } } }
+    keywords = { "k" => keyword(:validate) { |_instance| throw :done, 7 } }
+    expect(outcome { JSONSchema.each_error(schema, { "a" => Object.new, "b" => 1 }, keywords: keywords) }).to eq(7)
+  end
+
+  it "passes a throw from the text of an iter_errors item through" do
+    item = Class.new { define_method(:to_s) { throw :done, 7 } }.new
+    keywords = { "k" => keyword(:iter_errors) { |_instance| [item] } }
+    expect(outcome { JSONSchema.each_error({ "k" => 1 }, 1, keywords: keywords) }).to eq(7)
+  end
+
+  it "leaves the cause of a later failure unaffected" do
+    keywords = {
+      "a" => keyword(:validate) { |_instance| raise ArgumentError, "a" },
+      "b" => keyword(:validate) { |_instance| throw :done, 7 },
+      "c" => keyword(:validate) { |_instance| raise KeyError, "c" }
+    }
+    expect(outcome { JSONSchema.each_error({ "a" => 1, "b" => 1 }, 1, keywords: keywords) }).to eq(7)
+    errors = JSONSchema.each_error({ "c" => 1 }, 1, keywords: keywords)
+    expect(errors.map { |e| [e.cause.class, e.cause.message] }).to eq([[KeyError, "c"]])
   end
 end
 
