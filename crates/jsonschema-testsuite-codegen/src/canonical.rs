@@ -4,8 +4,9 @@ use heck::ToSnakeCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::{value::RawValue, Value};
+use testsuite_internal::files;
 
-use crate::{files, idents};
+use crate::idents;
 
 /// Generate one module per `*.json` file under `path`, with one `#[test]` per case.
 pub(crate) fn generate(path: &str, runner: &syn::Ident) -> Result<TokenStream, String> {

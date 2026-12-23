@@ -6,7 +6,6 @@ use syn::{parse_macro_input, ItemFn};
 mod annotation;
 mod backend_generator;
 mod canonical;
-mod files;
 mod generator;
 mod idents;
 mod loader;

@@ -1,6 +1,9 @@
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub mod files;
+pub mod loader;
+
 /// A suite file: related test cases, usually for one keyword.
 #[derive(Debug, serde::Deserialize)]
 pub struct SuiteFile {

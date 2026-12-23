@@ -519,6 +519,7 @@ fn test_dereference(schema: Value, expected: Value) {
 #[test_case(json!({"items": false}), json!({"prefixItems": [{}]}); "items_beside_prefix_items")]
 #[test_case(json!({"then": {"minimum": 0}}), json!({"if": {"type": "number"}}); "then_beside_if")]
 #[test_case(json!({"contains": {"type": "string"}}), json!({"minContains": 2}); "contains_beside_min_contains")]
+#[test_case(json!({"type": "number"}), json!({"custom": 1}); "custom_keyword")]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference_keeps_target_apart_from_validating_siblings(target: Value, siblings: Value) {
     let mut schema = json!({"$defs": {"target": target.clone()}, "$ref": "#/$defs/target"});

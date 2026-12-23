@@ -3,8 +3,7 @@ use std::fs;
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use serde_json::Value;
-
-use crate::loader;
+use testsuite_internal::loader;
 
 /// One validator per suite case for the given backend, and the table entry that finds it by id.
 pub(crate) fn generate(

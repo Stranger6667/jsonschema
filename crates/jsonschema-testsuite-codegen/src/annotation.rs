@@ -3,8 +3,7 @@ use std::{collections::HashSet, fs, path::Path};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
-
-use crate::{files, loader};
+use testsuite_internal::{files, loader};
 
 /// Cases of the annotation suite run under the newest dialect this crate implements.
 const LATEST_DIALECT: u32 = 2020;

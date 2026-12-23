@@ -75,7 +75,7 @@ fn generate_nested_structure(
                     let external_schemas = quote! { vec![#(#external_schemas),*] };
 
                     let (validate_formats_attr, validate_formats) =
-                        match loader::validate_formats(case) {
+                        match testsuite_internal::loader::validate_formats(case) {
                             Some(value) => (
                                 quote! { , validate_formats = #value },
                                 quote! { Some(#value) },
