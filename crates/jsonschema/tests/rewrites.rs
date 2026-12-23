@@ -965,7 +965,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
                 || (rewrite.form == Form::OtherDraft
                     && rewrite.document().is_some_and(|document| document.get("$ref").is_some()))
         },
-        failures: [2, 1, 9, 97, 124],
+        failures: [2, 1, 9, 102, 129],
     },
     KnownFailure {
         operation: Operation::Dereference,
@@ -982,7 +982,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "an embedded resource is read in the draft around it",
         covers: |rewrite| rewrite.form == Form::EmbeddedDraft,
-        failures: [0, 0, 0, 414, 415],
+        failures: [0, 0, 0, 413, 414],
     },
     KnownFailure {
         operation: Operation::Dereference,

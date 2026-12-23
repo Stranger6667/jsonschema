@@ -38,6 +38,8 @@
 - `minLength` and `maxLength` accepting a value of an unsupported Python or Ruby type, and `type: number` rejecting it as a value of another type in `Pyo3` and `Magnus` validators.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
+- `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
+- `#[jsonschema::validator]` validators applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
 - `canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.

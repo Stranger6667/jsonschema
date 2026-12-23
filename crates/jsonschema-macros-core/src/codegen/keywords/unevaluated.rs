@@ -80,11 +80,9 @@ fn has_composable_applicators<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     obj: &Map<String, Value>,
 ) -> bool {
-    obj.contains_key("allOf")
-        || obj.contains_key("anyOf")
-        || obj.contains_key("oneOf")
-        || obj.contains_key("not")
-        || (ctx.draft.supports_if_then_else_keyword() && obj.contains_key("if"))
+    ["allOf", "anyOf", "oneOf", "not", "if"]
+        .into_iter()
+        .any(|keyword| ctx.keyword(obj, keyword).is_some())
 }
 
 /// Validity-only compilation that emits applicator branches as guard-helper
@@ -119,12 +117,12 @@ fn compile_guard_validity<E: ValueEmitter>(
         compile_schema(ctx, &Value::Object(rest))
     };
 
-    if let Some(all_of) = obj.get("allOf").and_then(Value::as_array) {
+    if let Some(all_of) = ctx.keyword(obj, "allOf").and_then(Value::as_array) {
         for branch in all_of {
             result = result.and(compile_branch_guard(ctx, branch));
         }
     }
-    if let Some(any_of) = obj.get("anyOf").and_then(Value::as_array) {
+    if let Some(any_of) = ctx.keyword(obj, "anyOf").and_then(Value::as_array) {
         let calls: Vec<_> = any_of
             .iter()
             .map(|branch| compile_branch_guard(ctx, branch).is_valid_token_stream())
@@ -135,7 +133,7 @@ fn compile_guard_validity<E: ValueEmitter>(
             &err_instance,
         ));
     }
-    if let Some(one_of) = obj.get("oneOf").and_then(Value::as_array) {
+    if let Some(one_of) = ctx.keyword(obj, "oneOf").and_then(Value::as_array) {
         let calls: Vec<_> = one_of
             .iter()
             .map(|branch| compile_branch_guard(ctx, branch).is_valid_token_stream())
@@ -152,7 +150,7 @@ fn compile_guard_validity<E: ValueEmitter>(
             &err_instance,
         ));
     }
-    if let Some(not_schema) = obj.get("not") {
+    if let Some(not_schema) = ctx.keyword(obj, "not") {
         let call = compile_branch_guard(ctx, not_schema).is_valid_token_stream();
         result = result.and(CompiledExpr::from_bool_expr(
             quote! { !(#call) },
@@ -160,7 +158,7 @@ fn compile_guard_validity<E: ValueEmitter>(
             &err_instance,
         ));
     }
-    if let Some(if_schema) = obj.get("if") {
+    if let Some(if_schema) = ctx.keyword(obj, "if") {
         let if_call = compile_branch_guard(ctx, if_schema).is_valid_token_stream();
         let then_call = obj.get("then").map_or(quote! { true }, |s| {
             compile_branch_guard(ctx, s).is_valid_token_stream()
@@ -728,7 +726,7 @@ fn push_applicator_eval<E: ValueEmitter>(
     hoist: &mut GuardHoist,
     report: &mut Option<&mut ReportGuards>,
 ) {
-    if let Some(all_of) = schema.get("allOf").and_then(Value::as_array) {
+    if let Some(all_of) = ctx.keyword(schema, "allOf").and_then(Value::as_array) {
         for subschema in all_of {
             if let Value::Object(subschema_obj) = subschema {
                 let sub_eval = recurse_eval(ctx, subschema_obj, kind, hoist);
@@ -738,7 +736,7 @@ fn push_applicator_eval<E: ValueEmitter>(
             }
         }
     }
-    if let Some(any_of) = schema.get("anyOf").and_then(Value::as_array) {
+    if let Some(any_of) = ctx.keyword(schema, "anyOf").and_then(Value::as_array) {
         for subschema in any_of {
             if let Value::Object(subschema_obj) = subschema {
                 let sub_eval = recurse_eval(ctx, subschema_obj, kind, hoist);
@@ -747,7 +745,7 @@ fn push_applicator_eval<E: ValueEmitter>(
             }
         }
     }
-    if let Some(one_of) = schema.get("oneOf").and_then(Value::as_array) {
+    if let Some(one_of) = ctx.keyword(schema, "oneOf").and_then(Value::as_array) {
         let cases: Vec<_> = one_of
             .iter()
             .filter_map(|subschema| {
@@ -763,7 +761,7 @@ fn push_applicator_eval<E: ValueEmitter>(
             parts.push(one_of_eval);
         }
     }
-    if let Some(if_schema) = schema.get("if") {
+    if let Some(if_schema) = ctx.keyword(schema, "if") {
         let if_valid = compile_branch_guard(ctx, if_schema);
         let if_eval = if let Value::Object(if_obj) = if_schema {
             recurse_eval(ctx, if_obj, kind, hoist)
@@ -925,15 +923,15 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
     let node = E::node_param(None);
 
     if applicator_vocab_enabled
-        && schema
-            .get("additionalProperties")
+        && ctx
+            .keyword(schema, "additionalProperties")
             .is_some_and(|additional| additional.as_bool() != Some(false))
     {
         return quote! { true };
     }
 
     let properties_obj = if applicator_vocab_enabled {
-        schema.get("properties").and_then(Value::as_object)
+        ctx.keyword(schema, "properties").and_then(Value::as_object)
     } else {
         None
     };
@@ -948,7 +946,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
 
     if applicator_vocab_enabled {
         if let Some(pattern_expr) =
-            compile_pattern_coverage_for_key(ctx, schema.get("patternProperties"), located)
+            compile_pattern_coverage_for_key(ctx, ctx.keyword(schema, "patternProperties"), located)
         {
             parts.push(pattern_expr);
         }
@@ -1022,7 +1020,7 @@ pub(crate) fn compile_index_evaluated_expr<E: ValueEmitter>(
     let node = E::node_param(None);
 
     if applicator_vocab_enabled {
-        if let Some(items_schema) = schema.get("items") {
+        if let Some(items_schema) = ctx.keyword(schema, "items") {
             match (ctx.draft, items_schema) {
                 (Draft::Draft202012 | Draft::Unknown, _) => {
                     parts.push(quote! { true });
