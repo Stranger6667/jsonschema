@@ -928,7 +928,7 @@ impl Tree {
                         .expect("a resource's root resolves")
                         .into_inner();
                     self.resources[index].recursive = draft.supports_recursive_ref_keyword()
-                        && resolver.has_recursive_anchor(contents);
+                        && resolver.has_recursive_anchor(draft, contents);
                     let root = self.add_in(ctx, &base, draft, contents, String::new())?;
                     self.resources[index].root = Some(root);
                 }
