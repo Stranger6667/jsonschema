@@ -9,7 +9,6 @@ use std::{
     any::Any,
     borrow::Cow,
     cell::RefCell,
-    collections::VecDeque,
     fmt::Write as _,
     io::Write,
     panic::{self, AssertUnwindSafe},
@@ -294,6 +293,8 @@ struct ValidationErrorArgs {
     kind: ValidationErrorKind,
     instance: Py<PyAny>,
     absolute_keyword_location: Option<String>,
+    /// The exception a custom keyword raised.
+    cause: Option<PyErr>,
 }
 
 fn create_validation_error_object(
@@ -312,6 +313,10 @@ fn create_validation_error_object(
         args.instance,
         args.absolute_keyword_location,
     ))?;
+    if let Some(cause) = args.cause {
+        obj.setattr("__cause__", cause.value(py))?;
+        obj.setattr("__suppress_context__", true)?;
+    }
     Ok(obj.into())
 }
 
@@ -910,6 +915,10 @@ fn into_validation_error_args(
     let absolute_keyword_location = parts
         .absolute_keyword_location
         .map(|u| u.as_str().to_owned());
+    let cause = parts
+        .source
+        .and_then(|source| source.downcast::<PyErr>().ok())
+        .map(|error| *error);
     Ok(ValidationErrorArgs {
         message_len,
         verbose_message,
@@ -919,6 +928,7 @@ fn into_validation_error_args(
         kind,
         instance,
         absolute_keyword_location,
+        cause,
     })
 }
 pub(crate) fn into_py_err(
@@ -927,17 +937,7 @@ pub(crate) fn into_py_err(
     mask: Option<&str>,
     root: Option<InstanceRoot<'_, '_>>,
 ) -> PyResult<PyErr> {
-    let args = into_validation_error_args(py, error, mask, root)?;
-    let is_custom = matches!(args.kind, ValidationErrorKind::Custom { .. });
-    let py_err = validation_error_pyerr(py, args)?;
-    if is_custom {
-        if let Some(cause) = CUSTOM_KEYWORD_CAUSE.with(|cell| cell.borrow_mut().pop_front()) {
-            let err_obj = py_err.value(py);
-            err_obj.setattr("__cause__", cause.value(py))?;
-            err_obj.setattr("__suppress_context__", true)?;
-        }
-    }
-    Ok(py_err)
+    validation_error_pyerr(py, into_validation_error_args(py, error, mask, root)?)
 }
 
 pub(crate) fn get_draft(draft: u8) -> PyResult<Draft> {
@@ -955,9 +955,6 @@ pub(crate) fn get_draft(draft: u8) -> PyResult<Draft> {
 
 thread_local! {
     static LAST_FORMAT_ERROR: RefCell<Option<PyErr>> = const { RefCell::new(None) };
-    // Stores the original Python exceptions from a custom keyword's validate()/iter_errors() calls
-    // so each can be attached as __cause__ on the resulting ValidationError, in FIFO order.
-    static CUSTOM_KEYWORD_CAUSE: RefCell<VecDeque<PyErr>> = const { RefCell::new(VecDeque::new()) };
 }
 
 // Custom keyword validator - instantiated with (parent_schema, value, schema_path), must have validate(instance) method
@@ -1116,37 +1113,13 @@ fn text_node_to_python<'py>(
 // cause so it surfaces as `__cause__`, exactly like the single `validate` path.
 fn custom_error_with_cause<'i>(py: Python<'_>, error: PyErr) -> jsonschema::ValidationError<'i> {
     let message = error.value(py).to_string();
-    CUSTOM_KEYWORD_CAUSE.with(|cell| cell.borrow_mut().push_back(error));
-    jsonschema::ValidationError::custom(message)
+    jsonschema::ValidationError::custom(message).with_source(error)
 }
 
 fn boxed_error_iter<'i>(
     error: Option<jsonschema::ValidationError<'i>>,
 ) -> Box<dyn Iterator<Item = jsonschema::ValidationError<'i>> + 'i> {
     Box::new(error.into_iter())
-}
-
-// RAII scope giving each surfacing call its own keyword-cause queue and restoring the caller's on
-// exit. This discards causes a call leaves unconsumed (`evaluate`, which renders messages rather
-// than exceptions, or a panic — the drop still runs) and lets a keyword re-enter validation without
-// clobbering the outer call's pending causes.
-struct KeywordCauseScope {
-    saved: VecDeque<PyErr>,
-}
-
-impl KeywordCauseScope {
-    fn enter() -> Self {
-        Self {
-            saved: CUSTOM_KEYWORD_CAUSE.with(|cell| std::mem::take(&mut *cell.borrow_mut())),
-        }
-    }
-}
-
-impl Drop for KeywordCauseScope {
-    fn drop(&mut self) {
-        let saved = std::mem::take(&mut self.saved);
-        CUSTOM_KEYWORD_CAUSE.with(|cell| *cell.borrow_mut() = saved);
-    }
 }
 
 /// A `format` check that reads numbers, made by `number_format`.
@@ -1453,7 +1426,6 @@ fn iter_on_error(
     holding: bool,
 ) -> PyResult<ValidationErrorIter> {
     surface_pending_errors(instance, holding, || {
-        let _scope = KeywordCauseScope::enter();
         let mut pyerrors = vec![];
         let node = instance.as_borrowed();
 
@@ -1483,7 +1455,6 @@ fn raise_on_error(
     holding: bool,
 ) -> PyResult<()> {
     surface_pending_errors(instance, holding, || {
-        let _scope = KeywordCauseScope::enter();
         let node = instance.as_borrowed();
         let error = panic::catch_unwind(AssertUnwindSafe(|| validator.validate(node)))
             .map_err(handle_format_checked_panic)?
@@ -1779,7 +1750,6 @@ fn evaluate(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<PyEvaluation> {
-    let _scope = KeywordCauseScope::enter();
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -1938,7 +1908,6 @@ impl JsonTextValidator {
     fn validate(&self, py: Python<'_>, instance: &Bound<'_, PyAny>) -> PyResult<()> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let _scope = KeywordCauseScope::enter();
         let error = panic::catch_unwind(AssertUnwindSafe(|| {
             self.validator.validate(document.root()).err()
         }))
@@ -1965,7 +1934,6 @@ impl JsonTextValidator {
     ) -> PyResult<ValidationErrorIter> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let _scope = KeywordCauseScope::enter();
         let mut errors = vec![];
         panic::catch_unwind(AssertUnwindSafe(|| {
             let root = InstanceRoot::Text(document.root());
@@ -1990,7 +1958,6 @@ impl JsonTextValidator {
     fn evaluate(&self, instance: &Bound<'_, PyAny>) -> PyResult<PyEvaluation> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let _scope = KeywordCauseScope::enter();
         let evaluation = panic::catch_unwind(AssertUnwindSafe(|| {
             self.validator.evaluate(document.root())
         }))
@@ -2547,7 +2514,6 @@ impl Validator {
     ///     False
     fn evaluate(&self, instance: &Bound<'_, PyAny>) -> PyResult<PyEvaluation> {
         surface_pending_errors(instance, self.holding, || {
-            let _scope = KeywordCauseScope::enter();
             let evaluation = panic::catch_unwind(AssertUnwindSafe(|| {
                 self.validator.evaluate(instance.as_borrowed())
             }))

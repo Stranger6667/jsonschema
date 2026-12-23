@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationError::with_source` for the error that led to a validation error, such as one inside a custom keyword.
+
 ### Changed
 
 - **BREAKING**: `canonical::StringView` to carry `encoded_contents`, every `contentMediaType` a string decoded from the `contentEncoding` beside it must have.

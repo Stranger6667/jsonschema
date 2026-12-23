@@ -1,5 +1,7 @@
 #![allow(clippy::needless_pass_by_value)]
-use jsonschema::Draft;
+use std::error::Error;
+
+use jsonschema::{error::ValidationErrorKind, Draft};
 use test_case::test_case;
 
 fn is_currency_format(value: &str) -> bool {
@@ -83,7 +85,7 @@ impl<'i> jsonschema::Keyword<'i> for MultiErrorKeyword {
         if self.is_valid(instance) {
             Ok(())
         } else {
-            Err(jsonschema::ValidationError::custom("first"))
+            Err(jsonschema::ValidationError::custom("first").with_source("first source"))
         }
     }
 
@@ -100,8 +102,8 @@ impl<'i> jsonschema::Keyword<'i> for MultiErrorKeyword {
         } else {
             Box::new(
                 vec![
-                    jsonschema::ValidationError::custom("first"),
-                    jsonschema::ValidationError::custom("second"),
+                    jsonschema::ValidationError::custom("first").with_source("first source"),
+                    jsonschema::ValidationError::custom("second").with_source("second source"),
                 ]
                 .into_iter(),
             )
@@ -2215,6 +2217,48 @@ fn test_custom_keyword_iter_errors_multi() {
         &runtime,
         &instance,
     );
+}
+
+fn sources(errors: &[jsonschema::ValidationError<'_>]) -> Vec<Option<String>> {
+    errors
+        .iter()
+        .map(|error| error.source().map(ToString::to_string))
+        .collect()
+}
+
+#[jsonschema::validator(
+    schema = r#"{"anyOf":[{"multi":true},{"type":"string"}],"multi":true}"#,
+    keywords = { "multi" => crate::multi_error_factory }
+)]
+struct MultiErrorInAnyOfValidator;
+
+#[test]
+fn test_custom_keyword_errors_keep_their_source() {
+    let schema = serde_json::json!({"anyOf": [{"multi": true}, {"type": "string"}], "multi": true});
+    let instance = serde_json::json!(1);
+    let runtime = jsonschema::options()
+        .with_keyword("multi", multi_error_factory)
+        .build(&schema)
+        .expect("valid schema");
+    let expected = [
+        Some("first source".to_string()),
+        Some("second source".to_string()),
+    ];
+    for errors in [
+        runtime.iter_errors(&instance).collect::<Vec<_>>(),
+        MultiErrorInAnyOfValidator::iter_errors(&instance).collect(),
+    ] {
+        let (any_of, custom): (Vec<_>, Vec<_>) = errors
+            .into_iter()
+            .partition(|error| matches!(error.kind(), ValidationErrorKind::AnyOf { .. }));
+        assert_eq!(sources(&custom), expected);
+        assert_eq!(sources(&any_of), [None]);
+        let ValidationErrorKind::AnyOf { context } = any_of[0].kind() else {
+            unreachable!("partitioned by kind")
+        };
+        assert_eq!(sources(&context[0]), expected);
+        assert_eq!(sources(&context[1]), [None]);
+    }
 }
 
 #[jsonschema::validator(

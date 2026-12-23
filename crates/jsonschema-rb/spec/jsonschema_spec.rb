@@ -1297,6 +1297,28 @@ RSpec.describe "Custom keywords" do
       errors = validator.each_error(0).to_a
       expect(errors.map { |error| error.cause&.message }).to eq(["a error", "b error"])
     end
+
+    pair = Class.new do
+      define_method(:initialize) { |_parent_schema, value, _schema_path| @name = value }
+      def validate(instance) = raise(iter_errors(instance).first)
+      def iter_errors(_instance) = [ArgumentError.new("#{@name} 0"), ArgumentError.new("#{@name} 1")]
+    end
+
+    %w[anyOf oneOf].each do |keyword|
+      it "keeps each cause with its error after a failed #{keyword}" do
+        schema = { "allOf" => [{ keyword => [{ "x" => "a" }, { "x" => "b" }] }, { "x" => "last" }] }
+        errors = JSONSchema.each_error(schema, 0, keywords: { "x" => pair })
+        expect(errors.map { |error| error.cause&.message }).to eq([nil, "last 0", "last 1"])
+      end
+    end
+
+    it "keeps each cause with its error across unfinished enumerators" do
+      enumerators = %w[a b].map do |name|
+        JSONSchema.validator_for({ "x" => name }, keywords: { "x" => pair }).to_enum(:each_error, 0)
+      end
+      causes = Array.new(2) { enumerators.map { |enumerator| enumerator.next.cause&.message } }
+      expect(causes).to eq([["a 0", "b 0"], ["a 1", "b 1"]])
+    end
   end
 
   describe "with draft-specific validators" do

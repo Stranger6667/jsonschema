@@ -27,22 +27,24 @@ use jsonschema::{
 };
 use magnus::{
     encoding::Coderange,
-    error::ErrorType,
     function, method,
     prelude::*,
     r_hash::ForEach,
     rb_sys::AsRawValue,
     scan_args::scan_args,
-    value::{BoxValue, Lazy, ReprValue},
+    value::{Lazy, ReprValue},
     DataTypeFunctions, Error, Exception, ExceptionClass, RArray, RClass, RHash, RModule, RObject,
     RString, Ruby, Value,
 };
 use referencing::{parse_index, unescape_segment};
 use std::{
     cell::RefCell,
-    mem::ManuallyDrop,
+    fmt,
     panic::{self, AssertUnwindSafe},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
 };
 
 use crate::{
@@ -177,67 +179,52 @@ where
 
 thread_local! {
     static LAST_CALLBACK_ERROR: RefCell<Option<Error>> = const { RefCell::new(None) };
-    // Stores the original Ruby exceptions from a custom keyword's validate()/iter_errors() calls so
-    // each can be set as the `cause` on the resulting ValidationError, in FIFO order.
-    // `ManuallyDrop` because a Fiber abandoned inside `each_error` never leaves its scope, and the
-    // causes left here must not be released at thread exit, where the Ruby VM may be gone.
-    pub(crate) static CUSTOM_KEYWORD_CAUSE: RefCell<ManuallyDrop<KeywordCauses>> =
-        const { RefCell::new(ManuallyDrop::new(KeywordCauses(None))) };
     /// When `true`, the custom panic hook suppresses output (inside `catch_unwind` blocks).
     static SUPPRESS_PANIC_OUTPUT: RefCell<bool> = const { RefCell::new(false) };
 }
 
-/// Exceptions waiting to become the `cause` of the errors they produced, oldest first.
+/// The exceptions held by every [`KeywordCause`], by its id.
 ///
-/// Ruby's GC does not scan the Rust heap, so they live in a Ruby `Array`, created for the first one.
-/// Unregistering an address from the GC is linear in the number of registered ones, hence a single
-/// address for all exceptions.
-#[derive(Default)]
-pub(crate) struct KeywordCauses(Option<BoxValue<RArray>>);
+/// Ruby's GC does not scan the Rust heap, and unregistering an address from it is linear in the
+/// number of registered ones, hence one `Hash` for all exceptions.
+static KEYWORD_CAUSES: Lazy<RHash> = Lazy::new(|ruby| {
+    let causes = ruby.hash_new();
+    ruby.gc_register_mark_object(causes);
+    causes
+});
 
-impl KeywordCauses {
-    #[allow(clippy::needless_pass_by_value)]
-    pub(crate) fn push_back(&mut self, error: Error) {
-        let ruby = Ruby::get().expect("Ruby VM should be initialized");
-        let cause = match error.error_type() {
-            ErrorType::Exception(exception) => exception.as_value(),
-            // Keeps the causes after it aligned with their errors.
-            _ => ruby.qnil().as_value(),
-        };
-        self.0
-            .get_or_insert_with(|| BoxValue::new(ruby.ary_new()))
-            .push(cause)
-            .expect("The array is not frozen");
+/// A Ruby exception from a custom keyword, as the source of the error it became.
+#[derive(Debug)]
+pub(crate) struct KeywordCause(u64);
+
+impl KeywordCause {
+    pub(crate) fn new(ruby: &Ruby, exception: Exception) -> Result<Self, Error> {
+        static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        ruby.get_inner(&KEYWORD_CAUSES).aset(id, exception)?;
+        Ok(Self(id))
     }
 
-    fn pop_front(&mut self) -> Option<Value> {
-        self.0.as_ref()?.shift().ok()?
+    fn exception(&self, ruby: &Ruby) -> Option<Value> {
+        ruby.get_inner(&KEYWORD_CAUSES).get(self.0)
     }
 }
 
-// RAII scope giving each validation call its own keyword-cause queue and restoring the caller's on
-// exit. This discards causes a call leaves unconsumed (`evaluate`, an abandoned enumeration, a
-// panic — the drop still runs) and lets a keyword re-enter validation without clobbering the outer
-// call's pending causes.
-pub(crate) struct KeywordCauseScope {
-    saved: ManuallyDrop<KeywordCauses>,
-}
-
-impl KeywordCauseScope {
-    pub(crate) fn enter() -> Self {
-        Self {
-            saved: CUSTOM_KEYWORD_CAUSE.with(|cell| std::mem::take(&mut *cell.borrow_mut())),
+impl Drop for KeywordCause {
+    fn drop(&mut self) {
+        if let Ok(ruby) = Ruby::get() {
+            let _ = ruby.get_inner(&KEYWORD_CAUSES).delete::<_, Value>(self.0);
         }
     }
 }
 
-impl Drop for KeywordCauseScope {
-    fn drop(&mut self) {
-        let saved = std::mem::take(&mut self.saved);
-        let finished = CUSTOM_KEYWORD_CAUSE.with(|cell| cell.replace(saved));
-        drop(ManuallyDrop::into_inner(finished));
+impl fmt::Display for KeywordCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("exception raised by a custom keyword")
     }
 }
+
+impl std::error::Error for KeywordCause {}
 
 static VALIDATION_ERROR_CLASS: Lazy<ExceptionClass> = Lazy::new(|ruby| {
     let module: RModule = ruby
@@ -516,10 +503,6 @@ fn into_ruby_error(
     message: &str,
     mask: Option<&str>,
 ) -> Result<Value, Error> {
-    let is_custom = matches!(
-        error.kind(),
-        jsonschema::error::ValidationErrorKind::Custom { .. }
-    );
     let rb_message = ruby.into_value(message);
     let verbose_message = build_verbose_message(
         message.to_owned(),
@@ -590,10 +573,13 @@ fn into_ruby_error(
     };
     exc.ivar_set(*ID_AT_ABSOLUTE_KEYWORD_LOCATION, absolute_location)?;
 
-    if is_custom {
-        if let Some(cause) = CUSTOM_KEYWORD_CAUSE.with(|cell| cell.borrow_mut().pop_front()) {
-            exc.ivar_set(*ID_CAUSE, cause)?;
-        }
+    let cause = parts
+        .source
+        .as_ref()
+        .and_then(|source| source.downcast_ref::<KeywordCause>())
+        .and_then(|cause| cause.exception(ruby));
+    if let Some(cause) = cause {
+        exc.ivar_set(*ID_CAUSE, cause)?;
     }
 
     Ok(exc.as_value())
@@ -798,7 +784,6 @@ impl Validator {
 
     fn validate(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<(), Error> {
         surface_pending_errors(instance, |node| {
-            let _scope = KeywordCauseScope::enter();
             let result = catch_unwind_silent(AssertUnwindSafe(|| rb_self.validator.validate(node)));
             match result {
                 Ok(Ok(())) => Ok(()),
@@ -815,8 +800,6 @@ impl Validator {
 
     fn iter_errors(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<Value, Error> {
         surface_pending_errors(instance, |node| {
-            let _scope = KeywordCauseScope::enter();
-
             if ruby.block_given() {
                 // Lazy path: yield errors one at a time to the block. Building the iterator
                 // validates, which can run Ruby callbacks.
@@ -865,7 +848,6 @@ impl Validator {
 
     fn evaluate(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<Evaluation, Error> {
         surface_pending_errors(instance, |node| {
-            let _scope = KeywordCauseScope::enter();
             let result = catch_unwind_silent(AssertUnwindSafe(|| rb_self.validator.evaluate(node)));
             match result {
                 Ok(output) => Ok(Evaluation::new(output, rb_self.mask.clone())),
@@ -1100,7 +1082,6 @@ fn is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
 }
 
 fn validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
-    let _scope = KeywordCauseScope::enter();
     let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
     let (schema, instance) = parsed_args.required;
     let kw = extract_kwargs(ruby, parsed_args.keywords)?;
@@ -1136,7 +1117,6 @@ fn validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
 }
 
 fn each_error(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
-    let _scope = KeywordCauseScope::enter();
     let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
     let (schema, instance) = parsed_args.required;
     let kw = extract_kwargs(ruby, parsed_args.keywords)?;
@@ -1202,7 +1182,6 @@ fn each_error(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
 }
 
 fn evaluate(ruby: &Ruby, args: &[Value]) -> Result<Evaluation, Error> {
-    let _scope = KeywordCauseScope::enter();
     let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
     let (schema, instance) = parsed_args.required;
     let kw = extract_kwargs(ruby, parsed_args.keywords)?;

@@ -6,6 +6,7 @@ use std::{
 
 use magnus::{
     block::Proc,
+    error::ErrorType,
     function, method,
     prelude::*,
     scan_args::{get_kwargs, scan_args, KwArgs},
@@ -25,7 +26,7 @@ use crate::{
     retriever::{make_retriever, DetachedRetriever, RubyRetriever},
     ser::{map_to_ruby, number_to_ruby, value_to_ruby},
     static_id::{define_rb_intern, StaticId},
-    CUSTOM_KEYWORD_CAUSE,
+    KeywordCause,
 };
 
 // Base kwarg names
@@ -422,7 +423,7 @@ impl RubyKeyword {
         magnus_invalidate_members_cache();
         match result {
             Ok(_) => Ok(()),
-            Err(error) => Err(custom_error_from_ruby(rescue_standard_error(error))),
+            Err(error) => Err(custom_error_from_ruby(ruby, &rescue_standard_error(error))),
         }
     }
 
@@ -455,7 +456,7 @@ impl RubyKeyword {
             Ok(array) => array,
             Err(error) => {
                 let error = rescue_standard_error(error);
-                return Box::new(std::iter::once(custom_error_from_ruby(error)));
+                return Box::new(std::iter::once(custom_error_from_ruby(ruby, &error)));
             }
         };
         let mut errors: Vec<jsonschema::ValidationError<'i>> = Vec::with_capacity(array.len());
@@ -473,7 +474,7 @@ impl RubyKeyword {
                 Ok(item) => ruby_value_to_error(ruby, item),
                 Err(error) => error,
             };
-            errors.push(custom_error_from_ruby(error));
+            errors.push(custom_error_from_ruby(ruby, &error));
         }
         Box::new(errors.into_iter())
     }
@@ -505,7 +506,7 @@ impl<'i> jsonschema::Keyword<'i, JsonText> for RubyKeyword {
         let ruby = Ruby::get().expect("Ruby VM should be initialized");
         match text_node_to_ruby(&ruby, &instance) {
             Ok(object) => self.validate_object(&ruby, object),
-            Err(error) => Err(custom_error_from_ruby(error)),
+            Err(error) => Err(custom_error_from_ruby(&ruby, &error)),
         }
     }
 
@@ -521,7 +522,7 @@ impl<'i> jsonschema::Keyword<'i, JsonText> for RubyKeyword {
         let ruby = Ruby::get().expect("Ruby VM should be initialized");
         match text_node_to_ruby(&ruby, &instance) {
             Ok(object) => self.iter_errors_object(&ruby, object),
-            Err(error) => Box::new(std::iter::once(custom_error_from_ruby(error))),
+            Err(error) => Box::new(std::iter::once(custom_error_from_ruby(&ruby, &error))),
         }
     }
 }
@@ -545,12 +546,17 @@ fn ruby_value_to_error(ruby: &Ruby, value: Value) -> Error {
     }
 }
 
-// Build a custom `ValidationError` from a Ruby error, queuing the exception as the error's cause so
-// it surfaces as `#cause`, exactly like the single `validate` path.
-fn custom_error_from_ruby<'i>(error: Error) -> jsonschema::ValidationError<'i> {
-    let message = error.to_string();
-    CUSTOM_KEYWORD_CAUSE.with(|cell| cell.borrow_mut().push_back(error));
-    jsonschema::ValidationError::custom(message)
+// Build a custom `ValidationError` from a Ruby error, with the exception as its source, so it
+// surfaces as `#cause`.
+fn custom_error_from_ruby<'i>(ruby: &Ruby, error: &Error) -> jsonschema::ValidationError<'i> {
+    let custom = jsonschema::ValidationError::custom(error.to_string());
+    let ErrorType::Exception(exception) = error.error_type() else {
+        return custom;
+    };
+    match KeywordCause::new(ruby, *exception) {
+        Ok(cause) => custom.with_source(cause),
+        Err(_) => custom,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
