@@ -26,6 +26,13 @@ pub(super) struct Index<'a> {
     pub(super) openapi_bases: AHashMap<Arc<Uri<String>>, Arc<Uri<String>>>,
 }
 
+/// Whether `contents` has a `$ref` that overrides the keywords beside it, as before Draft 2019-09.
+/// Published schemas still reference anchors declared there, so such an anchor resolves unless
+/// another schema has the same name.
+fn is_beside_overriding_ref(contents: &Value, draft: Draft) -> bool {
+    matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) && contents.get("$ref").is_some()
+}
+
 impl<'a> Index<'a> {
     /// Register a document: its resource entry and the anchors on its root object.
     pub(super) fn register_document(
@@ -90,6 +97,9 @@ impl<'a> Index<'a> {
         }
         let anchors = self.anchors.get_or_insert_default(Arc::clone(key));
         for anchor in draft.anchors(contents) {
+            if is_beside_overriding_ref(contents, draft) && anchors.get(anchor.name()).is_some() {
+                continue;
+            }
             anchors.insert(
                 anchor.name().to_string().into_boxed_str(),
                 IndexedAnchor::Borrowed(anchor),
@@ -120,6 +130,9 @@ impl<'a> Index<'a> {
         }
         let anchors = self.anchors.get_or_insert_default(Arc::clone(key));
         for anchor in draft.anchors(contents) {
+            if is_beside_overriding_ref(contents, draft) && anchors.get(anchor.name()).is_some() {
+                continue;
+            }
             let (name, kind) = match anchor {
                 Anchor::Default { name, .. } => (name, AnchorKind::Default),
                 Anchor::Dynamic { name, .. } => (name, AnchorKind::Dynamic),
