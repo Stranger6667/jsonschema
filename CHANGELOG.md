@@ -14,6 +14,7 @@
 ### Fixed
 
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
+- A relative `$ref` in a custom meta-schema, such as `common.json`, failing to resolve when the meta-schema is loaded from a file or URL.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.

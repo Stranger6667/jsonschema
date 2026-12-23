@@ -391,9 +391,11 @@ def test_complex_custom_metaschema():
     assert not meta.is_valid(invalid_schema3, registry=registry)
 
 
-def test_custom_metaschema_in_a_file(tmp_path):
+@pytest.mark.parametrize("keywords", [{"required": ["owner"]}, {"$ref": "owned.json"}])
+def test_custom_metaschema_in_a_file(tmp_path, keywords):
     path = tmp_path / "meta.json"
-    path.write_text(json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema", "required": ["owner"]}))
+    path.write_text(json.dumps({"$schema": "https://json-schema.org/draft/2020-12/schema", **keywords}))
+    (tmp_path / "owned.json").write_text(json.dumps({"required": ["owner"]}))
     uri = path.as_uri()
 
     accepted = {"$schema": uri, "owner": "me"}

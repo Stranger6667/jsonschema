@@ -1821,14 +1821,17 @@ pub fn async_options<'i>() -> ValidationOptions<'i, std::sync::Arc<dyn AsyncRetr
 
 /// Validating schema documents against their meta-schemas.
 pub mod meta {
-    use crate::{error::ValidationError, Draft, Json, Node, Object, Registry, Validator};
+    use crate::{
+        error::ValidationError, options::ValidationOptions, Draft, Json, Node, Object, Registry,
+        SerdeJson, Validator,
+    };
     use ahash::AHashSet;
     use referencing::Retrieve;
     use serde_json::Value;
     use std::{
         any::{Any, TypeId},
         borrow::Cow,
-        sync::{OnceLock, RwLock},
+        sync::{Arc, OnceLock, RwLock},
     };
 
     pub use validator_handle::MetaValidator;
@@ -2456,10 +2459,19 @@ pub mod meta {
             .expect("`$schema` must exist when draft is Unknown")
             .into_owned();
         let (custom_meta_schema, resolved_draft) = resolve_meta_schema_chain(&uri)?;
+        custom_meta_schema_options::<F>(&uri, resolved_draft).build(&custom_meta_schema)
+    }
+
+    /// Options for the meta-schema at `uri`, which its relative references resolve against.
+    fn custom_meta_schema_options<'i, F: Json>(
+        uri: &str,
+        draft: Draft,
+    ) -> ValidationOptions<'i, Arc<dyn Retrieve>, F> {
+        let document = uri.split_once('#').map_or(uri, |(document, _)| document);
         crate::options_for::<F>()
-            .with_draft(resolved_draft)
+            .with_draft(draft)
+            .with_base_uri(document)
             .without_schema_validation()
-            .build(&custom_meta_schema)
     }
 
     /// A `Validator<F>` only accepts nodes of the representation it was built for, so meta-schema
@@ -2545,22 +2557,19 @@ pub mod meta {
                 if let Some(registry) = registry {
                     let (custom_meta_schema, resolved_draft) =
                         resolve_meta_schema_with_registry(meta_schema_uri, registry)?;
-                    let validator = crate::options()
-                        .with_draft(resolved_draft)
-                        .with_registry(registry)
-                        .with_base_uri(meta_schema_uri.trim_end_matches('#'))
-                        .without_schema_validation()
-                        .build(&custom_meta_schema)?;
+                    let validator =
+                        custom_meta_schema_options::<SerdeJson>(meta_schema_uri, resolved_draft)
+                            .with_registry(registry)
+                            .build(&custom_meta_schema)?;
                     return Ok(MetaValidator::owned(validator));
                 }
 
                 // Use default retriever
                 let (custom_meta_schema, resolved_draft) =
                     resolve_meta_schema_chain(meta_schema_uri)?;
-                let validator = crate::options()
-                    .with_draft(resolved_draft)
-                    .without_schema_validation()
-                    .build(&custom_meta_schema)?;
+                let validator =
+                    custom_meta_schema_options::<SerdeJson>(meta_schema_uri, resolved_draft)
+                        .build(&custom_meta_schema)?;
                 return Ok(MetaValidator::owned(validator));
             }
         }
@@ -6638,6 +6647,34 @@ mod tests {
             crate::meta::is_valid_for::<SerdeJson>(&schema).expect("Meta-schema is resolvable"),
             expected
         );
+    }
+
+    #[test_case("" ; "without fragment")]
+    #[test_case("#" ; "with empty fragment")]
+    #[test_case("#name" ; "with fragment")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    fn test_custom_meta_schema_with_relative_reference(fragment: &str) {
+        let directory = tempfile::tempdir().expect("Failed to create temp dir");
+        let custom = directory.path().join("custom.json");
+        let meta_schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "owned.json"});
+        std::fs::write(&custom, meta_schema.to_string()).expect("Failed to write a file");
+        std::fs::write(
+            directory.path().join("owned.json"),
+            json!({"required": ["owner"]}).to_string(),
+        )
+        .expect("Failed to write a file");
+        let uri = format!("{}{fragment}", crate::retriever::path_to_uri(&custom));
+
+        let accepted = json!({"$schema": uri, "owner": "me"});
+        assert!(crate::meta::is_valid(&accepted));
+        assert!(crate::meta::is_valid_for::<SerdeJson>(&accepted).expect("Resolvable references"));
+
+        let rejected = json!({"$schema": uri});
+        let error = crate::meta::validate(&rejected).expect_err("`owner` is required");
+        assert_eq!(error.to_string(), r#""owner" is a required property"#);
+        let error =
+            crate::meta::validate_for::<SerdeJson>(&rejected).expect_err("`owner` is required");
+        assert_eq!(error.to_string(), r#""owner" is a required property"#);
     }
 
     #[test]
