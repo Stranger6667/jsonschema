@@ -2335,6 +2335,18 @@ mod tests {
         assert!(map.get("#/$defs/S").unwrap().is_valid(&json!("hello")));
     }
 
+    // The definition compiles, and the root fails as it does in `validator_for`
+    #[test_case(&json!({"$ref": "#/$defs/missing", "$defs": {"a": {}}}); "missing definition")]
+    #[test_case(&json!({"$ref": "#missing", "$defs": {"a": {}}}); "missing anchor")]
+    #[test_case(&json!({"$ref": "#/x/a", "x": {"a": {"type": "nope"}}, "$defs": {"a": {}}}); "invalid target")]
+    fn test_validator_map_root_error(schema: &Value) {
+        let error = crate::validator_map_for(schema).expect_err("the root does not compile");
+        let expected = crate::validator_for(schema).expect_err("the root does not compile");
+        assert_eq!(error.to_string(), expected.to_string());
+        assert_eq!(error.schema_path(), expected.schema_path());
+        assert_eq!(error.instance_path(), expected.instance_path());
+    }
+
     // Draft 4 has no `const`, so it accepts any value
     #[test_case(&json!({"$schema": DRAFT202012, "const": 1}), "#"; "root")]
     #[test_case(&json!({"$schema": DRAFT202012, "$defs": {"a": {"const": 1}}}), "#/$defs/a"; "definition")]

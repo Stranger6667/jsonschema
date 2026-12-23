@@ -47,6 +47,7 @@
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `pattern` that matches every string the other schema's `pattern` matches.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
+- `validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `ValidationOptions::build_map` ignoring the draft set with `with_draft` for the root schema.
 - `Validator::draft` of a `ValidatorMap` entry returning the draft of the root schema when the entry has its own `$schema`.

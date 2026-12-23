@@ -43,6 +43,7 @@
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
+- `JSONSchema.validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `inspect` of a `validator_map_for` entry naming the wrong draft, such as `Draft202012`, for a subschema with its own `$schema`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
