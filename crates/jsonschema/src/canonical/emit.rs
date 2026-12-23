@@ -290,15 +290,21 @@ pub(crate) fn to_json_schema(
         return value;
     }
     // The root takes the `$schema` of the form, so a resource of another draft goes below it.
-    let value = if value.get("$schema").is_some() {
-        keyed("allOf", Value::Array(vec![value]))
-    } else {
-        value
-    };
+    let value = below_all_of(value);
     let value = attach_definitions(value, definitions, draft, resources);
     match schema_uri(draft) {
         Some(uri) => with_schema_uri(value, uri),
         None => value,
+    }
+}
+
+/// `written`, a resource of another draft going into `allOf`, for a place read under the draft
+/// around it.
+fn below_all_of(written: Value) -> Value {
+    if written.get("$schema").is_some() {
+        keyed("allOf", Value::Array(vec![written]))
+    } else {
+        written
     }
 }
 
@@ -555,8 +561,16 @@ fn attach_definitions(
         let mut entries: Map<_, _> = definitions
             .iter()
             .filter_map(|(uri, schema)| {
-                definition_name(uri, prefix)
-                    .map(|name| (name, emit(schema.kind(), draft, resources)))
+                let name = definition_name(uri, prefix)?;
+                let body = emit(schema.kind(), draft, resources);
+                // The target of a reference below a keyword the draft lacks is read under that
+                // draft, whatever `$schema` it holds.
+                let body = if draft.is_known_keyword(keyword) {
+                    body
+                } else {
+                    below_all_of(body)
+                };
+                Some((name, body))
             })
             .collect();
         if keyword == generated_keyword {

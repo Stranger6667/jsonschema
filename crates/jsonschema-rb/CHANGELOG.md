@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- Canonical form of a Draft 6 or 7 schema accepting `1.0` when its `$ref` points to a Draft 4 `integer` under `$defs`.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.

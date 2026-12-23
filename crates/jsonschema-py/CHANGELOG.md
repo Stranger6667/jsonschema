@@ -17,6 +17,7 @@
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
+- Canonical form of a Draft 6 or 7 schema accepting `1.0` when its `$ref` points to a Draft 4 `integer` under `$defs`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 
 ### Performance

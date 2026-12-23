@@ -9953,6 +9953,155 @@ fn subtract_writes_draft_7_encoded_content_under_an_earlier_draft(earlier: Draft
     );
 }
 
+#[test_case(Draft::Draft7, &encoded_content(), Draft::Draft4, "http://json-schema.org/draft-04/schema#"; "encoded content under draft 4")]
+#[test_case(Draft::Draft7, &encoded_content(), Draft::Draft6, "http://json-schema.org/draft-06/schema#"; "encoded content under draft 6")]
+#[test_case(Draft::Draft202012, &draft4_integer(), Draft::Draft6, "http://json-schema.org/draft-06/schema#"; "a draft 4 integer under draft 6")]
+#[test_case(Draft::Draft202012, &draft4_integer(), Draft::Draft7, "http://json-schema.org/draft-07/schema#"; "a draft 4 integer under draft 7")]
+fn subtract_writes_a_definition_of_a_later_draft_under_an_earlier_one(
+    later: Draft,
+    resource: &ResourceOfAnotherDraft,
+    earlier: Draft,
+    uri: &str,
+) {
+    let referring = under(
+        later,
+        &json!({"$ref": "#/$defs/target", "$defs": {"target": {"allOf": [resource.schema]}}}),
+    );
+    let null = under(earlier, &json!({"type": "null"}));
+    let form = referring
+        .subtract(&null)
+        .expect("subtracts")
+        .to_json_schema();
+
+    assert_eq!(
+        form,
+        json!({
+            "$schema": uri,
+            "$ref": "#/$defs/target",
+            "$defs": {"target": {"allOf": [resource.schema]}}
+        })
+    );
+    resource.assert_read_by(&form);
+}
+
+// A resource as the canonical form writes it, with a value it accepts and one that only its own
+// draft rejects.
+struct ResourceOfAnotherDraft {
+    schema: Value,
+    accepted: Value,
+    rejected: Value,
+}
+
+impl ResourceOfAnotherDraft {
+    fn assert_read_by(&self, document: &Value) {
+        let validator = validator_for(document).expect("the document builds");
+        assert!(validator.is_valid(&self.accepted));
+        assert!(!validator.is_valid(&self.rejected));
+    }
+}
+
+fn encoded_content() -> ResourceOfAnotherDraft {
+    ResourceOfAnotherDraft {
+        schema: json!({
+            "$id": "urn:jsonschema:asserted-content:0",
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "string",
+            "contentEncoding": "base64"
+        }),
+        accepted: json!("Zm9v"),
+        rejected: json!("a"),
+    }
+}
+
+fn draft4_integer() -> ResourceOfAnotherDraft {
+    ResourceOfAnotherDraft {
+        schema: json!({
+            "$id": "urn:jsonschema:draft4-integer:0",
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "type": "integer"
+        }),
+        accepted: json!(1),
+        rejected: json!(1.0),
+    }
+}
+
+fn asserted_format() -> ResourceOfAnotherDraft {
+    ResourceOfAnotherDraft {
+        schema: json!({
+            "$id": "urn:jsonschema:asserted-format:0",
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "type": "string",
+            "format": "ipv4"
+        }),
+        accepted: json!("127.0.0.1"),
+        rejected: json!("a"),
+    }
+}
+
+fn assert_definition_is_written_as(
+    uri: &str,
+    keyword: &str,
+    resource: &ResourceOfAnotherDraft,
+    written: &Value,
+) {
+    let referring = |target: &Value| {
+        json!({
+            "$schema": uri,
+            "$ref": format!("#/{keyword}/target"),
+            keyword: {"target": target}
+        })
+    };
+    let document = referring(&json!({"allOf": [resource.schema, {}]}));
+    let form = canonicalize(&document)
+        .expect("canonicalizes")
+        .to_json_schema();
+
+    assert_eq!(form, referring(written));
+    resource.assert_read_by(&document);
+    resource.assert_read_by(&form);
+    let again = canonicalize(&form).expect("canonicalizes");
+    assert_eq!(again.kind(), CanonicalKind::Reference);
+    assert_eq!(again.to_json_schema(), form);
+}
+
+// A `$ref` reads its target under the draft of the document where that draft has no such keyword,
+// whatever `$schema` the target holds.
+#[test_case("http://json-schema.org/draft-04/schema#", "$defs", &encoded_content(); "encoded content under defs of draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", "$defs", &encoded_content(); "encoded content under defs of draft 6")]
+#[test_case("http://json-schema.org/draft-06/schema#", "$defs", &draft4_integer(); "a draft 4 integer under defs of draft 6")]
+#[test_case("http://json-schema.org/draft-07/schema#", "$defs", &draft4_integer(); "a draft 4 integer under defs of draft 7")]
+fn a_definition_under_an_unknown_keyword_holds_a_resource_of_another_draft_in_all_of(
+    uri: &str,
+    keyword: &str,
+    resource: &ResourceOfAnotherDraft,
+) {
+    assert_definition_is_written_as(uri, keyword, resource, &json!({"allOf": [resource.schema]}));
+}
+
+#[test_case("http://json-schema.org/draft-04/schema#", "definitions", &encoded_content(); "encoded content under definitions of draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", "definitions", &encoded_content(); "encoded content under definitions of draft 6")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "$defs", &encoded_content(); "encoded content under defs of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "definitions", &encoded_content(); "encoded content under definitions of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "$defs", &encoded_content(); "encoded content under defs of draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "definitions", &encoded_content(); "encoded content under definitions of draft 2020-12")]
+#[test_case("http://json-schema.org/draft-06/schema#", "definitions", &draft4_integer(); "a draft 4 integer under definitions of draft 6")]
+#[test_case("http://json-schema.org/draft-07/schema#", "definitions", &draft4_integer(); "a draft 4 integer under definitions of draft 7")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "$defs", &draft4_integer(); "a draft 4 integer under defs of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "definitions", &draft4_integer(); "a draft 4 integer under definitions of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "$defs", &draft4_integer(); "a draft 4 integer under defs of draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "definitions", &draft4_integer(); "a draft 4 integer under definitions of draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "$defs", &asserted_format(); "a format under defs of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "definitions", &asserted_format(); "a format under definitions of draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "$defs", &asserted_format(); "a format under defs of draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "definitions", &asserted_format(); "a format under definitions of draft 2020-12")]
+fn a_definition_under_a_known_keyword_is_a_resource_of_another_draft(
+    uri: &str,
+    keyword: &str,
+    resource: &ResourceOfAnotherDraft,
+) {
+    assert_definition_is_written_as(uri, keyword, resource, &resource.schema);
+}
+
 // Draft 4 has no keyword for a length every key must keep, and Draft 7 none for how many elements
 // may match `contains`, wherever the difference holds it.
 #[test_case(
