@@ -6,6 +6,7 @@
 
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
+- `CanonicalSchema::subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
 - `canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
