@@ -12,6 +12,7 @@ license.workspace = true
 regex-syntax = "0.8.9"
 
 [dev-dependencies]
+hegeltest = "0.54"
 regex = "1.11.1"
 test-case = "3"
 
