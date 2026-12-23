@@ -4,6 +4,8 @@ from collections import OrderedDict, namedtuple
 from contextlib import suppress
 import enum as E
 from functools import partial, reduce
+import sysconfig
+from itertools import permutations
 from decimal import Decimal
 
 import pytest
@@ -35,6 +37,11 @@ from jsonschema_rs import (
     validator_for,
     validator_map_for,
 )
+
+try:
+    import greenlet
+except ImportError:
+    greenlet = None
 
 json = st.recursive(
     st.none() | st.booleans() | st.floats() | st.integers() | st.text(),
@@ -586,10 +593,83 @@ def test_enum_value_emptying_the_instance_raises(backend, shape, method):
         run(partial(getattr(backend, method), schema, outer), method)
 
 
+# Switching greenlets crashes free-threaded Python
+requires_greenlet = pytest.mark.skipif(
+    greenlet is None or bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+    reason="greenlet is not installed or does not work on this Python",
+)
+
+
+def pause():
+    greenlet.getcurrent().parent.switch()
+
+
+def start(call):
+    paused = greenlet.greenlet(call)
+    paused.switch()
+    assert not paused.dead
+    return paused
+
+
+def finish(paused):
+    while not paused.dead:
+        paused.switch()
+
+
+class Pausing:
+    def __init__(self, parent_schema, value, schema_path):
+        pass
+
+    def validate(self, instance):
+        pause()
+
+
+class PausingMember(E.Enum):
+    A = "a"
+
+    @property
+    def value(self):
+        pause()
+        return "a"
+
+
+@requires_greenlet
+@pytest.mark.parametrize("order", list(permutations(range(3))), ids=str)
+@pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors", "evaluate"])
+@pytest.mark.parametrize(
+    ("leaf", "value"),
+    [({"pausing": True}, "a"), ({"format": "pausing"}, "a"), ({"type": "string"}, PausingMember.A)],
+    ids=["keyword", "format", "enum"],
+)
+def test_interleaved_calls_raise_their_own_errors(leaf, value, method, order):
+    # `x` is read before the call pauses at `y`
+    validator = validator_for(
+        {"allOf": [{"properties": {"x": {"maxLength": 3}}}, {"properties": {"y": leaf}}]},
+        keywords={"pausing": Pausing},
+        formats={"pausing": lambda _: pause() is None},
+        validate_formats=True,
+    )
+    outcomes = {}
+
+    def call(index, x):
+        try:
+            getattr(validator, method)({"x": x, "y": value})
+        except ValueError as exc:
+            outcomes[index] = str(exc)
+        else:
+            outcomes[index] = "accepted"
+
+    paused = [start(partial(call, index, x)) for index, x in enumerate((Opaque(), "abc", {1}))]
+    for index in order:
+        finish(paused[index])
+    assert outcomes == {0: "Unsupported type: 'Opaque'", 1: "accepted", 2: "Unsupported type: 'set'"}
+
+
 @pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors"])
 @pytest.mark.parametrize("shape", ["list", "dict"])
 @pytest.mark.parametrize("callback", ["format", "keyword"])
-def test_callback_emptying_the_instance_raises(callback, shape, method):
+@pytest.mark.parametrize("interleaved", [False, pytest.param(True, marks=requires_greenlet)])
+def test_callback_emptying_the_instance_raises(interleaved, callback, shape, method):
     outer = nested_instance(shape, "a")
     expected = list(outer[0]) if shape == "list" else list(outer[0].values())
     seen = []
@@ -597,6 +677,9 @@ def test_callback_emptying_the_instance_raises(callback, shape, method):
     def check(instance):
         seen.append(instance)
         if len(seen) == 1:
+            if interleaved:
+                outer.clear()
+                finish(paused)
             empty_and_churn(outer)
         return True
 
@@ -607,6 +690,8 @@ def test_callback_emptying_the_instance_raises(callback, shape, method):
         def validate(self, instance):
             check(instance)
 
+    if interleaved:
+        paused = start(partial(validator_for({"pausing": True}, keywords={"pausing": Pausing}).is_valid, 1))
     if callback == "format":
         validator = validator_for(
             nested_schema(shape, {"format": "emptying"}), formats={"emptying": check}, validate_formats=True

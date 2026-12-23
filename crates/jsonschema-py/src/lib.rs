@@ -22,8 +22,8 @@ use http::HttpOptions;
 use jsonschema::{
     canonical::json::canonical_number,
     json::{
-        inspect, Array, Json, JsonNumber, JsonText, JsonTextDocument, JsonTextNode, Node, Object,
-        Pyo3,
+        call_python, inspect, Array, Json, JsonNumber, JsonText, JsonTextDocument, JsonTextNode,
+        Node, Object, Pyo3,
     },
     paths::{Location, LocationSegment},
     Draft, Retrieve, ValidationOptions,
@@ -971,16 +971,20 @@ impl CustomKeyword {
         instance: &Bound<'_, PyAny>,
     ) -> Result<(), jsonschema::ValidationError<'i>> {
         let py = instance.py();
-        match self.instance.call_method1(py, "validate", (instance,)) {
-            Ok(_) => Ok(()),
-            Err(error) => Err(custom_error_with_cause(py, error)),
-        }
+        call_python(
+            || match self.instance.call_method1(py, "validate", (instance,)) {
+                Ok(_) => Ok(()),
+                Err(error) => Err(custom_error_with_cause(py, error)),
+            },
+        )
     }
 
     fn is_valid_object(&self, instance: &Bound<'_, PyAny>) -> bool {
-        self.instance
-            .call_method1(instance.py(), "validate", (instance,))
-            .is_ok()
+        call_python(|| {
+            self.instance
+                .call_method1(instance.py(), "validate", (instance,))
+                .is_ok()
+        })
     }
 
     fn iter_errors_object<'i>(
@@ -988,32 +992,34 @@ impl CustomKeyword {
         instance: &Bound<'_, PyAny>,
     ) -> Box<dyn Iterator<Item = jsonschema::ValidationError<'i>> + 'i> {
         let py = instance.py();
-        // Without an `iter_errors` method, fall back to the single-error `validate` path.
-        if !self
-            .instance
-            .bind(py)
-            .hasattr("iter_errors")
-            .unwrap_or(false)
-        {
-            return boxed_error_iter(self.validate_object(instance).err());
-        }
-        let iterable = match self.instance.call_method1(py, "iter_errors", (instance,)) {
-            Ok(iterable) => iterable,
-            Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
-        };
-        let iterator = match iterable.bind(py).try_iter() {
-            Ok(iterator) => iterator,
-            Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
-        };
-        let mut errors = Vec::new();
-        for item in iterator {
-            let error = match item {
-                Ok(item) => custom_error_with_cause(py, PyErr::from_value(item)),
-                Err(error) => custom_error_with_cause(py, error),
+        call_python(|| {
+            // Without an `iter_errors` method, fall back to the single-error `validate` path.
+            if !self
+                .instance
+                .bind(py)
+                .hasattr("iter_errors")
+                .unwrap_or(false)
+            {
+                return boxed_error_iter(self.validate_object(instance).err());
+            }
+            let iterable = match self.instance.call_method1(py, "iter_errors", (instance,)) {
+                Ok(iterable) => iterable,
+                Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
             };
-            errors.push(error);
-        }
-        Box::new(errors.into_iter())
+            let iterator = match iterable.bind(py).try_iter() {
+                Ok(iterator) => iterator,
+                Err(error) => return boxed_error_iter(Some(custom_error_with_cause(py, error))),
+            };
+            let mut errors = Vec::new();
+            for item in iterator {
+                let error = match item {
+                    Ok(item) => custom_error_with_cause(py, PyErr::from_value(item)),
+                    Err(error) => custom_error_with_cause(py, error),
+                };
+                errors.push(error);
+            }
+            Box::new(errors.into_iter())
+        })
     }
 }
 
@@ -1191,8 +1197,8 @@ fn known_formats(draft: u8, formats: Option<&Bound<'_, PyDict>>) -> PyResult<Vec
 }
 
 // A format check's result; a Python error is stored and re-raised once validation unwinds.
-fn format_outcome(result: PyResult<bool>) -> bool {
-    match result {
+fn format_outcome(check: impl FnOnce(Python<'_>) -> PyResult<bool>) -> bool {
+    match call_python(|| Python::attach(check)) {
         Ok(valid) => valid,
         Err(error) => {
             LAST_FORMAT_ERROR.with(|last| {
@@ -1254,10 +1260,10 @@ where
                 options = options.with_number_format(
                     name.to_string(),
                     move |number: &serde_json::Number| {
-                        format_outcome(Python::attach(|py| {
+                        format_outcome(|py| {
                             let number = number_to_python(py, number)?;
                             check.call1(py, (number,))?.is_truthy(py)
-                        }))
+                        })
                     },
                 );
                 continue;
@@ -1269,10 +1275,10 @@ where
             }
             let callback: Py<PyAny> = callback.clone().unbind();
             options = options.with_format(name.to_string(), move |value: &str| {
-                format_outcome(Python::attach(|py| {
+                format_outcome(|py| {
                     let value = PyString::new(py, value);
                     callback.call(py, (value,), None)?.is_truthy(py)
-                }))
+                })
             });
         }
     }
