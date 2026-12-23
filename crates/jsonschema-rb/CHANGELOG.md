@@ -16,6 +16,7 @@
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Missing or misplaced errors for values of an unsupported type when an `each_error` enumerator is left unfinished.
 - Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.
 - `CanonicalSchema#subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
