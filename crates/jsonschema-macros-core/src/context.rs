@@ -319,7 +319,7 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
 }
 
 /// The draft a schema is written in and the vocabularies in effect for it.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Dialect {
     pub(crate) draft: Draft,
     pub(crate) vocabularies: VocabularySet,
@@ -546,6 +546,11 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             draft,
             vocabularies: self.config.registry.find_vocabularies(draft, schema),
         }
+    }
+
+    /// Whether the keywords of `schema` mean what they do in the dialect in effect here.
+    pub(crate) fn is_in_dialect(&self, schema: &serde_json::Value) -> bool {
+        schema.get("$schema").is_none() || self.dialect_of(schema) == self.dialect()
     }
 
     /// `f` in the draft and vocabularies `schema`'s `$schema` names.

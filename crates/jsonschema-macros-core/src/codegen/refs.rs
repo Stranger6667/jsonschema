@@ -19,7 +19,8 @@ pub(crate) struct ResolvedRef<'cfg> {
     pub(crate) dialect: Dialect,
 }
 
-/// Resolve a short top-level `$ref` chain for schema-shape analysis.
+/// Resolve a short top-level `$ref` chain for schema-shape analysis, up to the first target in
+/// another dialect, whose keywords the caller would misread.
 pub(super) fn resolve_lone_top_level_ref<'cfg: 'b, 'b, E: ValueEmitter>(
     ctx: &mut CompileContext<'cfg, E>,
     schema: &'b Value,
@@ -28,7 +29,6 @@ pub(super) fn resolve_lone_top_level_ref<'cfg: 'b, 'b, E: ValueEmitter>(
     let mut current = schema;
     // Each hop resolves in the resource the previous one landed in.
     let mut base = ctx.current_base_uri.clone();
-    let mut draft = ctx.draft;
     // Bounded hop count: shape analysis is best-effort, so give up on longer (or
     // cyclic) $ref chains instead of tracking visited locations. 8 hops covers
     // realistic hand-written indirection.
@@ -41,14 +41,22 @@ pub(super) fn resolve_lone_top_level_ref<'cfg: 'b, 'b, E: ValueEmitter>(
         };
         // Hopping discards `$ref` siblings; on drafts where siblings validate
         // alongside `$ref`, only a lone `$ref` can be followed.
-        if draft.supports_adjacent_validation() && obj.len() > 1 {
+        if ctx.draft.supports_adjacent_validation() && obj.len() > 1 {
             break;
         }
         let Ok(resolved) = config.registry.resolver((*base).clone()).lookup(reference) else {
             break;
         };
-        base = resolved.resolver().base_uri().clone();
-        (current, _, draft) = resolved.into_inner();
+        let (contents, resolver, draft) = resolved.into_inner();
+        let dialect = Dialect {
+            draft,
+            vocabularies: resolver.find_vocabularies(draft, contents),
+        };
+        if dialect != ctx.dialect() {
+            break;
+        }
+        base = resolver.base_uri().clone();
+        current = contents;
     }
     current
 }

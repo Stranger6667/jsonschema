@@ -653,6 +653,11 @@ const SUBSCHEMA_UNDER_META_SCHEMA_THROUGH_REF: &str = r##"{"$schema":"json-schem
 const EVALUATED_BRANCH_UNDER_META_SCHEMA: &str = r#"{"$schema":"json-schema:///meta/no-validation","anyOf":[{"properties":{"a":{}},"allOf":[{"properties":{"a":{"minimum":5}}}]},{"properties":{"b":{}}}],"unevaluatedProperties":false}"#;
 const SUBSCHEMA_IN_DRAFT_4_IN_RESOURCE: &str = r#"{"$ref":"json-schema:///other"}"#;
 const RESOURCE_WITH_SUBSCHEMA_IN_DRAFT_4: &str = r#"{"properties":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","type":"integer"}}}"#;
+const ONE_OF_BRANCH_IN_DRAFT_4: &str = r#"{"oneOf":[{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}]}"#;
+const ONE_OF_PROPERTY_IN_DRAFT_4: &str = r#"{"oneOf":[{"type":"object","required":["kind"],"properties":{"kind":{"$schema":"http://json-schema.org/draft-04/schema#","const":"a"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}]}"#;
+const ONE_OF_BRANCH_IN_DRAFT_4_THROUGH_REF: &str = r##"{"oneOf":[{"$ref":"#/$defs/a/definitions/b"},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}],"$defs":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","definitions":{"b":{"type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}}}}}}"##;
+const ONE_OF_BRANCH_UNDER_META_SCHEMA_THROUGH_REF: &str = r##"{"oneOf":[{"$ref":"#/$defs/a/$defs/b"},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}],"$defs":{"a":{"$schema":"json-schema:///meta/no-validation","$defs":{"b":{"type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}}}}}}"##;
+const PROPERTY_NAMES_IN_DRAFT_7_THROUGH_REF: &str = r##"{"propertyNames":{"$ref":"#/$defs/a/definitions/b"},"$defs":{"a":{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"b":{"format":"ipv4"}}}}}"##;
 const SUBSCHEMA_IN_ROOT_DRAFT_UNDER_ANOTHER: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]},"properties":{"a":{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]}}}}"#;
 
 #[jsonschema::validator(
@@ -1151,6 +1156,34 @@ struct EvaluatedBranchUnderMetaSchema;
 )]
 struct SubschemaInDraft4InResource;
 
+#[jsonschema::validator(
+    schema = r#"{"oneOf":[{"$schema":"http://json-schema.org/draft-04/schema#","type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}]}"#
+)]
+struct OneOfBranchInDraft4;
+
+#[jsonschema::validator(
+    schema = r#"{"oneOf":[{"type":"object","required":["kind"],"properties":{"kind":{"$schema":"http://json-schema.org/draft-04/schema#","const":"a"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}]}"#
+)]
+struct OneOfPropertyInDraft4;
+
+#[jsonschema::validator(
+    schema = r##"{"oneOf":[{"$ref":"#/$defs/a/definitions/b"},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}],"$defs":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","definitions":{"b":{"type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}}}}}}"##
+)]
+struct OneOfBranchInDraft4ThroughRef;
+
+#[jsonschema::validator(
+    schema = r##"{"oneOf":[{"$ref":"#/$defs/a/$defs/b"},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}],"$defs":{"a":{"$schema":"json-schema:///meta/no-validation","$defs":{"b":{"type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}}}}}}"##,
+    resources = {
+        "json-schema:///meta/no-validation" => { schema = r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}"# },
+    }
+)]
+struct OneOfBranchUnderMetaSchemaThroughRef;
+
+#[jsonschema::validator(
+    schema = r##"{"propertyNames":{"$ref":"#/$defs/a/definitions/b"},"$defs":{"a":{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"b":{"format":"ipv4"}}}}}"##
+)]
+struct PropertyNamesInDraft7ThroughRef;
+
 // The root stays in the configured draft; the subschema is in the draft its `$schema` names.
 #[jsonschema::validator(
     schema = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]},"properties":{"a":{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]}}}}"#,
@@ -1183,6 +1216,11 @@ struct SubschemaInRootDraftUnderAnother;
 #[test_case(SubschemaInDraft4InResource::is_valid, SubschemaInDraft4InResource::validate, SubschemaInDraft4InResource::iter_errors, SubschemaInDraft4InResource::evaluate, SUBSCHEMA_IN_DRAFT_4_IN_RESOURCE, referencing::Draft::Draft202012, serde_json::json!({"a": 1.0}) ; "draft4_subschema_in_resource")]
 #[test_case(SubschemaInRootDraftUnderAnother::is_valid, SubschemaInRootDraftUnderAnother::validate, SubschemaInRootDraftUnderAnother::iter_errors, SubschemaInRootDraftUnderAnother::evaluate, SUBSCHEMA_IN_ROOT_DRAFT_UNDER_ANOTHER, referencing::Draft::Draft7, serde_json::json!({"x": 1}) ; "configured_draft_root")]
 #[test_case(SubschemaInRootDraftUnderAnother::is_valid, SubschemaInRootDraftUnderAnother::validate, SubschemaInRootDraftUnderAnother::iter_errors, SubschemaInRootDraftUnderAnother::evaluate, SUBSCHEMA_IN_ROOT_DRAFT_UNDER_ANOTHER, referencing::Draft::Draft7, serde_json::json!({"a": {"x": 1}}) ; "configured_draft_subschema")]
+#[test_case(OneOfBranchInDraft4::is_valid, OneOfBranchInDraft4::validate, OneOfBranchInDraft4::iter_errors, OneOfBranchInDraft4::evaluate, ONE_OF_BRANCH_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "draft4_one_of_branch")]
+#[test_case(OneOfPropertyInDraft4::is_valid, OneOfPropertyInDraft4::validate, OneOfPropertyInDraft4::iter_errors, OneOfPropertyInDraft4::evaluate, ONE_OF_PROPERTY_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "draft4_one_of_property")]
+#[test_case(OneOfBranchInDraft4ThroughRef::is_valid, OneOfBranchInDraft4ThroughRef::validate, OneOfBranchInDraft4ThroughRef::iter_errors, OneOfBranchInDraft4ThroughRef::evaluate, ONE_OF_BRANCH_IN_DRAFT_4_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "draft4_one_of_branch_through_ref")]
+#[test_case(OneOfBranchUnderMetaSchemaThroughRef::is_valid, OneOfBranchUnderMetaSchemaThroughRef::validate, OneOfBranchUnderMetaSchemaThroughRef::iter_errors, OneOfBranchUnderMetaSchemaThroughRef::evaluate, ONE_OF_BRANCH_UNDER_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "one_of_branch_under_meta_schema_through_ref")]
+#[test_case(PropertyNamesInDraft7ThroughRef::is_valid, PropertyNamesInDraft7ThroughRef::validate, PropertyNamesInDraft7ThroughRef::iter_errors, PropertyNamesInDraft7ThroughRef::evaluate, PROPERTY_NAMES_IN_DRAFT_7_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"z": 1}) ; "draft7_property_names_through_ref")]
 fn test_subschema_in_the_dialect_its_schema_names_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,
