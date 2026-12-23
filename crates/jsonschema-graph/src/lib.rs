@@ -120,9 +120,7 @@ impl<'r> SchemaGraph<'r> {
     pub fn build(root: Resolved<'r>) -> Result<Self, Error> {
         let (contents, resolver, draft) = root.into_inner();
         let draft = draft.detect(contents);
-        let resolver = resolver.in_subresource(draft.create_resource_ref(contents))?;
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let root = resource_root(&resolver, draft, contents)?;
         let mut builder = Builder {
             graph: SchemaGraph {
                 nodes: Vec::new(),
@@ -132,6 +130,7 @@ impl<'r> SchemaGraph<'r> {
             pointers: AHashMap::new(),
             pending: Vec::new(),
         };
+        let root = builder.resource_root(&resolver, contents)?;
         builder.add(contents, draft, resolver, vocabularies, root);
         while let Some(pending) = builder.pending.pop() {
             builder.walk(pending)?;
@@ -303,12 +302,32 @@ impl<'r> Builder<'r> {
 
     /// The JSON Pointer to the value at `address` from `root`.
     fn pointer(&mut self, root: &'r Value, address: usize) -> String {
-        self.pointers
-            .entry(std::ptr::from_ref(root) as usize)
-            .or_insert_with(|| index_pointers(root))
+        self.pointers_from(root)
             .get(&address)
             .cloned()
             .expect("a subschema sits in the resource it was found in")
+    }
+
+    fn pointers_from(&mut self, root: &'r Value) -> &AHashMap<usize, String> {
+        self.pointers
+            .entry(std::ptr::from_ref(root) as usize)
+            .or_insert_with(|| index_pointers(root))
+    }
+
+    /// The root of the resource `contents` is in, for a schema `resolver` found.
+    fn resource_root(
+        &mut self,
+        resolver: &Resolver<'r>,
+        contents: &'r Value,
+    ) -> Result<&'r Value, Error> {
+        let root = resolver.lookup("")?.contents();
+        let address = std::ptr::from_ref(contents) as usize;
+        if self.pointers_from(root).contains_key(&address) {
+            Ok(root)
+        } else {
+            // The URI names another resource with the same `$id`
+            Ok(contents)
+        }
     }
 
     fn walk(&mut self, pending: Pending<'r>) -> Result<(), Error> {
@@ -483,7 +502,7 @@ impl<'r> Builder<'r> {
         };
         let (contents, resolver, draft) = resolver.lookup(reference)?.into_inner();
         let vocabularies = resolver.find_vocabularies(draft, contents);
-        let root = resource_root(&resolver, draft, contents)?;
+        let root = self.resource_root(&resolver, contents)?;
         let target = self.add(contents, draft, resolver, vocabularies, root);
         edges.push(Edge {
             keyword,
@@ -491,19 +510,6 @@ impl<'r> Builder<'r> {
             target,
         });
         Ok(())
-    }
-}
-
-/// The root of the resource `contents` is in, for a schema `resolver` found.
-fn resource_root<'r>(
-    resolver: &Resolver<'r>,
-    draft: Draft,
-    contents: &'r Value,
-) -> Result<&'r Value, Error> {
-    if draft.create_resource_ref(contents).id().is_some() {
-        Ok(contents)
-    } else {
-        Ok(resolver.lookup("")?.contents())
     }
 }
 

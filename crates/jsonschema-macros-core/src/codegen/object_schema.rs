@@ -76,12 +76,11 @@ pub(super) fn resource_base_uri<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     schema: &Map<String, Value>,
 ) -> Arc<Uri<String>> {
-    let id_key = match ctx.draft {
-        Draft::Draft4 => "id",
-        _ => "$id",
-    };
+    if ctx.has_entered(schema) {
+        return ctx.current_base_uri.clone();
+    }
     schema
-        .get(id_key)
+        .get(ctx.draft.id_keyword())
         .and_then(Value::as_str)
         .and_then(|id_str| {
             let resolver = ctx

@@ -47,6 +47,7 @@
 - `ValidationOptions::build_map` ignoring the draft set with `with_draft` for the root schema.
 - `Validator::draft` of a `ValidatorMap` entry returning the draft of the root schema when the entry has its own `$schema`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
+- Stack overflow or wrong results in `#[jsonschema::validator]` validators when the root or a `$ref` target has its own `$id`, such as `"$id": "schemas/"`.
 - `canonicalize` with a registry and `jsonschema-cli compare` failing on a schema with an unknown `$schema`.
 - `canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.

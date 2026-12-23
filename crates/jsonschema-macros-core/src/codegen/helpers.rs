@@ -150,7 +150,7 @@ pub(crate) fn get_or_create_key_eval_fn<E: ValueEmitter>(
 
     if let Value::Object(schema_obj) = schema {
         let body = ctx.with_key_eval_scope(location, |ctx| {
-            ctx.with_schema_env(schema_base_uri, dialect, |ctx| {
+            ctx.with_schema_env(schema, schema_base_uri, dialect, |ctx| {
                 let compiled = compile_key_evaluated_expr(ctx, schema_obj, true, false, None);
                 let is_recursive_anchor = ctx.draft.supports_recursive_ref_keyword()
                     && schema_obj.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true);
@@ -196,7 +196,7 @@ pub(crate) fn get_or_create_item_eval_fn<E: ValueEmitter>(
 
     if let Value::Object(schema_obj) = schema {
         let body = ctx.with_item_eval_scope(location, |ctx| {
-            ctx.with_schema_env(schema_base_uri, dialect, |ctx| {
+            ctx.with_schema_env(schema, schema_base_uri, dialect, |ctx| {
                 let mut hoist = GuardHoist::inline();
                 let compiled = compile_index_evaluated_expr(ctx, schema_obj, &mut hoist, None);
                 let is_recursive_anchor = ctx.draft.supports_recursive_ref_keyword()
@@ -424,7 +424,7 @@ pub(crate) fn get_or_create_is_valid_fn_with<E: ValueEmitter>(
     let pointer = ref_schema_path.clone();
     let base = located_base(&schema_base_uri);
     let body = ctx.with_is_valid_scope(location, |ctx| {
-        ctx.with_schema_env(schema_base_uri, dialect, |ctx| {
+        ctx.with_schema_env(schema, schema_base_uri, dialect, |ctx| {
             // Set schema_path to the location fragment so errors embed the correct path.
             let compiled = ctx.with_schema_path_swap(ref_schema_path, |ctx| {
                 ctx.with_helper_root_scope(|ctx| compile(ctx, schema))
