@@ -11,6 +11,7 @@
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
+- `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `minLength` and `maxLength` accepting a value of an unsupported Python or Ruby type, and `type: number` rejecting it as a value of another type in `Pyo3` and `Magnus` validators.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
