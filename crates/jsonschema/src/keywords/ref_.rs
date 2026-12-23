@@ -3582,6 +3582,62 @@ mod tests {
         tests_util::is_not_valid(&schema, invalid);
     }
 
+    // `cycle` is a `$ref` target first reached with no `$recursiveAnchor` around it; `wrap` enters
+    // the dynamic scope on the way back to it, and `$recursiveRef` lands there from then on. `hop1`
+    // leads back through enough nested `$ref`s for `cycle` to compile in a later round.
+    #[test_case("cycle", &json!({"list": [[]]}), true; "list before wrap")]
+    #[test_case("cycle", &json!({"list": [{}]}), false; "list rejects before wrap")]
+    #[test_case("cycle", &json!({"next": {"list": [{}]}}), true; "wrap")]
+    #[test_case("cycle", &json!({"next": {"list": [[]]}}), false; "wrap rejects")]
+    #[test_case("cycle", &json!({"next": {"next": {"list": [[]]}}}), false; "wrap rejects twice in")]
+    #[test_case("#/$defs/hop1", &json!({"list": [[]]}), true; "later round, list before wrap")]
+    #[test_case("#/$defs/hop1", &json!({"next": {"list": [{}]}}), true; "later round, wrap")]
+    #[test_case("#/$defs/hop1", &json!({"next": {"list": [[]]}}), false; "later round, wrap rejects")]
+    fn recursive_anchor_entered_inside_ref_cycle(
+        back_to_cycle: &str,
+        instance: &Value,
+        valid: bool,
+    ) {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$id": "https://example.com/root",
+            "$ref": "cycle",
+            "$defs": {
+                "cycle": {
+                    "$id": "cycle",
+                    "properties": {"next": {"$ref": "wrap"}, "list": {"$ref": "list"}}
+                },
+                "list": {
+                    "$id": "list",
+                    "$recursiveAnchor": true,
+                    "type": "array",
+                    "items": {"$recursiveRef": "#"}
+                },
+                "wrap": {
+                    "$id": "wrap",
+                    "$recursiveAnchor": true,
+                    "type": "object",
+                    "$ref": back_to_cycle,
+                    "$defs": {
+                        "hop1": {"$ref": "#/$defs/hop2"},
+                        "hop2": {"$ref": "#/$defs/hop3"},
+                        "hop3": {"$ref": "#/$defs/hop4"},
+                        "hop4": {"$ref": "#/$defs/hop5"},
+                        "hop5": {"$ref": "#/$defs/hop6"},
+                        "hop6": {"$ref": "#/$defs/hop7"},
+                        "hop7": {"$ref": "#/$defs/hop8"},
+                        "hop8": {"$ref": "cycle"}
+                    }
+                }
+            }
+        });
+        if valid {
+            tests_util::is_valid(&schema, instance);
+        } else {
+            tests_util::is_not_valid(&schema, instance);
+        }
+    }
+
     // `cycle` is a `$ref` target first reached with only `leaf` binding `node`; `wrap` enters the
     // dynamic scope on the way back to it and binds `node` from then on. `hop1` leads back through
     // enough nested `$ref`s for `cycle` to compile in a later round.
