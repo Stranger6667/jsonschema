@@ -21,6 +21,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
+- Other Ruby threads stopping while `JSONSchema::Meta.valid?` and `JSONSchema::Meta.validate!` fetch a custom meta-schema.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
