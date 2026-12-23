@@ -1,193 +1,22 @@
 //! `bundle` and `dereference` of every official suite schema with one subschema behind a `$ref`.
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    error::Error,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use jsonschema::{Draft, Registry, RegistryBuilder, Retrieve, Uri, ValidationOptions, Validator};
-use referencing::{uri::pointer_reference, write_escaped_str};
+use jsonschema::{Draft, Registry, RegistryBuilder, ValidationOptions, Validator};
+use referencing::uri::pointer_reference;
 use serde_json::{json, Map, Value};
-use test_case::test_case;
-use testsuite::{
-    loader::{load_files, validate_formats},
-    Case,
+use suite_schemas::{
+    declare, depends_on_place, with_formats, Dialect, Documents, DRAFT_202012, DRAFT_7, SUITE,
 };
+use test_case::test_case;
+use testsuite::{loader::load_files, Case};
 
-const SUITE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/suite");
+mod suite_schemas;
+
 const DOCUMENT: &str = "http://rewrites.test/document.json";
 const BASE_URI: &str = "http://rewrites.test/root.json";
-const DRAFT_7: &str = "http://json-schema.org/draft-07/schema#";
-const DRAFT_202012: &str = "https://json-schema.org/draft/2020-12/schema";
 const OTHER_ID: &str = "http://rewrites.test/other/name.json";
-
-#[derive(Clone)]
-struct Documents(BTreeMap<String, Value>);
-
-impl Retrieve for Documents {
-    fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
-        self.0
-            .get(uri.as_str())
-            .cloned()
-            .ok_or_else(|| format!("Unknown document: {uri}").into())
-    }
-}
-
-/// The subschemas a keyword holds.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Holds {
-    One,
-    List,
-    Map,
-}
-
-struct Dialect {
-    draft: Draft,
-    name: &'static str,
-    uri: &'static str,
-    id: &'static str,
-    definitions: &'static str,
-    positions: BTreeMap<String, BTreeSet<Holds>>,
-}
-
-impl Dialect {
-    fn new(draft: Draft) -> Self {
-        let (name, uri, sources): (_, _, &[&str]) = match draft {
-            Draft::Draft4 => (
-                "draft4",
-                "http://json-schema.org/draft-04/schema#",
-                &[include_str!("../../jsonschema-referencing/metaschemas/draft4.json")],
-            ),
-            Draft::Draft6 => (
-                "draft6",
-                "http://json-schema.org/draft-06/schema#",
-                &[include_str!("../../jsonschema-referencing/metaschemas/draft6.json")],
-            ),
-            Draft::Draft7 => (
-                "draft7",
-                DRAFT_7,
-                &[include_str!("../../jsonschema-referencing/metaschemas/draft7.json")],
-            ),
-            Draft::Draft201909 => (
-                "draft2019-09",
-                "https://json-schema.org/draft/2019-09/schema",
-                &[
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2019-09/schema.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2019-09/meta/applicator.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2019-09/meta/content.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2019-09/meta/core.json"),
-                ],
-            ),
-            Draft::Draft202012 => (
-                "draft2020-12",
-                DRAFT_202012,
-                &[
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2020-12/schema.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2020-12/meta/applicator.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2020-12/meta/content.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2020-12/meta/core.json"),
-                    include_str!("../../jsonschema-referencing/metaschemas/draft2020-12/meta/unevaluated.json"),
-                ],
-            ),
-            _ => unreachable!("no other draft is under test"),
-        };
-        let mut positions: BTreeMap<String, BTreeSet<Holds>> = BTreeMap::new();
-        for source in sources {
-            let meta_schema: Value = serde_json::from_str(source).expect("meta-schema is JSON");
-            for (keyword, definition) in meta_schema["properties"].as_object().expect("properties")
-            {
-                collect_holds(definition, positions.entry(keyword.clone()).or_default());
-            }
-        }
-        positions.retain(|_, holds| !holds.is_empty());
-        let legacy = draft < Draft::Draft201909;
-        Self {
-            draft,
-            name,
-            uri,
-            id: if draft == Draft::Draft4 { "id" } else { "$id" },
-            definitions: if legacy { "definitions" } else { "$defs" },
-            positions,
-        }
-    }
-
-    fn ignores_siblings(&self) -> bool {
-        self.draft < Draft::Draft201909
-    }
-
-    /// JSON Pointers of `schema` and every subschema below it written in this dialect.
-    fn subschemas(&self, schema: &Value) -> Vec<String> {
-        let mut pointers = Vec::new();
-        let mut pending = vec![(String::new(), schema)];
-        while let Some((pointer, schema)) = pending.pop() {
-            let object = match schema {
-                Value::Object(object) => object,
-                Value::Bool(_) if self.draft != Draft::Draft4 => {
-                    pointers.push(pointer);
-                    continue;
-                }
-                _ => continue,
-            };
-            if !pointer.is_empty() && object.contains_key("$schema") {
-                continue;
-            }
-            for (keyword, holds) in &self.positions {
-                let Some(value) = object.get(keyword) else {
-                    continue;
-                };
-                let pointer = format!("{pointer}/{keyword}");
-                match value {
-                    Value::Array(items) if holds.contains(&Holds::List) => {
-                        for (index, item) in items.iter().enumerate() {
-                            pending.push((format!("{pointer}/{index}"), item));
-                        }
-                    }
-                    Value::Object(members) if holds.contains(&Holds::Map) => {
-                        for (name, member) in members {
-                            let mut pointer = format!("{pointer}/");
-                            write_escaped_str(&mut pointer, name);
-                            pending.push((pointer, member));
-                        }
-                    }
-                    value if holds.contains(&Holds::One) => pending.push((pointer, value)),
-                    _ => {}
-                }
-            }
-            pointers.push(pointer);
-        }
-        pointers
-    }
-}
-
-fn collect_holds(definition: &Value, holds: &mut BTreeSet<Holds>) {
-    if is_schema_reference(definition) {
-        holds.insert(Holds::One);
-    }
-    if definition["$ref"]
-        .as_str()
-        .is_some_and(|target| target.ends_with("/schemaArray"))
-    {
-        holds.insert(Holds::List);
-    }
-    let member = &definition["additionalProperties"];
-    if is_schema_reference(member)
-        || member["anyOf"]
-            .as_array()
-            .is_some_and(|forms| forms.iter().any(is_schema_reference))
-    {
-        holds.insert(Holds::Map);
-    }
-    for form in definition["anyOf"].as_array().into_iter().flatten() {
-        collect_holds(form, holds);
-    }
-}
-
-fn is_schema_reference(definition: &Value) -> bool {
-    definition["$ref"] == "#"
-        || definition["$recursiveRef"] == "#"
-        || definition["$dynamicRef"] == "#meta"
-}
 
 /// Where the subschema goes and how it is referenced.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -652,43 +481,12 @@ fn holding(uri: &str, definitions: &str, target: &Value) -> Value {
     json!({"$schema": uri, definitions: {"rewritten": target}})
 }
 
-fn declare(mut schema: Value, uri: &str) -> Value {
-    if let Some(schema) = schema.as_object_mut() {
-        schema.entry("$schema").or_insert_with(|| json!(uri));
-    }
-    schema
-}
-
 fn has_identifier(value: &Value) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
             (matches!(key.as_str(), "$id" | "id") && value.is_string()) || has_identifier(value)
         }),
         Value::Array(items) => items.iter().any(has_identifier),
-        _ => false,
-    }
-}
-
-/// Whether moving `value` to another document changes what it means.
-fn depends_on_place(value: &Value) -> bool {
-    match value {
-        Value::Object(object) => object.iter().any(|(key, value)| {
-            matches!(
-                (key.as_str(), value),
-                (
-                    "$id"
-                        | "id"
-                        | "$anchor"
-                        | "$dynamicAnchor"
-                        | "$dynamicRef"
-                        | "$recursiveRef"
-                        | "$schema",
-                    Value::String(_)
-                ) | ("$recursiveAnchor", Value::Bool(_))
-            ) || (key == "$ref" && value.as_str().is_some_and(|target| !target.contains(':')))
-                || depends_on_place(value)
-        }),
-        Value::Array(items) => items.iter().any(depends_on_place),
         _ => false,
     }
 }
@@ -909,13 +707,6 @@ fn run(rewrite: &Rewrite<'_>, original: &[bool]) -> Vec<(Operation, Outcome)> {
         (Operation::Bundle, bundle),
         (Operation::Dereference, dereference),
     ]
-}
-
-fn with_formats<'a, R>(case: &Case, options: ValidationOptions<'a, R>) -> ValidationOptions<'a, R> {
-    match validate_formats(case) {
-        Some(yes) => options.should_validate_formats(yes),
-        None => options,
-    }
 }
 
 /// Answers for the suite instances, then for the same instances deeper in the recursion.
