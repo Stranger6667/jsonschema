@@ -62,14 +62,14 @@ pub(crate) fn resolve_dynamic<'r>(
             Err(err) => return Err(err),
         }
     }
-    // The anchor's own document is the base for references inside it
+    // The base of the resource an anchor is found in includes the `$id` beside that anchor
     let landed = match found_in {
         Some(uri) => caller.base_of(uri)?,
         None => Arc::clone(document),
     };
     Ok(Resolved::new(
         last.contents(),
-        caller.dynamic_ref_lands_in(landed).in_subresource(last)?,
+        caller.dynamic_ref_lands_in(landed),
         last.draft(),
     ))
 }
@@ -213,6 +213,34 @@ mod tests {
                 .expect("Lookup failed")
                 .contents(),
             &name
+        );
+    }
+
+    #[test_case("https://example.com/tree/", "#node"; "in the scope")]
+    #[test_case("https://example.com/root.json", "tree/#node"; "outside the scope")]
+    fn dynamic_ref_to_a_schema_with_a_directory_id(from: &str, reference: &str) {
+        let root = json!({
+            "$defs": {"tree": {
+                "$id": "tree/",
+                "$dynamicAnchor": "node",
+                "$defs": {"again": {"$id": "tree/"}}
+            }}
+        });
+        let registry = Registry::new()
+            .add("https://example.com/root.json", &root)
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(crate::uri::from_str(from).expect("Invalid base URI"));
+
+        let node = resolver
+            .lookup_dynamic_ref(reference)
+            .expect("Lookup failed");
+
+        assert_eq!(node.contents(), &root["$defs"]["tree"]);
+        assert_eq!(
+            node.resolver().base_uri().as_str(),
+            "https://example.com/tree/"
         );
     }
 

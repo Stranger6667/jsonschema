@@ -1977,6 +1977,24 @@ fn dynamic_anchor_in_a_const_value_does_not_bind() {
     assert_eq!(once, twice);
 }
 
+#[test]
+fn dynamic_ref_to_a_schema_with_a_directory_id() {
+    assert_validation_parity(
+        &json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://example.com/root.json",
+            "$ref": "tree/",
+            "$defs": {"tree": {
+                "$id": "tree/",
+                "$dynamicAnchor": "node",
+                "type": ["array", "string"],
+                "items": {"$dynamicRef": "#node"}
+            }}
+        }),
+        &[json!([["a"]]), json!([[1]])],
+    );
+}
+
 // An anchor-less resource in the middle of the dynamic scope stops the `$recursiveRef` walk, so
 // the two paths land differently and cannot share one definition.
 #[test]

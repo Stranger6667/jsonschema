@@ -1801,6 +1801,13 @@ struct ReferenceFromEmbeddedResourceUnderItems;
 )]
 struct DynamicRefInEmbeddedResourceUnderUnevaluatedProperties;
 
+const DYNAMIC_REF_TO_SCHEMA_WITH_DIRECTORY_ID: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/x","$ref":"tree/","$defs":{"tree":{"$id":"tree/","$dynamicAnchor":"node","type":"object","properties":{"c":{"$dynamicRef":"#node"},"a":{"$ref":"#/$defs/value"}},"$defs":{"value":{"type":"integer"}}}}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/x","$ref":"tree/","$defs":{"tree":{"$id":"tree/","$dynamicAnchor":"node","type":"object","properties":{"c":{"$dynamicRef":"#node"},"a":{"$ref":"#/$defs/value"}},"$defs":{"value":{"type":"integer"}}}}}"##
+)]
+struct DynamicRefToSchemaWithDirectoryId;
+
 // A resource `x` holds stays in the dynamic scope below it, entered inline or by a pointer, so a
 // reference there lands on `x`, the outermost resource with the anchor.
 #[test_case(RecursiveRefInEmbeddedResource::is_valid, RecursiveRefInEmbeddedResource::validate, RecursiveRefInEmbeddedResource::iter_errors, RecursiveRefInEmbeddedResource::evaluate, RECURSIVE_REF_IN_EMBEDDED_RESOURCE ; "recursive_ref")]
@@ -1815,6 +1822,7 @@ struct DynamicRefInEmbeddedResourceUnderUnevaluatedProperties;
 #[test_case(RecursiveRefAfterPointerIntoEmbeddedResource::is_valid, RecursiveRefAfterPointerIntoEmbeddedResource::validate, RecursiveRefAfterPointerIntoEmbeddedResource::iter_errors, RecursiveRefAfterPointerIntoEmbeddedResource::evaluate, RECURSIVE_REF_AFTER_POINTER_INTO_EMBEDDED_RESOURCE ; "recursive_ref_after_pointer_into_resource")]
 #[test_case(DynamicRefAfterPointerIntoEmbeddedResource::is_valid, DynamicRefAfterPointerIntoEmbeddedResource::validate, DynamicRefAfterPointerIntoEmbeddedResource::iter_errors, DynamicRefAfterPointerIntoEmbeddedResource::evaluate, DYNAMIC_REF_AFTER_POINTER_INTO_EMBEDDED_RESOURCE ; "dynamic_ref_after_pointer_into_resource")]
 #[test_case(DynamicRefAfterEmbeddedResourceAndRef::is_valid, DynamicRefAfterEmbeddedResourceAndRef::validate, DynamicRefAfterEmbeddedResourceAndRef::iter_errors, DynamicRefAfterEmbeddedResourceAndRef::evaluate, DYNAMIC_REF_AFTER_EMBEDDED_RESOURCE_AND_REF ; "dynamic_ref_after_resource_and_ref")]
+#[test_case(DynamicRefToSchemaWithDirectoryId::is_valid, DynamicRefToSchemaWithDirectoryId::validate, DynamicRefToSchemaWithDirectoryId::iter_errors, DynamicRefToSchemaWithDirectoryId::evaluate, DYNAMIC_REF_TO_SCHEMA_WITH_DIRECTORY_ID ; "dynamic_ref_to_schema_with_directory_id")]
 fn test_embedded_resource_in_dynamic_scope_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,
