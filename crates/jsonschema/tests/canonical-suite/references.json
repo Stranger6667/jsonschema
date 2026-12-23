@@ -2672,6 +2672,78 @@
     ]
   },
   {
+    "description": "ir: a draft 6 document writes the hostname of an embedded draft 7 resource as a resource of draft 7",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "type": "object",
+      "properties": {
+        "own": { "type": "string", "format": "hostname" },
+        "other": {
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "$id": "https://example.com/other",
+          "type": "string",
+          "format": "hostname"
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-06/schema#",
+      "type": "object",
+      "properties": {
+        "other": {
+          "$id": "urn:jsonschema:asserted-format:0",
+          "$schema": "http://json-schema.org/draft-07/schema#",
+          "type": "string",
+          "format": "hostname"
+        },
+        "own": { "type": "string", "format": "hostname" }
+      }
+    },
+    "tests": [
+      { "data": { "own": "example.com", "other": "example.com" }, "valid": true },
+      { "data": { "own": "ab--cd" }, "valid": true },
+      { "data": { "other": "ab--cd" }, "valid": false },
+      { "data": { "own": "-a" }, "valid": false },
+      { "data": { "other": "-a" }, "valid": false }
+    ]
+  },
+  {
+    "description": "ir: a draft 7 document writes the hostname of an embedded draft 6 resource as a resource of draft 6",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "own": { "type": "string", "format": "hostname" },
+        "other": {
+          "$schema": "http://json-schema.org/draft-06/schema#",
+          "$id": "https://example.com/other",
+          "type": "string",
+          "format": "hostname"
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "type": "object",
+      "properties": {
+        "other": {
+          "$id": "urn:jsonschema:asserted-format:0",
+          "$schema": "http://json-schema.org/draft-06/schema#",
+          "type": "string",
+          "format": "hostname"
+        },
+        "own": { "type": "string", "format": "hostname" }
+      }
+    },
+    "tests": [
+      { "data": { "own": "example.com", "other": "example.com" }, "valid": true },
+      { "data": { "own": "ab--cd" }, "valid": false },
+      { "data": { "other": "ab--cd" }, "valid": true },
+      { "data": { "own": "-a" }, "valid": false },
+      { "data": { "other": "-a" }, "valid": false }
+    ]
+  },
+  {
     "description": "ir: a draft 4 document tells its own integers from those of an embedded later resource",
     "schema": {
       "$schema": "http://json-schema.org/draft-04/schema#",

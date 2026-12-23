@@ -219,29 +219,36 @@ fn has_content_keywords(leaf: &StringLeaf) -> bool {
     !leaf.content_media_types.is_empty() || !leaf.content_encodings.is_empty()
 }
 
+/// Whether `draft` reads every format of `leaf` as the leaf holds it. A name one draft checks may
+/// be unknown to another, or checked differently.
+fn reads_formats_of(leaf: &StringLeaf, draft: Draft) -> bool {
+    leaf.formats
+        .iter()
+        .chain(&leaf.excluded_formats)
+        .all(|format| StringFormat::from_name(draft, format.as_str()) == *format)
+}
+
 /// Whether a form written in `draft` asserts every keyword `leaf` holds. `asserts_formats` says
 /// whether that form asserts `format`.
 fn asserts_keywords_of(leaf: &StringLeaf, draft: Draft, asserts_formats: bool) -> bool {
     let asserts_content = matches!(draft, Draft::Draft7);
-    (asserts_formats || (leaf.formats.is_empty() && leaf.excluded_formats.is_empty()))
+    let holds_formats = !leaf.formats.is_empty() || !leaf.excluded_formats.is_empty();
+    (!holds_formats || (asserts_formats && reads_formats_of(leaf, draft)))
         && (asserts_content || !has_content_keywords(leaf))
 }
 
 /// The draft asserting `format` by default that reads every format of `leaf` as the leaf holds
-/// it. A name one draft checks may be unknown to another, or checked differently. Only Draft 7
-/// asserts the content keywords.
+/// it. Only Draft 7 asserts the content keywords.
 fn asserting_draft(leaf: &StringLeaf) -> Option<Draft> {
     let candidates: &[Draft] = if has_content_keywords(leaf) {
         &[Draft::Draft7]
     } else {
         &[Draft::Draft7, Draft::Draft6, Draft::Draft4]
     };
-    candidates.iter().copied().find(|draft| {
-        leaf.formats
-            .iter()
-            .chain(&leaf.excluded_formats)
-            .all(|format| StringFormat::from_name(*draft, format.as_str()) == *format)
-    })
+    candidates
+        .iter()
+        .copied()
+        .find(|draft| reads_formats_of(leaf, *draft))
 }
 
 /// Whether a form written in `draft` can write each string at or below `schema`: in that draft
@@ -252,9 +259,6 @@ pub(crate) fn strings_have_an_asserting_draft(
     draft: Draft,
     asserts_formats: bool,
 ) -> bool {
-    if asserts_formats && matches!(draft, Draft::Draft7) {
-        return true;
-    }
     let mut pending = vec![schema];
     while let Some(schema) = pending.pop() {
         if let SchemaKind::String(leaf) = schema.kind() {

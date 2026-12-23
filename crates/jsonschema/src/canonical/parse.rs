@@ -2050,14 +2050,13 @@ impl<'v> Keywords<'v> {
                 // An annotation-only `format` constrains nothing, so it leaves no trace in the IR.
                 ("format", Value::String(name)) if scope.draft().is_known_keyword("format") => {
                     if scope.dialect.asserts_formats {
-                        // Where the document's draft asserts formats too, the keyword is written as
-                        // it is and has to name the same check there. Where it does not, the
-                        // string is written as a resource of a draft that asserts them by itself.
-                        let writable = if scope.document.asserts_formats {
-                            is_one_format(name, scope.draft(), scope.document.draft)
-                        } else {
+                        // Where the document's draft asserts the same check under that name, the
+                        // keyword is written as it is. Where it does not, the string is written as
+                        // a resource of a draft that asserts formats by itself.
+                        let writable =
                             matches!(scope.draft(), Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
-                        };
+                                || (scope.document.asserts_formats
+                                    && is_one_format(name, scope.draft(), scope.document.draft));
                         if scope.reads_another_draft() && !writable {
                             return Ok(Some(Step::Done(None)));
                         }

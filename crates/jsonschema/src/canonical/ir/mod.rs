@@ -106,9 +106,16 @@ impl PartialOrd for StringFormat {
     }
 }
 
+// Two drafts may check one name differently, or only one of them check it.
 impl Ord for StringFormat {
     fn cmp(&self, other: &Self) -> Ordering {
-        self.as_str().cmp(other.as_str())
+        let builtin = |format: &Self| match format {
+            Self::Builtin(format) => Some(*format),
+            Self::Unknown(_) => None,
+        };
+        self.as_str()
+            .cmp(other.as_str())
+            .then_with(|| builtin(self).cmp(&builtin(other)))
     }
 }
 

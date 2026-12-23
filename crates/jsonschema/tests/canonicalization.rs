@@ -4219,6 +4219,49 @@ fn strings_under_a_format_two_drafts_check_differently_do_not_intersect() {
     ));
 }
 
+#[test_case(false; "the later format first")]
+#[test_case(true; "the format of the document first")]
+fn a_format_two_drafts_check_differently_combines_with_the_one_of_the_document(swapped: bool) {
+    let later = under(
+        Draft::Draft6,
+        &json!({"allOf": [{
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$id": "https://example.com/later",
+            "type": "string",
+            "format": "hostname"
+        }]}),
+    );
+    let own = under(
+        Draft::Draft6,
+        &json!({"type": "string", "format": "hostname"}),
+    );
+    let (left, right) = if swapped {
+        (&own, &later)
+    } else {
+        (&later, &own)
+    };
+
+    assert_eq!(
+        left.union(right).expect("unites").to_json_schema(),
+        json!({
+            "$schema": "http://json-schema.org/draft-06/schema#",
+            "anyOf": [
+                {
+                    "$id": "urn:jsonschema:asserted-format:0",
+                    "$schema": "http://json-schema.org/draft-07/schema#",
+                    "type": "string",
+                    "format": "hostname"
+                },
+                {"type": "string", "format": "hostname"}
+            ]
+        })
+    );
+    assert!(matches!(
+        left.intersect(right),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
+}
+
 #[test_case(
     "/properties/value",
     &[json!(1.0)],
@@ -9998,6 +10041,14 @@ fn covers_rejects_a_raw_operand(swap: bool) {
     ));
 }
 
+fn read_with_formats(draft: Draft, schema: &Value) -> CanonicalSchema {
+    options()
+        .with_draft(draft)
+        .should_validate_formats(true)
+        .canonicalize(schema)
+        .expect("canonicalizes")
+}
+
 fn under(draft: Draft, schema: &Value) -> CanonicalSchema {
     options()
         .with_draft(draft)
@@ -10087,6 +10138,58 @@ fn covers_finds_a_change_made_together_with_a_draft_change() {
     let new = under(Draft::Draft7, &json!({"type": "string", "maxLength": 10}));
     assert_eq!(old.covers(&new).expect("comparable"), Containment::Yes);
     assert_eq!(new.covers(&old).expect("comparable"), Containment::No);
+}
+
+// The earlier draft does not check the format, or accepts `ab--cd` as a `hostname`.
+#[test_case(Draft::Draft7, "hostname", Draft::Draft6, "http://json-schema.org/draft-06/schema#"; "a draft 7 hostname under draft 6")]
+#[test_case(Draft::Draft7, "hostname", Draft::Draft4, "http://json-schema.org/draft-04/schema#"; "a draft 7 hostname under draft 4")]
+#[test_case(Draft::Draft7, "iri", Draft::Draft6, "http://json-schema.org/draft-06/schema#"; "an iri under draft 6")]
+#[test_case(Draft::Draft6, "json-pointer", Draft::Draft4, "http://json-schema.org/draft-04/schema#"; "a json pointer under draft 4")]
+fn subtract_keeps_a_format_the_earlier_draft_reads_differently(
+    later: Draft,
+    format: &str,
+    earlier: Draft,
+    uri: &str,
+) {
+    let formatted = under(later, &json!({"type": "string", "format": format}));
+    let short = under(earlier, &json!({"type": "string", "maxLength": 4}));
+    let difference = formatted
+        .subtract(&short)
+        .expect("subtracts")
+        .to_json_schema();
+    assert_eq!(
+        difference,
+        json!({
+            "$schema": uri,
+            "allOf": [{
+                "$id": "urn:jsonschema:asserted-format:0",
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "string",
+                "format": format,
+                "minLength": 5
+            }]
+        })
+    );
+    assert_eq!(under(earlier, &difference).to_json_schema(), difference);
+}
+
+// No draft reads both formats as the difference holds them, and none that asserts `format` by
+// default checks a `duration`.
+#[test_case(
+    &under(Draft::Draft6, &json!({"type": "string", "format": "hostname"})),
+    &under(Draft::Draft7, &json!({"type": "string", "format": "hostname"}));
+    "a hostname of draft 6 that is none of draft 7"
+)]
+#[test_case(
+    &read_with_formats(Draft::Draft202012, &json!({"type": "string", "format": "duration"})),
+    &under(Draft::Draft7, &json!({"type": "string", "maxLength": 4}));
+    "a duration under draft 7"
+)]
+fn subtract_declines_a_format_no_draft_can_write(left: &CanonicalSchema, right: &CanonicalSchema) {
+    assert!(matches!(
+        left.subtract(right),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
 }
 
 // Only Draft 4 can say "a whole number that is no integer", so the difference is written under it.
