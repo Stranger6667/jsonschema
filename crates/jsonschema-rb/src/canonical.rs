@@ -21,6 +21,7 @@ use magnus::{
 };
 
 use crate::{
+    catch_callback_exit,
     options::{
         extract_pattern_options, parse_draft_symbol, RbPatternOptions, KW_BASE_URI, KW_REGISTRY,
         KW_RETRIEVER,
@@ -1678,8 +1679,7 @@ fn find_unsatisfiable(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
     let (schema_arg,) = parsed.required;
     let schema_value = to_schema_value(ruby, schema_arg)?;
     with_canonical_options(ruby, parsed.keywords, |options| {
-        let prepared = options
-            .prepare(&schema_value)
+        let prepared = catch_callback_exit(|| options.prepare(&schema_value))?
             .map_err(|error| canonicalization_error(ruby, error))?;
         let reasons = prepared
             .unsatisfiable()
@@ -1697,8 +1697,7 @@ fn canonicalize(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
     let (schema_arg,) = parsed.required;
     let schema_value = to_schema_value(ruby, schema_arg)?;
     with_canonical_options(ruby, parsed.keywords, |options| {
-        options
-            .canonicalize(&schema_value)
+        catch_callback_exit(|| options.canonicalize(&schema_value))?
             .map(|inner| ruby.obj_wrap(RbCanonicalSchema { inner }).as_value())
             .map_err(|error| canonicalization_error(ruby, error))
     })
