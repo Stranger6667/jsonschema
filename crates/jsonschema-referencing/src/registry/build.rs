@@ -19,6 +19,7 @@ use crate::{
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
     resource::unescape_segment,
+    segments::Segments,
     spec::{
         self,
         openapi::{self, Untracked},
@@ -1893,10 +1894,7 @@ fn record_refs_in_schema<'doc>(
             return Ok(());
         }
         let child_draft = child_draft.detect(child);
-        let child_base = match child_draft.id_of(child) {
-            Some(id) => resolve_id(base, id, resolution_cache)?,
-            None => Arc::clone(base),
-        };
+        let child_base = enter_id(base, child_draft, child, resolution_cache)?;
         if depth + 1 >= RECURSION_DEPTH_CAP {
             deferred.push(DeferredRefs {
                 base: child_base,
@@ -2053,6 +2051,8 @@ fn record_local_ref_visit<'a>(
     visited_local_refs.insert((base_uri_ptr(base), reference))
 }
 
+/// Find the target of a JSON Pointer with the base URI and draft `Resolver::lookup` gives it: an
+/// `$id` or `$schema` counts only in a subschema.
 fn resolve_deferred_target<'a>(
     document_root_uri: &Arc<Uri<String>>,
     document_root: &'a Value,
@@ -2061,42 +2061,71 @@ fn resolve_deferred_target<'a>(
     openapi_base_uri: Option<&Arc<Uri<String>>>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<DeferredTarget<'a>>, Error> {
-    let mut current = document_root;
-    let mut current_draft = document_draft;
-    let mut current_base = Arc::clone(document_root_uri);
+    let mut contents = document_root;
+    let mut draft = document_draft;
+    let mut base = Arc::clone(openapi_base_uri.unwrap_or(document_root_uri));
+    let mut rest = pointer_path.strip_prefix('/');
 
-    // An Open API document is not a schema, so it has a base URI and no `$id`.
-    if let Some(base_uri) = openapi_base_uri {
-        current_base = Arc::clone(base_uri);
-    } else if let Some(id) = current_draft.id_of(current) {
-        current_base = resolve_id(&current_base, id, resolution_cache)?;
+    if openapi_base_uri.is_none() {
+        base = enter_id(&base, draft, contents, resolution_cache)?;
+    } else if let Some(entered) =
+        rest.and_then(|pointer| openapi::enter_schema_object(document_root, pointer))
+    {
+        contents = entered.contents;
+        draft = openapi::schema_draft(document_draft, contents);
+        base = enter_id(&base, draft, contents, resolution_cache)?;
+        rest = entered.rest;
     }
 
-    let pointer = ParsedPointer::from_json_pointer(pointer_path);
-    let Some(pointer) = pointer.as_ref() else {
-        return Ok(Some(DeferredTarget {
-            base: current_base,
-            draft: current_draft,
-            contents: current,
-        }));
-    };
-
-    for segment in &pointer.segments {
-        let Some(next) = segment.step(current) else {
+    let mut segments = Segments::new();
+    for token in rest.into_iter().flat_map(|rest| rest.split('/')) {
+        let token = unescape_segment(token);
+        let next = match contents {
+            Value::Object(object) => {
+                let next = object.get(&*token);
+                segments.push(token);
+                next
+            }
+            Value::Array(items) => parse_index(&token).and_then(|index| {
+                segments.push(index);
+                items.get(index)
+            }),
+            _ => None,
+        };
+        let Some(next) = next else {
             return Ok(None);
         };
-        current = next;
-        current_draft = current_draft.detect(current);
-        if let Some(id) = current_draft.id_of(current) {
-            current_base = resolve_id(&current_base, id, resolution_cache)?;
+        contents = next;
+        if draft.is_subschema(&segments, contents) {
+            let own = draft.detect(contents);
+            let own_base = enter_id(&base, own, contents, resolution_cache)?;
+            // Keyword positions count from the innermost resource or `$schema`, in its draft.
+            if own_base != base || own != draft {
+                segments = Segments::new();
+            }
+            base = own_base;
+            draft = own;
         }
     }
 
     Ok(Some(DeferredTarget {
-        base: current_base,
-        draft: current_draft,
-        contents: current,
+        base,
+        draft,
+        contents,
     }))
+}
+
+/// The base URI inside `schema`, which `base` encloses.
+fn enter_id(
+    base: &Arc<Uri<String>>,
+    draft: Draft,
+    schema: &Value,
+    resolution_cache: &mut UriCache,
+) -> Result<Arc<Uri<String>>, Error> {
+    match draft.id_of(schema) {
+        Some(id) => resolve_id(base, id, resolution_cache),
+        None => Ok(Arc::clone(base)),
+    }
 }
 
 /// Whether `pointer_path` leads from the document root to a node the crawl of that root visits
@@ -2152,11 +2181,10 @@ fn mark_schema_object_visited(
     crawl: &mut CrawlState,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
-    let context = match draft.id_of(schema) {
-        Some(id) => visited_schema_context(&resolve_id(base, id, resolution_cache)?, draft, schema),
-        None => visited_schema_context(base, draft, schema),
-    };
-    crawl.visited_schemas.insert(context);
+    let base = enter_id(base, draft, schema, resolution_cache)?;
+    crawl
+        .visited_schemas
+        .insert(visited_schema_context(&base, draft, schema));
     Ok(())
 }
 
@@ -2628,6 +2656,53 @@ mod tests {
             .expect("Registry should prepare");
 
         assert!(registry.contains_resource("http://a/remote.json"));
+    }
+
+    // `$id` and `$schema` count only where a keyword leads to a schema
+    #[test_case(json!({"components": {"$id": "nested/", "a": {"$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "id under an unknown keyword")]
+    #[test_case(json!({"$defs": {"$id": "nested/", "a": {"$ref": "remote.json"}}}), "#/$defs/a", "http://a/remote.json"; "id among definitions")]
+    #[test_case(json!({"properties": {"p": {"$id": "nested/", "parts": {"$id": "deeper/", "a": {"$ref": "remote.json"}}}}}), "#/properties/p/parts/a", "http://a/nested/remote.json"; "id under an unknown keyword of an embedded resource")]
+    #[test_case(json!({"components": {"$id": "nested/", "a": {"$id": "own/", "$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "id of the target under an unknown keyword")]
+    #[test_case(json!({"$defs": {"a": {"$id": "own/", "$ref": "remote.json"}}}), "#/$defs/a", "http://a/own/remote.json"; "id of the target among definitions")]
+    #[test_case(json!({"components": {"$schema": "http://json-schema.org/draft-04/schema#", "a": {"id": "nested/", "allOf": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://a/remote.json"; "draft under an unknown keyword")]
+    #[test_case(json!({"openapi": "3.1.0", "components": {"$id": "nested/", "schemas": {"a": {"$ref": "remote.json"}}}}), "#/components/schemas/a", "http://a/remote.json"; "id outside of Open API schema objects")]
+    #[allow(clippy::needless_pass_by_value)]
+    fn test_prepare_resolves_refs_under_local_ref_targets_as_lookup_does(
+        mut document: Value,
+        reference: &str,
+        expected: &str,
+    ) {
+        let is_openapi = document.get("openapi").is_some();
+        let referrer = json!({"$ref": reference});
+        if is_openapi {
+            document["components"]["schemas"]["referrer"] = referrer;
+        } else {
+            document["allOf"] = json!([referrer]);
+        }
+        let retriever = create_test_retriever(&[(expected, json!({"type": "integer"}))]);
+        let builder = Registry::new().retriever(retriever);
+        let builder = if is_openapi {
+            builder.add("http://a/root.json", OpenApi::document(&document))
+        } else {
+            builder.add("http://a/root.json", &document)
+        };
+        let registry = builder
+            .expect("Document should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        let resolver = registry.resolver(from_str("http://a/root.json").expect("Invalid URI"));
+        let target = resolver.lookup(reference).expect("Unresolved pointer");
+        assert_eq!(
+            target
+                .resolver()
+                .lookup("remote.json")
+                .expect("Unresolved reference")
+                .resolver()
+                .base_uri()
+                .as_str(),
+            expected
+        );
     }
 
     #[test]
