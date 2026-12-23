@@ -1278,12 +1278,12 @@ pub(crate) use jsonschema_value::{
 pub mod json {
     #[cfg(feature = "conformance")]
     pub use jsonschema_value::conformance;
-    pub use jsonschema_value::{
-        cmp, unique, Array, Json, JsonNumber, Node, NodeIdentity, Object, SerdeJson,
-    };
     #[cfg(feature = "pyo3")]
     pub use jsonschema_value::{
-        inspect, narrow_array, narrow_object, object_values, stock_enum_value, Pyo3,
+        call_python, inspect, narrow_array, narrow_object, object_values, stock_enum_value, Pyo3,
+    };
+    pub use jsonschema_value::{
+        cmp, unique, Array, Json, JsonNumber, Node, NodeIdentity, Object, SerdeJson,
     };
     #[cfg(feature = "jsonb")]
     pub use jsonschema_value::{jsonb, Jsonb, JsonbNode};

@@ -280,7 +280,7 @@ fn resolved<'py>(node: PyNode<'py>) -> PyNode<'py> {
         seen.push(current.as_ptr());
         let value = match stock_enum_value(current.as_borrowed()) {
             Some(value) => Ok(value),
-            None if holding() => current.getattr("value"),
+            None if holding() => call_python(|| current.getattr("value")),
             // A `value` override runs Python code, which may drop what the walk still reads
             None => {
                 CALL.with(|call| call.needs_holding.set(true));
@@ -325,15 +325,51 @@ struct CallState {
     needs_holding: Cell<bool>,
 }
 
-thread_local! {
-    static CALL: CallState = const {
-        CallState {
+impl CallState {
+    const fn new() -> Self {
+        Self {
             pending: Cell::new(None),
             held: RefCell::new(Vec::new()),
             holding: Cell::new(false),
             needs_holding: Cell::new(false),
         }
+    }
+
+    fn swap(&self, other: &Self) {
+        self.pending.swap(&other.pending);
+        self.held.swap(&other.held);
+        self.holding.swap(&other.holding);
+        self.needs_holding.swap(&other.needs_holding);
+    }
+}
+
+thread_local! {
+    static CALL: CallState = const { CallState::new() };
+}
+
+/// Run `run`, which calls into Python, with the current call's state set aside.
+///
+/// Python code may switch to another greenlet on the same thread, so calls started before or
+/// during `run` can end in any order. Each finds the thread's state empty and leaves it so.
+#[doc(hidden)]
+pub fn call_python<T>(run: impl FnOnce() -> T) -> T {
+    struct SetAside {
+        call: &'static CallState,
+        state: CallState,
+    }
+
+    impl Drop for SetAside {
+        fn drop(&mut self) {
+            self.call.swap(&self.state);
+        }
+    }
+
+    let set_aside = SetAside {
+        call: call_state(),
+        state: CallState::new(),
     };
+    set_aside.call.swap(&set_aside.state);
+    run()
 }
 
 fn record_error(error: PyErr) {
