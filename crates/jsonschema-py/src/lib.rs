@@ -1289,9 +1289,6 @@ where
         }
         options = options.with_registry(registry.inner.as_ref());
     }
-    if offline {
-        options = options.offline();
-    }
     if let Some(base_uri) = base_uri {
         options = options.with_base_uri(base_uri);
     }
@@ -1357,6 +1354,10 @@ where
         return Err(exceptions::PyValueError::new_err(
             "http_options is not supported on WebAssembly targets (the built-in HTTP retriever is unavailable); use a custom retriever= instead",
         ));
+    }
+    // After `http_options`, which sets a retriever too.
+    if offline {
+        options = options.offline();
     }
     if let Some(keywords) = keywords {
         for (name, callback) in keywords.iter() {
