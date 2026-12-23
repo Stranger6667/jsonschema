@@ -393,6 +393,9 @@ fn objects_compare_keys_by_stored_bytes(left: &[u8], right: &[u8], unique: bool)
 // Below the smallest subnormal, a number reads back as zero without being one.
 #[test_case("1e-400", &json!({"multipleOf": 2}), false; "an underflowing value is not a multiple")]
 #[test_case("1e-400", &json!({"multipleOf": 0.5}), false; "nor a multiple of a fraction")]
+#[test_case("1e30", &json!({"multipleOf": 1e20}), true; "a multiple of a divisor past 2^53")]
+#[test_case("1000000000000000000000000000001", &json!({"multipleOf": 1e20}), false; "one past a multiple of a divisor past 2^53")]
+#[test_case("1e400", &json!({"multipleOf": 1e20}), true; "a multiple past f64 of a divisor past 2^53")]
 #[test_case("0", &json!({"multipleOf": 2}), true; "zero is a multiple of anything")]
 #[test_case("0", &json!({"multipleOf": 0.5}), true; "including a fractional divisor")]
 fn multiple_of_reads_the_digits_not_the_rounded_value(text: &str, schema: &Value, expected: bool) {

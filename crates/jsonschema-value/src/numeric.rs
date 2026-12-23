@@ -186,7 +186,6 @@ impl Divisor {
         })
     }
 
-    #[cfg(not(feature = "arbitrary-precision"))]
     fn of_whole(value: u64) -> Self {
         Self {
             mantissa: u128::from(value),
@@ -401,10 +400,50 @@ fn is_multiple_of_whole_float<N: crate::JsonNumber>(value: &N, multiple: f64) ->
     }
     match value.as_f64() {
         Some(0.0) => decimal_is_zero(&value.as_str()),
-        // `f64` remainder is exact.
-        Some(float) => float % multiple == 0.0,
-        None => false,
+        float => {
+            let text = value.as_str();
+            match float {
+                // With an exponent, the text can be the shortest one for the float instead of its
+                // exact digits. `f64` remainder is exact.
+                Some(float) if text.contains(['e', 'E']) => float % multiple == 0.0,
+                _ => {
+                    Divisor::of_whole(odd).divides_text(&text)
+                        && power_of_two_divides_text(twos, &text)
+                }
+            }
+        }
     }
+}
+
+/// Whether the non-zero whole number written in `text` is a multiple of `2^twos`, a power of two
+/// an `f64` can hold.
+fn power_of_two_divides_text(twos: u32, text: &str) -> bool {
+    let (mantissa, exponent) = text.split_once(['e', 'E']).unwrap_or((text, ""));
+    let fraction = mantissa
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    let digits = || mantissa.bytes().rev().filter(u8::is_ascii_digit);
+    let zeros = digits().take_while(|digit| *digit == b'0').count();
+    // The number is `digits * 10^shift`, for `digits` with no trailing zero.
+    let shift = parse_exponent(&mut exponent.bytes()).map_or(i64::MAX, |exponent| {
+        i64::from(exponent) + zeros as i64 - fraction as i64
+    });
+    // Each power of ten holds a factor of two, and `digits` has to hold the rest. `10^rest` is a
+    // multiple of `2^rest`, so only the last `rest` digits count.
+    let rest = usize::try_from(i64::from(twos) - shift).unwrap_or(0);
+    let mut last: Vec<u8> = digits().skip(zeros).take(rest).collect();
+    last.reverse();
+    let mut limbs = [0_u64; 16];
+    for digit in last {
+        let mut carry = u128::from(digit - b'0');
+        for limb in &mut limbs {
+            let product = u128::from(*limb) * 10 + carry;
+            *limb = product as u64;
+            carry = product >> 64;
+        }
+    }
+    let (whole, bits) = (rest / 64, rest % 64);
+    limbs[..whole].iter().all(|limb| *limb == 0) && limbs[whole] & ((1 << bits) - 1) == 0
 }
 
 /// A float past `2^53`, every one of which is whole, as `odd * 2^twos`: the integer it holds.
