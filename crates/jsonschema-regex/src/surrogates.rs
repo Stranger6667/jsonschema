@@ -244,6 +244,7 @@ mod tests {
     #[test_case(r"[\uD83D\uDE00-\u{1F64F}]", r"[\u{1F600}-\u{1F64F}]"; "surrogate pair as a range start")]
     #[test_case(r"[a\uD83D\uDE00]", r"[a\u{1F600}]"; "surrogate pair in a class")]
     #[test_case(r"\uD83D\u0041", r"[^\u{0}-\u{10FFFF}]\u0041"; "lead surrogate before a scalar value")]
+    #[test_case(r"\uD83D\u12", r"[^\u{0}-\u{10FFFF}]\u12"; "lead surrogate before an incomplete escape")]
     #[test_case(r"[\uD800-\u{1F600}]", r"[\u{E000}-\u{1F600}]"; "range from a surrogate to a braced escape")]
     #[test_case(r"[A-\uD83D\uDE00]", r"[A-\u{1F600}]"; "surrogate pair as a range end")]
     fn surrogate_escapes_are_written_as_what_they_match(pattern: &str, expected: &str) {
