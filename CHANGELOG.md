@@ -9,6 +9,7 @@
 
 ### Fixed
 
+- `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.

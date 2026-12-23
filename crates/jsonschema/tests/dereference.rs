@@ -730,12 +730,183 @@ fn test_mutual_recursion_left_in_place() {
     });
     "draft7_inner_resource_with_same_pointer"
 )]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {"C": {
+            "$id": "inner/",
+            "type": "array",
+            "items": {"properties": {"b": {"$ref": "../root.json#/$defs/C"}}}
+        }},
+        "properties": {"a": {"$ref": "#/$defs/C"}}
+    }),
+    json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {"C": {
+            "$id": "inner/",
+            "type": "array",
+            "items": {"properties": {"b": {
+                "$id": "inner/",
+                "type": "array",
+                "items": {"properties": {"b": {"$ref": "https://example.com/root.json#/$defs/C"}}}
+            }}}
+        }},
+        "properties": {"a": {
+            "$id": "inner/",
+            "type": "array",
+            "items": {"properties": {"b": {"$ref": "../root.json#/$defs/C"}}}
+        }}
+    });
+    "inner_resource_with_directory_id"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference_cycle_under_another_base(schema: Value, expected: Value) {
     let dereferenced = jsonschema::dereference(&schema).unwrap();
     let original = jsonschema::validator_for(&schema).unwrap();
     let validator = jsonschema::validator_for(&dereferenced).unwrap();
     for instance in [json!({"a": [{"b": []}]}), json!({"a": [{"b": "text"}]})] {
+        assert_eq!(validator.is_valid(&instance), original.is_valid(&instance));
+    }
+    assert_eq!(dereferenced, expected);
+}
+
+// Each resource that `item.json` can name accepts only its own URI
+#[test_case(
+    json!({
+        "$defs": {"a": {"$id": "own/", "allOf": [{"$ref": "item.json"}]}},
+        "properties": {"value": {"$ref": "#/$defs/a"}}
+    }),
+    json!({
+        "$defs": {"a": {"$id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}},
+        "properties": {
+            "value": {"$id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}
+        }
+    });
+    "pointer"
+)]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "definitions": {"a": {"id": "own/", "allOf": [{"$ref": "item.json"}]}},
+        "properties": {"value": {"$ref": "#/definitions/a"}}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "definitions": {"a": {"id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}},
+        "properties": {
+            "value": {"id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}
+        }
+    });
+    "draft4_pointer"
+)]
+#[test_case(
+    json!({
+        "$defs": {"a": {"$id": "own/", "$ref": "item.json"}},
+        "properties": {"value": {"$ref": "own/"}}
+    }),
+    json!({
+        "$defs": {"a": {"$id": "own/", "enum": ["https://example.com/own/item.json"]}},
+        "properties": {"value": {"$id": "own/", "enum": ["https://example.com/own/item.json"]}}
+    });
+    "id"
+)]
+#[test_case(
+    json!({
+        "$defs": {"a": {"$id": "own/", "allOf": [{"$id": "own/", "$ref": "item.json"}]}},
+        "properties": {"value": {"$ref": "#/$defs/a"}}
+    }),
+    json!({
+        "$defs": {
+            "a": {
+                "$id": "own/",
+                "allOf": [{"$id": "own/", "enum": ["https://example.com/own/own/item.json"]}]
+            }
+        },
+        "properties": {
+            "value": {
+                "$id": "own/",
+                "allOf": [{"$id": "own/", "enum": ["https://example.com/own/own/item.json"]}]
+            }
+        }
+    });
+    "subschema_of_target_with_id"
+)]
+#[test_case(
+    json!({"properties": {"value": {"$ref": "relative.json"}}}),
+    json!({
+        "properties": {"value": {"$id": "own/", "enum": ["https://example.com/own/item.json"]}}
+    });
+    "document_with_relative_id"
+)]
+#[test_case(
+    json!({
+        "components": {"a": {"$id": "own/", "anyOf": [
+            {"$ref": "item.json"},
+            {"type": "object", "properties": {"value": {"$ref": "#/components/a"}}}
+        ]}},
+        "properties": {"value": {"$ref": "#/components/a"}}
+    }),
+    json!({
+        "components": {"a": {"$id": "own/", "anyOf": [
+            {"$ref": "item.json"},
+            {"type": "object", "properties": {"value": {"$ref": "#/components/a"}}}
+        ]}},
+        "properties": {"value": {"$id": "own/", "anyOf": [
+            {"enum": ["https://example.com/item.json"]},
+            {"type": "object", "properties": {
+                "value": {"$ref": "https://example.com/root.json#/components/a"}
+            }}
+        ]}}
+    });
+    "cycle_through_ignored_id"
+)]
+#[test_case(
+    json!({
+        "$id": "own/",
+        "properties": {"value": {"$ref": "item.json"}, "next": {"$ref": "#"}}
+    }),
+    json!({
+        "$id": "own/",
+        "properties": {
+            "value": {"enum": ["https://example.com/own/item.json"]},
+            "next": {
+                "$id": "own/",
+                "properties": {
+                    "value": {"enum": ["https://example.com/own/item.json"]},
+                    "next": {"$ref": "https://example.com/own/#"}
+                }
+            }
+        }
+    });
+    "root"
+)]
+#[allow(clippy::needless_pass_by_value)]
+fn test_dereference_target_with_id(schema: Value, expected: Value) {
+    const ITEMS: [&str; 3] = [
+        "https://example.com/item.json",
+        "https://example.com/own/item.json",
+        "https://example.com/own/own/item.json",
+    ];
+    let registry = Registry::new()
+        .extend(ITEMS.map(|uri| (uri, json!({"enum": [uri]}))))
+        .expect("resources should be accepted")
+        .add(
+            "https://example.com/relative.json",
+            json!({"$id": "own/", "$ref": "item.json"}),
+        )
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .with_registry(&registry);
+    let dereferenced = options.dereference(&schema).expect("dereferences");
+    let original = options.build(&schema).expect("original schema builds");
+    let validator = options
+        .build(&dereferenced)
+        .expect("dereferenced schema builds");
+    for uri in ITEMS {
+        let instance = json!({"value": uri});
         assert_eq!(validator.is_valid(&instance), original.is_valid(&instance));
     }
     assert_eq!(dereferenced, expected);

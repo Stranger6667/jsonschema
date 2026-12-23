@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.

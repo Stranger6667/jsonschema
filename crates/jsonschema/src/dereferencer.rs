@@ -15,9 +15,10 @@ fn dereference_from_registry(
     registry: &referencing::Registry<'_>,
     base_uri: &referencing::Uri<String>,
 ) -> Result<Value, referencing::Error> {
-    let resolver = registry.resolver(base_uri.clone());
+    let output = registry.resolver(base_uri.clone());
+    let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
     let mut visited = AHashSet::new();
-    walk(schema, draft, &resolver, &resolver, &mut visited)
+    walk(schema, draft, &resolver, &output, &mut visited)
 }
 
 pub(crate) fn dereference_with_options<F: Json>(
@@ -85,8 +86,8 @@ const MERGEABLE_SIBLINGS: &[&str] = &[
 // `$ref` siblings whose meaning depends on the resource they are written in
 const RESOURCE_SIBLINGS: &[&str] = &["$anchor", "$defs", "definitions"];
 
-// `resolver` tracks the base URI where `value` is written, `output` the base URI where its
-// dereferenced form is placed; they differ inside an inlined target
+// `resolver` has the base URI inside `value`, `output` the base URI where its dereferenced form is
+// placed; they differ inside an inlined target
 fn walk(
     value: &Value,
     draft: Draft,
@@ -96,8 +97,7 @@ fn walk(
 ) -> Result<Value, referencing::Error> {
     match value {
         Value::Object(obj) => {
-            // Update resolver context for embedded resources (handles nested $id)
-            let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
+            // An `$id` kept in the dereferenced form sets the base URI there
             let output = output.in_subresource(draft.create_resource_ref(value))?;
             // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
             // Ignored branches stay as written; a reference that selects one inlines it
@@ -162,7 +162,7 @@ fn walk(
                                     v,
                                     &subschemas,
                                     draft,
-                                    &resolver,
+                                    resolver,
                                     &output,
                                     visited,
                                 )?;
@@ -181,7 +181,7 @@ fn walk(
                                     v,
                                     &subschemas,
                                     draft,
-                                    &resolver,
+                                    resolver,
                                     &output,
                                     visited,
                                 )?;
@@ -197,7 +197,7 @@ fn walk(
                     }
                 }
             } else {
-                walk_keyword(value, &subschemas, draft, &resolver, &output, visited)
+                walk_keyword(value, &subschemas, draft, resolver, &output, visited)
             }
         }
         _ => Ok(value.clone()),
@@ -214,7 +214,8 @@ fn walk_keyword(
     visited: &mut AHashSet<String>,
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
-        return walk(value, draft, resolver, output, visited);
+        let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
+        return walk(value, draft, &resolver, output, visited);
     }
     match value {
         Value::Object(obj) => {
