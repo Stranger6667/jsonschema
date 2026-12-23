@@ -31,6 +31,7 @@
 - `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
+- `canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
 - `canonicalize` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `pattern` that matches every string the other schema's `pattern` matches.

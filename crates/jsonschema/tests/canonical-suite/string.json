@@ -814,6 +814,28 @@
     ]
   },
   {
+    "description": "a string branch excluding a pattern that matches every string another branch's excluded pattern matches adds nothing beside it",
+    "schemas": [
+      {"anyOf": [{"type": "string", "not": {"pattern": "^a"}}, {"type": "string", "not": {"pattern": "a|b"}}]},
+      {"anyOf": [{"type": "string", "not": {"pattern": "a|b"}}, {"type": "string", "not": {"pattern": "^a"}}]},
+      {"anyOf": [{"type": "string", "not": {"pattern": "^a"}}, {"type": "string", "minLength": 2, "allOf": [{"not": {"pattern": "a|b"}}, {"not": {"pattern": "c$"}}]}]},
+      {"type": "string", "not": {"pattern": "^a"}}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "allOf": [{"not": {"pattern": "^a"}}]
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "b", "valid": true},
+      {"data": "ba", "valid": true},
+      {"data": "", "valid": true},
+      {"data": "a", "valid": false},
+      {"data": "ab", "valid": false}
+    ]
+  },
+  {
     "description": "a string branch narrower than another under the same number of keywords adds nothing beside it",
     "schemas": [
       {"anyOf": [{"type": "string", "pattern": "a|b", "not": {"pattern": "^a"}}, {"type": "string", "maxLength": 1, "pattern": "^[ab]+$", "not": {"pattern": "^a"}}]},
