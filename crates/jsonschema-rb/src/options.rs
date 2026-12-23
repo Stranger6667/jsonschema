@@ -18,12 +18,14 @@ use jsonschema::json::{
 };
 
 use crate::{
+    exit_callback,
     json_text::text_node_to_ruby,
     registry::Registry,
+    rescue_standard_error,
     retriever::{make_retriever, DetachedRetriever, RubyRetriever},
     ser::{map_to_ruby, number_to_ruby, value_to_ruby},
     static_id::{define_rb_intern, StaticId},
-    CUSTOM_KEYWORD_CAUSE, LAST_CALLBACK_ERROR,
+    CUSTOM_KEYWORD_CAUSE,
 };
 
 // Base kwarg names
@@ -326,12 +328,7 @@ impl RubyFormatChecker {
         magnus_invalidate_members_cache();
         match result {
             Ok(v) => v,
-            Err(e) => {
-                LAST_CALLBACK_ERROR.with(|last| {
-                    *last.borrow_mut() = Some(e);
-                });
-                panic!("Format checker failed")
-            }
+            Err(e) => exit_callback(e),
         }
     }
 }
@@ -425,13 +422,7 @@ impl RubyKeyword {
         magnus_invalidate_members_cache();
         match result {
             Ok(_) => Ok(()),
-            Err(e) => {
-                let msg = e.to_string();
-                CUSTOM_KEYWORD_CAUSE.with(|cell| {
-                    cell.borrow_mut().push_back(e);
-                });
-                Err(jsonschema::ValidationError::custom(msg))
-            }
+            Err(error) => Err(custom_error_from_ruby(rescue_standard_error(error))),
         }
     }
 
@@ -439,7 +430,7 @@ impl RubyKeyword {
         let keyword = ruby.get_inner(self.instance);
         let result: Result<Value, _> = keyword.funcall("validate", (instance,));
         magnus_invalidate_members_cache();
-        result.is_ok()
+        result.map_err(rescue_standard_error).is_ok()
     }
 
     fn iter_errors_object<'i>(
@@ -449,7 +440,11 @@ impl RubyKeyword {
     ) -> Box<dyn Iterator<Item = jsonschema::ValidationError<'i>> + 'i> {
         let keyword = ruby.get_inner(self.instance);
         // Without an `iter_errors` method, fall back to the single-error `validate` path.
-        if !keyword.respond_to("iter_errors", false).unwrap_or(false) {
+        if !keyword
+            .respond_to("iter_errors", false)
+            .map_err(rescue_standard_error)
+            .unwrap_or(false)
+        {
             return Box::new(self.validate_object(ruby, instance).err().into_iter());
         }
         let array = keyword
@@ -458,7 +453,10 @@ impl RubyKeyword {
         magnus_invalidate_members_cache();
         let array = match array {
             Ok(array) => array,
-            Err(error) => return Box::new(std::iter::once(custom_error_from_ruby(error))),
+            Err(error) => {
+                let error = rescue_standard_error(error);
+                return Box::new(std::iter::once(custom_error_from_ruby(error)));
+            }
         };
         let mut errors: Vec<jsonschema::ValidationError<'i>> = Vec::with_capacity(array.len());
         for index in 0..array.len() {
@@ -536,6 +534,7 @@ fn ruby_value_to_error(ruby: &Ruby, value: Value) -> Error {
     }
     let message = value
         .funcall::<_, _, String>("to_s", ())
+        .map_err(rescue_standard_error)
         .unwrap_or_else(|_| "custom keyword error".to_string());
     match ruby
         .exception_runtime_error()
@@ -840,9 +839,12 @@ where
                             })
                                 as Box<dyn for<'i> jsonschema::Keyword<'i, F>>)
                         }
-                        Err(e) => Err(jsonschema::ValidationError::custom(format!(
-                            "Failed to instantiate keyword class '{name_err}': {e}"
-                        ))),
+                        Err(error) => {
+                            let error = rescue_standard_error(error);
+                            Err(jsonschema::ValidationError::custom(format!(
+                                "Failed to instantiate keyword class '{name_err}': {error}"
+                            )))
+                        }
                     }
                 },
             );

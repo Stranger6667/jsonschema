@@ -5,6 +5,7 @@
 ### Fixed
 
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - `minLength` and `maxLength` accepting a value of an unsupported Ruby type, and `type: number` rejecting it as a value of another type.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.

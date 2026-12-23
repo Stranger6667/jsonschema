@@ -123,8 +123,7 @@ fn build_validator<F: Json>(
         options = options.with_registry(registry);
     }
 
-    let validator = options
-        .build(schema)
+    let validator = catch_callback_exit(|| options.build(schema))?
         .map_err(|error| build_error(ruby, &error))?;
 
     Ok(BuiltValidator {
@@ -649,6 +648,40 @@ fn handle_callback_panic(ruby: &Ruby, err: Box<dyn std::any::Any + Send>) -> Err
     })
 }
 
+/// Unwind to the method Ruby called, which hands `error` back to Ruby.
+///
+/// Returning would let the core go on and call Ruby again.
+pub(crate) fn exit_callback(error: Error) -> ! {
+    LAST_CALLBACK_ERROR.with(|last| *last.borrow_mut() = Some(error));
+    panic::resume_unwind(Box::new("Callback exited"))
+}
+
+fn is_standard_error(error: &Error) -> bool {
+    let ruby = Ruby::get().expect("Ruby VM should be initialized");
+    error.is_kind_of(ruby.exception_standard_error())
+}
+
+/// Return the errors a bare `rescue` catches and pass the others through to Ruby.
+///
+/// A dropped `throw` stays pending in the VM, which crashes on the next exception Magnus rescues.
+pub(crate) fn rescue_standard_error(error: Error) -> Error {
+    if is_standard_error(&error) {
+        error
+    } else {
+        exit_callback(error)
+    }
+}
+
+/// Run `run`, returning the error a Ruby callback left it with through `exit_callback`.
+fn catch_callback_exit<T>(run: impl FnOnce() -> T) -> Result<T, Error> {
+    panic::catch_unwind(AssertUnwindSafe(run)).map_err(|payload| {
+        match LAST_CALLBACK_ERROR.with(|last| last.borrow_mut().take()) {
+            Some(error) => error,
+            None => panic::resume_unwind(payload),
+        }
+    })
+}
+
 /// Run `run` on `instance` read in place, then raise any read error the Magnus accessors recorded.
 ///
 /// Accessors cannot fail, so they stash what they cannot read for this function to raise.
@@ -665,8 +698,11 @@ fn surface_pending_errors<T>(
     if let Some(error) = magnus_take_pending_error() {
         return Err(Error::from(error));
     }
-    // Checked before `run`'s own error: converting a validation error records what it cannot read.
     let result = run(node);
+    if matches!(&result, Err(error) if !is_standard_error(error)) {
+        return result;
+    }
+    // Checked before `run`'s own error: converting a validation error records what it cannot read.
     if let Some(error) = magnus_take_pending_error() {
         return Err(Error::from(error));
     }
@@ -916,7 +952,7 @@ fn validator_map_for(ruby: &Ruby, args: &[Value]) -> Result<validator_map::Valid
         options = options.with_registry(registry);
     }
 
-    match options.build_map(&json_schema) {
+    match catch_callback_exit(|| options.build_map(&json_schema))? {
         Ok(inner) => Ok(validator_map::ValidatorMap {
             inner,
             callback_roots,
@@ -941,8 +977,7 @@ fn validator_at(ruby: &Ruby, args: &[Value]) -> Result<Validator, Error> {
         options = options.with_registry(registry);
     }
 
-    let validator = options
-        .build_at(&uri, &pointer)
+    let validator = catch_callback_exit(|| options.build_at(&uri, &pointer))?
         .map_err(|error| build_error(ruby, &error))?;
     Ok(Validator {
         validator,
@@ -1094,8 +1129,10 @@ fn each_error(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
 
     surface_pending_errors(instance, |node| {
         if ruby.block_given() {
-            // Lazy path: yield errors one at a time to the block
-            let mut iter = validator.iter_errors(node);
+            // Lazy path: yield errors one at a time to the block. Building the iterator
+            // validates, which can run Ruby callbacks.
+            let mut iter = catch_unwind_silent(AssertUnwindSafe(|| validator.iter_errors(node)))
+                .map_err(|err| handle_callback_panic(ruby, err))?;
             loop {
                 match catch_unwind_silent(AssertUnwindSafe(|| iter.next())) {
                     Ok(Some(error)) => {
