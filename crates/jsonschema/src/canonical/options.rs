@@ -90,7 +90,7 @@ impl<'r> CanonicalizeOptions<'r> {
 
     /// Use this URI as the base for resolving relative references in the root schema.
     ///
-    /// Takes precedence over the root `$id`.
+    /// The root `$id` is resolved against it, so an absolute one replaces it.
     #[must_use]
     pub fn with_base_uri(mut self, base_uri: impl Into<String>) -> Self {
         self.base_uri = Some(base_uri.into());
@@ -625,7 +625,11 @@ fn prepare<'a, 'r: 'a>(
         builder = builder.retriever(Arc::clone(retriever));
     }
     let registry = builder.draft(draft).prepare()?;
-    let base_uri = normalize_base_uri(&registry, &base_uri);
+    let mut base_uri = normalize_base_uri(&registry, &base_uri);
+    // Without a given base, `base_uri` is the root's `$id` already.
+    if let (Some(_), Some(id)) = (&options.base_uri, resource.id()) {
+        base_uri = (*registry.resolve_uri(&base_uri.borrow(), id)?).clone();
+    }
     Ok(PreparedDocument::new(
         value,
         draft,
