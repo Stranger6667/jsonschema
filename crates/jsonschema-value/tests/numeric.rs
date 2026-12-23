@@ -54,6 +54,13 @@ fn a_number_past_f64_equals_no_literal() {
 #[test_case("1.5e21", 4.0, true; "exponent form with a point is left to f64")]
 #[test_case("9007199254740993.0", 3.0, true; "zero fraction past 2^53 stays whole")]
 #[test_case("9007199254740993.5", 4.0, false; "fraction past 2^53 is not whole")]
+#[test_case("1000000000000000000000000000000", 1e20, true; "a multiple of a divisor past 2^53")]
+#[test_case("-1000000000000000000000000000000.0", 1e20, true; "a negative multiple written with a zero fraction")]
+#[test_case("1000000000000000000000000000000.5", 1e20, false; "a fraction past a divisor past 2^53")]
+#[test_case("1000000000050000000000", 1e20, false; "short of a factor of two the divisor has")]
+#[test_case("1606938044258990275541962092341162602522202993782792835301376", 2f64.powi(200), true; "a power of two over itself")]
+#[test_case("1606938044258990275541962092341162602522202993782792835301377", 2f64.powi(200), false; "one past a power of two, where f64 rounds to yes")]
+#[test_case("803469022129495137770981046170581301261101496891396417650688", 2f64.powi(200), false; "half a power of two")]
 #[test_case("1e-400", 2.0, false; "below the smallest subnormal is not zero")]
 #[test_case("1e-400", 4_611_686_018_427_387_904.0, false; "below the smallest subnormal over a divisor past 2^53")]
 fn multiple_of_integer_reads_the_digits(text: &'static str, divisor: f64, expected: bool) {
@@ -64,6 +71,10 @@ fn multiple_of_integer_reads_the_digits(text: &'static str, divisor: f64, expect
 }
 
 #[test_case("1e400", 2.0, true; "even divisor")]
+#[test_case("1e400", 1e20, true; "divisor past 2^53")]
+#[test_case("1e400", 3e20, false; "divisor past 2^53 with a factor of three")]
+#[test_case("1e99999999999999999999", 1e20, true; "exponent past i64 over a divisor past 2^53")]
+#[test_case("15e-1", 1e20, false; "fraction over a divisor past 2^53")]
 #[test_case("1e400", 3.0, false; "divisor sharing no factor with ten")]
 #[test_case("1e400", 300.0, false; "divisor with trailing zeros and a factor of three")]
 #[test_case("1e400", 100.0, true; "divisor with trailing zeros")]
