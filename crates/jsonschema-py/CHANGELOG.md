@@ -16,6 +16,7 @@
 - Missing errors for values of an unsupported type, or reads of freed memory, when a custom keyword, format or `Enum` value switches greenlets during validation.
 - Wrong or missing `__cause__` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or that its `context` lists.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
 - `CanonicalSchema.subtract()` between two drafts misreading a `format` they check differently, such as `hostname`.
 - `canonicalize()` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
