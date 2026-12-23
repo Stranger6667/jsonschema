@@ -1020,15 +1020,21 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     ]))];
     "a required key nothing evaluates"
 )]
-// The rewritten object's branches are clones the document does not hold, so the branch is named
-// by the keyword holding it.
 #[test_case(
     &json!({"type": "string", "unevaluatedProperties": true, "allOf": [{"type": "integer"}]}),
     &[("", UnsatisfiableReason::Conflict(vec![
         cause("", &["type"]),
-        cause("", &["allOf"]),
+        cause("/allOf/0", &["type"]),
     ]))];
     "a branch inside a node the parse rewrites"
+)]
+#[test_case(
+    &json!({"allOf": [{"type": "string"}, {"type": "integer"}], "unevaluatedProperties": false}),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("/allOf/0", &["type"]),
+        cause("/allOf/1", &["type"]),
+    ]))];
+    "two branches whose types collide beside unevaluatedProperties"
 )]
 #[test_case(
     &json!({"properties": {"a": {"enum": [], "unevaluatedProperties": true}}}),
@@ -1161,6 +1167,185 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     ];
     "a reference to the empty document root"
 )]
+#[test_case(
+    &json!({
+        "$defs": {"n": false},
+        "$ref": "#/$defs/n",
+        "if": {"required": ["x"]},
+        "then": {"properties": {"y": {"type": "integer"}}},
+        "unevaluatedProperties": {"type": "string"}
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/n", UnsatisfiableReason::Literal),
+    ];
+    "an empty reference beside a conditional and unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"n": false},
+        "$ref": "#/$defs/n",
+        "allOf": [{"if": {"required": ["x"]}, "then": {"properties": {"y": {}}}}],
+        "unevaluatedProperties": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/n", UnsatisfiableReason::Literal),
+    ];
+    "an empty reference beside a conditional branch and unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"n": false},
+        "$ref": "#/$defs/n",
+        "if": {"minItems": 2},
+        "then": {"prefixItems": [{"type": "integer"}]},
+        "unevaluatedItems": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/n", UnsatisfiableReason::Literal),
+    ];
+    "an empty reference beside a conditional and unevaluatedItems"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"n": false},
+        "$ref": "#/$defs/n",
+        "anyOf": [{"properties": {"x": {}}}, {"properties": {"y": {}}}],
+        "unevaluatedProperties": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/n", UnsatisfiableReason::Literal),
+    ];
+    "an empty reference beside a union that accepts values"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"I": {"type": "integer"}},
+        "$ref": "#/$defs/I",
+        "type": "string",
+        "if": {"required": ["x"]},
+        "then": {"properties": {"y": {}}},
+        "unevaluatedProperties": false
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("/$defs/I", &["type"]),
+        cause("", &["type"]),
+    ]))];
+    "a reference against its sibling keyword beside a conditional and unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"I": {"type": "integer"}},
+        "$ref": "#/$defs/I",
+        "type": "string",
+        "unevaluatedProperties": true
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("/$defs/I", &["type"]),
+        cause("", &["type"]),
+    ]))];
+    "a reference against its sibling keyword inside a node the parse rewrites"
+)]
+#[test_case(
+    &json!({
+        "type": "string",
+        "allOf": [{"type": "integer"}],
+        "if": {"required": ["x"]},
+        "then": {"properties": {"y": {}}},
+        "unevaluatedProperties": false
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("/allOf/0", &["type"]),
+    ]))];
+    "a keyword against a branch beside a conditional and unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "required": ["w"],
+        "if": {"required": ["x"]},
+        "then": {"properties": {"y": {}}},
+        "else": {"properties": {"z": {}}},
+        "unevaluatedProperties": false
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["required", "unevaluatedProperties"]),
+    ]))];
+    "a required key neither side of a conditional evaluates"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "if": {"required": ["x"]},
+        "then": {"type": "string", "properties": {"y": {}}},
+        "else": {"type": "integer"},
+        "unevaluatedProperties": false
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["if", "then", "else"]),
+    ]))];
+    "a keyword against both sides of a conditional beside unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "allOf": [{"required": ["w"]}],
+        "if": {"required": ["x"]},
+        "then": {"type": "string", "additionalProperties": true},
+        "unevaluatedProperties": false
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["unevaluatedProperties"]),
+        cause("", &["if", "then"]),
+        cause("/allOf/0", &[]),
+    ]))];
+    "a conditional failing on one side and leaving a key unevaluated on the other"
+)]
+#[test_case(
+    &json!({
+        "type": "string",
+        "enum": [1],
+        "allOf": [
+            {"if": {"properties": {"t": {"const": "a"}}}, "then": {"minLength": 1}},
+            {"if": {"properties": {"t": {"const": "b"}}}, "then": {"maxLength": 4}}
+        ]
+    }),
+    &[("", UnsatisfiableReason::Empty(cause("", &["type", "enum"])))];
+    "an enum disjoint from its type beside conditionals on one key"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "required": ["t"],
+        "properties": {"t": {"const": "a"}},
+        "allOf": [
+            {"minProperties": 1},
+            {
+                "if": {"properties": {"t": {"const": "a"}}, "required": ["t"]},
+                "then": {"properties": {"t": {"const": "c"}}}
+            },
+            {
+                "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+                "then": {"required": ["k"]}
+            }
+        ]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["properties", "required"]),
+        cause("/allOf/0", &[]),
+        cause("/allOf/1", &[]),
+        cause("/allOf/2", &[]),
+    ]))];
+    "a conditional on one key against its sibling keywords"
+)]
 // Siblings the canonical form does not model leave the document raw, which reports nothing.
 #[test_case(
     &json!({
@@ -1183,6 +1368,94 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     }),
     &[];
     "siblings switching the dialect"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "required": ["t"],
+        "properties": {"t": {"enum": ["a", "b", "c"]}},
+        "allOf": [
+            {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": {"properties": {"t": {"type": "integer"}}}},
+            {"if": {"properties": {"t": {"const": "b"}}, "required": ["t"]}, "then": {"properties": {"t": {"type": "integer"}}}},
+            {"if": {"properties": {"t": {"const": "c"}}, "required": ["t"]}, "then": {"properties": {"t": {"type": "integer"}}}}
+        ]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["properties", "required"]),
+        cause("/allOf/0", &[]),
+        cause("/allOf/1", &[]),
+        cause("/allOf/2", &[]),
+    ]))];
+    "conditionals on one key that leave it no constant"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "allOf": [
+            {"type": "string"},
+            {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": {"type": "integer"}},
+            {"if": {"properties": {"t": {"const": "b"}}, "required": ["t"]}, "then": {"type": "null"}}
+        ]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("/allOf/0", &["type"]),
+    ]))];
+    "a type conflict beside conditionals on one key"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "maxProperties": 0,
+        "unevaluatedItems": false,
+        "allOf": [
+            {"required": ["t"]},
+            {"if": {"properties": {"t": {"const": "a"}}}, "then": {"minProperties": 1}},
+            {"if": {"properties": {"t": {"const": "b"}}}, "then": {"minProperties": 2}}
+        ]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["maxProperties"]),
+        cause("/allOf/0", &[]),
+        cause("/allOf/1", &[]),
+        cause("/allOf/2", &[]),
+    ]))];
+    "conditionals on one key beside unevaluatedItems in a draft without it"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "required": ["a", "b"],
+        "maxProperties": 3,
+        "dependentSchemas": {"a": {"required": ["c"]}, "b": {"required": ["d"]}}
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["dependentSchemas"]),
+        cause("", &["required", "maxProperties"]),
+    ]))];
+    "two dependencies that only fail together"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "required": ["a", "b"],
+        "maxProperties": 3,
+        "dependentSchemas": {
+            "a": {"required": ["c"], "properties": {"x": true}},
+            "b": {"required": ["d"], "properties": {"y": true}}
+        },
+        "unevaluatedProperties": {"type": "integer"}
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["required", "maxProperties", "unevaluatedProperties"]),
+        cause("", &["dependentSchemas"]),
+    ]))];
+    "two dependencies that only fail together beside unevaluatedProperties"
 )]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");

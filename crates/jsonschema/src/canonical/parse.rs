@@ -12,10 +12,11 @@ use crate::{
         context::{CanonicalizationContext, Dialect},
         draft4, emit, emptiness,
         ir::{
-            canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, BoundCardinality,
-            BoundNumber, BoundRational, CanonicalJson, ContainsConstraint, Distinctness, Divisors,
-            EncodedContent, ExcludedDivisors, IntegerLeaf, LengthBounds, NumberLeaf, ObjectLeaf,
-            PropertyMap, Schema, SchemaKind, Side, StringFormat, StringLeaf,
+            canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, AtLeastTwo,
+            BoundCardinality, BoundNumber, BoundRational, CanonicalJson, ContainsConstraint,
+            Distinctness, Divisors, EncodedContent, ExcludedDivisors, IntegerLeaf, LengthBounds,
+            NumberLeaf, ObjectLeaf, PropertyMap, Schema, SchemaKind, Side, StringFormat,
+            StringLeaf,
         },
         negate, rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
@@ -620,7 +621,7 @@ fn parse_once<'a>(
     let parsed = if matches!(scope.draft(), Draft::Unknown) && scope.reads_another_draft() {
         None
     } else {
-        parse_root(value, ctx, &scope, &mut state)?
+        parse_to_end(value, true, ctx, &scope, &mut state)?
     };
     // An intermediate intersection the IR cannot express exactly may have produced nodes, so
     // discard the whole document rather than just that pairing site. An `allOf` outgrowing what the
@@ -720,6 +721,8 @@ struct ParseState<'a, 'b> {
     /// The `unevaluated*` nodes whose rewrite is being parsed, outermost first; the outermost is
     /// not kept.
     rewriting: Vec<Option<Map<String, Value>>>,
+    /// The alternatives of rewritten nodes whose parts explain the node.
+    explaining: AHashSet<usize>,
 }
 
 /// Facts set anywhere in the document and read after the whole parse.
@@ -799,6 +802,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             kept_parts: AHashMap::default(),
             with_reference: Vec::new(),
             rewriting: Vec::new(),
+            explaining: AHashSet::default(),
         }
     }
 
@@ -940,6 +944,160 @@ impl<'a, 'b> ParseState<'a, 'b> {
         }
         self.record_sides(node, sides, result, keep);
     }
+
+    /// Hand what the copied `allOf` branches recorded to the document's own, which are in the same
+    /// order but may be more.
+    fn move_branches(&mut self, copies: Option<&Value>, branches: Option<&Value>) {
+        let (Some(Value::Array(copies)), Some(Value::Array(branches))) = (copies, branches) else {
+            return;
+        };
+        let mut copies = copies.iter().peekable();
+        for branch in branches {
+            if let Some(copy) = copies.next_if(|copy| *copy == branch) {
+                self.move_recorded(address(copy), address(branch));
+            }
+        }
+    }
+
+    /// A node split into alternatives is explained by its own keywords, which each alternative
+    /// holds a share of, rather than by the `anyOf` holding the alternatives.
+    fn record_split(
+        &mut self,
+        node: &Value,
+        alternatives: &[Value],
+        result: &Schema,
+        scope: &Scope<'a>,
+        ctx: &CanonicalizationContext,
+    ) {
+        let is_empty = matches!(result.kind(), SchemaKind::False);
+        let is_kept = self.kept_parts.contains_key(&address(node));
+        if !is_empty && !is_kept {
+            return;
+        }
+        let map = node.as_object().expect("only a schema object is rewritten");
+        self.move_branches(alternatives[0].get("allOf"), map.get("allOf"));
+        let recording = std::mem::replace(&mut self.recording, Recording::Skip);
+        let pending_choices = self.facts.pending_choices.len();
+        let sides = ctx.speculate(|| self.sides_of_split(map, alternatives, scope, ctx));
+        self.facts.pending_choices.truncate(pending_choices);
+        self.recording = recording;
+        if is_empty {
+            let reason = attribute(address(node), map, &sides, ctx, &self.kept());
+            self.pending_reason = Some(reason);
+        }
+        if is_kept {
+            self.kept_parts.insert(address(node), sides);
+        }
+    }
+
+    /// The parts of the node `map` split into `alternatives`: what the split copies is read off the
+    /// first of them, and what it takes apart is parsed on its own.
+    fn sides_of_split(
+        &mut self,
+        map: &Map<String, Value>,
+        alternatives: &[Value],
+        scope: &Scope<'a>,
+        ctx: &CanonicalizationContext,
+    ) -> Vec<(PartKind, Schema)> {
+        let mut sides = self
+            .kept_parts
+            .remove(&address(&alternatives[0]))
+            .expect("an alternative keeps its parts");
+        sides.retain(|(kind, _)| *kind != PartKind::Branch);
+        for varying in [PartKind::Array, PartKind::Object] {
+            if !varies_with_conditionals(varying, map) {
+                continue;
+            }
+            let find = |(kind, _): &&(PartKind, Schema)| *kind == varying;
+            let mut schemas: Vec<Schema> = sides
+                .iter()
+                .find(find)
+                .into_iter()
+                .chain(alternatives[1..].iter().filter_map(|alternative| {
+                    self.kept_parts[&address(alternative)].iter().find(find)
+                }))
+                .map(|(_, schema)| schema.clone())
+                .collect();
+            if schemas.is_empty() {
+                continue;
+            }
+            // An alternative without the family leaves nothing to rule out.
+            if schemas.len() < alternatives.len() {
+                schemas.push(Schema::truthy());
+            }
+            let side = unmerged_union(schemas);
+            match sides.iter_mut().find(|(kind, _)| *kind == varying) {
+                Some((_, copied)) => *copied = side,
+                None => sides.push((varying, side)),
+            }
+        }
+        for kind in [
+            PartKind::DependentSchemas,
+            PartKind::AnyOf,
+            PartKind::OneOf,
+            PartKind::Conditional,
+        ] {
+            if sides.iter().any(|(copied, _)| *copied == kind) {
+                continue;
+            }
+            let written: Map<String, Value> = kind
+                .keywords()
+                .iter()
+                .filter_map(|keyword| Some((keyword.to_string(), map.get(*keyword)?.clone())))
+                .collect();
+            // Together, `n` dependencies accept a union of `2^n` branches.
+            let parts = match written.get("dependentSchemas") {
+                Some(Value::Object(entries)) => entries
+                    .iter()
+                    .map(|(key, entry)| json!({"dependentSchemas": {key: entry}}))
+                    .collect(),
+                _ if written.is_empty() => Vec::new(),
+                _ => vec![Value::Object(written)],
+            };
+            for part in &parts {
+                sides.push((kind, self.parse_part(part, scope, ctx)));
+            }
+        }
+        let is_object = map.get("type").and_then(Value::as_str) == Some("object");
+        for branch in map
+            .get("allOf")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            // Every other type meets a condition that only requires the key, and `type` rejects
+            // those already, so the conditional is not blamed for them.
+            let requires_key = pinned_case(branch).is_some_and(|(pinned, _)| pinned.requires_key);
+            let of_objects = (is_object && requires_key).then(|| {
+                let mut branch = branch.clone();
+                branch["if"]["type"] = json!("object");
+                branch
+            });
+            let branch = of_objects.as_ref().unwrap_or(branch);
+            sides.push((PartKind::Branch, self.parse_part(branch, scope, ctx)));
+        }
+        sides
+    }
+
+    /// What one part of a node accepts.
+    fn parse_part(
+        &mut self,
+        part: &Value,
+        scope: &Scope<'a>,
+        ctx: &CanonicalizationContext,
+    ) -> Schema {
+        let declined = ctx.enter_rewritten();
+        let (parsed, inexact) = ctx.probe(|| {
+            let scope = scope.descend_into(part)?;
+            parse_to_end(part, false, ctx, &scope, self)
+        });
+        ctx.leave_rewritten(declined);
+        match parsed {
+            Ok(Some(schema)) if !inexact => schema,
+            // Out of budget. Not `true`, which no reason names.
+            _ => unmerged_union(vec![Schema::truthy(), Schema::falsy()]),
+        }
+    }
 }
 
 /// What `drill` reads: the parts kept for the nodes it may look into, and the target each
@@ -1052,8 +1210,9 @@ const SPECIALIZATION_COMPONENT: &percent_encoding::AsciiSet =
 ///
 /// A schema waits on an explicit stack while one of its subschemas or a definition it refers to
 /// is parsed, so neither nesting nor a chain of references deepens the call stack.
-fn parse_root<'a>(
-    value: &'a Value,
+fn parse_to_end<'a>(
+    value: &Value,
+    is_root: bool,
     ctx: &CanonicalizationContext,
     scope: &Scope<'a>,
     state: &mut ParseState<'a, '_>,
@@ -1062,7 +1221,7 @@ fn parse_root<'a>(
     let mut written_end = written.end();
     let mut pending = vec![PendingSchema::new(
         value,
-        true,
+        is_root,
         scope.clone(),
         Recorded::ByCaller,
     )];
@@ -1359,6 +1518,8 @@ enum Stage<'v, 'a> {
     /// The rewrite of an `unevaluated*` node is parsed in its place.
     Rewrite {
         rewritten: &'v Value,
+        /// The `anyOf` branches, where the node was split into them.
+        alternatives: &'v [Value],
         declined: Option<usize>,
     },
     References(References<'a>),
@@ -1648,6 +1809,8 @@ impl<'v> Keywords<'v> {
                 Reading::AnyOf { rest, branches } => {
                     branches.extend(parsed.take());
                     if let Some(branch) = rest.next() {
+                        state.keep_next_parts =
+                            recording && state.explaining.remove(&address(branch));
                         upcoming = Some(branch);
                         continue 'keywords;
                     }
@@ -2762,41 +2925,17 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
             let Some(degraded) = degrade_unevaluated(map, ctx, &self.scope)? else {
                 return Ok(Step::Done(None));
             };
-            state.keep_next_parts = self.keep;
-            // Only a node inside another rewrite is kept: the outermost one is seen again one level
-            // down, and most documents nest no rewrites.
-            let nested = !state.rewriting.is_empty();
-            state.rewriting.push(nested.then(|| map.clone()));
-            let rewritten = written.keep(degraded);
-            self.stage = Stage::Rewrite {
-                rewritten,
-                declined: ctx.enter_rewritten(),
-            };
-            return Ok(Step::Parse(PendingSchema::new(
-                rewritten,
-                self.is_root,
-                self.scope.clone(),
-                Recorded::ByCaller,
-            )));
+            return Ok(self.parse_rewrite(degraded, ctx, state, written));
         }
 
         // A node inside its own rewrite is read as written, or it would be rewritten without end.
         if !state.rewriting.iter().flatten().any(|outer| outer == map) {
             if let Some(split) = split_on_discriminating_key(map, &self.scope, ctx) {
-                state.keep_next_parts = self.keep;
-                let nested = !state.rewriting.is_empty();
-                state.rewriting.push(nested.then(|| map.clone()));
-                let rewritten = written.keep(split);
-                self.stage = Stage::Rewrite {
-                    rewritten,
-                    declined: ctx.enter_rewritten(),
+                let split = Rewrite {
+                    schema: split,
+                    is_split: true,
                 };
-                return Ok(Step::Parse(PendingSchema::new(
-                    rewritten,
-                    self.is_root,
-                    self.scope.clone(),
-                    Recorded::ByCaller,
-                )));
+                return Ok(self.parse_rewrite(split, ctx, state, written));
             }
         }
 
@@ -2841,6 +2980,46 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         )
     }
 
+    fn parse_rewrite(
+        &mut self,
+        rewrite: Rewrite,
+        ctx: &CanonicalizationContext,
+        state: &mut ParseState<'a, '_>,
+        written: &mut WrittenSchemasEnd<'v>,
+    ) -> Step<'v, 'a> {
+        state.keep_next_parts = self.keep;
+        // Only a node inside another rewrite is kept: the outermost one is seen again one level
+        // down, and most documents nest no rewrites.
+        let nested = !state.rewriting.is_empty();
+        state.rewriting.push(nested.then(|| self.map().clone()));
+        let rewritten = written.keep(rewrite.schema);
+        let alternatives = rewritten["anyOf"]
+            .as_array()
+            .filter(|_| rewrite.is_split)
+            .map_or(&[][..], Vec::as_slice);
+        if state.recording == Recording::Record {
+            // Only what `unevaluated*` leaves differs between the alternatives.
+            let varies = [PartKind::Array, PartKind::Object]
+                .into_iter()
+                .any(|kind| varies_with_conditionals(kind, self.map()));
+            let explaining = if varies { alternatives.len() } else { 1 };
+            state
+                .explaining
+                .extend(alternatives.iter().take(explaining).map(address));
+        }
+        self.stage = Stage::Rewrite {
+            rewritten,
+            alternatives,
+            declined: ctx.enter_rewritten(),
+        };
+        Step::Parse(PendingSchema::new(
+            rewritten,
+            self.is_root,
+            self.scope.clone(),
+            Recorded::ByCaller,
+        ))
+    }
+
     fn finish_rewrite(
         &mut self,
         parsed: Option<Schema>,
@@ -2849,16 +3028,29 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
     ) -> Step<'v, 'a> {
         let Stage::Rewrite {
             rewritten,
+            alternatives,
             declined,
         } = std::mem::replace(&mut self.stage, Stage::Finished)
         else {
             unreachable!("only a schema waiting for its rewrite finishes one")
         };
         ctx.leave_rewritten(declined);
-        state.rewriting.pop();
         if state.recording == Recording::Record {
             state.move_recorded(address(rewritten), address(self.value));
+            // A node is noted after everything inside it, so its entry is the last one.
+            if let Some((node, _)) = state.with_reference.last_mut() {
+                if *node == address(rewritten) {
+                    *node = address(self.value);
+                }
+            }
+            match &parsed {
+                Some(result) if !alternatives.is_empty() => {
+                    state.record_split(self.value, alternatives, result, &self.scope, ctx);
+                }
+                _ => state.move_branches(rewritten.get("allOf"), self.map().get("allOf")),
+            }
         }
+        state.rewriting.pop();
         Step::Done(parsed)
     }
 
@@ -3098,11 +3290,17 @@ pub(crate) fn attribute(
 ) -> RecordedReason {
     let branches = map.get("allOf").and_then(Value::as_array);
     let mut branch = 0;
+    // The addresses of the branches that are one `if`/`then` pinning a key: an object holding other
+    // constants under the keys satisfies them all.
+    let mut pinned: AHashSet<usize> = AHashSet::default();
     let mut named: Vec<(&Schema, RecordedCause)> = Vec::with_capacity(sides.len());
     for (kind, schema) in sides {
         let cause = if *kind == PartKind::Branch {
             let element = &branches.expect("a branch part comes from `allOf`")[branch];
             branch += 1;
+            if pinned_case(element).is_some() {
+                pinned.insert(address(element));
+            }
             RecordedCause::whole(address(element))
         } else {
             RecordedCause::family(node, *kind)
@@ -3110,7 +3308,7 @@ pub(crate) fn attribute(
         if matches!(schema.kind(), SchemaKind::False) {
             return RecordedReason::Empty(cause);
         }
-        if !matches!(schema.kind(), SchemaKind::True) {
+        if !matches!(schema.kind(), SchemaKind::True) || varies_with_conditionals(*kind, map) {
             named.push((schema, cause));
         }
     }
@@ -3120,7 +3318,9 @@ pub(crate) fn attribute(
         for earlier in 0..later {
             let (first_schema, first_cause) = &named[earlier];
             let (second_schema, second_cause) = &named[later];
-            if !collides(first_schema, second_schema, ctx) {
+            if (pinned.contains(&first_cause.node) && pinned.contains(&second_cause.node))
+                || !collides(first_schema, second_schema, ctx)
+            {
                 continue;
             }
             let first = Operand {
@@ -3138,17 +3338,62 @@ pub(crate) fn attribute(
             return RecordedReason::Conflict(pair.into());
         }
     }
-    RecordedReason::Conflict(named.into_iter().map(|(_, cause)| cause).collect())
+    let mut causes: Vec<RecordedCause> = named.into_iter().map(|(_, cause)| cause).collect();
+    // A family may hold one side per key, as `dependentSchemas` does.
+    causes.dedup_by_key(|cause| (cause.node, cause.kind));
+    RecordedReason::Conflict(causes)
 }
 
-/// Whether no value satisfies both, decided as a side question the run never sees.
+/// A union only compared against other sides, branch by branch, which needs no normal form.
+fn unmerged_union(schemas: Vec<Schema>) -> Schema {
+    match AtLeastTwo::new(schemas) {
+        Ok(branches) => Schema::new(SchemaKind::AnyOf(branches)),
+        Err(mut single) => single.pop().expect("a union has a branch"),
+    }
+}
+
+/// Whether the part holds an `unevaluated*`, which may rule out values on one side of a conditional
+/// and none on the other.
+fn varies_with_conditionals(kind: PartKind, map: &Map<String, Value>) -> bool {
+    (kind == PartKind::Object && map.contains_key("unevaluatedProperties"))
+        || (kind == PartKind::Array && map.contains_key("unevaluatedItems"))
+}
+
+/// Whether no value satisfies both, decided as a side question the run never sees. Unions are
+/// compared branch by branch, up to the first pair with a value in common.
 fn collides(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) -> bool {
     ctx.speculate(|| {
-        matches!(
-            algebra::intersect(left.clone(), right.clone(), ctx).kind(),
-            SchemaKind::False
-        )
+        union_branches(left).iter().all(|left| {
+            union_branches(right).iter().all(|right| {
+                matches!(
+                    algebra::intersect(left.clone(), right.clone(), ctx).kind(),
+                    SchemaKind::False
+                )
+            })
+        })
     })
+}
+
+fn union_branches(schema: &Schema) -> &[Schema] {
+    match schema.kind() {
+        SchemaKind::AnyOf(branches) => branches.as_slice(),
+        SchemaKind::MultiType(_)
+        | SchemaKind::TypedGroup { .. }
+        | SchemaKind::String(_)
+        | SchemaKind::Integer(_)
+        | SchemaKind::Number(_)
+        | SchemaKind::Array(_)
+        | SchemaKind::Object(_)
+        | SchemaKind::Const(_)
+        | SchemaKind::Enum(_)
+        | SchemaKind::Not(_)
+        | SchemaKind::AllOf(_)
+        | SchemaKind::OneOf(_)
+        | SchemaKind::Reference(_)
+        | SchemaKind::True
+        | SchemaKind::False
+        | SchemaKind::Raw(_) => std::slice::from_ref(schema),
+    }
 }
 
 /// One side of a colliding pair: what it accepts, how it is named, and the parts inside it when
@@ -3333,6 +3578,13 @@ const CONDITIONAL_CASE_BUDGET: usize = 128;
 /// Subschemas one case may collect before the document stays raw: a body referring back to its
 /// own conditional would otherwise nest without end.
 const CASE_SUBSCHEMA_BUDGET: usize = 64;
+
+/// What is parsed in place of a node.
+struct Rewrite {
+    schema: Value,
+    /// Whether the `anyOf` of `schema` holds the alternatives the node was split into.
+    is_split: bool,
+}
 
 enum Split {
     /// Nothing left to split on. `neutralized` where a conditional was left in place for reaching
@@ -4719,7 +4971,11 @@ fn degrade_unevaluated(
     map: &Map<String, Value>,
     ctx: &CanonicalizationContext,
     scope: &Scope<'_>,
-) -> Result<Option<Value>, CanonicalizationError> {
+) -> Result<Option<Rewrite>, CanonicalizationError> {
+    let in_place = |schema| Rewrite {
+        schema,
+        is_split: false,
+    };
     let mut no_op_stripped = map.clone();
     for key in ["unevaluatedProperties", "unevaluatedItems"] {
         if matches!(no_op_stripped.get(key), Some(Value::Bool(true))) {
@@ -4727,7 +4983,7 @@ fn degrade_unevaluated(
         }
     }
     if no_op_stripped.len() != map.len() {
-        return Ok(Some(Value::Object(no_op_stripped)));
+        return Ok(Some(in_place(Value::Object(no_op_stripped))));
     }
     if has_unresolved_applicator(map) {
         return Ok(None);
@@ -4745,7 +5001,7 @@ fn degrade_unevaluated(
             } else {
                 ReferenceWalk::new()
             };
-            degrade_plain(map, ctx, scope, &mut walk)
+            Ok(degrade_plain(map, ctx, scope, &mut walk)?.map(in_place))
         }
         Split::Declined => Ok(None),
         Split::Variants {
@@ -4761,7 +5017,10 @@ fn degrade_unevaluated(
                 degraded.push(variant);
             }
             wrapper.insert("anyOf".to_string(), Value::Array(degraded));
-            Ok(Some(Value::Object(wrapper)))
+            Ok(Some(Rewrite {
+                schema: Value::Object(wrapper),
+                is_split: true,
+            }))
         }
     }
 }
