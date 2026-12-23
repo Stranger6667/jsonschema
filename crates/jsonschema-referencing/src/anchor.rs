@@ -353,6 +353,12 @@ mod tests {
         "caller declares a name the scope lacks"
     )]
     #[test_case(
+        &json!({"$dynamicAnchor": "b", "type": "string", "$defs": {"c": {"$dynamicAnchor": "c"}}}),
+        &["https://example.com/caller", "https://example.com/root"],
+        &json!({"$dynamicAnchor": "b", "type": "string", "$defs": {"c": {"$dynamicAnchor": "c"}}});
+        "caller declares two names the scope lacks"
+    )]
+    #[test_case(
         &json!({"type": "string"}),
         &["https://example.com/root"],
         &json!({"$dynamicAnchor": "b", "type": "integer"});
@@ -405,6 +411,43 @@ mod tests {
             .lookup_dynamic_ref("#b")
             .expect("Lookup failed");
         assert_eq!(bound_to.contents(), bound);
+    }
+
+    // Each scope is the one after entering the resources in order: all of them but the last.
+    #[test_case(&["root", "leaf"], &["root"], true; "added resource without dynamic anchors")]
+    #[test_case(&["tree", "leaf"], &["tree"], false; "added resource with a dynamic anchor")]
+    #[test_case(&["tree", "root", "tree", "leaf"], &["tree", "root"], true; "resource added again")]
+    #[test_case(&["root", "leaf"], &["tree", "leaf"], false; "scope that is not an extension")]
+    fn scopes_binding_dynamic_anchors_alike(entered: &[&str], outer: &[&str], expected: bool) {
+        let registry = Registry::new()
+            .extend([
+                ("https://example.com/root", json!({"type": "object"})),
+                (
+                    "https://example.com/tree",
+                    json!({"$dynamicAnchor": "node"}),
+                ),
+                ("https://example.com/leaf", json!({"type": "string"})),
+            ])
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let enter = |names: &[&str]| {
+            let base = crate::uri::from_str("https://example.com/").expect("Invalid base URI");
+            let first = crate::uri::resolve_against(&base.borrow(), names[0]).expect("Invalid URI");
+            names[1..]
+                .iter()
+                .fold(registry.resolver(first), |resolver, name| {
+                    resolver
+                        .lookup(name)
+                        .expect("Lookup failed")
+                        .resolver()
+                        .clone()
+                })
+        };
+        assert_eq!(
+            enter(entered).binds_dynamic_anchors_like(&enter(outer).dynamic_scope()),
+            expected
+        );
     }
 
     #[test]
@@ -487,6 +530,26 @@ mod tests {
             .resolver(crate::uri::from_str("http://example.com").expect("Invalid base URI"));
 
         let result = resolver.lookup("#invalid/anchor");
+        assert_eq!(
+            result.expect_err("Should fail").to_string(),
+            "Anchor 'invalid/anchor' is invalid"
+        );
+    }
+
+    #[test]
+    fn test_dynamic_ref_to_an_anchor_with_slash() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/root",
+                json!({"$defs": {"item": {"$id": "item", "$dynamicAnchor": "invalid/anchor"}}}),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry
+            .resolver(crate::uri::from_str("https://example.com/root").expect("Invalid base URI"));
+
+        let result = resolver.lookup_dynamic_ref("item#invalid/anchor");
         assert_eq!(
             result.expect_err("Should fail").to_string(),
             "Anchor 'invalid/anchor' is invalid"

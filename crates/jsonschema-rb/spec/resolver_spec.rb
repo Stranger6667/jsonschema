@@ -90,6 +90,18 @@ RSpec.describe "JSONSchema::Resolver" do
     expect(resolved_dynamic.resolver.base_uri).to eq("https://example.com/dynamic.json")
   end
 
+  it "keeps resolved contents across garbage collection" do
+    schema = { "type" => "string", "title" => "name" }
+    registry = JSONSchema::Registry.new([["https://example.com/s.json", schema]], retriever: ->(_uri) {})
+    resolved = Array.new(100) { registry.resolver("https://example.com/s.json").lookup("") }
+    resolvers = resolved.map(&:resolver)
+    GC.start(full_mark: true, immediate_sweep: true)
+    # Takes over the memory of whatever was collected
+    10_000.times { { "type" => "integer" } }
+    expect(resolved.map(&:contents).uniq).to eq([schema])
+    expect(resolvers.map { |resolver| resolver.lookup("").contents }.uniq).to eq([schema])
+  end
+
   it "supports JSON pointer and anchor lookups" do
     registry = JSONSchema::Registry.new(anchor_resource)
     resolver = registry.resolver("https://example.com/anchors.json")

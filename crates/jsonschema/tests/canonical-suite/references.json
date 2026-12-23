@@ -2845,5 +2845,17 @@
       {"data": {"p": 1}, "valid": false},
       {"data": {"q": "x"}, "valid": false}
     ]
+  },
+  {
+    "description": "an allOf over references the form cannot write as one object keeps both references",
+    "schema": {"properties": {"x": {"$ref": "#/$defs/both"}}, "$defs": {"both": {"allOf": [{"$ref": "#/$defs/matched"}, {"$ref": "#/$defs/named"}]}, "matched": {"patternProperties": {"^a": {"type": "integer"}}}, "named": {"properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"x": {"$ref": "#/$defs/both"}}}], "$defs": {"both": {"allOf": [{"$ref": "#/$defs/matched"}, {"$ref": "#/$defs/named"}]}, "matched": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "patternProperties": {"^a": {"type": "integer"}}}]}, "named": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"a1": {"type": "number"}}, "additionalProperties": {"type": "string"}}]}}},
+    "tests": [
+      {"data": {"x": {"a1": 5}}, "valid": true},
+      {"data": {"x": {"b": "s"}}, "valid": true},
+      {"data": {"x": {"a1": "s"}}, "valid": false},
+      {"data": {"x": {"a2": 1}}, "valid": false},
+      {"data": {"x": {"b": 1}}, "valid": false}
+    ]
   }
 ]

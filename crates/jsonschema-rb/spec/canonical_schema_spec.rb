@@ -854,6 +854,15 @@ RSpec.describe "JSONSchema.canonicalize" do
     expect { JSONSchema.canonicalize({ "type" => 123 }) }.to raise_error(JSONSchema::ValidationError)
   end
 
+  it "keeps the invalid value on the ValidationError" do
+    error = nil
+    expect { JSONSchema.canonicalize({ "type" => { "a" => 1 } }) }
+      .to raise_error(JSONSchema::ValidationError) { |e| error = e }
+    expect(error.instance).to eq({ "a" => 1 })
+    expect(error.instance_path).to eq(["type"])
+    expect(error.schema_path).to eq(%w[properties type anyOf])
+  end
+
   [42, "string", [1]].each do |schema|
     it "raises InvalidSchemaType for #{schema.inspect}" do
       expect { JSONSchema.canonicalize(schema) }.to raise_error(JSONSchema::Canonical::InvalidSchemaType)

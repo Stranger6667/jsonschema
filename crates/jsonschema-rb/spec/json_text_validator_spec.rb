@@ -52,6 +52,10 @@ RSpec.describe JSONSchema::JsonTextValidator do
     expect(messages).to eq(["-1 is less than the minimum of 0"])
   end
 
+  it "returns nil from validate! for a valid document" do
+    expect(described_class.new(schema).validate!('{"age": 5}')).to be_nil
+  end
+
   it "raises the first error" do
     error = nil
     expect { described_class.new(schema).validate!('{"age": -1}') }

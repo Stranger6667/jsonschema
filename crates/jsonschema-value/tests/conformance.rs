@@ -128,10 +128,9 @@ impl<'a> Node<'a, SimpleJson> for &'a Simple {
         Cow::Owned(Simple::to_json(self))
     }
 
+    // The contract lets a representation opt out.
     fn identity(&self) -> Option<NodeIdentity> {
-        Some(NodeIdentity::new(
-            std::ptr::from_ref::<Simple>(self) as usize
-        ))
+        None
     }
 }
 

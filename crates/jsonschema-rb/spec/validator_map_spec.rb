@@ -141,6 +141,29 @@ RSpec.describe "JSONSchema.validator_map_for" do
     end
   end
 
+  it "resolves a reference through the registry" do
+    registry = JSONSchema::Registry.new([["https://example.com/int", { "type" => "integer" }]])
+    map = JSONSchema.validator_map_for(
+      { "$defs" => { "A" => { "$ref" => "https://example.com/int" } } }, registry: registry
+    )
+    expect(map["#/$defs/A"].valid?(1)).to be true
+    expect(map["#/$defs/A"].valid?("a")).to be false
+  end
+
+  it "keeps callbacks that only it holds across garbage collection" do
+    maps = Array.new(20) do
+      JSONSchema.validator_map_for(
+        { "$defs" => { "A" => { "format" => "upper" } } },
+        validate_formats: true, formats: { "upper" => ->(value) { value == value.upcase } }
+      )
+    end
+    GC.start(full_mark: true, immediate_sweep: true)
+    # Takes over the memory of whatever was collected
+    10_000.times { ->(_value) { raise "not the registered callback" } }
+    verdicts = maps.map { |map| %w[ABC abc].map { |value| map["#/$defs/A"].valid?(value) } }
+    expect(verdicts.uniq).to eq([[true, false]])
+  end
+
   it "reports a retriever failure" do
     retriever = ->(_uri) { raise "boom" }
     expect { JSONSchema.validator_map_for({ "$ref" => "https://example.com/x.json" }, retriever: retriever) }

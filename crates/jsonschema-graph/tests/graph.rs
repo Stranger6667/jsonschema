@@ -260,6 +260,33 @@ fn shared_target() -> Value {
     json!({"type": "object", "allOf": [{"$ref": "#/$defs/y"}, {"$ref": "#/$defs/y"}]})
 }
 
+// `p` applies its first branch in place and through a reference, and nothing keeps the result of
+// the run in place, so the one reference to `x` in that branch runs twice. `nested` is reached the
+// same way from inside `outer`.
+#[test]
+fn memo_points_below_a_branch_that_is_also_referenced() {
+    let schema = json!({
+        "$defs": {
+            "x": shared_target(),
+            "y": {"required": ["a"]},
+            "p": {"allOf": [{"allOf": [{"$ref": "#/$defs/x"}]}, {"$ref": "#/$defs/p/allOf/0"}]},
+            "nested": {"allOf": [
+                {"$ref": "#/$defs/outer"},
+                {"$ref": "#/$defs/outer/not"},
+                {"$ref": "#/$defs/outer/not/not"}
+            ]},
+            "outer": {"not": {"not": {"type": "string"}}}
+        },
+        "allOf": [{"$ref": "#/$defs/nested"}, {"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        assert_eq!(
+            memo_point_pointers(graph, |_| Vec::new()),
+            ["/$defs/p/allOf/0", "/$defs/x"]
+        );
+    });
+}
+
 // `x` is reached along two paths on each run of `p`, but applies nothing: running it again costs
 // no more than looking up its result.
 #[test]
@@ -316,6 +343,16 @@ fn memo_points_skip_members_of_a_cycle_on_one_instance(definitions: &Value, bran
     });
 }
 
+fn one_of_positions(graph: &SchemaGraph<'_>, node: NodeId) -> Vec<usize> {
+    graph
+        .edges(node)
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| edge.keyword == Keyword::OneOf)
+        .map(|(position, _)| position)
+        .collect()
+}
+
 // The two `oneOf` branches of `p` are copies of `branch`; `p` runs twice on one instance.
 #[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), SharedInstances::All, &["/$defs/x"]; "together on every value")]
 #[test_case(&json!({"allOf": [{"$ref": "#/$defs/x"}]}), SharedInstances::NonObjects, &["/$defs/x"]; "same value, together on non-objects")]
@@ -334,13 +371,7 @@ fn memo_points_where_branches_run_together(
     with_graph(&schema, Draft::Draft202012, |graph| {
         // The `oneOf` edges run together only on `shared`
         let exclusive = |node| {
-            let positions: Vec<usize> = graph
-                .edges(node)
-                .iter()
-                .enumerate()
-                .filter(|(_, edge)| edge.keyword == Keyword::OneOf)
-                .map(|(position, _)| position)
-                .collect();
+            let positions = one_of_positions(graph, node);
             vec![ExclusiveEdges {
                 positions,
                 lists: Vec::new(),
@@ -352,28 +383,24 @@ fn memo_points_where_branches_run_together(
 }
 
 // As above with the branches never together apart from the lists, which name them by branch;
-// `p` also applies `y` first, so its `oneOf` edges come after that edge.
-#[test_case(&[&[0, 1]], &["/$defs/x"]; "one list holds both")]
-#[test_case(&[&[0], &[1]], &[]; "each in its own list")]
-fn memo_points_where_lists_hold_branches(lists: &[&[usize]], expected: &[&str]) {
-    let branch = json!({"allOf": [{"$ref": "#/$defs/x"}]});
+// `p` also applies `beside` first, so its `oneOf` edges come after that edge.
+#[test_case(&json!({"$ref": "#/$defs/y"}), &[&[0, 1]], &["/$defs/x"]; "one list holds both")]
+#[test_case(&json!({"$ref": "#/$defs/y"}), &[&[0], &[1]], &[]; "each in its own list")]
+#[test_case(&json!({"type": "object", "allOf": [{"$ref": "#/$defs/x"}]}), &[&[0], &[1]], &["/$defs/x"]; "each beside a schema of its type")]
+#[test_case(&json!({"type": "string", "allOf": [{"$ref": "#/$defs/x"}]}), &[&[0], &[1]], &[]; "each beside a schema of another type")]
+fn memo_points_where_lists_hold_branches(beside: &Value, lists: &[&[usize]], expected: &[&str]) {
+    let branch = json!({"type": "object", "allOf": [{"$ref": "#/$defs/x"}]});
     let schema = json!({
         "$defs": {
             "x": shared_target(),
             "y": {"required": ["a"]},
-            "p": {"allOf": [{"$ref": "#/$defs/y"}], "oneOf": [branch, branch]}
+            "p": {"allOf": [beside], "oneOf": [branch, branch]}
         },
         "allOf": [{"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}]
     });
     with_graph(&schema, Draft::Draft202012, |graph| {
         let exclusive = |node| {
-            let positions: Vec<usize> = graph
-                .edges(node)
-                .iter()
-                .enumerate()
-                .filter(|(_, edge)| edge.keyword == Keyword::OneOf)
-                .map(|(position, _)| position)
-                .collect();
+            let positions = one_of_positions(graph, node);
             if positions.is_empty() {
                 return Vec::new();
             }
@@ -388,6 +415,34 @@ fn memo_points_where_lists_hold_branches(lists: &[&[usize]], expected: &[&str]) 
             }]
         };
         assert_eq!(memo_point_pointers(graph, exclusive), expected);
+    });
+}
+
+// An object is either `a` or `b`, so each `next` runs one of them and `node` never repeats; `x`
+// repeats beside it.
+#[test]
+fn memo_points_beside_a_cycle_through_exclusive_branches() {
+    let split = json!({"allOf": [{"$ref": "#/$defs/x"}, {"$ref": "#/$defs/x"}]});
+    let schema = json!({
+        "$defs": {
+            "x": shared_target(),
+            "y": {"required": ["a"]},
+            "p": split,
+            "node": {"oneOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/b"}]},
+            "a": {"properties": {"next": {"$ref": "#/$defs/node"}}},
+            "b": {"properties": {"next": {"$ref": "#/$defs/node"}}}
+        },
+        "allOf": [{"$ref": "#/$defs/p"}, {"$ref": "#/$defs/p"}, {"$ref": "#/$defs/node"}]
+    });
+    with_graph(&schema, Draft::Draft202012, |graph| {
+        let exclusive = |node| {
+            vec![ExclusiveEdges {
+                positions: one_of_positions(graph, node),
+                lists: Vec::new(),
+                apart: SharedInstances::NonObjects,
+            }]
+        };
+        assert_eq!(memo_point_pointers(graph, exclusive), ["/$defs/x"]);
     });
 }
 

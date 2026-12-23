@@ -1975,6 +1975,30 @@ fn test_canonicalize_invalid_schema_errors() {
     assert!(!stderr.is_empty(), "expected error on stderr");
 }
 
+#[test_case(&[]; "whole document")]
+#[test_case(&["--at", "/properties/name"]; "one subschema")]
+fn test_canonicalize_reports_an_invalid_pattern(args: &[&str]) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(
+        &dir,
+        "schema.json",
+        r#"{"properties": {"name": {"type": "string", "pattern": "["}}}"#,
+    );
+
+    let output = cli()
+        .arg("canonicalize")
+        .arg(&schema)
+        .args(args)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(3));
+    assert_eq!(output.stdout, b"");
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        "error: invalid regular expression: \"[\"\n"
+    );
+}
+
 const PET_DOCUMENT: &str = r##"{
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "$defs": {
@@ -3359,6 +3383,9 @@ const ANY_STRING: &str = r#"{"type": "string"}"#;
 const OPTIONAL_NAME: &str = r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#;
 const REQUIRED_NAME: &str =
     r#"{"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}"#;
+// `$defs` is not a keyword of Draft 7, so it holds any value.
+const OPTIONAL_NAME_WITH_EMPTY_DEFS: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"name": {"type": "string"}}, "$defs": null}"#;
+const REQUIRED_NAME_WITH_DEFS: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"], "$defs": {"Id": {"type": "integer"}}}"#;
 const SECONDS_OR_MINUTES: &str = r#"{"type": "string", "pattern": "^(\\d+)(s|m)$"}"#;
 const ANY_DURATION: &str = r#"{"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}"#;
 const DRAFT7_STRING: &str =
@@ -3536,6 +3563,7 @@ const SHORT_STRING_UNDER_SPECIAL_NAME: &str = r##"{"$ref": "#/$defs/50%25,%20off
 #[test_case(ROOT_AT_SECOND_ALTERNATIVE, ROOT_AT_ONLY_ALTERNATIVE, &[], 1, "compare_unreadable_part"; "a part that cannot be read on its own")]
 #[test_case(ROOT_AT_EMBEDDED_ITEM, ROOT_AT_EMBEDDED_SHORT_ITEM, &[], 1, "compare_embedded_resource_replaced"; "narrowing located at a root referring to an embedded resource with another identifier")]
 #[test_case(ROOT_AT_EMBEDDED_ITEM_BESIDE_TAKEN_NAME, ROOT_AT_EMBEDDED_SHORT_ITEM_AND_LABEL, &["--offline"], 1, "compare_embedded_resource_replaced"; "an embedded resource whose free name is taken")]
+#[test_case(OPTIONAL_NAME_WITH_EMPTY_DEFS, REQUIRED_NAME_WITH_DEFS, &[], 1, "compare_empty_defs_filled"; "narrowing located at a root beside `$defs` that were null")]
 #[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &[], 1, "compare_titled_alternative_removed"; "narrowing located in a removed alternative with a title")]
 #[test_case(TITLED_TREE_WITH_NOTES, TITLED_TREE, &["--output", "json"], 1, "compare_json_titled_alternative_removed"; "json report locating a removed alternative with a title")]
 #[test_case(TITLED_INTEGER_OR_STRING, TITLED_INTEGER_OR_SHORT_STRING, &[], 1, "compare_titled_alternative_changed"; "narrowing located in an alternative with a title changed in place")]
@@ -3787,6 +3815,32 @@ fn test_compare_resolves_a_registered_resource() {
     );
     assert_snapshot!(
         "compare_registered_resource",
+        sanitize_output(
+            String::from_utf8_lossy(&output.stdout).to_string(),
+            &[&old, &new]
+        )
+    );
+}
+
+// The resource declares no `$schema`, so each version reads it in its own draft.
+#[test]
+fn test_compare_of_a_resource_read_in_two_drafts() {
+    let dir = tempdir().unwrap();
+    let resource = file_uri(&create_temp_file(
+        &dir,
+        "item.json",
+        r#"{"type": "array", "maxItems": 3, "prefixItems": [{"type": "string"}]}"#,
+    ));
+    let old = json!({"$schema": "http://json-schema.org/draft-07/schema#", "$ref": resource});
+    let new = json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": resource});
+    let old = create_temp_file(&dir, "old.json", &old.to_string());
+    let new = create_temp_file(&dir, "new.json", &new.to_string());
+
+    let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(output.status.code(), Some(4));
+    assert_snapshot!(
+        "compare_resource_in_two_drafts",
         sanitize_output(
             String::from_utf8_lossy(&output.stdout).to_string(),
             &[&old, &new]

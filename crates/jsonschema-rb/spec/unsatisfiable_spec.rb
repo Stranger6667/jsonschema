@@ -139,6 +139,11 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
       .to raise_error(JSONSchema::ValidationError)
   end
 
+  it "reports a pattern past the compiled size limit" do
+    expect { JSONSchema::Canonical.find_unsatisfiable({ "type" => "string", "pattern" => "^x?.{0,100000}$" }) }
+      .to raise_error(JSONSchema::Canonical::InvalidPattern, 'invalid regular expression: "^x?.{0,100000}$"')
+  end
+
   it "reports a reference it cannot resolve" do
     expect { JSONSchema::Canonical.find_unsatisfiable({ "$ref" => "https://example.com/missing" }) }
       .to raise_error(

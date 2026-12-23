@@ -860,13 +860,20 @@ mod tests {
         assert_eq!(cache.len(), 0);
     }
 
-    #[test]
-    fn shared_pattern_cache_keeps_failed_compiles() {
+    #[test_case(crate::options().with_pattern_options(PatternOptions::fancy_regex().size_limit(10)); "fancy_regex")]
+    #[test_case(crate::options().with_pattern_options(PatternOptions::regex().size_limit(10)); "regex")]
+    fn shared_pattern_cache_keeps_failed_compiles(options: crate::ValidationOptions) {
         let cache = crate::PatternCache::new();
-        let tiny = || PatternOptions::fancy_regex().size_limit(10);
+        let options = options.with_pattern_cache(cache.clone());
         let schema = json!({"pattern": "^[a-c]{1,1000}x$"});
-        assert!(!build_with_cache(&cache, tiny(), &schema));
-        assert!(!build_with_cache(&cache, tiny(), &schema));
+        for _ in 0..2 {
+            tests_util::assert_compile_error_with(
+                &options,
+                &schema,
+                "\"^[a-c]{1,1000}x$\" is not a \"regex\"",
+                "/pattern",
+            );
+        }
         assert_eq!(cache.len(), 1);
     }
 
