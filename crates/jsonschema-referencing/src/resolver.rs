@@ -402,8 +402,9 @@ impl<'r> Resolver<'r> {
     pub fn dynamic_scope(&self) -> List<Uri<String>> {
         self.scopes.clone()
     }
-    /// Whether every `$dynamicRef` resolves alike in the dynamic scope `outer` and in this one,
-    /// also after both extend by the same resources; `false` unless this scope extends `outer`.
+    /// Whether every `$dynamicRef` and `$recursiveRef` resolves alike in the dynamic scope `outer`
+    /// and in this one, also after both extend by the same resources; `false` unless this scope
+    /// extends `outer`.
     ///
     /// A `$dynamicRef` resolves to the outermost resource in the scope with a `$dynamicAnchor` of
     /// its name, so the resources this scope adds change only names no resource in `outer`
@@ -414,15 +415,33 @@ impl<'r> Resolver<'r> {
         let Some(mut added) = self.scopes.prefix_before(outer) else {
             return false;
         };
-        added.all(|uri| {
-            outer.iter().any(|resource| resource == uri) || {
-                let mut declared = true;
-                self.registry.for_each_dynamic_anchor(uri, |name| {
-                    declared = declared && self.declares_dynamic_anchor(outer, name);
-                });
-                declared
-            }
-        })
+        self.binds_recursive_anchor_like(outer)
+            && added.all(|uri| {
+                outer.iter().any(|resource| resource == uri) || {
+                    let mut declared = true;
+                    self.registry.for_each_dynamic_anchor(uri, |name| {
+                        declared = declared && self.declares_dynamic_anchor(outer, name);
+                    });
+                    declared
+                }
+            })
+    }
+    /// Whether `$recursiveRef` resolves alike in `outer` and in this scope, which extends it.
+    ///
+    /// It resolves to the outermost resource with `$recursiveAnchor: true`. The current resource
+    /// is the next to join both scopes.
+    fn binds_recursive_anchor_like(&self, outer: &List<Uri<String>>) -> bool {
+        let has_anchor = |uri: &&Uri<String>| {
+            self.registry
+                .resource_by_uri(uri)
+                .is_some_and(|resource| self.has_recursive_anchor(resource.contents()))
+        };
+        self.scopes
+            .prefix_before(outer)
+            .and_then(|added| added.filter(has_anchor).last())
+            .is_none_or(|outermost| {
+                *outermost == *self.base_uri || outer.iter().any(|uri| has_anchor(&uri))
+            })
     }
     /// Whether a resource in `scope` declares a `$dynamicAnchor` called `name`.
     fn declares_dynamic_anchor(&self, scope: &List<Uri<String>>, name: &str) -> bool {
