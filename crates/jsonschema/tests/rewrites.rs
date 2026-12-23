@@ -757,14 +757,6 @@ impl Rewrite<'_> {
         self.documents.get(DOCUMENT)
     }
 
-    fn id(&self) -> &'static str {
-        if self.draft == Draft::Draft4 {
-            "id"
-        } else {
-            "$id"
-        }
-    }
-
     fn is_under_ignored_dependencies(&self) -> bool {
         self.draft >= Draft::Draft201909
             && self
@@ -991,12 +983,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         reason: "an embedded resource is read in the draft around it",
         covers: |rewrite| rewrite.form == Form::EmbeddedDraft,
         failures: [0, 0, 0, 414, 415],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "a relative identifier with a directory is applied twice",
-        covers: |rewrite| rewrite.form == Form::Document && rewrite.suite_schema_uses(rewrite.id()),
-        failures: [1, 1, 1, 2, 12],
     },
     KnownFailure {
         operation: Operation::Dereference,
