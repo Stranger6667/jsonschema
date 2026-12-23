@@ -1,6 +1,9 @@
 #![allow(clippy::large_stack_arrays, clippy::needless_pass_by_value)]
 
+mod locations;
+
 mod tests {
+    use crate::locations::{self, ProblemKind};
     #[cfg(feature = "json-text")]
     use jsonschema::json::JsonText;
     #[cfg(feature = "jsonb")]
@@ -17,7 +20,7 @@ mod tests {
     use std::env;
     #[cfg(not(target_arch = "wasm32"))]
     use std::fs;
-    use testsuite::{suite, CodegenValidator, ErrorReport, Test};
+    use testsuite::{suite, CodegenValidator, ErrorReport, Test, BASE_URI};
 
     #[suite(
     path = "crates/jsonschema/tests/suite",
@@ -62,9 +65,7 @@ mod tests {
         ) {
             return;
         }
-        let root_uri = test.schema[draft.id_keyword()]
-            .as_str()
-            .unwrap_or("json-schema:///");
+        let root_uri = test.schema[draft.id_keyword()].as_str().unwrap_or(BASE_URI);
         let registry = Registry::new()
             .retriever(ExternalSchemas(test.external_schemas.clone()))
             .draft(draft)
@@ -75,7 +76,8 @@ mod tests {
         check_schema_graph(&registry, root_uri, test);
         let mut options = jsonschema::options()
             .with_draft(draft)
-            .with_registry(&registry);
+            .with_registry(&registry)
+            .with_base_uri(root_uri);
         if let Some(validate_formats) = test.validate_formats {
             options = options.should_validate_formats(validate_formats);
         }
@@ -155,6 +157,22 @@ mod tests {
             let validator = options
                 .build(&test.schema)
                 .expect("Failed to build a schema");
+
+            let problems = locations::check(&registry, root_uri, &validator, &test.data);
+            let unexpected = locations::unexpected(&problems);
+            assert!(
+                unexpected.is_empty(),
+                "Wrong locations:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}\n{}",
+                test.case,
+                test.description,
+                pretty_json(&test.schema),
+                pretty_json(&test.data),
+                unexpected,
+            );
+            // Generated code has the right absolute location where the runtime has a wrong one.
+            let is_mislocated = problems
+                .iter()
+                .any(|problem| problem.kind == ProblemKind::WrongPath);
 
             // Canonicalization must not change what a schema accepts. A `Raw` document round-trips
             // verbatim, so only the modeled subset is worth comparing.
@@ -399,6 +417,12 @@ mod tests {
                         pretty_json(&test.schema), pretty_json(&test.data),
                     );
                     assert_eq!(
+                        format!("{:?}", codegen_parts.kind), format!("{:?}", error_parts.kind),
+                        "codegen validate() kind mismatch:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}",
+                        test.case, test.description,
+                        pretty_json(&test.schema), pretty_json(&test.data),
+                    );
+                    assert_eq!(
                         codegen_parts.instance_path, error_parts.instance_path,
                         "codegen validate() instance_path mismatch:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}",
                         test.case, test.description,
@@ -411,7 +435,8 @@ mod tests {
                         pretty_json(&test.schema), pretty_json(&test.data),
                     );
                     assert_eq!(
-                        codegen_parts.absolute_keyword_location, error_parts.absolute_keyword_location,
+                        codegen_parts.absolute_keyword_location == error_parts.absolute_keyword_location,
+                        !is_mislocated,
                         "codegen validate() absolute_keyword_location mismatch:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}",
                         test.case, test.description,
                         pretty_json(&test.schema), pretty_json(&test.data),
@@ -424,10 +449,11 @@ mod tests {
                     );
 
                     // Compare codegen iter_errors() against runtime iter_errors()
-                    let runtime_iter: Vec<ErrorReport> = validator
+                    let mut runtime_iter: Vec<ErrorReport> = validator
                         .iter_errors(&test.data)
                         .map(|e| ErrorReport {
                             message: e.to_string(),
+                            kind: format!("{:?}", e.kind()),
                             schema_path: e.schema_path().to_string(),
                             evaluation_path: e.evaluation_path().to_string(),
                             absolute_keyword_location: e
@@ -436,7 +462,12 @@ mod tests {
                             instance_path: e.instance_path().to_string(),
                         })
                         .collect();
-                    let codegen_iter = codegen_validator.iter_errors(&test.data);
+                    let mut codegen_iter = codegen_validator.iter_errors(&test.data);
+                    if is_mislocated {
+                        for report in runtime_iter.iter_mut().chain(&mut codegen_iter) {
+                            report.absolute_keyword_location = None;
+                        }
+                    }
                     assert_eq!(
                         codegen_iter,
                         runtime_iter,

@@ -10793,3 +10793,21 @@ fn many_same_length_known_names_match_runtime(extra: Option<&str>) {
         &instance,
     );
 }
+
+#[jsonschema::validator(schema = r#"{"$id":"json-schema://example.com/schema","type":"integer"}"#)]
+struct InternalSchemeWithHost;
+
+#[test]
+#[should_panic(expected = "json-schema://example.com/schema#/type")]
+fn test_evaluate_location_of_internal_scheme_matches_runtime() {
+    let schema = serde_json::json!({"$id": "json-schema://example.com/schema", "type": "integer"});
+    let instance = serde_json::json!("x");
+    let runtime = jsonschema::validator_for(&schema)
+        .expect("valid schema")
+        .evaluate(&instance);
+    assert_eq!(
+        serde_json::to_value(InternalSchemeWithHost::evaluate(&instance).list())
+            .expect("serializable"),
+        serde_json::to_value(runtime.list()).expect("serializable")
+    );
+}

@@ -4,5 +4,5 @@ pub use codegen::{
 };
 pub use internal::{
     loader, Case, CodegenValidator, ErrorReport, EvaluateOutputs, OutputFormat, OutputRemote,
-    OutputTest, Test,
+    OutputTest, Test, BASE_URI,
 };

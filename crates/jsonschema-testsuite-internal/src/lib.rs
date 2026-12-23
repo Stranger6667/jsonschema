@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 pub mod files;
 pub mod loader;
 
+/// The base URI of suite schemas without an identifier.
+pub const BASE_URI: &str = "https://example.com/schema.json";
+
 /// A suite file: related test cases, usually for one keyword.
 #[derive(Debug, serde::Deserialize)]
 pub struct SuiteFile {
@@ -129,6 +132,8 @@ pub struct OutputRemote {
 #[derive(Debug, PartialEq, Eq)]
 pub struct ErrorReport {
     pub message: String,
+    /// The `Debug` form of the error kind.
+    pub kind: String,
     pub schema_path: String,
     pub evaluation_path: String,
     pub absolute_keyword_location: Option<String>,
