@@ -17,6 +17,7 @@
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
+- `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 
 ### Performance

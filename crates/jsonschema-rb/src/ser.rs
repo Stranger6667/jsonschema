@@ -708,7 +708,13 @@ fn convert_big_decimal_for_canonical(ruby: &Ruby, value: Value) -> Result<JsonVa
 /// Convert Ruby BigDecimal to JSON Number while preserving precision.
 #[inline]
 fn convert_big_decimal(ruby: &Ruby, value: Value) -> Result<JsonValue, Error> {
-    let decimal_text: String = value.funcall("to_s", ("F",))?;
+    // Raises an error that depends on the `bigdecimal` version when the digits do not fit in memory.
+    let decimal_text: String = value.funcall("to_s", ("F",)).map_err(|_: Error| {
+        Error::new(
+            ruby.exception_arg_error(),
+            "Cannot convert BigDecimal to JSON",
+        )
+    })?;
     if let Ok(JsonValue::Number(n)) = serde_json::from_str::<JsonValue>(&decimal_text) {
         return Ok(JsonValue::Number(n));
     }

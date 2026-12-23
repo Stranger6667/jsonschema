@@ -255,6 +255,9 @@ RSpec.describe JSONSchema do
       ["an unsupported type", Object.new, TypeError, "Unsupported type: 'Object'"],
       ["NaN", Float::NAN, ArgumentError, "Cannot convert NaN or Infinity to JSON"],
       ["a BigDecimal NaN", BigDecimal("NaN"), ArgumentError, "Cannot convert BigDecimal NaN or Infinity to JSON"],
+      # Some `bigdecimal` versions read this exponent as Infinity
+      ["a BigDecimal with too many digits", BigDecimal("1e4000000000000000000"), ArgumentError,
+       /\ACannot convert BigDecimal (NaN or Infinity )?to JSON\z/],
       ["arrays nested past the depth limit", 256.times.reduce(1) { |inner, _| [inner] }, ArgumentError,
        "Exceeded maximum nesting depth (255)"],
       ["hashes nested past the depth limit", 256.times.reduce(1) { |inner, _| { "a" => inner } }, ArgumentError,
