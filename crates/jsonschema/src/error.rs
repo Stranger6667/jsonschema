@@ -23,9 +23,9 @@
 //! # }
 //! ```
 //!
-//! Masked messages replace instance values with the placeholder and keep limits, types and
-//! property names, including the instance's own names in `additionalProperties` and
-//! `unevaluatedProperties` errors.
+//! Masked messages replace instance values, and names that `propertyNames` rejects, with the
+//! placeholder. They keep limits, types and other property names, including the instance's own
+//! names in `additionalProperties` and `unevaluatedProperties` errors.
 //!
 //! Original error:
 //! ```text
@@ -1715,6 +1715,10 @@ pub(crate) fn write_message(
         ValidationErrorKind::Pattern { pattern } => {
             write!(f, r#"{value} does not match "{pattern}""#)
         }
+        ValidationErrorKind::PropertyNames { error } if masked => {
+            write_message(error, f, value, masked)
+        }
+        // The nested error's instance is the name, while `value` is the object.
         ValidationErrorKind::PropertyNames { error } => fmt::Display::fmt(error, f),
         ValidationErrorKind::Required { property } => {
             write!(f, "{property} is a required property")
@@ -2148,7 +2152,8 @@ mod tests {
     #[test_case(&json!({"minProperties": 1}), &json!({}), "minProperties", "[REDACTED] has less than 1 property"; "min properties singular")]
     #[test_case(&json!({"minProperties": 2}), &json!({"a": 1}), "minProperties", "[REDACTED] has less than 2 properties"; "min properties plural")]
     #[test_case(&json!({"not": {"type": "integer"}}), &json!(1), "not", "{\"type\":\"integer\"} is not allowed for [REDACTED]"; "not")]
-    #[test_case(&json!({"propertyNames": {"maxLength": 1}}), &json!({"ab": 1}), "propertyNames", "\"ab\" is longer than 1 character"; "property names")]
+    #[test_case(&json!({"propertyNames": {"maxLength": 1}}), &json!({"ab": 1}), "propertyNames", "[REDACTED] is longer than 1 character"; "property names")]
+    #[test_case(&json!({"propertyNames": {"anyOf": [{"maxLength": 1}, {"pattern": "^x"}]}}), &json!({"ab": 1}), "propertyNames", "[REDACTED] is not valid under any of the schemas listed in the 'anyOf' keyword"; "property names any of")]
     #[test_case(&json!({"required": ["a"]}), &json!({}), "required", "\"a\" is a required property"; "required")]
     #[test_case(&json!({"multipleOf": 2}), &json!(3), "multipleOf", "[REDACTED] is not a multiple of 2"; "multiple of")]
     #[test_case(&json!({"properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), "unevaluatedProperties", "Unevaluated properties are not allowed ('b' was unexpected)"; "unevaluated properties")]

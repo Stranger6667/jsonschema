@@ -2057,28 +2057,28 @@ mod tests {
         );
     }
 
+    struct Delegate(Validator);
+
+    impl<'i> Keyword<'i> for Delegate {
+        fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
+            self.0.validate(instance)
+        }
+        fn is_valid(&self, instance: &'i Value) -> bool {
+            self.0.is_valid(instance)
+        }
+    }
+
+    fn delegate<'a>(
+        _: &'a Map<String, Value>,
+        value: &'a Value,
+        _: Location,
+    ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
+        let validator = crate::validator_for(value).map_err(ValidationError::to_owned)?;
+        Ok(Box::new(Delegate(validator)))
+    }
+
     #[test]
     fn custom_keyword_forwards_nested_error_kind() {
-        struct Delegate(Validator);
-
-        impl<'i> Keyword<'i> for Delegate {
-            fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-                self.0.validate(instance)
-            }
-            fn is_valid(&self, instance: &'i Value) -> bool {
-                self.0.is_valid(instance)
-            }
-        }
-
-        fn delegate<'a>(
-            _: &'a Map<String, Value>,
-            value: &'a Value,
-            _: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            let validator = crate::validator_for(value).map_err(ValidationError::to_owned)?;
-            Ok(Box::new(Delegate(validator)))
-        }
-
         let validator = crate::options()
             .with_keyword("inner", delegate)
             .build(&json!({"properties": {"a": {"inner": {"minimum": 3}}}}))
@@ -2102,6 +2102,26 @@ mod tests {
             )
         );
     }
+
+    #[test]
+    fn custom_keyword_masks_forwarded_property_names_error() {
+        let validator = crate::options()
+            .with_keyword("inner", delegate)
+            .build(&json!({"inner": {"propertyNames": {"maxLength": 3}}}))
+            .expect("Valid schema");
+        let instance = json!({"secret": 1});
+        let error = validator.validate(&instance).expect_err("Should fail");
+        let evaluation = validator.evaluate(&instance);
+        let entry = evaluation.iter_errors().next().expect("One error");
+        assert_eq!(
+            entry.error.to_string(),
+            r#""secret" is longer than 3 characters"#
+        );
+        let expected = "[REDACTED] is longer than 3 characters";
+        assert_eq!(error.masked_with("[REDACTED]").to_string(), expected);
+        assert_eq!(entry.error.masked_with("[REDACTED]").to_string(), expected);
+    }
+
     struct AcceptAny;
 
     impl<'i> Keyword<'i> for AcceptAny {
