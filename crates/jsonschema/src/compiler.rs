@@ -2514,20 +2514,19 @@ fn collect_validators<'a, F: Json>(
     config: &'a dyn CompilationOptions<F>,
     resolver: &Resolver<'a>,
     vocabularies: &VocabularySet,
-    schema: &'a Value,
-    draft: Draft,
+    document: ResourceRef<'a>,
 ) -> AHashMap<String, Validator<F>> {
+    let schema = document.contents();
     let mut validators: AHashMap<String, Validator<F>> = AHashMap::new();
     // Every subschema compiles against one state, so each `$ref` target compiles once
     let ctx: Context<'_, F> = Context::new(
         config,
         resolver.clone(),
         vocabularies.clone(),
-        draft,
+        document.draft(),
         Location::new(),
         estimate_subschema_count(schema),
     );
-    let document = ctx.as_resource_ref(schema);
     let mut nodes = Vec::new();
     // Where the nodes of each compiled subschema start in `nodes`
     let mut starts = Vec::new();
@@ -2537,7 +2536,9 @@ fn collect_validators<'a, F: Json>(
             let start = ctx.start_schema();
             let compiled = match &pointer[1..] {
                 "" => compile_schema(&ctx, |ctx| {
-                    compile_root(ctx, document).map_err(ValidationError::into_build_error)
+                    compile_root(ctx, document)
+                        .map(|root| (root, document.draft()))
+                        .map_err(ValidationError::into_build_error)
                 }),
                 location => compile_schema(&ctx, |ctx| {
                     let at_root = ctx.at_root(document)?;
@@ -2545,7 +2546,7 @@ fn collect_validators<'a, F: Json>(
                 }),
             };
             match compiled {
-                Ok((root, targets)) => {
+                Ok(((root, draft), targets)) => {
                     starts.push(nodes.len());
                     nodes.push(root.clone());
                     nodes.extend(targets.iter().cloned());
@@ -2594,10 +2595,10 @@ fn collect_validators<'a, F: Json>(
 }
 
 /// Compile a schema with `root`, then the `$ref` targets it deferred.
-fn compile_schema<'a, F: Json>(
+fn compile_schema<'a, F: Json, T>(
     ctx: &Context<'a, F>,
-    root: impl FnOnce(&Context<'a, F>) -> Result<SchemaNode<F>, ValidationError<'static>>,
-) -> Result<(SchemaNode<F>, Vec<SchemaNode<F>>), ValidationError<'static>> {
+    root: impl FnOnce(&Context<'a, F>) -> Result<T, ValidationError<'static>>,
+) -> Result<(T, Vec<SchemaNode<F>>), ValidationError<'static>> {
     let root = root(ctx)?;
     let targets = compile_deferred_targets(ctx)?;
     Ok((root, targets))
@@ -2609,10 +2610,9 @@ fn compile_entry<F: Json>(
     ctx: &Context<'_, F>,
     document: ResourceRef<'_>,
     pointer: &str,
-    draft: Draft,
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let at_root = ctx.at_root(document)?;
-    let root = keywords::ref_::compile_pointer_target(&at_root, pointer)?;
+    let (root, draft) = keywords::ref_::compile_pointer_target(&at_root, pointer)?;
     let targets = compile_deferred_targets(ctx)?;
     ctx.memoize_revisited_targets();
     Ok(Validator {
@@ -2733,12 +2733,7 @@ fn build_validator_at_with_registry<R, F: Json>(
         Location::new(),
         estimate_subschema_count(target),
     );
-    compile_entry(
-        &ctx,
-        document_draft.create_resource_ref(document),
-        pointer,
-        draft,
-    )
+    compile_entry(&ctx, document_draft.create_resource_ref(document), pointer)
 }
 
 fn build_validator_map_with_registry<R, F: Json>(
@@ -2753,7 +2748,7 @@ fn build_validator_map_with_registry<R, F: Json>(
     let vocabularies = registry.find_vocabularies(draft, schema);
     ensure_vocabularies_supported(config, &vocabularies)?;
     let resolver = registry.resolver(base_uri);
-    let validators = collect_validators::<F>(config, &resolver, &vocabularies, schema, draft);
+    let validators = collect_validators::<F>(config, &resolver, &vocabularies, resource);
     Ok(ValidatorMap { validators })
 }
 
