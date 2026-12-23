@@ -2825,6 +2825,80 @@
     ]
   },
   {
+    "description": "ir: a draft 4 document writes draft 7 encoded content below the root of a `$defs` target",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "#/$defs/encoded",
+      "$defs": {
+        "encoded": {
+          "allOf": [
+            {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "string",
+              "contentEncoding": "base64"
+            }
+          ]
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-04/schema#",
+      "$ref": "#/$defs/encoded",
+      "$defs": {
+        "encoded": {
+          "allOf": [
+            {
+              "$id": "urn:jsonschema:asserted-content:0",
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "string",
+              "contentEncoding": "base64"
+            }
+          ]
+        }
+      }
+    },
+    "tests": [
+      { "data": "Zm9v", "valid": true },
+      { "data": "a", "valid": false }
+    ]
+  },
+  {
+    "description": "ir: a draft 7 document writes a draft 4 integer below the root of a `$defs` target",
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "$ref": "#/$defs/count",
+      "$defs": {
+        "count": {
+          "allOf": [
+            {
+              "$schema": "http://json-schema.org/draft-04/schema#",
+              "type": "integer"
+            }
+          ]
+        }
+      }
+    },
+    "expected": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "$ref": "#/$defs/count",
+      "$defs": {
+        "count": {
+          "allOf": [
+            {
+              "$id": "urn:jsonschema:draft4-integer:0",
+              "$schema": "http://json-schema.org/draft-04/schema#",
+              "type": "integer"
+            }
+          ]
+        }
+      }
+    },
+    "tests": [
+      { "data": 1, "valid": true },
+      { "data": 1.0, "valid": false }
+    ]
+  },
+  {
     "description": "a definition written under a canonical URI and a resource identified by it converge",
     "schemas": [
       {"$ref": "#/$defs/urn:jsonschema:canonical:thing", "$defs": {"urn:jsonschema:canonical:thing": {"type": "string"}}},

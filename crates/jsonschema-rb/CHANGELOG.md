@@ -11,6 +11,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
+- `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
