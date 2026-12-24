@@ -816,6 +816,11 @@ const ONE_OF_BRANCH_IN_DRAFT_4_THROUGH_REF: &str = r##"{"oneOf":[{"$ref":"#/$def
 const ONE_OF_BRANCH_UNDER_META_SCHEMA_THROUGH_REF: &str = r##"{"oneOf":[{"$ref":"#/$defs/a/$defs/b"},{"type":"object","required":["kind"],"properties":{"kind":{"const":"b"}}}],"$defs":{"a":{"$schema":"json-schema:///meta/no-validation","$defs":{"b":{"type":"object","required":["kind"],"properties":{"kind":{"const":"a"}}}}}}}"##;
 const PROPERTY_NAMES_IN_DRAFT_7_THROUGH_REF: &str = r##"{"propertyNames":{"$ref":"#/$defs/a/definitions/b"},"$defs":{"a":{"$schema":"http://json-schema.org/draft-07/schema#","definitions":{"b":{"format":"ipv4"}}}}}"##;
 const SUBSCHEMA_IN_ROOT_DRAFT_UNDER_ANOTHER: &str = r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]},"properties":{"a":{"$schema":"https://json-schema.org/draft/2020-12/schema","dependentRequired":{"x":["y"]}}}}"#;
+const UNEVALUATED_BESIDE_DRAFT_7_BRANCH: &str = r##"{"allOf":[{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","properties":{"a":{}}}],"$defs":{"any":{}},"unevaluatedProperties":false}"##;
+const UNEVALUATED_BESIDE_DRAFT_4_RESOURCE: &str = r#"{"allOf":[{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/r/","allOf":[{"$ref":"target"}]}],"$defs":{"target":{"$id":"https://example.com/r/target","properties":{"a":{}}}},"unevaluatedProperties":false}"#;
+const UNEVALUATED_BESIDE_DRAFT_4_RESOURCE_THROUGH_REF: &str = r##"{"$ref":"#/$defs/hop","$defs":{"hop":{"allOf":[{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/r/","allOf":[{"$ref":"target"}]}]},"target":{"$id":"https://example.com/r/target","properties":{"a":{}}}},"unevaluatedProperties":false}"##;
+const UNEVALUATED_BESIDE_DEPENDENT_SCHEMA_IN_DRAFT_7: &str = r##"{"dependentSchemas":{"a":{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","properties":{"a":{}}}},"$defs":{"any":{}},"unevaluatedProperties":false}"##;
+const UNEVALUATED_ITEMS_BESIDE_2019_09_BRANCH: &str = r#"{"allOf":[{"$schema":"https://json-schema.org/draft/2019-09/schema","items":[{}]}],"unevaluatedItems":false}"#;
 
 #[jsonschema::validator(
     schema = r#"{"properties":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","type":"integer"}}}"#
@@ -1426,6 +1431,34 @@ struct PropertyNamesInDraft7ThroughRef;
 )]
 struct SubschemaInRootDraftUnderAnother;
 
+// Draft 7 ignores `properties` beside `$ref`, so the branch evaluates nothing.
+#[jsonschema::validator(
+    schema = r##"{"allOf":[{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","properties":{"a":{}}}],"$defs":{"any":{}},"unevaluatedProperties":false}"##
+)]
+struct UnevaluatedBesideDraft7Branch;
+
+// The branch is a resource by the `id` of Draft 4, which `target` resolves against.
+#[jsonschema::validator(
+    schema = r#"{"allOf":[{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/r/","allOf":[{"$ref":"target"}]}],"$defs":{"target":{"$id":"https://example.com/r/target","properties":{"a":{}}}},"unevaluatedProperties":false}"#
+)]
+struct UnevaluatedBesideDraft4Resource;
+
+#[jsonschema::validator(
+    schema = r##"{"$ref":"#/$defs/hop","$defs":{"hop":{"allOf":[{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/r/","allOf":[{"$ref":"target"}]}]},"target":{"$id":"https://example.com/r/target","properties":{"a":{}}}},"unevaluatedProperties":false}"##
+)]
+struct UnevaluatedBesideDraft4ResourceThroughRef;
+
+#[jsonschema::validator(
+    schema = r##"{"dependentSchemas":{"a":{"$schema":"http://json-schema.org/draft-07/schema#","$ref":"#/$defs/any","properties":{"a":{}}}},"$defs":{"any":{}},"unevaluatedProperties":false}"##
+)]
+struct UnevaluatedBesideDependentSchemaInDraft7;
+
+// The `items` array of Draft 2019-09 evaluates only the items it has schemas for.
+#[jsonschema::validator(
+    schema = r#"{"allOf":[{"$schema":"https://json-schema.org/draft/2019-09/schema","items":[{}]}],"unevaluatedItems":false}"#
+)]
+struct UnevaluatedItemsBeside201909Branch;
+
 #[test_case(SubschemaInDraft4::is_valid, SubschemaInDraft4::validate, SubschemaInDraft4::iter_errors, SubschemaInDraft4::evaluate, SUBSCHEMA_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!({"a": 1.0}) ; "draft4_subschema_float")]
 #[test_case(SubschemaInDraft4::is_valid, SubschemaInDraft4::validate, SubschemaInDraft4::iter_errors, SubschemaInDraft4::evaluate, SUBSCHEMA_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "draft4_subschema_integer")]
 #[test_case(BranchInDraft4::is_valid, BranchInDraft4::validate, BranchInDraft4::iter_errors, BranchInDraft4::evaluate, BRANCH_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!(1.0) ; "draft4_branch_float")]
@@ -1459,6 +1492,13 @@ struct SubschemaInRootDraftUnderAnother;
 #[test_case(OneOfBranchInDraft4ThroughRef::is_valid, OneOfBranchInDraft4ThroughRef::validate, OneOfBranchInDraft4ThroughRef::iter_errors, OneOfBranchInDraft4ThroughRef::evaluate, ONE_OF_BRANCH_IN_DRAFT_4_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "draft4_one_of_branch_through_ref")]
 #[test_case(OneOfBranchUnderMetaSchemaThroughRef::is_valid, OneOfBranchUnderMetaSchemaThroughRef::validate, OneOfBranchUnderMetaSchemaThroughRef::iter_errors, OneOfBranchUnderMetaSchemaThroughRef::evaluate, ONE_OF_BRANCH_UNDER_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"kind": "z"}) ; "one_of_branch_under_meta_schema_through_ref")]
 #[test_case(PropertyNamesInDraft7ThroughRef::is_valid, PropertyNamesInDraft7ThroughRef::validate, PropertyNamesInDraft7ThroughRef::iter_errors, PropertyNamesInDraft7ThroughRef::evaluate, PROPERTY_NAMES_IN_DRAFT_7_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"z": 1}) ; "draft7_property_names_through_ref")]
+#[test_case(UnevaluatedBesideDraft7Branch::is_valid, UnevaluatedBesideDraft7Branch::validate, UnevaluatedBesideDraft7Branch::iter_errors, UnevaluatedBesideDraft7Branch::evaluate, UNEVALUATED_BESIDE_DRAFT_7_BRANCH, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "unevaluated_beside_draft7_branch")]
+#[test_case(UnevaluatedBesideDraft4Resource::is_valid, UnevaluatedBesideDraft4Resource::validate, UnevaluatedBesideDraft4Resource::iter_errors, UnevaluatedBesideDraft4Resource::evaluate, UNEVALUATED_BESIDE_DRAFT_4_RESOURCE, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "unevaluated_beside_draft4_resource")]
+#[test_case(UnevaluatedBesideDraft4Resource::is_valid, UnevaluatedBesideDraft4Resource::validate, UnevaluatedBesideDraft4Resource::iter_errors, UnevaluatedBesideDraft4Resource::evaluate, UNEVALUATED_BESIDE_DRAFT_4_RESOURCE, referencing::Draft::Draft202012, serde_json::json!({"b": 1}) ; "unevaluated_beside_draft4_resource_error")]
+#[test_case(UnevaluatedBesideDraft4ResourceThroughRef::is_valid, UnevaluatedBesideDraft4ResourceThroughRef::validate, UnevaluatedBesideDraft4ResourceThroughRef::iter_errors, UnevaluatedBesideDraft4ResourceThroughRef::evaluate, UNEVALUATED_BESIDE_DRAFT_4_RESOURCE_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "unevaluated_beside_draft4_resource_through_ref")]
+#[test_case(UnevaluatedBesideDependentSchemaInDraft7::is_valid, UnevaluatedBesideDependentSchemaInDraft7::validate, UnevaluatedBesideDependentSchemaInDraft7::iter_errors, UnevaluatedBesideDependentSchemaInDraft7::evaluate, UNEVALUATED_BESIDE_DEPENDENT_SCHEMA_IN_DRAFT_7, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "unevaluated_beside_dependent_schema_in_draft7")]
+#[test_case(UnevaluatedItemsBeside201909Branch::is_valid, UnevaluatedItemsBeside201909Branch::validate, UnevaluatedItemsBeside201909Branch::iter_errors, UnevaluatedItemsBeside201909Branch::evaluate, UNEVALUATED_ITEMS_BESIDE_2019_09_BRANCH, referencing::Draft::Draft202012, serde_json::json!([1, 2]) ; "unevaluated_items_beside_2019_09_branch")]
+#[test_case(UnevaluatedItemsBeside201909Branch::is_valid, UnevaluatedItemsBeside201909Branch::validate, UnevaluatedItemsBeside201909Branch::iter_errors, UnevaluatedItemsBeside201909Branch::evaluate, UNEVALUATED_ITEMS_BESIDE_2019_09_BRANCH, referencing::Draft::Draft202012, serde_json::json!([1]) ; "unevaluated_items_beside_2019_09_branch_accepts")]
 fn test_subschema_in_the_dialect_its_schema_names_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,
