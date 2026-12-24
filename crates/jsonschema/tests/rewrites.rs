@@ -968,12 +968,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Dereference,
-        reason: "an embedded resource is read in the draft around it",
-        covers: |rewrite| rewrite.form == Form::EmbeddedDraft,
-        failures: [0, 0, 0, 413, 414],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
         reason: "a relative identifier does not resolve against the URN of the output",
         covers: |rewrite| {
             matches!(
@@ -1009,7 +1003,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
         covers: |rewrite| rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor"),
-        failures: [0, 0, 0, 0, 149],
+        failures: [0, 0, 0, 0, 137],
     },
 ];
 
