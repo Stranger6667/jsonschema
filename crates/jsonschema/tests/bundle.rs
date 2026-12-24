@@ -1393,6 +1393,246 @@ fn test_bundle_of_a_bundle_embeds_no_second_copy_of_a_resource_that_is_a_referen
     );
 }
 
+const NAME_URI: &str = "https://example.com/name";
+
+fn count_schema() -> Value {
+    json!({"$schema": DRAFT_202012, "$id": COUNT_URI, "type": "integer"})
+}
+
+// `components` holds no subschemas, so only a reference makes a schema of what is in it.
+#[test_case(
+    &json!({"$ref": "#/components/count", "components": {"count": {"$ref": COUNT_URI}}});
+    "local reference"
+)]
+#[test_case(
+    &json!({"$dynamicRef": "#/components/count", "components": {"count": {"$ref": COUNT_URI}}});
+    "dynamic reference"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/root",
+        "$ref": "https://example.com/root#/components/count",
+        "components": {"count": {"$ref": COUNT_URI}}
+    });
+    "absolute reference to the root"
+)]
+#[test_case(
+    &json!({"$ref": "#/components/count", "components": {"count": {"not": {"not": {"$ref": COUNT_URI}}}}});
+    "below the target"
+)]
+#[test_case(
+    &json!({
+        "$ref": "#/components/first",
+        "components": {"first": {"$ref": "#/components/second"}, "second": {"$ref": COUNT_URI}}
+    });
+    "through another target"
+)]
+#[test_case(
+    &json!({
+        "$ref": "#/components/first",
+        "components": {
+            "first": {"$ref": COUNT_URI, "properties": {"next": {"$ref": "#/components/second"}}},
+            "second": {"properties": {"next": {"$ref": "#/components/first"}}}
+        }
+    });
+    "loop"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/root",
+        "$ref": "#/components/count",
+        "components": {"count": {"$id": "https://example.com/nested/", "$ref": "count"}}
+    });
+    "target with an identifier"
+)]
+#[test_case(
+    &json!({
+        "$ref": "#/components/count",
+        "components": {
+            "count": {"$ref": COUNT_URI, "examples": [{"$ref": "https://example.com/missing"}]},
+            "data": {"$ref": "https://example.com/missing"}
+        }
+    });
+    "beside data"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/group/count", "$defs": {"group": {"count": {"$ref": COUNT_URI}}}});
+    "below a definition"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/group%2Fcount", "$defs": {"group": {"count": {"$ref": COUNT_URI}}}});
+    "below a definition with a percent-encoded pointer"
+)]
+fn test_bundle_embeds_resource_of_a_reference_under_a_keyword_without_subschemas(root: &Value) {
+    let resources = [(COUNT_URI, count_schema())];
+
+    let bundled = try_bundle_with_resources(root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["$defs"][COUNT_URI] = count_schema();
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test_case(DRAFT_4, "id", "components"; "draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", "$id", "components"; "draft 6")]
+#[test_case(DRAFT_7, "$id", "components"; "draft 7")]
+#[test_case(DRAFT_7, "$id", "$defs"; "keyword of a later draft in draft 7")]
+fn test_bundle_embeds_resource_of_a_reference_under_a_keyword_without_subschemas_in_definitions(
+    dialect: &str,
+    id_keyword: &str,
+    keyword: &str,
+) {
+    let count = json!({"$schema": dialect, id_keyword: COUNT_URI, "type": "integer"});
+    let root = json!({
+        "$schema": dialect,
+        "allOf": [{"$ref": format!("#/{keyword}/count")}],
+        keyword: {"count": {"$ref": COUNT_URI}}
+    });
+    let resources = [(COUNT_URI, count.clone())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["definitions"] = json!({COUNT_URI: count});
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test_case(
+    &json!({"$ref": NAME_URI}),
+    &json!({"$id": NAME_URI, "$ref": "#/components/count", "components": {"count": {"$ref": COUNT_URI}}});
+    "local reference inside the document"
+)]
+#[test_case(
+    &json!({"$ref": "https://example.com/name#/components/count"}),
+    &json!({"$id": NAME_URI, "components": {"count": {"$ref": COUNT_URI}}});
+    "reference into the document"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": NAME_URI}, {"$ref": "https://example.com/name#/components/count"}]}),
+    &json!({"$id": NAME_URI, "components": {"count": {"$ref": COUNT_URI}}});
+    "reference into an embedded document"
+)]
+#[test_case(
+    &json!({"$ref": "https://example.com/name#/components/first"}),
+    &json!({
+        "$id": NAME_URI,
+        "components": {
+            "first": {"$ref": COUNT_URI, "properties": {"next": {"$ref": "#/components/second"}}},
+            "second": {"properties": {"next": {"$ref": "name#/components/first"}}}
+        }
+    });
+    "loop"
+)]
+fn test_bundle_embeds_resource_of_a_reference_under_a_keyword_without_subschemas_of_a_document(
+    root: &Value,
+    document: &Value,
+) {
+    let resources = [(NAME_URI, document.clone()), (COUNT_URI, count_schema())];
+
+    let bundled = try_bundle_with_resources(root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["$defs"] = json!({NAME_URI: document, COUNT_URI: count_schema()});
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test]
+fn test_bundle_points_reference_under_a_keyword_without_subschemas_at_the_id_of_its_resource() {
+    let by_another_uri = json!({"$ref": "https://example.com/count.json"});
+    let by_id = json!({"$ref": COUNT_URI});
+    let document = |count: &Value| json!({"$id": NAME_URI, "components": {"count": count, "data": by_another_uri}});
+    let root = |count: &Value| {
+        json!({
+            "allOf": [{"$ref": "#/components/count"}, {"$ref": "https://example.com/name#/components/count"}],
+            "components": {"count": count, "data": by_another_uri}
+        })
+    };
+    let resources = [
+        (NAME_URI, document(&by_another_uri)),
+        ("https://example.com/count.json", count_schema()),
+    ];
+
+    let bundled =
+        try_bundle_with_resources(&root(&by_another_uri), &resources).expect("bundle failed");
+
+    let mut expected = root(&by_id);
+    expected["$defs"] = json!({NAME_URI: document(&by_id), COUNT_URI: count_schema()});
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(
+        &root(&by_another_uri),
+        &resources,
+        &[json!(1)],
+        &[json!("a")],
+    );
+}
+
+// `$id` counts on the way from `#/components/tree`, but not on the way of the longer pointer
+#[test]
+fn test_bundle_embeds_every_resource_that_a_reference_names_from_different_base_uris() {
+    let root = json!({
+        "$id": "https://example.com/root",
+        "properties": {
+            "tree": {"$ref": "#/components/tree"},
+            "leaf": {"$ref": "#/components/tree/properties/leaf"}
+        },
+        "components": {"tree": {"properties": {"leaf": {"$id": "nested/", "$ref": "count"}}}}
+    });
+    let resources = [
+        (COUNT_URI, count_schema()),
+        (
+            "https://example.com/nested/count",
+            json!({"type": "string"}),
+        ),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["$defs"] = json!({
+        COUNT_URI: count_schema(),
+        "https://example.com/nested/count": {
+            "$id": "https://example.com/nested/count",
+            "type": "string"
+        }
+    });
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"tree": {"leaf": "a"}, "leaf": 1})],
+        &[json!({"tree": {"leaf": 1}}), json!({"leaf": "a"})],
+    );
+}
+
+#[test_case(&json!({"const": {"$ref": "https://example.com/missing"}}); "const")]
+#[test_case(&json!({"enum": [{"$ref": "https://example.com/missing"}]}); "enum")]
+#[test_case(&json!({"default": {"$ref": "https://example.com/missing"}}); "default")]
+#[test_case(&json!({"examples": [{"$ref": "https://example.com/missing"}]}); "examples")]
+#[test_case(&json!({"components": {"count": {"$ref": "https://example.com/missing"}}}); "unknown keyword")]
+#[test_case(
+    &json!({"components": {
+        "first": {"$ref": "#/components/second"},
+        "second": {"$ref": "https://example.com/missing"}
+    }});
+    "reference in data"
+)]
+#[test_case(&json!({"$ref": "#/components/missing", "components": {}}); "reference that leads nowhere")]
+#[test_case(
+    &json!({
+        "then": {"$ref": "#/components/count"},
+        "components": {"count": {"$ref": "https://example.com/missing"}}
+    });
+    "reference in an ignored branch"
+)]
+fn test_bundle_keeps_data_as_written(root: &Value) {
+    let bundled = try_bundle_with_resources(root, &[]).expect("bundle failed");
+
+    assert_eq!(&bundled, root);
+}
+
 // Missing refs reachable from the shared registry fail during registry preparation.
 #[test]
 fn test_registry_prepare_error_propagates_for_missing_transitive_ref() {

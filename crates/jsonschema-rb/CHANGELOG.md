@@ -21,6 +21,7 @@
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.
 - Wrong or missing `cause` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or when several `each_error` enumerators take turns.
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.
+- `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.

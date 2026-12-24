@@ -1,38 +1,49 @@
-use std::{mem, ptr, sync::Arc};
+use std::{collections::VecDeque, mem, ptr, sync::Arc};
 
 use crate::{compiler, options::ValidationOptions};
 use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
-use referencing::{Draft, Resolver, Retrieve};
+use referencing::{Draft, Registry, Resolved, Resolver, Retrieve, Uri};
 use serde_json::{json, Map, Value};
 
 fn bundle_from_registry(
     schema: &Value,
     draft: Draft,
-    registry: &referencing::Registry<'_>,
-    base_uri: &referencing::Uri<String>,
+    registry: &Registry<'_>,
+    base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
     let resolver = registry.resolver(base_uri.clone());
-    let mut defs: Map<String, Value> = Map::new();
-    let mut visited: AHashSet<String> = AHashSet::new();
-    mark_document_resources(schema, draft, &resolver, &mut visited)?;
-    // Seed visited with the root URI so back-references to root are not re-embedded
-    visited.insert(base_uri.to_string());
-    let mut root = schema.clone();
-    let mut references = References::new();
-    walk(
-        &root,
-        draft,
-        draft,
-        &resolver,
-        &mut defs,
-        &mut visited,
-        &mut references,
-        true,
-    )?;
-    point_at_embedded_resources(&mut root, &references);
+    let mut walker = Walker::default();
+    mark_document_resources(schema, draft, &resolver, &mut walker.embedded)?;
+    // Seed the embedded URIs with the root URI so back-references to root are not re-embedded
+    walker.embedded.insert(base_uri.to_string());
+    let resolver_in_root = resolver.in_subresource(draft.create_resource_ref(schema))?;
+    walker.walk(schema, draft, &resolver_in_root, false, true)?;
+    walker.walk_targets()?;
+
+    let mut defs = Map::new();
+    for Resource {
+        uri,
+        contents,
+        draft: embedded_draft,
+    } in walker.resources
+    {
+        // A boolean schema cannot hold `$id`, so embed the object schema it equals
+        let mut embedded = match contents {
+            Value::Bool(true) => Value::Object(Map::new()),
+            Value::Bool(false) => json!({"not": {}}),
+            other => point_at_embedded_resources(other, &walker.references),
+        };
+        // Ensure the embedded resource is discoverable both by its own draft and
+        // by the root draft that will index subresources in the final bundle.
+        if let Some(obj) = embedded.as_object_mut() {
+            ensure_embedded_ids(obj, &uri, draft, embedded_draft);
+        }
+        defs.insert(uri, embedded);
+    }
+    let root = point_at_embedded_resources(schema, &walker.references);
     merge_defs(root, defs, draft, &resolver)
 }
 
@@ -240,30 +251,28 @@ fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Dra
     }
 }
 
-/// The `$ref` values of one document that name a resource by a URI other than the one it is
-/// embedded under, each with the reference to that URI.
+/// The `$ref` values that name a resource by a URI other than the one it is embedded under, each
+/// with the reference to that URI.
 type References = AHashMap<*const Value, String>;
 
-fn point_at_embedded_resources(value: &mut Value, references: &References) {
+/// Copy `value` with `references` in place of the values they are for.
+fn point_at_embedded_resources(value: &Value, references: &References) -> Value {
     if references.is_empty() {
-        return;
+        return value.clone();
     }
     if let Some(reference) = references.get(&ptr::from_ref(value)) {
-        *value = Value::String(reference.clone());
-        return;
+        return Value::String(reference.clone());
     }
     match value {
-        Value::Object(object) => {
-            for value in object.values_mut() {
-                point_at_embedded_resources(value, references);
-            }
-        }
-        Value::Array(items) => {
-            for value in items {
-                point_at_embedded_resources(value, references);
-            }
-        }
-        _ => {}
+        Value::Object(object) => object
+            .iter()
+            .map(|(key, value)| (key.clone(), point_at_embedded_resources(value, references)))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .map(|item| point_at_embedded_resources(item, references))
+            .collect(),
+        _ => value.clone(),
     }
 }
 
@@ -287,18 +296,77 @@ fn mark_document_resources(
     Ok(())
 }
 
-fn walk(
-    schema: &Value,
-    root_draft: Draft,
+/// A document or a subschema with `$id` to embed.
+struct Resource<'r> {
+    uri: String,
+    contents: &'r Value,
     draft: Draft,
-    resolver: &Resolver<'_>,
-    defs: &mut Map<String, Value>,
-    visited: &mut AHashSet<String>,
-    references: &mut References,
+}
+
+/// What a reference leads to, where the keywords of its document may not.
+struct Target<'r> {
+    contents: &'r Value,
+    resolver: Resolver<'r>,
+    draft: Draft,
     required: bool,
-) -> Result<(), referencing::Error> {
-    if let Value::Object(obj) = schema {
-        let resolver = resolver.in_subresource(draft.create_resource_ref(schema))?;
+}
+
+/// A schema object below a target. Another target can lead to it with another base URI or draft.
+#[derive(PartialEq, Eq, Hash)]
+struct Visit {
+    schema: *const Value,
+    base_uri: Arc<Uri<String>>,
+    draft: Draft,
+    required: bool,
+}
+
+#[derive(Default)]
+struct Walker<'r> {
+    /// URIs of the resources that the bundle holds.
+    embedded: AHashSet<String>,
+    resources: Vec<Resource<'r>>,
+    references: References,
+    targets: VecDeque<Target<'r>>,
+    visited: AHashSet<Visit>,
+}
+
+impl<'r> Walker<'r> {
+    fn walk_targets(&mut self) -> Result<(), referencing::Error> {
+        while let Some(target) = self.targets.pop_front() {
+            self.walk(
+                target.contents,
+                target.draft,
+                &target.resolver,
+                true,
+                target.required,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Walk `schema`, which `resolver` is based at. Only below a target can references lead back to
+    /// it.
+    fn walk(
+        &mut self,
+        schema: &'r Value,
+        draft: Draft,
+        resolver: &Resolver<'r>,
+        below_target: bool,
+        required: bool,
+    ) -> Result<(), referencing::Error> {
+        let Value::Object(obj) = schema else {
+            return Ok(());
+        };
+        if below_target
+            && !self.visited.insert(Visit {
+                schema: ptr::from_ref(schema),
+                base_uri: resolver.base_uri(),
+                draft,
+                required,
+            })
+        {
+            return Ok(());
+        }
 
         let dynamic_reference = obj
             .get("$dynamicRef")
@@ -307,72 +375,12 @@ fn walk(
             let Value::String(ref_str) = reference else {
                 continue;
             };
-            // Fragment-only refs (e.g. "#/$defs/Foo") are local — skip
-            let resolved = if ref_str.starts_with('#') {
-                None
-            } else {
-                match resolver
-                    .lookup_target(ref_str)
-                    .and_then(|target| resolver.lookup(target.document().as_str()))
-                {
-                    Ok(resolved) => Some(resolved),
-                    // The registry holds the references of an ignored branch only when another
-                    // reference selects it
-                    Err(_) if !required => None,
-                    Err(error) => return Err(error),
-                }
-            };
-            if let Some(resolved) = resolved {
-                // Embed the whole resource so the fragment still resolves inside it
-                let (contents, inner_resolver, inner_draft) = resolved.into_inner();
-                let base_uri = inner_resolver.base_uri();
-                // The bundle holds the resource under its base URI only
-                let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
-                if named.as_str().split('#').next() != Some(base_uri.as_str()) {
-                    let fragment = ref_str.find('#').map_or("", |start| &ref_str[start..]);
-                    references.insert(
-                        ptr::from_ref(reference),
-                        format!("{}{fragment}", base_uri.as_str()),
-                    );
-                }
-
-                if inner_resolver.is_openapi_document(contents) {
-                    return Err(referencing::Error::OpenApiDocumentInBundle {
-                        uri: base_uri.as_str().to_owned(),
-                    });
-                }
-                if !visited.contains(base_uri.as_str()) {
-                    let uri = base_uri.as_str().to_owned();
-                    visited.insert(uri.clone());
-
-                    // A boolean schema cannot hold `$id`, so embed the object schema it equals
-                    let mut embedded = match contents {
-                        Value::Bool(true) => Value::Object(Map::new()),
-                        Value::Bool(false) => json!({"not": {}}),
-                        other => other.clone(),
-                    };
-                    // Ensure the embedded resource is discoverable both by its own draft and
-                    // by the root draft that will index subresources in the final bundle.
-                    if let Some(obj) = embedded.as_object_mut() {
-                        ensure_embedded_ids(obj, &uri, root_draft, inner_draft);
-                    }
-
-                    // Walk before inserting: `walk` reads `embedded` while adding its dependencies
-                    // to `defs`
-                    let mut embedded_references = References::new();
-                    walk(
-                        &embedded,
-                        root_draft,
-                        inner_draft,
-                        &inner_resolver,
-                        defs,
-                        visited,
-                        &mut embedded_references,
-                        required,
-                    )?;
-                    point_at_embedded_resources(&mut embedded, &embedded_references);
-
-                    defs.insert(uri, embedded);
+            if !ref_str.starts_with('#') {
+                self.follow(reference, ref_str, resolver, required)?;
+            } else if ref_str.starts_with("#/") && !is_walked(ref_str, draft) {
+                // The bundle keeps a local reference that leads nowhere as written
+                if let Ok(resolved) = resolver.lookup(ref_str) {
+                    self.add_target(resolved, required);
                 }
             }
         }
@@ -380,18 +388,99 @@ fn walk(
         // Recurse only into draft-defined subresource locations. This avoids
         // treating annotation payloads as schemas.
         for subresource in draft.subresources_of(schema) {
+            if !subresource.is_object() {
+                continue;
+            }
             let required = required && !is_ignored_conditional_branch(obj, subresource);
-            walk(
-                subresource,
-                root_draft,
-                draft,
-                &resolver,
-                defs,
-                visited,
-                references,
-                required,
-            )?;
+            let resolver = resolver.in_subresource(draft.create_resource_ref(subresource))?;
+            self.walk(subresource, draft, &resolver, below_target, required)?;
+        }
+        Ok(())
+    }
+
+    fn follow(
+        &mut self,
+        reference: &'r Value,
+        ref_str: &str,
+        resolver: &Resolver<'r>,
+        required: bool,
+    ) -> Result<(), referencing::Error> {
+        let lookup = || {
+            let target = resolver.lookup_target(ref_str)?;
+            let resource = resolver.lookup(target.document().as_str())?;
+            Ok((target, resource))
+        };
+        let (target, resource) = match lookup() {
+            Ok(resolved) => resolved,
+            // The registry holds the references of an ignored branch only when another
+            // reference selects it
+            Err(_) if !required => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        // Embed the whole resource so the fragment still resolves inside it
+        let (contents, inner_resolver, inner_draft) = resource.into_inner();
+        let base_uri = inner_resolver.base_uri();
+        let fragment = ref_str.find('#').map_or("", |start| &ref_str[start..]);
+        // The bundle holds the resource under its base URI only
+        let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+        if named.as_str().split('#').next() != Some(base_uri.as_str()) {
+            self.references.insert(
+                ptr::from_ref(reference),
+                format!("{}{fragment}", base_uri.as_str()),
+            );
+        }
+
+        if inner_resolver.is_openapi_document(contents) {
+            return Err(referencing::Error::OpenApiDocumentInBundle {
+                uri: base_uri.as_str().to_owned(),
+            });
+        }
+        if !self.embedded.contains(base_uri.as_str()) {
+            let uri = base_uri.as_str().to_owned();
+            self.embedded.insert(uri.clone());
+            self.walk(contents, inner_draft, &inner_resolver, false, required)?;
+            self.resources.push(Resource {
+                uri,
+                contents,
+                draft: inner_draft,
+            });
+        }
+        if fragment.starts_with("#/") && !is_walked(fragment, inner_draft) {
+            self.add_target(resolver.enter(&target), required);
+        }
+        Ok(())
+    }
+
+    fn add_target(&mut self, resolved: Resolved<'r>, required: bool) {
+        let (contents, resolver, draft) = resolved.into_inner();
+        self.targets.push_back(Target {
+            contents,
+            resolver,
+            draft,
+            required,
+        });
+    }
+}
+
+/// Whether every segment of `fragment` is a keyword that holds named subschemas or such a name, so
+/// the walk of the resource reaches the target anyway.
+fn is_walked(fragment: &str, draft: Draft) -> bool {
+    let Some(pointer) = fragment.strip_prefix("#/") else {
+        return false;
+    };
+    // A percent-encoded name can hold a `/`
+    if pointer.contains('%') {
+        return false;
+    }
+    let mut segments = pointer.split('/');
+    while let Some(keyword) = segments.next() {
+        let holds_subschemas = matches!(
+            keyword,
+            "$defs" | "definitions" | "dependentSchemas" | "patternProperties" | "properties"
+        ) && draft.is_known_keyword(keyword);
+        if !holds_subschemas || segments.next().is_none() {
+            return false;
         }
     }
-    Ok(())
+    true
 }
