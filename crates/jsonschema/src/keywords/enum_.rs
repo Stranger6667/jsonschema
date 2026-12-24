@@ -67,11 +67,8 @@ impl<F: Json> Validate<F> for EnumValidator {
 
     fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
         // An instance of a type no option has matches none.
-        if self.types.contains_value_type::<F>(instance) {
-            self.items.iter().any(|item| instance.equals_value(item))
-        } else {
-            false
-        }
+        self.types.contains_value_type::<F>(instance)
+            && self.items.iter().any(|item| instance.equals_value(item))
     }
 }
 
