@@ -130,7 +130,7 @@ impl<'r> ResourceRef<'r> {
                 }
                 segments.push(segment);
             }
-            if draft.is_subschema(&segments, contents) {
+            if draft.is_subschema(&segments) {
                 let own = draft.detect(contents);
                 let new_resolver = resolver.in_subresource(ResourceRef::new(contents, own))?;
                 // Keyword positions count from the innermost resource or `$schema`, in its draft.

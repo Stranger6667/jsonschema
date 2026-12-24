@@ -165,13 +165,13 @@ impl Draft {
             Draft::Draft202012 | Draft::Unknown => anchor::anchor(self, contents),
         }
     }
-    /// Whether `contents`, at `segments` below a schema in this draft, is a subschema.
-    pub(crate) fn is_subschema(self, segments: &Segments, contents: &Value) -> bool {
+    /// Whether the value at `segments` below a schema in this draft is a subschema.
+    pub(crate) fn is_subschema(self, segments: &Segments) -> bool {
         match self {
-            Draft::Draft4 => draft4::is_subschema(segments, contents),
-            Draft::Draft6 => draft6::is_subschema(segments, contents),
-            Draft::Draft7 => draft7::is_subschema(segments, contents),
-            Draft::Draft201909 => draft201909::is_subschema(segments, contents),
+            Draft::Draft4 => draft4::is_subschema(segments),
+            Draft::Draft6 => draft6::is_subschema(segments),
+            Draft::Draft7 => draft7::is_subschema(segments),
+            Draft::Draft201909 => draft201909::is_subschema(segments),
             Draft::Draft202012 | Draft::Unknown => draft202012::is_subschema(segments),
         }
     }

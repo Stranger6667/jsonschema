@@ -141,32 +141,20 @@ pub(crate) fn is_subschema(segments: &Segments) -> bool {
         "properties",
     ];
 
-    let mut iter = segments.iter();
-    while let Some(segment) = iter.next() {
-        if let Segment::Key(key) = segment {
-            if !IN_VALUE.contains(&key.as_ref())
-                && (!IN_CHILD.contains(&key.as_ref()) || iter.next().is_none())
-            {
-                return false;
-            }
-        }
-    }
-    true
+    leads_to_subschema(segments, IN_VALUE, IN_CHILD)
 }
 
+/// Whether every step of `segments` enters a subschema. The value of an `in_value` keyword is a
+/// schema or an array of schemas; an `in_child` keyword holds schemas under names or indexes.
 #[inline]
-pub(crate) fn is_subschema_with_items_and_dependencies(
+pub(crate) fn leads_to_subschema(
     segments: &Segments,
-    contents: &Value,
     in_value: &[&str],
     in_child: &[&str],
 ) -> bool {
     let mut iter = segments.iter();
     while let Some(segment) = iter.next() {
         if let Segment::Key(key) = segment {
-            if (*key == "items" || *key == "dependencies") && contents.is_object() {
-                return true;
-            }
             if !in_value.contains(&key.as_ref())
                 && (!in_child.contains(&key.as_ref()) || iter.next().is_none())
             {

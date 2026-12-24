@@ -66,6 +66,7 @@
 - `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
 - `canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
+- Relative `$ref` resolving against the `$id` of an object that is not a schema when the object is inside `items` or `dependencies` before Draft 2020-12.
 - `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.
 - `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
 - `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.

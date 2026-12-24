@@ -50,6 +50,7 @@
 - `validator_at` and `meta` reading the wrong resource, or failing to find one, when a schema is named by the URI of its own relative `$id`.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
+- Relative `$ref` resolving against the `$id` of an object that is not a schema when the object is inside `items` or `dependencies` before Draft 2020-12.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `JSONSchema.validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
