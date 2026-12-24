@@ -4,6 +4,7 @@ require "json"
 require "socket"
 require "spec_helper"
 require "timeout"
+require "tmpdir"
 require "weakref"
 
 # The server answers from a thread of this process, so retrieval must not hold the GVL while it waits
@@ -58,6 +59,28 @@ RSpec.describe "retrieval from a server in the same process" do
       expect { JSONSchema::Meta.validate!(schema) }
         .to raise_error(JSONSchema::ValidationError, "#{JSON.generate(document)} is not of type \"integer\"")
     end
+  end
+
+  it "resolves two references when the server closes a connection it did not announce as closed" do
+    closing_server = TCPServer.new("127.0.0.1", 0)
+    thread = Thread.new do
+      loop do
+        client = closing_server.accept
+        while (line = client.gets) && line != "\r\n"; end
+        client.write("HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{\"type\":\"integer\"}")
+        # Keeps the GVL, so the retrieval has its answer but can not go on before the connection is closed
+        answered = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+        nil while Process.clock_gettime(Process::CLOCK_MONOTONIC) - answered < 0.05
+        client.close
+      end
+    end
+    uri = "http://127.0.0.1:#{closing_server.addr[1]}"
+    schema = { "allOf" => [{ "$ref" => "#{uri}/1" }, { "$ref" => "#{uri}/2" }] }
+    options = JSONSchema::HttpOptions.new(timeout: 30.0)
+    expect(JSONSchema.validator_for(schema, http_options: options).valid?("a")).to be false
+  ensure
+    thread.kill
+    closing_server.close
   end
 end
 
@@ -231,5 +254,83 @@ RSpec.describe "an exception that reaches a thread while it retrieves a document
     schema = { "properties" => { "a" => { "type" => "string" }, "b" => { "custom" => true } } }
     expect { JSONSchema.each_error(schema, { "a" => Object.new, "b" => 1 }, keywords: { "custom" => keyword }) }
       .to raise_error(TypeError, "Unsupported type: 'Object'")
+  end
+end
+
+RSpec.describe "an exception that reaches a thread while the server does not answer" do
+  let(:server) { TCPServer.new("127.0.0.1", 0) }
+  let(:schema) { { "$ref" => "http://127.0.0.1:#{server.addr[1]}/item" } }
+
+  after { server.close }
+
+  # Whether the client closes the connection; the document it asked for is only sent after waiting for that
+  def closed_by_client(partial_answer: "")
+    client = server.accept
+    while (line = client.gets) && line != "\r\n"; end
+    client.write(partial_answer)
+    yield
+    closed = !client.wait_readable(10).nil?
+    client.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}") unless closed
+    closed
+  ensure
+    client.close
+  end
+
+  def outcome
+    yield
+  rescue Exception => e # rubocop:disable Lint/RescueException
+    [e.class, e.message]
+  end
+
+  {
+    "by default" => {},
+    "with http_options" => { http_options: JSONSchema::HttpOptions.new(timeout: 60.0) }
+  }.each do |options_name, options|
+    it "ends the request #{options_name}" do
+      thread = Thread.current
+      closed = Thread.new { closed_by_client { thread.raise(Interrupt, "stop") } }
+      result = outcome { JSONSchema.validator_for(schema, **options) }
+      expect([result, closed.value]).to eq([[Interrupt, "stop"], true])
+    end
+  end
+
+  it "ends the request while its answer arrives" do
+    thread = Thread.current
+    answer = "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n{"
+    closed = Thread.new { closed_by_client(partial_answer: answer) { thread.raise(Interrupt, "stop") } }
+    result = outcome { JSONSchema.validator_for(schema) }
+    expect([result, closed.value]).to eq([[Interrupt, "stop"], true])
+  end
+
+  it "ends the request of a killed thread" do
+    steps = []
+    thread = Thread.new do
+      JSONSchema.validator_for(schema)
+      steps << :continued
+    ensure
+      steps << :ensure
+    end
+    closed = closed_by_client { thread.kill }
+    thread.join
+    expect([steps, closed]).to eq([[:ensure], true])
+  end
+
+  it "leaves a file that is still being written" do
+    thread = Thread.current
+    returned = Queue.new
+    Dir.mktmpdir do |directory|
+      path = File.join(directory, "item.json")
+      File.mkfifo(path)
+      writer = Thread.new do
+        # Opens once the retrieval reads the file
+        File.open(path, "w") do
+          thread.raise(Interrupt, "stop")
+          returned.pop(timeout: 10)
+        end
+      end
+      result = outcome { JSONSchema.validator_for({ "$ref" => "file://#{path}" }) }
+      returned << true
+      expect([result, writer.value]).to eq([[Interrupt, "stop"], true])
+    end
   end
 end

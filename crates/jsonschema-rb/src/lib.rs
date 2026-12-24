@@ -1340,7 +1340,9 @@ fn meta_validate_json(
     schema: &serde_json::Value,
 ) -> Result<Result<(), jsonschema::ValidationError<'_>>, Error> {
     match jsonschema::Draft::default().detect(schema) {
-        jsonschema::Draft::Unknown => without_gvl(|| jsonschema::meta::validate(schema)),
+        jsonschema::Draft::Unknown => {
+            without_gvl(|| Some(jsonschema::meta::validate(schema)), None)
+        }
         _ => Ok(jsonschema::meta::validate(schema)),
     }
 }

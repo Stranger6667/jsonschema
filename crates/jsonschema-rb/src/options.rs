@@ -23,7 +23,9 @@ use crate::{
     json_text::text_node_to_ruby,
     registry::Registry,
     rescue_standard_error,
-    retriever::{make_retriever, DetachedRetriever, RubyRetriever},
+    retriever::{
+        default_http_options, make_retriever, DetachedRetriever, HttpClient, RubyRetriever,
+    },
     ser::{map_to_ruby, number_to_ruby, value_to_ruby},
     static_id::{define_rb_intern, StaticId},
     KeywordCause,
@@ -898,7 +900,7 @@ where
                 "http_options must be an HttpOptions instance",
             )
         })?;
-        let mut http_opts = jsonschema::HttpOptions::new();
+        let mut http_opts = default_http_options();
         if let Some(timeout) = hopts.timeout {
             http_opts = http_opts.timeout(timeout_duration(ruby, "timeout", timeout)?);
         }
@@ -915,9 +917,9 @@ where
         if let Some(ref ca_cert) = hopts.ca_cert {
             http_opts = http_opts.add_root_certificate(ca_cert);
         }
-        let retriever = jsonschema::HttpRetriever::new(&http_opts)
+        let client = HttpClient::new(&http_opts)
             .map_err(|e| Error::new(ruby.exception_arg_error(), e.to_string()))?;
-        opts = opts.with_retriever(DetachedRetriever(Some(retriever)));
+        opts = opts.with_retriever(DetachedRetriever(Some(client)));
     }
 
     if offline {
