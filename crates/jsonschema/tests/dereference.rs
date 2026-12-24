@@ -587,6 +587,72 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "draft7_reference_beside_circular_reference"
 )]
+// The embedded resource is in Draft 7, which ignores `minimum` beside `$ref`
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"x": {
+            "$id": "https://example.com/embedded.json",
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"int": {"type": "integer"}},
+            "allOf": [{"$ref": "#/definitions/int", "minimum": 5}]
+        }}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"x": {
+            "$id": "https://example.com/embedded.json",
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"int": {"type": "integer"}},
+            "allOf": [{"type": "integer"}]
+        }}
+    });
+    "draft7_resource_in_draft2020_12_schema"
+)]
+// The embedded resource is in Draft 2020-12, where `prefixItems` holds schemas
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {"x": {
+            "$id": "https://example.com/embedded.json",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"int": {"type": "integer"}},
+            "prefixItems": [{"$ref": "#/$defs/int", "minimum": 5}]
+        }}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "properties": {"x": {
+            "$id": "https://example.com/embedded.json",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"int": {"type": "integer"}},
+            "prefixItems": [{"allOf": [{"type": "integer"}], "minimum": 5}]
+        }}
+    });
+    "draft2020_12_resource_in_draft7_schema"
+)]
+// The embedded resource is in Draft 4, where `id` is the identifier
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"x": {
+            "id": "https://example.com/embedded.json",
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"int": {"type": "integer"}},
+            "allOf": [{"$ref": "#/definitions/int"}]
+        }}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "properties": {"x": {
+            "id": "https://example.com/embedded.json",
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"int": {"type": "integer"}},
+            "allOf": [{"type": "integer"}]
+        }}
+    });
+    "draft4_resource_in_draft2020_12_schema"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
