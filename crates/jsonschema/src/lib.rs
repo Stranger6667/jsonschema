@@ -2581,9 +2581,17 @@ pub mod meta {
         uri: &str,
         registry: &Registry<'_>,
     ) -> Result<(Value, Draft), ValidationError<'static>> {
-        let resolver = registry.resolver(referencing::uri::from_str(uri)?);
-        let first_resolved = resolver.lookup("")?;
-        let first_meta_schema = first_resolved.contents().clone();
+        let first_uri = referencing::uri::from_str(uri.trim_end_matches('#'))?;
+        let named_by_id = registry.is_named_by_id(&first_uri);
+        let resolver = registry.resolver(first_uri);
+        let (contents, _, draft) = resolver.lookup("")?.into_inner();
+        let mut first_meta_schema = contents.clone();
+        if named_by_id {
+            // The copy is built under `uri`, which already includes the `$id`
+            if let Some(keywords) = first_meta_schema.as_object_mut() {
+                keywords.remove(draft.id_keyword());
+            }
+        }
 
         let draft = walk_meta_schema_chain(uri, |current_uri| {
             let resolver = registry.resolver(referencing::uri::from_str(current_uri)?);
@@ -7597,6 +7605,221 @@ mod tests {
         assert!(!validator.is_valid(invalid));
     }
 
+    // A schema reachable under its retrieval URI `/root.json` and its `$id` URI `/own/`, with a
+    // nested resource of the same relative `$id` at `/own/own/`.
+    fn registry_with_directory_ids(draft: &str) -> Registry<'static> {
+        let id = if draft == DRAFT4 { "id" } else { "$id" };
+        Registry::new()
+            .extend([
+                (
+                    "https://example.com/root.json",
+                    json!({
+                        "$schema": draft,
+                        id: "own/",
+                        "allOf": [{"$ref": "item.json"}],
+                        "definitions": {
+                            "item": {"$ref": "item.json"},
+                            "nested": {
+                                id: "own/",
+                                "allOf": [{"$ref": "item.json"}],
+                                "definitions": {"item": {"$ref": "item.json"}}
+                            }
+                        }
+                    }),
+                ),
+                (
+                    "https://example.com/own/item.json",
+                    json!({"type": "string"}),
+                ),
+                (
+                    "https://example.com/own/own/item.json",
+                    json!({"type": "integer"}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry")
+    }
+
+    #[test_case(DRAFT4, "own/", "", &json!("a"), &json!(1); "draft 4 id uri")]
+    #[test_case(DRAFT7, "own/", "", &json!("a"), &json!(1); "draft 7 id uri")]
+    #[test_case(DRAFT201909, "own/", "", &json!("a"), &json!(1); "2019-09 id uri")]
+    #[test_case(DRAFT202012, "own/", "", &json!("a"), &json!(1); "id uri")]
+    #[test_case(DRAFT202012, "own/", "/definitions/item", &json!("a"), &json!(1); "subschema at id uri")]
+    #[test_case(DRAFT202012, "own/", "/definitions/nested", &json!(1), &json!("a"); "nested resource at id uri")]
+    #[test_case(DRAFT202012, "own/own/", "", &json!(1), &json!("a"); "nested id uri")]
+    #[test_case(DRAFT202012, "own/own/", "/definitions/item", &json!(1), &json!("a"); "subschema at nested id uri")]
+    #[test_case(DRAFT202012, "root.json", "", &json!("a"), &json!(1); "retrieval uri")]
+    #[test_case(DRAFT202012, "root.json", "/definitions/item", &json!("a"), &json!(1); "subschema at retrieval uri")]
+    #[test_case(DRAFT202012, "root.json", "/definitions/nested", &json!(1), &json!("a"); "nested resource at retrieval uri")]
+    fn build_at_resource_with_relative_id(
+        draft: &str,
+        uri: &str,
+        pointer: &str,
+        valid: &Value,
+        invalid: &Value,
+    ) {
+        let registry = registry_with_directory_ids(draft);
+        let validator = crate::options()
+            .with_registry(&registry)
+            .with_base_uri("https://example.com/")
+            .build_at(uri, pointer)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+
+    // `/own/` is where the resource was retrieved from, so its `$id` names `/own/own/`.
+    #[test_case("https://example.com/own/"; "retrieval uri")]
+    #[test_case("https://example.com/own/own/"; "id uri")]
+    fn build_at_resource_retrieved_from_a_directory(uri: &str) {
+        let registry = Registry::new()
+            .extend([
+                (
+                    "https://example.com/own/",
+                    json!({"$id": "own/", "$ref": "item.json"}),
+                ),
+                (
+                    "https://example.com/own/item.json",
+                    json!({"type": "string"}),
+                ),
+                (
+                    "https://example.com/own/own/item.json",
+                    json!({"type": "integer"}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build_at(uri, "")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!(1)));
+        assert!(!validator.is_valid(&json!("a")));
+    }
+
+    #[test_case(DRAFT4, "json-schema:///meta.json", "title", "description"; "draft 4 retrieval uri")]
+    #[test_case(DRAFT4, "json-schema:///own/", "title", "description"; "draft 4 id uri")]
+    #[test_case(DRAFT7, "json-schema:///meta.json", "title", "description"; "draft 7 retrieval uri")]
+    #[test_case(DRAFT7, "json-schema:///own/#", "title", "description"; "draft 7 id uri with an empty fragment")]
+    #[test_case(DRAFT202012, "json-schema:///meta.json", "title", "description"; "2020-12 retrieval uri")]
+    #[test_case(DRAFT202012, "json-schema:///own/", "title", "description"; "2020-12 id uri")]
+    #[test_case(DRAFT202012, "json-schema:///own/own/", "description", "$comment"; "2020-12 nested id uri")]
+    #[test_case(DRAFT202012, "json-schema:///directory/", "$comment", "title"; "2020-12 retrieval uri of a directory")]
+    fn meta_schema_with_relative_id(draft: &str, uri: &str, required: &str, other: &str) {
+        let id = if draft == DRAFT4 { "id" } else { "$id" };
+        let registry = Registry::new()
+            .extend([
+                (
+                    "json-schema:///meta.json",
+                    json!({
+                        "$schema": draft,
+                        id: "own/",
+                        "allOf": [{"$ref": "item.json"}],
+                        "definitions": {"nested": {
+                            "$schema": draft,
+                            id: "own/",
+                            "allOf": [{"$ref": "item.json"}]
+                        }}
+                    }),
+                ),
+                (
+                    "json-schema:///directory/",
+                    json!({"$schema": draft, id: "directory/", "allOf": [{"$ref": "item.json"}]}),
+                ),
+                (
+                    "json-schema:///own/item.json",
+                    json!({"required": ["title"]}),
+                ),
+                (
+                    "json-schema:///own/own/item.json",
+                    json!({"required": ["description"]}),
+                ),
+                (
+                    "json-schema:///own/own/own/item.json",
+                    json!({"required": ["$comment"]}),
+                ),
+                (
+                    "json-schema:///directory/item.json",
+                    json!({"required": ["title"]}),
+                ),
+                (
+                    "json-schema:///directory/directory/item.json",
+                    json!({"required": ["$comment"]}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let options = || crate::meta::options().with_registry(&registry);
+        let valid = json!({"$schema": uri, required: "text"});
+        let invalid = json!({"$schema": uri, other: "text"});
+
+        assert!(options().is_valid(&valid));
+        assert!(options().validate(&valid).is_ok());
+        assert!(!options().is_valid(&invalid));
+        assert!(options().validate(&invalid).is_err());
+    }
+
+    #[test_case("https://example.com/first.json", "https://example.com/own/"; "first")]
+    #[test_case("https://example.com/second.json", "https://example.com/own/"; "second")]
+    #[test_case("https://example.com/first.json", "own/"; "first with a relative id")]
+    #[test_case("https://example.com/second.json", "own/"; "second with a relative id")]
+    fn build_at_resources_with_one_id(uri: &str, id: &str) {
+        let resource = json!({"$id": id, "$ref": "item.json"});
+        let registry = Registry::new()
+            .extend([
+                ("https://example.com/first.json", resource.clone()),
+                ("https://example.com/second.json", resource),
+                (
+                    "https://example.com/own/item.json",
+                    json!({"type": "string"}),
+                ),
+                ("https://example.com/item.json", json!({"type": "integer"})),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build_at(uri, "")
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!("a")));
+        assert!(!validator.is_valid(&json!(1)));
+    }
+
+    #[test_case("json-schema:///first.json", "json-schema:///own/"; "first")]
+    #[test_case("json-schema:///second.json", "json-schema:///own/"; "second")]
+    #[test_case("json-schema:///first.json", "own/"; "first with a relative id")]
+    #[test_case("json-schema:///second.json", "own/"; "second with a relative id")]
+    fn meta_schemas_with_one_id(uri: &str, id: &str) {
+        let meta_schema = json!({"$schema": DRAFT202012, "$id": id, "$ref": "item.json"});
+        let registry = Registry::new()
+            .extend([
+                ("json-schema:///first.json", meta_schema.clone()),
+                ("json-schema:///second.json", meta_schema),
+                (
+                    "json-schema:///own/item.json",
+                    json!({"required": ["title"]}),
+                ),
+                (
+                    "json-schema:///item.json",
+                    json!({"required": ["description"]}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let options = || crate::meta::options().with_registry(&registry);
+
+        assert!(options().is_valid(&json!({"$schema": uri, "title": "text"})));
+        assert!(!options().is_valid(&json!({"$schema": uri, "description": "text"})));
+    }
+
     #[test_case(OPENAPI_URI, "/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist" ; "missing pointer")]
     #[test_case(OPENAPI_URI, "#/components/schemas/User", "Pointer '#/components/schemas/User' does not exist" ; "pointer written as a fragment")]
     #[test_case(OPENAPI_URI, "/info", "Pointer '/info' is not in a Schema Object" ; "info object")]
@@ -9214,6 +9437,34 @@ mod async_tests {
 
         assert!(validator.is_valid(&json!({"name": "John Doe"})));
         assert!(!validator.is_valid(&json!({"age": 30})));
+    }
+
+    #[tokio::test]
+    async fn test_async_build_at_resource_named_by_its_relative_id() {
+        let registry = Registry::new()
+            .extend([
+                (
+                    "https://example.com/root.json",
+                    json!({"$id": "own/", "$ref": "item.json", "$defs": {"nested": {"$id": "own/"}}}),
+                ),
+                ("https://example.com/own/item.json", json!({"type": "string"})),
+                (
+                    "https://example.com/own/own/item.json",
+                    json!({"type": "integer"}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::async_options()
+            .with_registry(&registry)
+            .with_retriever(TestRetriever::new())
+            .build_at("https://example.com/own/", "")
+            .await
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!("a")));
+        assert!(!validator.is_valid(&json!(1)));
     }
 
     #[tokio::test]
