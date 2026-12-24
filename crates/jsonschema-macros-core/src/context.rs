@@ -290,7 +290,8 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) compiling_stack: Vec<String>,
     pub(crate) schema_depth: usize,
     pub(crate) helper_root_depths: Vec<usize>,
-    /// Address of the schema `current_base_uri` was resolved for, whose `$id` it already includes.
+    /// Address of the schema `current_base_uri` and the dialect were resolved for. The base URI
+    /// already includes its `$id`.
     entered_schema: Option<usize>,
     pub(crate) uses_recursive_ref: bool,
     pub(crate) uses_dynamic_ref: bool,
@@ -584,6 +585,10 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         schema: &serde_json::Map<String, serde_json::Value>,
         f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
     ) -> T {
+        // The registry knows the draft a custom meta-schema of an entered resource builds on
+        if self.has_entered(schema) {
+            return f(self);
+        }
         let Some(dialect) = schema.get("$schema").and_then(serde_json::Value::as_str) else {
             return f(self);
         };

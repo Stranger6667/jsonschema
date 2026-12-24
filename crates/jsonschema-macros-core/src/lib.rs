@@ -946,6 +946,13 @@ so the generated methods cannot depend on type parameters",
         .map(|pointer| schema_pointer(&registry, &base_uri_uri, pointer))
         .transpose()?
         .flatten();
+    // The registry knows the draft a custom meta-schema builds on
+    let draft = if draft == Draft::Unknown && !attr.openapi {
+        let root = registry.resolver(base_uri_uri.clone()).lookup("");
+        root.map_err(registry_error)?.into_inner().2
+    } else {
+        draft
+    };
     let base_uri = context::root_base_uri(&registry, base_uri_uri).map_err(registry_error)?;
 
     let config = context::CodegenConfig {

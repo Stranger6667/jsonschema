@@ -983,8 +983,18 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     KnownFailure {
         operation: Operation::Dereference,
         reason: "an inlined `$recursiveRef` or `$dynamicRef` names the output, not its document",
-        covers: |rewrite| rewrite.form == Form::DynamicRecursive,
+        covers: |rewrite| {
+            rewrite.form == Form::DynamicRecursive && !rewrite.has_custom_meta_schema()
+        },
         failures: [0, 0, 0, 50, 53],
+    },
+    KnownFailure {
+        operation: Operation::Dereference,
+        reason: "a root schema is read as Draft 2020-12 when only a retriever has its custom meta-schema",
+        covers: |rewrite| {
+            rewrite.form == Form::DynamicRecursive && rewrite.has_custom_meta_schema()
+        },
+        failures: [0, 0, 0, 1, 0],
     },
     KnownFailure {
         operation: Operation::Dereference,
