@@ -40,8 +40,9 @@ impl<'a> Index<'a> {
         key: &Arc<Uri<String>>,
         document: &Arc<StoredResource<'a>>,
     ) {
+        self.insert_document(key, document);
         if let Some(contents) = document.borrowed_contents() {
-            self.register_borrowed_subresource(key, document.draft(), true, contents);
+            self.register_borrowed_subresource(key, document.draft(), false, contents);
         } else {
             let pointer = ParsedPointer::default();
             self.register_owned_subresource(
@@ -49,10 +50,26 @@ impl<'a> Index<'a> {
                 document,
                 &pointer,
                 document.draft(),
-                true,
+                false,
                 document.contents(),
             );
         }
+    }
+
+    fn insert_document(&mut self, key: &Arc<Uri<String>>, document: &Arc<StoredResource<'a>>) {
+        let resource = match document.borrowed_contents() {
+            Some(contents) => IndexedResource::Borrowed {
+                resource: ResourceRef::new(contents, document.draft()),
+                named_by_id: false,
+            },
+            None => IndexedResource::Owned {
+                document: Arc::clone(document),
+                pointer: ParsedPointer::default(),
+                draft: document.draft(),
+                named_by_id: false,
+            },
+        };
+        self.resources.insert(Arc::clone(key), resource);
     }
 
     /// Register an Open API document based at `base_uri`: its resource entry only, since its
@@ -63,17 +80,7 @@ impl<'a> Index<'a> {
         document: &Arc<StoredResource<'a>>,
         base_uri: &Arc<Uri<String>>,
     ) {
-        let resource = match document.borrowed_contents() {
-            Some(contents) => {
-                IndexedResource::Borrowed(ResourceRef::new(contents, document.draft()))
-            }
-            None => IndexedResource::Owned {
-                document: Arc::clone(document),
-                pointer: ParsedPointer::default(),
-                draft: document.draft(),
-            },
-        };
-        self.resources.insert(Arc::clone(key), resource);
+        self.insert_document(key, document);
         self.openapi_bases
             .insert(Arc::clone(key), Arc::clone(base_uri));
         self.openapi_documents
@@ -92,7 +99,10 @@ impl<'a> Index<'a> {
         if has_id {
             self.resources.insert(
                 Arc::clone(key),
-                IndexedResource::Borrowed(ResourceRef::new(contents, draft)),
+                IndexedResource::Borrowed {
+                    resource: ResourceRef::new(contents, draft),
+                    named_by_id: true,
+                },
             );
         }
         let anchors = self.anchors.get_or_insert_default(Arc::clone(key));
@@ -125,6 +135,7 @@ impl<'a> Index<'a> {
                     document: Arc::clone(document),
                     pointer: pointer.clone(),
                     draft,
+                    named_by_id: true,
                 },
             );
         }
@@ -155,11 +166,15 @@ impl<'a> Index<'a> {
 /// A schema resource in the index: either borrowed from the caller or owned by the registry.
 #[derive(Debug, Clone)]
 pub(super) enum IndexedResource<'a> {
-    Borrowed(ResourceRef<'a>),
+    Borrowed {
+        resource: ResourceRef<'a>,
+        named_by_id: bool,
+    },
     Owned {
         document: Arc<StoredResource<'a>>,
         pointer: ParsedPointer,
         draft: Draft,
+        named_by_id: bool,
     },
 }
 
@@ -167,17 +182,27 @@ impl IndexedResource<'_> {
     #[inline]
     pub(super) fn resolve(&self) -> Option<ResourceRef<'_>> {
         match self {
-            IndexedResource::Borrowed(resource) => {
+            IndexedResource::Borrowed { resource, .. } => {
                 Some(ResourceRef::new(resource.contents(), resource.draft()))
             }
             IndexedResource::Owned {
                 document,
                 pointer,
                 draft,
+                ..
             } => {
                 let contents = pointer.lookup(document.contents())?;
                 Some(ResourceRef::new(contents, *draft))
             }
+        }
+    }
+
+    /// Whether the URI of this entry is the `$id` URI of the resource, and not the URI it was
+    /// added or retrieved under.
+    pub(super) fn is_named_by_id(&self) -> bool {
+        match self {
+            IndexedResource::Borrowed { named_by_id, .. }
+            | IndexedResource::Owned { named_by_id, .. } => *named_by_id,
         }
     }
 }

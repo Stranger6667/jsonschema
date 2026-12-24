@@ -41,6 +41,7 @@
 - `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
 - Other Ruby threads stopping while `JSONSchema::Meta.valid?` and `JSONSchema::Meta.validate!` fetch a custom meta-schema.
+- `validator_at` and `meta` reading the wrong resource, or failing to find one, when a schema is named by the URI of its own relative `$id`.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.

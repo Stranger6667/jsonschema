@@ -2605,15 +2605,14 @@ fn compile_schema<'a, F: Json, T>(
     Ok((root, targets))
 }
 
-/// Compile the subschema at the escaped JSON Pointer `pointer` in `document`, then the `$ref`
-/// targets it deferred.
+/// Compile the subschema at the escaped JSON Pointer `pointer` in the document `at_root` is at,
+/// then the `$ref` targets it deferred.
 fn compile_entry<F: Json>(
     ctx: &Context<'_, F>,
-    document: ResourceRef<'_>,
+    at_root: &Context<'_, F>,
     pointer: &str,
 ) -> Result<Validator<F>, ValidationError<'static>> {
-    let at_root = ctx.at_root(document)?;
-    let (root, draft) = keywords::ref_::compile_pointer_target(&at_root, pointer)?;
+    let (root, draft) = keywords::ref_::compile_pointer_target(at_root, pointer)?;
     let targets = compile_deferred_targets(ctx)?;
     ctx.memoize_revisited_targets();
     Ok(Validator {
@@ -2702,6 +2701,7 @@ fn build_validator_at_with_registry<R, F: Json>(
     registry: &Registry<'_>,
 ) -> Result<Validator<F>, ValidationError<'static>> {
     uri.set_fragment(None);
+    let named_by_id = registry.is_named_by_id(&uri);
     let resolver = registry.resolver(uri);
     let (document, _, document_draft) = resolver.lookup("")?.into_inner();
     if referencing::pointer(document, pointer).is_none() {
@@ -2734,7 +2734,13 @@ fn build_validator_at_with_registry<R, F: Json>(
         Location::new(),
         estimate_subschema_count(target),
     );
-    compile_entry(&ctx, document_draft.create_resource_ref(document), pointer)
+    if named_by_id {
+        // The base URI already includes the `$id`
+        compile_entry(&ctx, &ctx, pointer)
+    } else {
+        let at_root = ctx.at_root(document_draft.create_resource_ref(document))?;
+        compile_entry(&ctx, &at_root, pointer)
+    }
 }
 
 fn build_validator_map_with_registry<R, F: Json>(

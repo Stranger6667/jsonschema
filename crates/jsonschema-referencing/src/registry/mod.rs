@@ -521,6 +521,19 @@ impl<'a> Registry<'a> {
             })
     }
 
+    /// Whether `uri` is the `$id` URI of the resource there, and not the URI it was added or
+    /// retrieved under.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn is_named_by_id(&self, uri: &Uri<String>) -> bool {
+        match self.index.resources.get(uri) {
+            Some(resource) => resource.is_named_by_id(),
+            None => self
+                .baseline
+                .is_some_and(|baseline| baseline.is_named_by_id(uri)),
+        }
+    }
+
     pub(crate) fn anchor(&self, uri: &Uri<String>, name: &str) -> Result<Anchor<'_>, Error> {
         if let Some(anchor) = self.anchor_exact(uri, name) {
             return Ok(anchor);

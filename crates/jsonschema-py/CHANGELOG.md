@@ -37,6 +37,7 @@
 - `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
 - `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
+- `validator_at` and `meta` reading the wrong resource, or failing to find one, when a schema is named by the URI of its own relative `$id`.
 - `CanonicalSchema.subtract()` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
 - `canonicalize()` keeping a `pattern` that another `pattern` of the same schema implies.
