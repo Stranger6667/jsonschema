@@ -866,12 +866,6 @@ struct KnownFailure {
 /// A fix lowers the numbers and removes an entry that has only zeros.
 const KNOWN_FAILURES: &[KnownFailure] = &[
     KnownFailure {
-        operation: Operation::Build,
-        reason: "a document is not retrieved when its reference is under a keyword that holds no subschemas and the identifier of the schema is a URN",
-        covers: |rewrite| rewrite.form == Form::UnknownKeyword && rewrite.has_opaque_id(),
-        failures: [8, 8, 8, 8, 8],
-    },
-    KnownFailure {
         operation: Operation::Bundle,
         reason: "a custom meta-schema is left out",
         covers: |rewrite| rewrite.has_custom_meta_schema(),
@@ -896,8 +890,11 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Dereference,
-        reason: "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
-        covers: |rewrite| rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor"),
+        reason:
+            "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
+        covers: |rewrite| {
+            rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor")
+        },
         failures: [0, 0, 0, 0, 130],
     },
 ];

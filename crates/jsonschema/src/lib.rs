@@ -10145,6 +10145,54 @@ mod async_tests {
         assert!(!validator.is_valid(&json!({"age": 30})));
     }
 
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"$ref": "https://example.com/user.json"}}}); "absolute reference")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "urn:example:root", "allOf": [{"$ref": "#/x-user/schema"}], "x-user": {"schema": {"$ref": "https://example.com/user.json"}}}); "absolute reference in draft 4")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"allOf": [{"$id": "https://example.com/nested.json", "$ref": "user.json"}]}}}); "relative reference under a nested id")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"$ref": "https://example.com/user.json", "$defs": {"x": {"$ref": "user.json"}}}}}); "relative reference that validation does not follow")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/then", "then": {"$ref": "https://example.com/user.json", "$defs": {"x": {"$ref": "user.json"}}}}); "relative reference that validation does not follow in a branch without a condition")]
+    #[tokio::test]
+    async fn test_what_reference_targets_need_under_a_urn(schema: Value) {
+        let blocking = crate::options()
+            .with_retriever(TestRetriever::new())
+            .build(&schema)
+            .expect("Should build validator");
+        let non_blocking = crate::async_options()
+            .with_retriever(TestRetriever::new())
+            .build(&schema)
+            .await
+            .expect("Should build validator");
+        for validator in [blocking, non_blocking] {
+            assert!(validator.is_valid(&json!({"name": "John Doe"})));
+            assert!(!validator.is_valid(&json!({"age": 30})));
+        }
+    }
+
+    #[test_case("x-user"; "unknown keyword")]
+    #[test_case("$defs"; "definitions")]
+    #[tokio::test]
+    async fn test_followed_relative_reference_under_a_urn(keyword: &str) {
+        let schema = json!({
+            "$id": "urn:example:root",
+            "$ref": format!("#/{keyword}/schema"),
+            keyword: {"schema": {"$ref": "user.json"}}
+        });
+        let blocking = crate::options()
+            .with_retriever(TestRetriever::new())
+            .build(&schema)
+            .expect_err("Should fail");
+        let non_blocking = crate::async_options()
+            .with_retriever(TestRetriever::new())
+            .build(&schema)
+            .await
+            .expect_err("Should fail");
+        for error in [blocking, non_blocking] {
+            assert_eq!(
+                error.to_string(),
+                "Failed to resolve 'user.json' against 'urn:example:root': when base has a rootless path and no authority, reference should either have scheme, be empty or start with '#'"
+            );
+        }
+    }
+
     // Whatever a target of a reference into a retrieved document identifies is found, whichever
     // reference retrieves the document
     #[test_case(&["#/x/a", "#/x/b"]; "two targets")]
