@@ -753,10 +753,6 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    fn document(&self) -> Option<&Value> {
-        self.documents.get(DOCUMENT)
-    }
-
     fn is_under_ignored_dependencies(&self) -> bool {
         self.draft >= Draft::Draft201909
             && self
@@ -922,33 +918,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Dereference,
-        reason: "the draft that a registry gives to a document is lost",
-        covers: |rewrite| rewrite.form == Form::Undeclared,
-        failures: [2, 1, 3, 10, 17],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "a subschema of a document in another draft is inlined without its draft",
-        covers: |rewrite| {
-            rewrite.form == Form::OtherDraftPointer
-                || (rewrite.form == Form::OtherDraft
-                    && rewrite.document().is_some_and(|document| document.get("$ref").is_some()))
-        },
-        failures: [2, 1, 9, 102, 129],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "a target in another draft gives its draft to the `$anchor` beside the reference",
-        covers: |rewrite| {
-            rewrite.form == Form::UsedDefinitions
-                && rewrite.documents.values().any(|document| {
-                    document["$schema"].as_str().is_some_and(|uri| uri.contains("draft-0"))
-                })
-        },
-        failures: [0, 0, 0, 0, 1],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
         reason: "a relative identifier does not resolve against the URN of the output",
         covers: |rewrite| {
             matches!(
@@ -988,7 +957,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
         covers: |rewrite| rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor"),
-        failures: [0, 0, 0, 0, 136],
+        failures: [0, 0, 0, 0, 130],
     },
 ];
 

@@ -497,6 +497,13 @@ impl<'a> Registry<'a> {
                 .is_some_and(|baseline| baseline.openapi_documents_contain(contents))
     }
 
+    /// Whether [`nested_dialect`](Self::nested_dialect) finds a `$schema` for any subschema.
+    #[inline]
+    pub(crate) fn has_nested_dialects(&self) -> bool {
+        !self.index.nested_dialects.is_empty()
+            || self.baseline.is_some_and(Self::has_nested_dialects)
+    }
+
     #[inline]
     /// The `$schema` above `contents` its vocabularies come from, when its resource root does not
     /// decide them.

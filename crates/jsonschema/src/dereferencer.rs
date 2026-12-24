@@ -7,7 +7,10 @@ use referencing::AsyncRetrieve;
 use referencing::{Draft, Resolver, Retrieve};
 use serde_json::{Map, Value};
 
-use crate::{bundler::is_ignored_conditional_branch, compiler, options::ValidationOptions};
+use crate::{
+    bundler::is_ignored_conditional_branch, canonical::emit::schema_uri, compiler,
+    options::ValidationOptions,
+};
 
 fn dereference_from_registry(
     schema: &Value,
@@ -83,8 +86,21 @@ const MERGEABLE_SIBLINGS: &[&str] = &[
     "writeOnly",
 ];
 
-// `$ref` siblings whose meaning depends on the resource they are written in
-const RESOURCE_SIBLINGS: &[&str] = &["$anchor", "$defs", "definitions"];
+// `$ref` siblings whose meaning depends on the resource and the draft they are written in
+const RESOURCE_SIBLINGS: &[&str] = &["$id", "$anchor", "$defs", "definitions"];
+
+// The meta-schema that `contents` is written under: a custom one by its own URI, otherwise that of
+// `draft`
+fn meta_schema_uri<'a>(
+    draft: Draft,
+    resolver: &'a Resolver<'_>,
+    contents: &'a Value,
+) -> Option<&'a str> {
+    resolver
+        .dialect(contents)
+        .filter(|uri| Draft::from_schema_uri(uri) == Draft::Unknown)
+        .or_else(|| schema_uri(draft))
+}
 
 // `resolver` has the base URI inside `value`, `output` the base URI where its dereferenced form is
 // placed; they differ inside an inlined target
@@ -132,10 +148,28 @@ fn walk(
                     return Ok(Value::Object(back_edge));
                 }
 
-                let inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
+                let mut inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
                 visited.remove(&target);
+                // The target keeps its draft where another one applies
+                let mut is_other_draft = false;
+                // In the same draft, only a custom meta-schema tells them apart
+                if inner_draft != draft
+                    || resolver.has_nested_dialects()
+                    || obj.contains_key("$schema")
+                {
+                    let uri = meta_schema_uri(inner_draft, &inner_resolver, contents);
+                    is_other_draft = uri != meta_schema_uri(draft, resolver, value);
+                    if let (true, Some(uri), Value::Object(inlined)) =
+                        (is_other_draft, uri, &mut inlined)
+                    {
+                        inlined
+                            .entry("$schema")
+                            .or_insert_with(|| Value::String(uri.to_string()));
+                    }
+                }
 
                 let keep_siblings = !ignores_siblings && obj.len() > 1;
+                is_other_draft |= keep_siblings && draft.detect(&inlined) != draft;
                 match inlined {
                     Value::Object(mut merged)
                         if !keep_siblings
@@ -143,9 +177,9 @@ fn walk(
                                 k == "$ref"
                                     || (MERGEABLE_SIBLINGS.contains(&k.as_str())
                                         && merged.get(k.as_str()).is_none_or(|t| t == v)
-                                        // Merged into a target with its own `$id`, these would
-                                        // belong to the target's resource
-                                        && !(merged.contains_key("$id")
+                                        // Merged into a target with its own `$id` or draft,
+                                        // these would be read as part of it
+                                        && !((merged.contains_key("$id") || is_other_draft)
                                             && RESOURCE_SIBLINGS.contains(&k.as_str())))
                             }) =>
                     {
