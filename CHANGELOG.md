@@ -58,6 +58,7 @@
 - `ValidationOptions::build_map` ignoring the draft set with `with_draft` for the root schema.
 - `Validator::draft` of a `ValidatorMap` entry returning the draft of the root schema when the entry has its own `$schema`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
+- `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
 - Stack overflow or wrong results in `#[jsonschema::validator]` validators when the root or a `$ref` target has its own `$id`, such as `"$id": "schemas/"`.
 - `canonicalize` with a registry and `jsonschema-cli compare` failing on a schema with an unknown `$schema`.
 - `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.

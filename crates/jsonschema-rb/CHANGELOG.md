@@ -53,6 +53,7 @@
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `inspect` of a `validator_map_for` entry naming the wrong draft, such as `Draft202012`, for a subschema with its own `$schema`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
+- `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
 - `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
 - `JSONSchema.canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
 - `JSONSchema.canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.

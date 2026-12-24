@@ -152,7 +152,7 @@ enum SchemaPosition {
 
 /// An entry in the processing queue.
 ///
-/// Local `$ref`s are always resolved against the document root.
+/// JSON Pointers count from the document root.
 struct CrawlTask<'a> {
     base_uri: Arc<Uri<String>>,
     document_root_uri: Arc<Uri<String>>,
@@ -163,6 +163,8 @@ struct CrawlTask<'a> {
 /// A deferred local `$ref` target.
 struct PendingLocalRef {
     document_root_uri: Arc<Uri<String>>,
+    /// The base URI of the reference, which names the resource `pointer` starts from.
+    resource_uri: Arc<Uri<String>>,
     pointer: String,
 }
 
@@ -972,20 +974,19 @@ fn process_deferred_refs<'a>(
         let batch = std::mem::take(&mut state.crawl.deferred_refs);
         for PendingLocalRef {
             document_root_uri: doc_key,
+            resource_uri,
             pointer: pointer_path,
         } in batch
         {
             let baseline_base;
-            let (root, document_draft, openapi_base) = if let Some(document) =
-                documents.get(&doc_key)
-            {
-                (
+            let document = if let Some(document) = documents.get(&doc_key) {
+                Some((
                     document.contents(),
                     document.draft(),
                     document
                         .is_openapi()
                         .then(|| state.index.openapi_bases.get(&doc_key).unwrap_or(&doc_key)),
-                )
+                ))
             } else if let Some(resource) =
                 baseline.and_then(|baseline| baseline.resource_by_uri(&doc_key))
             {
@@ -996,13 +997,37 @@ fn process_deferred_refs<'a>(
                 };
                 let is_openapi = baseline
                     .is_some_and(|baseline| baseline.is_openapi_document(resource.contents()));
-                (
+                Some((
                     resource.contents(),
                     resource.draft(),
                     is_openapi.then(|| baseline_base.as_ref().unwrap_or(&doc_key)),
-                )
+                ))
             } else {
-                continue;
+                None
+            };
+            let (root, document_draft, openapi_base) = match document {
+                Some((root, draft, openapi_base))
+                    if resource_uri == doc_key
+                        || resource_uri
+                            == match openapi_base {
+                                Some(base) => Arc::clone(base),
+                                None => enter_id(&doc_key, draft, root, resolution_cache)?,
+                            } =>
+                {
+                    (root, draft, openapi_base)
+                }
+                _ => {
+                    record_refs_in_embedded_target(
+                        &resource_uri,
+                        &pointer_path,
+                        &doc_key,
+                        baseline,
+                        &state.index,
+                        &mut state.crawl,
+                        resolution_cache,
+                    )?;
+                    continue;
+                }
             };
             // A target under subschema keywords only (e.g. `#/definitions/Foo`) was walked by
             // the crawl of the document root, which already recorded its references.
@@ -1038,6 +1063,62 @@ fn process_deferred_refs<'a>(
         }
     }
     Ok(())
+}
+
+/// Record the references under the target of a JSON Pointer that starts from the resource `uri`
+/// names inside a document.
+fn record_refs_in_embedded_target(
+    uri: &Arc<Uri<String>>,
+    pointer_path: &str,
+    document_root_uri: &Arc<Uri<String>>,
+    baseline: Option<&Registry<'_>>,
+    index: &Index<'_>,
+    crawl: &mut CrawlState,
+    resolution_cache: &mut UriCache,
+) -> Result<(), Error> {
+    // The target of an anchor is indexed, so it was walked
+    let Some(rest) = pointer_path.strip_prefix('/') else {
+        return Ok(());
+    };
+    let Some(resource) = index
+        .resources
+        .get(&**uri)
+        .and_then(IndexedResource::resolve)
+        .or_else(|| baseline.and_then(|baseline| baseline.resource_by_uri(uri)))
+    else {
+        return Ok(());
+    };
+    if is_crawled_path(resource.contents(), resource.draft(), pointer_path) {
+        return Ok(());
+    }
+    let Some(DeferredTarget {
+        base,
+        draft,
+        contents,
+        ..
+    }) = follow_pointer(
+        DeferredTarget {
+            base: Arc::clone(uri),
+            enclosing_base: Arc::clone(uri),
+            draft: resource.draft(),
+            contents: resource.contents(),
+        },
+        Some(rest),
+        resolution_cache,
+    )?
+    else {
+        return Ok(());
+    };
+    record_refs_recursive(
+        &base,
+        contents,
+        crawl,
+        resolution_cache,
+        draft,
+        document_root_uri,
+        &mut VisitedLocalRefs::new(),
+        true,
+    )
 }
 
 /// Inject meta-schemas if referenced, then run a final queue pass to index them.
@@ -1145,6 +1226,7 @@ fn defer_known_target(
         None => Arc::new(fragmentless),
     };
     state.crawl.deferred_refs.push(PendingLocalRef {
+        resource_uri: Arc::clone(&document_root_uri),
         document_root_uri,
         pointer,
     });
@@ -1782,6 +1864,7 @@ fn record_refs<'doc>(
                 {
                     crawl.deferred_refs.push(PendingLocalRef {
                         document_root_uri: Arc::clone(doc_key),
+                        resource_uri: Arc::clone(base),
                         pointer: pointer.into_owned(),
                     });
                 }
@@ -2233,7 +2316,7 @@ fn resolve_deferred_target<'a>(
     let mut contents = document_root;
     let mut draft = document_draft;
     let mut base = Arc::clone(openapi_base_uri.unwrap_or(document_root_uri));
-    let mut enclosing_base = Arc::clone(&base);
+    let enclosing_base = Arc::clone(&base);
     let mut rest = pointer_path.strip_prefix('/');
 
     if openapi_base_uri.is_none() {
@@ -2246,7 +2329,30 @@ fn resolve_deferred_target<'a>(
         base = enter_id(&base, draft, contents, resolution_cache)?;
         rest = entered.rest;
     }
+    follow_pointer(
+        DeferredTarget {
+            base,
+            enclosing_base,
+            draft,
+            contents,
+        },
+        rest,
+        resolution_cache,
+    )
+}
 
+/// Follow the JSON Pointer `rest`, without its leading `/`, from `start`.
+fn follow_pointer<'a>(
+    start: DeferredTarget<'a>,
+    rest: Option<&str>,
+    resolution_cache: &mut UriCache,
+) -> Result<Option<DeferredTarget<'a>>, Error> {
+    let DeferredTarget {
+        mut base,
+        mut enclosing_base,
+        mut draft,
+        mut contents,
+    } = start;
     let mut segments = Segments::new();
     for token in rest.into_iter().flat_map(|rest| rest.split('/')) {
         let token = unescape_segment(token);
@@ -2836,6 +2942,13 @@ mod tests {
         assert!(!registry.contains_resource("http://localhost:1234/folderInteger.json"));
     }
 
+    fn prepare_accepted(builder: Result<RegistryBuilder<'_>, crate::Error>) -> Registry<'_> {
+        builder
+            .expect("Schema should be accepted")
+            .prepare()
+            .expect("Registry should prepare")
+    }
+
     // A local `$ref` target holding a remote `$ref`, at a path the crawl may or may not walk
     #[test_case(json!({"$ref": "#/allOf/x", "allOf": {"x": {"$ref": "remote.json"}}}); "object under an array keyword")]
     #[test_case(json!({"$ref": "#/not/properties/p", "not": {"properties": {"p": {"$ref": "remote.json"}}}}); "under a single subschema keyword")]
@@ -2843,19 +2956,21 @@ mod tests {
     #[test_case(json!({"$ref": "#/properties/200", "properties": {"200": {"$ref": "remote.json"}}}); "numeric property name")]
     #[test_case(json!({"$ref": "#/items/0", "items": [{"$ref": "remote.json"}]}); "array index under a non-array keyword")]
     #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/dependencies/c"}], "dependencies": {"a": ["b"], "c": {"$ref": "remote.json"}}}); "dependencies beside a property list")]
+    #[test_case(json!({"allOf": [{"$id": "inner", "$ref": "#/components/a", "components": {"a": {"$ref": "remote.json"}}}]}); "in an embedded resource")]
+    #[test_case(json!({"allOf": [{"$id": "nested/", "$ref": "#/components/a", "components": {"a": {"$ref": "../remote.json"}}}]}); "in an embedded resource with a relative directory")]
+    #[test_case(json!({"allOf": [{"$id": "inner", "$ref": "#/components/a", "components": {"a": {"$ref": "#/components/b"}, "b": {"$ref": "remote.json"}}}]}); "behind another local reference in an embedded resource")]
+    #[test_case(json!({"allOf": [{"$id": "inner", "$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/components/a"}], "components": {"a": {"additionalItems": {"$ref": "remote.json"}}}}]}); "in an embedded resource of another draft")]
+    #[test_case(json!({"$ref": "inner#/components/a", "$defs": {"i": {"$id": "inner", "components": {"a": {"$ref": "remote.json"}}}}}); "in an embedded resource named by its URI")]
     #[allow(clippy::needless_pass_by_value)]
     fn test_prepare_collects_refs_under_local_ref_targets(schema: Value) {
-        let registry = Registry::new()
-            .retriever(create_test_retriever(&[(
-                "http://a/remote.json",
-                json!({"type": "integer"}),
-            )]))
-            .add("http://a/root.json", &schema)
-            .expect("Schema should be accepted")
-            .prepare()
-            .expect("Registry should prepare");
-
-        assert!(registry.contains_resource("http://a/remote.json"));
+        let builder = Registry::new().retriever(create_test_retriever(&[(
+            "http://a/remote.json",
+            json!({"type": "integer"}),
+        )]));
+        let borrowed = builder.clone().add("http://a/root.json", &schema);
+        let owned = builder.add("http://a/root.json", schema.clone());
+        assert!(prepare_accepted(borrowed).contains_resource("http://a/remote.json"));
+        assert!(prepare_accepted(owned).contains_resource("http://a/remote.json"));
     }
 
     // `$id` and `$schema` count only where a keyword leads to a schema
@@ -3221,10 +3336,13 @@ mod tests {
         let document = |name: &str| {
             json!({
                 "openapi": "3.1.0",
-                "x-shared": {"Name": {"$ref": name}},
                 "components": {"schemas": {"User": {
                     "$id": "https://example.com/user",
-                    "properties": {"name": {"$id": "name", "$ref": "#/x-shared/Name"}}
+                    "properties": {"name": {
+                        "$id": "name",
+                        "$ref": "#/x-shared/Name",
+                        "x-shared": {"Name": {"$ref": name}}
+                    }}
                 }}}
             })
         };
@@ -3251,8 +3369,13 @@ mod tests {
             .expect("Invalid resources")
             .prepare()
             .expect("Invalid resources");
-        assert!(registry.contains_resource("https://example.com/first-name.json"));
-        assert!(registry.contains_resource("https://example.com/second-name.json"));
+        // The URI names the schema of the document added last
+        let resolver = registry.resolver(from_str("https://example.com/name").expect("valid URI"));
+        let shared = resolver
+            .lookup("#/x-shared/Name")
+            .expect("Unresolved pointer");
+        assert_eq!(shared.contents(), &json!({"$ref": "second-name.json"}));
+        assert!(shared.resolver().lookup("second-name.json").is_ok());
     }
 
     fn openapi_document_with_root_id(id: &str) -> Value {
