@@ -113,10 +113,31 @@ fn walk(
     output: &Resolver<'_>,
     visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
+    // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
+    // against a base URI such as a URN, so it becomes absolute.
+    let (output, is_absolute) = match output.in_subresource(draft.create_resource_ref(value)) {
+        Ok(output) => (output, false),
+        Err(_) => (resolver.clone(), true),
+    };
+    let mut walked = walk_in(value, draft, resolver, &output, visited)?;
+    if let (true, Value::Object(walked)) = (is_absolute, &mut walked) {
+        let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
+        let id = resolver.base_uri().to_string();
+        walked.insert(keyword.to_string(), Value::String(id));
+    }
+    Ok(walked)
+}
+
+// Dereferences `value`, whose own identifier `resolver` and `output` already follow
+fn walk_in(
+    value: &Value,
+    draft: Draft,
+    resolver: &Resolver<'_>,
+    output: &Resolver<'_>,
+    visited: &mut AHashSet<*const Value>,
+) -> Result<Value, referencing::Error> {
     match value {
         Value::Object(obj) => {
-            // An `$id` kept in the dereferenced form sets the base URI there
-            let output = output.in_subresource(draft.create_resource_ref(value))?;
             // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
             // Ignored branches stay as written; a reference that selects one inlines it
             let subschemas: AHashSet<*const Value> = draft
@@ -143,14 +164,14 @@ fn walk(
                     if !ignores_siblings {
                         for (k, v) in obj.iter().filter(|(k, _)| *k != "$ref") {
                             let walked =
-                                walk_keyword(v, &subschemas, draft, resolver, &output, visited)?;
+                                walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
                             back_edge.insert(k.clone(), walked);
                         }
                     }
                     return Ok(Value::Object(back_edge));
                 }
 
-                let mut inlined = walk(contents, inner_draft, &inner_resolver, &output, visited)?;
+                let mut inlined = walk(contents, inner_draft, &inner_resolver, output, visited)?;
                 visited.remove(&target);
                 // The target keeps its draft where another one applies
                 let mut is_other_draft = false;
@@ -199,14 +220,8 @@ fn walk(
                         for (k, v) in obj {
                             if is_kept(k) && !merged.contains_key(k.as_str()) {
                                 // walk sibling values so nested $refs within siblings are also resolved
-                                let walked = walk_keyword(
-                                    v,
-                                    &subschemas,
-                                    draft,
-                                    resolver,
-                                    &output,
-                                    visited,
-                                )?;
+                                let walked =
+                                    walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
                                 merged.insert(k.clone(), walked);
                             }
                         }
@@ -218,14 +233,8 @@ fn walk(
                         let mut siblings = Map::with_capacity(obj.len());
                         for (k, v) in obj {
                             if is_kept(k) {
-                                let walked = walk_keyword(
-                                    v,
-                                    &subschemas,
-                                    draft,
-                                    resolver,
-                                    &output,
-                                    visited,
-                                )?;
+                                let walked =
+                                    walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
                                 siblings.insert(k.clone(), walked);
                             }
                         }
@@ -239,7 +248,7 @@ fn walk(
                     }
                 }
             } else {
-                walk_keyword(value, &subschemas, draft, resolver, &output, visited)
+                walk_keyword(value, &subschemas, draft, resolver, output, visited)
             }
         }
         _ => Ok(value.clone()),

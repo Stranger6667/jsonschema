@@ -43,6 +43,7 @@
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
+- `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.
 - `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `CanonicalSchema.subtract()` between two drafts misreading a `format` they check differently, such as `hostname`.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
