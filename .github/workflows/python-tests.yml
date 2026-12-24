@@ -8,7 +8,7 @@ on:
         required: true
         type: string
       python-versions:
-        description: JSON array of CPython versions to test.
+        description: JSON array of CPython versions to test, oldest first.
         required: true
         type: string
 
@@ -90,12 +90,18 @@ jobs:
           name: python-wheels-${{ inputs.os }}
           path: crates/jsonschema-py/dist
 
+      # Every version loads the same wheels, so only the oldest and the newest run the cases of the
+      # JSON Schema Test Suite.
       - name: Install wheels and run tests
         shell: bash
         run: |
           uv venv --python '${{ steps.python.outputs.python-path }}'
           uv pip install "$(ls dist/jsonschema_rs-*.whl)[tests]" dist/jsonschema_testsuite_pyo3-*.whl
-          uv run --no-project pytest tests-py
+          options=()
+          if (( ${{ strategy.job-index }} > 0 && ${{ strategy.job-index }} < ${{ strategy.job-total }} - 1 )); then
+            options+=(--deselect tests-py/test_suite.py::test_draft)
+          fi
+          uv run --no-project pytest tests-py "${options[@]}"
         working-directory: crates/jsonschema-py
 
       # Compares the stubs with the installed wheel; one interpreter is enough.
