@@ -910,18 +910,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Bundle,
-        reason: "a document is left out when its reference is under a keyword that holds no subschemas",
-        covers: |rewrite| rewrite.form == Form::UnknownKeyword,
-        failures: [374, 515, 599, 1029, 1044],
-    },
-    KnownFailure {
-        operation: Operation::Bundle,
-        reason: "a document is left out when a definition already has its URI as the name",
-        covers: |rewrite| rewrite.form == Form::TakenName,
-        failures: [22, 23, 25, 12, 5],
-    },
-    KnownFailure {
-        operation: Operation::Bundle,
         reason: "a Draft 4-7 document that is a `$ref` gets an identifier beside it, which is ignored",
         covers: |rewrite| {
             rewrite.document().is_some_and(|document| {
