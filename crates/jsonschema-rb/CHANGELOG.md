@@ -41,6 +41,7 @@
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.
 - `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
+- `bundle` output failing to build on its own when a schema in it has a custom meta-schema.
 - `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
 - `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.

@@ -5052,10 +5052,20 @@ mod tests {
     #[test_case(|subschema| json!({"then": subschema, "$ref": "#/then"}); "in a branch without a condition")]
     #[test_case(|subschema| json!({"allOf": [{"$ref": "#/components/a/allOf/0"}], "components": {"a": subschema}}); "below a place only a reference names")]
     #[test_case(|subschema| json!({"$ref": "#/items/dependentSchemas/a", "items": {"$schema": META7, "dependentSchemas": {"a": subschema}}}); "in a keyword its draft does not have")]
+    fn test_prepare_settles_draft_of_subschema(place: fn(Value) -> Value) {
+        assert_draft_of_subschema_is_settled(place);
+    }
+
     #[test_case(|subschema| json!({"allOf": nested_around_the_depth_cap(&subschema)}); "deep")]
     #[test_case(|subschema| json!({"then": {"allOf": nested_around_the_depth_cap(&subschema)}, "$ref": "#/then"}); "deep in a branch without a condition")]
     #[test_case(|subschema| json!({"$ref": "#/components/a", "components": {"a": {"allOf": nested_around_the_depth_cap(&subschema)}}}); "deep in the target of a reference")]
-    fn test_prepare_settles_draft_of_subschema(place: fn(Value) -> Value) {
+    // Too slow under Miri
+    #[cfg_attr(miri, ignore)]
+    fn test_prepare_settles_draft_of_deep_subschema(place: fn(Value) -> Value) {
+        assert_draft_of_subschema_is_settled(place);
+    }
+
+    fn assert_draft_of_subschema_is_settled(place: fn(Value) -> Value) {
         // In Draft 7 the `$id` beside `$ref` does not count, so `leaf.json` is next to the document
         let document = place(json!({
             "$schema": META7,

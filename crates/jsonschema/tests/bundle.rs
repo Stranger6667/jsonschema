@@ -1447,9 +1447,11 @@ fn test_bundle_finds_the_referenced_resource_in_the_draft_of_a_custom_meta_schem
         (META_URI, json!({"$schema": DRAFT_4, "id": META_URI})),
     ];
 
+    let mut expected = root.clone();
+    expected["$defs"][META_URI] = json!({"$schema": DRAFT_4, "id": META_URI, "$id": META_URI});
     assert_eq!(
         try_bundle_with_resources(&root, &resources).expect("bundle failed"),
-        root
+        expected
     );
 }
 
@@ -1956,6 +1958,235 @@ fn test_bundle_keeps_the_custom_meta_schema_of_a_resource() {
         bundled["$defs"][TOTAL_URI],
         json!({"$schema": meta_schema_uri, "$id": TOTAL_URI, "type": "integer"})
     );
+}
+
+const META_SCHEMA_URI: &str = "https://example.com/meta-schema";
+const BASE_META_SCHEMA_URI: &str = "https://example.com/base-meta-schema";
+
+/// A meta-schema without the validation vocabulary, so `minimum` has no effect under it.
+fn meta_schema_without_validation() -> Value {
+    json!({
+        "$schema": DRAFT_202012,
+        "$id": META_SCHEMA_URI,
+        "$vocabulary": {
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true
+        },
+        "$dynamicAnchor": "meta",
+        "allOf": [
+            {"$ref": "https://json-schema.org/draft/2020-12/meta/core"},
+            {"$ref": "https://json-schema.org/draft/2020-12/meta/applicator"}
+        ]
+    })
+}
+
+#[test_case(
+    &json!({"$schema": META_SCHEMA_URI, "minimum": 0}),
+    &[(META_SCHEMA_URI, meta_schema_without_validation())],
+    &json!({
+        "$schema": META_SCHEMA_URI,
+        "minimum": 0,
+        "$defs": {META_SCHEMA_URI: meta_schema_without_validation()}
+    });
+    "root"
+)]
+#[test_case(
+    &json!({"$schema": format!("{META_SCHEMA_URI}#"), "minimum": 0}),
+    &[(META_SCHEMA_URI, meta_schema_without_validation())],
+    &json!({
+        "$schema": format!("{META_SCHEMA_URI}#"),
+        "minimum": 0,
+        "$defs": {META_SCHEMA_URI: meta_schema_without_validation()}
+    });
+    "empty fragment"
+)]
+#[test_case(
+    &json!({"$schema": DRAFT_202012, "$ref": TOTAL_URI}),
+    &[
+        (META_SCHEMA_URI, meta_schema_without_validation()),
+        (TOTAL_URI, json!({"$schema": META_SCHEMA_URI, "$id": TOTAL_URI, "minimum": 0}))
+    ],
+    &json!({
+        "$schema": DRAFT_202012,
+        "$ref": TOTAL_URI,
+        "$defs": {
+            META_SCHEMA_URI: meta_schema_without_validation(),
+            TOTAL_URI: {"$schema": META_SCHEMA_URI, "$id": TOTAL_URI, "minimum": 0}
+        }
+    });
+    "embedded document"
+)]
+#[test_case(
+    &json!({"$schema": META_SCHEMA_URI, "allOf": [{"$ref": TOTAL_URI}, {"$ref": COUNT_URI}]}),
+    &[
+        (META_SCHEMA_URI, meta_schema_without_validation()),
+        (TOTAL_URI, json!({"$schema": META_SCHEMA_URI, "$id": TOTAL_URI, "minimum": 0})),
+        (COUNT_URI, json!({"$schema": META_SCHEMA_URI, "$id": COUNT_URI, "minimum": 1}))
+    ],
+    &json!({
+        "$schema": META_SCHEMA_URI,
+        "allOf": [{"$ref": TOTAL_URI}, {"$ref": COUNT_URI}],
+        "$defs": {
+            META_SCHEMA_URI: meta_schema_without_validation(),
+            TOTAL_URI: {"$schema": META_SCHEMA_URI, "$id": TOTAL_URI, "minimum": 0},
+            COUNT_URI: {"$schema": META_SCHEMA_URI, "$id": COUNT_URI, "minimum": 1}
+        }
+    });
+    "several documents"
+)]
+#[test_case(
+    &json!({"$schema": BASE_META_SCHEMA_URI, "minimum": 0}),
+    &[(BASE_META_SCHEMA_URI, meta_schema_without_validation())],
+    &json!({
+        "$schema": META_SCHEMA_URI,
+        "minimum": 0,
+        "$defs": {META_SCHEMA_URI: meta_schema_without_validation()}
+    });
+    "other identifier"
+)]
+#[test_case(
+    &json!({
+        "$schema": META_SCHEMA_URI,
+        "minimum": 0,
+        "$defs": {"meta-schema": meta_schema_without_validation()}
+    }),
+    &[(META_SCHEMA_URI, meta_schema_without_validation())],
+    &json!({
+        "$schema": META_SCHEMA_URI,
+        "minimum": 0,
+        "$defs": {"meta-schema": meta_schema_without_validation()}
+    });
+    "already in the root"
+)]
+fn test_bundle_embeds_custom_meta_schema(
+    root: &Value,
+    resources: &[(&str, Value)],
+    expected: &Value,
+) {
+    let bundled = try_bundle_with_resources(root, resources).expect("bundle failed");
+
+    assert_eq!(&bundled, expected);
+    assert_eq!(
+        jsonschema::bundle(&bundled).expect("bundle failed"),
+        bundled
+    );
+    assert_bundle_parity(root, resources, &[json!(1), json!(-1)], &[]);
+}
+
+#[test]
+fn test_bundle_embeds_what_a_custom_meta_schema_refers_to() {
+    let unit_uri = "https://example.com/unit";
+    let root = json!({"$schema": META_SCHEMA_URI, "unit": "m", "minimum": 0});
+    let mut base = meta_schema_without_validation();
+    base["$id"] = json!(BASE_META_SCHEMA_URI);
+    let mut meta_schema = meta_schema_without_validation();
+    meta_schema["$schema"] = json!(BASE_META_SCHEMA_URI);
+    meta_schema["properties"] = json!({"unit": {"$ref": "unit"}});
+    let unit = json!({"$schema": DRAFT_202012, "$id": unit_uri, "type": "string"});
+    let resources = [
+        (META_SCHEMA_URI, meta_schema.clone()),
+        (BASE_META_SCHEMA_URI, base.clone()),
+        (unit_uri, unit.clone()),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled["$defs"],
+        json!({META_SCHEMA_URI: meta_schema, BASE_META_SCHEMA_URI: base, unit_uri: unit})
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1), json!(-1)], &[]);
+}
+
+#[test]
+fn test_bundle_keeps_the_draft_of_a_document_under_a_custom_meta_schema() {
+    let root = json!({"$schema": META_SCHEMA_URI, "$ref": TOTAL_URI});
+    let resources = [
+        (META_SCHEMA_URI, meta_schema_without_validation()),
+        (TOTAL_URI, json!({"minimum": 0})),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled["$defs"][TOTAL_URI],
+        json!({"$schema": DRAFT_202012, "$id": TOTAL_URI, "minimum": 0})
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!(-1)]);
+}
+
+struct MetaSchemaRetriever;
+
+impl Retrieve for MetaSchemaRetriever {
+    fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        match uri.as_str() {
+            META_SCHEMA_URI => Ok(meta_schema_without_validation()),
+            uri => Err(format!("no document at {uri}").into()),
+        }
+    }
+}
+
+#[test]
+fn test_bundle_embeds_a_retrieved_custom_meta_schema() {
+    let root = json!({"$schema": META_SCHEMA_URI, "minimum": 0});
+
+    let bundled = jsonschema::options()
+        .with_retriever(MetaSchemaRetriever)
+        .bundle(&root)
+        .expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": META_SCHEMA_URI,
+            "minimum": 0,
+            "$defs": {META_SCHEMA_URI: meta_schema_without_validation()}
+        })
+    );
+    assert!(jsonschema::validator_for(&bundled)
+        .expect("bundled compile failed")
+        .is_valid(&json!(-1)));
+}
+
+// Without a registry an explicit draft means that the meta-schema is never retrieved.
+#[test]
+fn test_bundle_leaves_an_unknown_meta_schema_under_an_explicit_draft() {
+    let root = json!({"$schema": META_SCHEMA_URI, "minimum": 0});
+
+    let bundled = jsonschema::options()
+        .with_draft(Draft::Draft202012)
+        .bundle(&root)
+        .expect("bundle failed");
+
+    assert_eq!(bundled, root);
+}
+
+#[test]
+fn test_bundle_embeds_custom_meta_schema_in_definitions() {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+    let meta_schema =
+        json!({"$schema": DRAFT_7, "$id": META_SCHEMA_URI, "allOf": [{"$ref": DRAFT_7}]});
+    let total = json!({
+        "$schema": META_SCHEMA_URI,
+        "$id": TOTAL_URI,
+        "items": [{"type": "integer"}]
+    });
+    let resources = [
+        (META_SCHEMA_URI, meta_schema.clone()),
+        (TOTAL_URI, total.clone()),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": DRAFT_7,
+            "allOf": [{"$ref": TOTAL_URI}],
+            "definitions": {META_SCHEMA_URI: meta_schema, TOTAL_URI: total}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!([1, "a"])], &[json!(["a"])]);
 }
 
 #[test]

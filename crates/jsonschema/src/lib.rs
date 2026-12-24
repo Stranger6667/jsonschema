@@ -1524,6 +1524,7 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
 /// An embedded resource of another draft gets both `id` and `$id`, so the root's draft finds
 /// it too, and a `$schema` that names its draft.
 /// The root gets the base URI in the options as its `$id` when a reference needs it to resolve.
+/// The custom meta-schemas that schemas in the bundle name in `$schema` are embedded too.
 ///
 /// **Limitation:** only `$ref` is followed; `$dynamicRef` and `$recursiveRef` targets are not
 /// embedded.
@@ -8861,7 +8862,12 @@ mod tests {
                 "$schema": "https://example.com/draft7",
                 "allOf": [{"$ref": "https://example.com/tuple.json"}],
                 "definitions": {
+                    "https://example.com/draft7": {
+                        "$schema": "http://json-schema.org/draft-07/schema#",
+                        "$id": "https://example.com/draft7"
+                    },
                     "https://example.com/tuple.json": {
+                        "$schema": "http://json-schema.org/draft-07/schema#",
                         "$id": "https://example.com/tuple.json",
                         "items": [{"type": "string"}]
                     }

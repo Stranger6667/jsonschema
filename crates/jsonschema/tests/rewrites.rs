@@ -750,13 +750,6 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    fn has_custom_meta_schema(&self) -> bool {
-        iter::once(&self.schema)
-            .chain(self.documents.values())
-            .filter_map(|schema| schema.get("$schema")?.as_str())
-            .any(|uri| uri.starts_with("http://localhost:1234/"))
-    }
-
     fn suite_schema_uses(&self, keyword: &str) -> bool {
         iter::once(&self.case.schema)
             .chain(self.case.external_schemas.values())
@@ -860,12 +853,6 @@ struct KnownFailure {
 
 /// A fix lowers the numbers and removes an entry that has only zeros.
 const KNOWN_FAILURES: &[KnownFailure] = &[
-    KnownFailure {
-        operation: Operation::Bundle,
-        reason: "a custom meta-schema is left out",
-        covers: |rewrite| rewrite.has_custom_meta_schema(),
-        failures: [0, 0, 0, 99, 109],
-    },
     KnownFailure {
         operation: Operation::Dereference,
         reason: "an inlined `$recursiveRef` or `$dynamicRef` names the output, not its document",

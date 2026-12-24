@@ -703,6 +703,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// the root's both find it, and a `$schema` that names its draft.
     ///
     /// The root gets the base URI in the options as its `$id` when a reference needs it to resolve.
+    /// The custom meta-schemas that schemas in the bundle name in `$schema` are embedded too.
     ///
     /// # Errors
     ///

@@ -9,7 +9,7 @@ use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
-use referencing::{uri, Draft, Registry, Resolved, Resolver, Retrieve, Uri};
+use referencing::{uri, Draft, Registry, Resolved, Resolver, Retrieve, Uri, SPECIFICATIONS};
 use serde_json::{json, Map, Value};
 
 fn bundle_from_registry(
@@ -39,6 +39,7 @@ fn bundle_from_registry(
             true,
         )?;
         walker.walk_targets()?;
+        walker.walk_meta_schemas()?;
         Ok::<_, referencing::Error>(walker)
     };
     let mut walker = walk_root(AHashSet::new())?;
@@ -48,6 +49,8 @@ fn bundle_from_registry(
         walker = walk_root(AHashSet::from_iter([root_uri.as_str().to_owned()]))?;
     }
 
+    // Schemas in the bundle take the vocabularies of the root when they declare no meta-schema
+    let undeclared_draft = custom_meta_schema(schema).is_none().then_some(draft);
     let mut defs = Map::new();
     for Resource {
         uri,
@@ -68,7 +71,7 @@ fn bundle_from_registry(
                 move_reference(obj);
             }
             if contents.is_object() {
-                declare_draft(obj, draft, embedded_draft);
+                declare_draft(obj, undeclared_draft, embedded_draft);
             }
             ensure_embedded_ids(obj, &uri, draft, embedded_draft);
         }
@@ -263,14 +266,27 @@ fn move_reference(obj: &mut Map<String, Value>) {
     obj.insert("allOf".to_string(), json!([branch]));
 }
 
-/// Make a reader of the bundle, which is in `root_draft`, read `obj` in `draft`.
-fn declare_draft(obj: &mut Map<String, Value>, root_draft: Draft, draft: Draft) {
+/// The `$schema` of `schema` if it names no draft.
+fn custom_meta_schema(schema: &Value) -> Option<&Value> {
+    schema.get("$schema").filter(|declared| {
+        declared
+            .as_str()
+            .is_some_and(|uri| Draft::from_schema_uri(uri) == Draft::Unknown)
+    })
+}
+
+/// The URI that `declared`, a `$schema`, names. It does not resolve against the base URI.
+fn meta_schema_uri(declared: &Value) -> Option<Uri<String>> {
+    uri::from_str(declared.as_str()?).ok()
+}
+
+/// Make a reader of the bundle, who reads a schema without `$schema` in `undeclared_draft`, read
+/// `obj` in `draft`.
+fn declare_draft(obj: &mut Map<String, Value>, undeclared_draft: Option<Draft>, draft: Draft) {
     let declared = obj.get("$schema").and_then(Value::as_str);
+    let declared_draft = declared.map_or(undeclared_draft, |uri| Some(Draft::from_schema_uri(uri)));
     // A custom meta-schema stays, since it also names the vocabularies
-    if declared.is_some_and(|uri| Draft::from_schema_uri(uri) == Draft::Unknown) {
-        return;
-    }
-    if declared.map_or(root_draft, Draft::from_schema_uri) != draft {
+    if declared_draft != Some(draft) && declared_draft != Some(Draft::Unknown) {
         if let Some(uri) = schema_uri(draft) {
             obj.insert("$schema".to_string(), Value::String(uri.to_owned()));
         }
@@ -360,6 +376,13 @@ struct Target<'r> {
     required: bool,
 }
 
+/// The `$schema` of a schema in the bundle that names a custom meta-schema.
+struct MetaSchema<'r> {
+    declared: &'r Value,
+    resolver: Resolver<'r>,
+    required: bool,
+}
+
 /// A schema object below a target. Another target can lead to it with another base URI or draft.
 #[derive(PartialEq, Eq, Hash)]
 struct Visit {
@@ -383,6 +406,13 @@ struct Walker<'r> {
     resources: Vec<Resource<'r>>,
     references: References,
     targets: VecDeque<Target<'r>>,
+    meta_schemas: VecDeque<MetaSchema<'r>>,
+    /// URIs of the custom meta-schemas that the schemas in the root declare.
+    root_meta_schemas: AHashSet<String>,
+    /// Those of them that the root holds.
+    held_meta_schemas: Vec<Target<'r>>,
+    /// Whether the walk is past everything that schemas refer to, and only meta-schemas are left.
+    is_in_meta_schemas: bool,
     visited: AHashSet<Visit>,
 }
 
@@ -397,6 +427,10 @@ impl<'r> Walker<'r> {
         reader_resolver: Option<&Resolver<'_>>,
     ) -> Result<(), referencing::Error> {
         if schema.is_object() {
+            if let Some(mut uri) = custom_meta_schema(schema).and_then(meta_schema_uri) {
+                uri.set_fragment(None);
+                self.root_meta_schemas.insert(uri.as_str().to_owned());
+            }
             let resource = draft.create_resource_ref(schema);
             let resolver = resolver.in_subresource(resource)?;
             let reader_resolver = reader_resolver
@@ -460,6 +494,38 @@ impl<'r> Walker<'r> {
         Ok(())
     }
 
+    /// Embed the custom meta-schemas of the schemas in the bundle and what those refer to. Every
+    /// reader has the meta-schemas of the drafts.
+    fn walk_meta_schemas(&mut self) -> Result<(), referencing::Error> {
+        self.is_in_meta_schemas = true;
+        for held in mem::take(&mut self.held_meta_schemas) {
+            self.walk(
+                held.contents,
+                held.draft,
+                &held.resolver,
+                false,
+                held.required,
+            )?;
+        }
+        self.walk_targets()?;
+        while let Some(meta_schema) = self.meta_schemas.pop_front() {
+            let MetaSchema {
+                declared,
+                resolver,
+                required,
+            } = meta_schema;
+            let Some(uri) = meta_schema_uri(declared) else {
+                continue;
+            };
+            // It is not retrieved when the options name a draft
+            if resolver.lookup(uri.as_str()).is_ok() {
+                self.follow(declared, uri.as_str(), &resolver, required)?;
+                self.walk_targets()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Walk `schema`, which `resolver` is based at. Only below a target can references lead back to
     /// it.
     fn walk(
@@ -484,6 +550,13 @@ impl<'r> Walker<'r> {
             return Ok(());
         }
 
+        if let Some(declared) = custom_meta_schema(schema) {
+            self.meta_schemas.push_back(MetaSchema {
+                declared,
+                resolver: resolver.clone(),
+                required,
+            });
+        }
         let dynamic_reference = obj
             .get("$dynamicRef")
             .filter(|_| draft.is_known_keyword("$dynamicRef"));
@@ -515,6 +588,19 @@ impl<'r> Walker<'r> {
             let required = required && !is_ignored_conditional_branch(obj, subresource);
             let draft = resolver.detect_draft(draft, subresource);
             let resolver = resolver.in_subresource(draft.create_resource_ref(subresource))?;
+            if !self.is_in_meta_schemas
+                && self
+                    .root_meta_schemas
+                    .contains(resolver.base_uri().as_str())
+            {
+                self.held_meta_schemas.push(Target {
+                    contents: subresource,
+                    resolver,
+                    draft,
+                    required,
+                });
+                continue;
+            }
             self.walk(subresource, draft, &resolver, below_target, required)?;
         }
         Ok(())
@@ -544,6 +630,9 @@ impl<'r> Walker<'r> {
         let base_uri = inner_resolver.base_uri();
         let (document, fragment) = ref_str.split_at(ref_str.find('#').unwrap_or(ref_str.len()));
 
+        if self.is_in_meta_schemas && SPECIFICATIONS.contains_resource(base_uri.as_str()) {
+            return Ok(());
+        }
         if inner_resolver.is_openapi_document(contents) {
             return Err(referencing::Error::OpenApiDocumentInBundle {
                 uri: base_uri.as_str().to_owned(),
