@@ -611,6 +611,81 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "draft7_reference_beside_circular_reference"
 )]
+// Draft 7 ignores the siblings of `$ref`, but references still lead to the definitions among them
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "$ref": "#/definitions/node",
+        "definitions": {"node": {
+            "definitions": {"name": {"type": "string"}},
+            "properties": {"next": {"$ref": "#/definitions/node"}}
+        }}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"node": {
+            "definitions": {"name": {"type": "string"}},
+            "properties": {"next": {
+                "definitions": {"name": {"type": "string"}},
+                "properties": {"next": {"$ref": "#/definitions/node"}}
+            }}
+        }},
+        "allOf": [{
+            "definitions": {"name": {"type": "string"}},
+            "properties": {"next": {"$ref": "#/definitions/node"}}
+        }]
+    });
+    "draft7_definitions_beside_reference_to_schema_with_definitions"
+)]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"int": {"$id": "https://example.com/int.json", "type": "integer"}},
+        "properties": {"x": {
+            "$ref": "#/definitions/int",
+            "minimum": 0,
+            "definitions": {"node": {
+                "properties": {"next": {"$ref": "#/properties/x/definitions/node"}}
+            }}
+        }}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"int": {"$id": "https://example.com/int.json", "type": "integer"}},
+        "properties": {"x": {
+            "definitions": {"node": {
+                "properties": {"next": {
+                    "properties": {"next": {"$ref": "#/properties/x/definitions/node"}}
+                }}
+            }},
+            "allOf": [{"$id": "https://example.com/int.json", "type": "integer"}]
+        }}
+    });
+    "draft7_definitions_beside_reference_to_schema_with_id"
+)]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/modern/$defs/text",
+        "definitions": {"modern": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"text": {"type": "string"}}
+        }}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"modern": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"text": {"type": "string"}}
+        }},
+        "allOf": [{
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "string"
+        }]
+    });
+    "draft7_definitions_beside_reference_to_another_draft"
+)]
 // The first `allOf` branch refers to itself by its position
 #[test_case(
     json!({

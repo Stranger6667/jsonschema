@@ -170,27 +170,34 @@ fn walk(
                     }
                 }
 
+                let is_other_resource = obj.len() > 1
+                    && (is_other_draft
+                        || draft.detect(&inlined) != draft
+                        || draft.create_resource_ref(&inlined).id().is_some());
+
                 let keep_siblings = !ignores_siblings && obj.len() > 1;
-                is_other_draft |= keep_siblings && draft.detect(&inlined) != draft;
+                // Earlier drafts keep only siblings that neither validate nor set the base URI
+                let is_kept = |keyword: &str| {
+                    keyword != "$ref"
+                        && (!ignores_siblings
+                            || (MERGEABLE_SIBLINGS.contains(&keyword) && keyword != "$id"))
+                };
                 match inlined {
                     Value::Object(mut merged)
-                        if !keep_siblings
-                            || obj.iter().all(|(k, v)| {
-                                k == "$ref"
-                                    || (MERGEABLE_SIBLINGS.contains(&k.as_str())
-                                        && merged.get(k.as_str()).is_none_or(|t| t == v)
-                                        // Merged into a target with its own `$id` or draft,
-                                        // these would be read as part of it
-                                        && !((merged.contains_key("$id") || is_other_draft)
-                                            && RESOURCE_SIBLINGS.contains(&k.as_str())))
-                            }) =>
+                        if obj.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
+                            let is_free = || merged.get(k.as_str()).is_none_or(|t| t == v);
+                            if RESOURCE_SIBLINGS.contains(&k.as_str()) {
+                                // Merged into a target with its own identifier or draft, these
+                                // would be read as part of it
+                                !is_other_resource && is_free()
+                            } else {
+                                !keep_siblings
+                                    || (MERGEABLE_SIBLINGS.contains(&k.as_str()) && is_free())
+                            }
+                        }) =>
                     {
                         for (k, v) in obj {
-                            // Earlier drafts keep only siblings that neither validate nor set the base URI
-                            if MERGEABLE_SIBLINGS.contains(&k.as_str())
-                                && !(ignores_siblings && k == "$id")
-                                && !merged.contains_key(k.as_str())
-                            {
+                            if is_kept(k) && !merged.contains_key(k.as_str()) {
                                 // walk sibling values so nested $refs within siblings are also resolved
                                 let walked = walk_keyword(
                                     v,
@@ -205,12 +212,12 @@ fn walk(
                         }
                         Ok(Value::Object(merged))
                     }
-                    target if !keep_siblings => Ok(target),
+                    target if !keep_siblings && !target.is_object() => Ok(target),
                     // Merging could lose a sibling or change what it accepts, so the target goes under `allOf`
                     target => {
                         let mut siblings = Map::with_capacity(obj.len());
                         for (k, v) in obj {
-                            if k != "$ref" {
+                            if is_kept(k) {
                                 let walked = walk_keyword(
                                     v,
                                     &subschemas,
