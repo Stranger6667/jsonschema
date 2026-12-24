@@ -39,6 +39,9 @@ fn bundle_from_registry(
         // Ensure the embedded resource is discoverable both by its own draft and
         // by the root draft that will index subresources in the final bundle.
         if let Some(obj) = embedded.as_object_mut() {
+            if walker.moved.contains(&uri) {
+                move_reference(obj);
+            }
             ensure_embedded_ids(obj, &uri, draft, embedded_draft);
         }
         defs.insert(uri, embedded);
@@ -134,9 +137,7 @@ fn merge_entries(
         let is_embedded = loop {
             match target.get(&name) {
                 None => break false,
-                Some(definition)
-                    if is_resource(definition, &uri, &resource, root_draft, resolver)? =>
-                {
+                Some(definition) if is_resource(definition, &uri, root_draft, resolver)? => {
                     break true
                 }
                 Some(_) => {
@@ -152,19 +153,13 @@ fn merge_entries(
     Ok(())
 }
 
-/// Whether `definition` of the root is the resource at `uri`, embedded as `resource`.
+/// Whether `definition` of the root is the resource at `uri`.
 fn is_resource(
     definition: &Value,
     uri: &str,
-    resource: &Value,
     root_draft: Draft,
     resolver: &Resolver<'_>,
 ) -> Result<bool, referencing::Error> {
-    // Drafts 4-7 ignore an identifier beside `$ref`, so only the contents tell that a bundle
-    // already holds such a resource
-    if definition == resource {
-        return Ok(true);
-    }
     let draft = root_draft.detect(definition);
     let resolver = resolver.in_subresource(draft.create_resource_ref(definition))?;
     Ok(resolver.base_uri().as_str() == uri)
@@ -206,6 +201,31 @@ fn merge_defs(
         }
     }
     Ok(root)
+}
+
+/// Whether `schema` is a `$ref` that makes the draft ignore the keywords beside it, `$id` included.
+fn is_only_reference(schema: &Value, draft: Draft) -> bool {
+    matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) && schema.get("$ref").is_some()
+}
+
+/// Whether `keyword` moves with the `$ref` beside it. `definitions` has no effect of its own, so it
+/// stays where references point.
+fn moves_with_reference(keyword: &str) -> bool {
+    !matches!(keyword, "$schema" | "definitions")
+}
+
+/// Move `$ref` into `allOf`, so that an identifier in `obj` takes effect. The keywords beside `$ref`
+/// move too, since they would apply without it.
+fn move_reference(obj: &mut Map<String, Value>) {
+    let mut branch = Map::new();
+    for (keyword, value) in mem::take(obj) {
+        if !moves_with_reference(&keyword) {
+            obj.insert(keyword, value);
+        } else if !matches!(keyword.as_str(), "$id" | "id") {
+            branch.insert(keyword, value);
+        }
+    }
+    obj.insert("allOf".to_string(), json!([branch]));
 }
 
 fn ensure_embedded_ids(
@@ -251,8 +271,8 @@ fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Dra
     }
 }
 
-/// The `$ref` values that name a resource by a URI other than the one it is embedded under, each
-/// with the reference to that URI.
+/// The `$ref` values that lead nowhere in the bundle as written, each with the reference that leads
+/// to its target.
 type References = AHashMap<*const Value, String>;
 
 /// Copy `value` with `references` in place of the values they are for.
@@ -324,6 +344,8 @@ struct Visit {
 struct Walker<'r> {
     /// URIs of the resources that the bundle holds.
     embedded: AHashSet<String>,
+    /// URIs of the embedded resources whose `$ref` moves into `allOf`.
+    moved: AHashSet<String>,
     resources: Vec<Resource<'r>>,
     references: References,
     targets: VecDeque<Target<'r>>,
@@ -377,10 +399,15 @@ impl<'r> Walker<'r> {
             };
             if !ref_str.starts_with('#') {
                 self.follow(reference, ref_str, resolver, required)?;
-            } else if ref_str.starts_with("#/") && !is_walked(ref_str, draft) {
-                // The bundle keeps a local reference that leads nowhere as written
-                if let Ok(resolved) = resolver.lookup(ref_str) {
-                    self.add_target(resolved, required);
+            } else if ref_str.starts_with("#/") {
+                if let Some(moved) = self.moved_fragment(&resolver.base_uri(), ref_str) {
+                    self.references.insert(ptr::from_ref(reference), moved);
+                }
+                if !is_walked(ref_str, draft) {
+                    // A local reference that leads nowhere stays in the bundle
+                    if let Ok(resolved) = resolver.lookup(ref_str) {
+                        self.add_target(resolved, required);
+                    }
                 }
             }
         }
@@ -420,15 +447,7 @@ impl<'r> Walker<'r> {
         // Embed the whole resource so the fragment still resolves inside it
         let (contents, inner_resolver, inner_draft) = resource.into_inner();
         let base_uri = inner_resolver.base_uri();
-        let fragment = ref_str.find('#').map_or("", |start| &ref_str[start..]);
-        // The bundle holds the resource under its base URI only
-        let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
-        if named.as_str().split('#').next() != Some(base_uri.as_str()) {
-            self.references.insert(
-                ptr::from_ref(reference),
-                format!("{}{fragment}", base_uri.as_str()),
-            );
-        }
+        let (document, fragment) = ref_str.split_at(ref_str.find('#').unwrap_or(ref_str.len()));
 
         if inner_resolver.is_openapi_document(contents) {
             return Err(referencing::Error::OpenApiDocumentInBundle {
@@ -438,6 +457,9 @@ impl<'r> Walker<'r> {
         if !self.embedded.contains(base_uri.as_str()) {
             let uri = base_uri.as_str().to_owned();
             self.embedded.insert(uri.clone());
+            if is_only_reference(contents, inner_draft) {
+                self.moved.insert(uri.clone());
+            }
             self.walk(contents, inner_draft, &inner_resolver, false, required)?;
             self.resources.push(Resource {
                 uri,
@@ -445,10 +467,38 @@ impl<'r> Walker<'r> {
                 draft: inner_draft,
             });
         }
+        // The bundle holds the resource under its base URI only
+        let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+        let is_renamed = named.as_str().split('#').next() != Some(base_uri.as_str());
+        let moved = self.moved_fragment(&base_uri, fragment);
+        if is_renamed || moved.is_some() {
+            let document = if is_renamed {
+                base_uri.as_str()
+            } else {
+                document
+            };
+            let fragment = moved.as_deref().unwrap_or(fragment);
+            self.references
+                .insert(ptr::from_ref(reference), format!("{document}{fragment}"));
+        }
         if fragment.starts_with("#/") && !is_walked(fragment, inner_draft) {
             self.add_target(resolver.enter(&target), required);
         }
         Ok(())
+    }
+
+    /// The fragment that leads to the target of `fragment` in the bundle, if the target moves into
+    /// `allOf` of the resource at `base_uri`.
+    fn moved_fragment(&self, base_uri: &Uri<String>, fragment: &str) -> Option<String> {
+        if !self.moved.contains(base_uri.as_str()) {
+            return None;
+        }
+        let pointer = fragment.strip_prefix("#/")?;
+        let keyword = pointer.split('/').next()?;
+        let keyword = percent_encoding::percent_decode_str(keyword)
+            .decode_utf8()
+            .ok()?;
+        moves_with_reference(&keyword).then(|| format!("#/allOf/0/{pointer}"))
     }
 
     fn add_target(&mut self, resolved: Resolved<'r>, required: bool) {

@@ -2216,7 +2216,9 @@ fn validator_map_for(
 /// All externally-referenced schemas reachable via `$ref` are embedded in a
 /// draft-appropriate container (`definitions` for Draft 4/6/7, `$defs` for
 /// Draft 2019-09/2020-12). A `$ref` stays as written, except one that names a resource by a
-/// URI other than its `$id`: it points at that `$id`.
+/// URI other than its `$id`: it points at that `$id`. An embedded Draft 4, 6 or 7 document that is
+/// a `$ref` holds it, with the keywords beside it, under `allOf`, and references to those keywords
+/// point there.
 ///
 /// :raises ReferencingError: if a referenced document cannot be retrieved.
 /// :raises ValueError: for any other `$ref` that cannot be resolved.
