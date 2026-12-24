@@ -48,6 +48,9 @@ default.extend-ignore-re = ["propert"]
 # while still using a versioned dependency declaration in sub-crates.
 jsonschema = { path = "crates/jsonschema" }
 
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 lto = "fat"
 codegen-units = 1
