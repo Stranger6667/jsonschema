@@ -377,8 +377,9 @@ fn invalid_regex<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{tests_util, Draft, PatternOptions, PatternSyntax};
+    use crate::{tests_util, Draft, PatternOptions, PatternSyntax, Validator};
     use serde_json::{json, Value};
+    use std::sync::LazyLock;
     use test_case::test_case;
 
     #[test_case(r"^(\w)\b\W$", "aβ", true; "word boundary before a non-ASCII letter")]
@@ -796,17 +797,21 @@ mod tests {
     #[test_case("xab", true; "prefix and count")]
     #[test_case("a\nb", false; "line feed")]
     fn large_bounded_count_in_the_engine(text: &str, is_matching: bool) {
-        let schema = json!({"type": "string", "pattern": r"^x?.{0,404600}$"});
+        // Shared between the cases: compiling this pattern takes nearly all of the test's time.
+        static VALIDATORS: LazyLock<[Validator; 2]> = LazyLock::new(|| {
+            let schema = json!({"type": "string", "pattern": r"^x?.{0,404600}$"});
+            let fancy = crate::options()
+                .with_pattern_options(PatternOptions::fancy_regex().size_limit(1_000_000_000))
+                .build(&schema)
+                .expect("Schema should be valid");
+            let regex = crate::options()
+                .with_pattern_options(PatternOptions::regex().size_limit(1_000_000_000))
+                .build(&schema)
+                .expect("Schema should be valid");
+            [fancy, regex]
+        });
         let text = json!(text);
-        let fancy = crate::options()
-            .with_pattern_options(PatternOptions::fancy_regex().size_limit(1_000_000_000))
-            .build(&schema)
-            .expect("Schema should be valid");
-        let regex = crate::options()
-            .with_pattern_options(PatternOptions::regex().size_limit(1_000_000_000))
-            .build(&schema)
-            .expect("Schema should be valid");
-        for validator in [&fancy, &regex] {
+        for validator in VALIDATORS.iter() {
             assert_eq!(validator.is_valid(&text), is_matching);
             assert_eq!(validator.validate(&text).is_ok(), is_matching);
         }
