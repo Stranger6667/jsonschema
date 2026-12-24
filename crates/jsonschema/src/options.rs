@@ -695,7 +695,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// under `allOf`, and references to those keywords point there.
     ///
     /// An embedded resource of another draft has both `id` and `$id`, so its own draft and
-    /// the root's both find it.
+    /// the root's both find it, and a `$schema` that names its draft.
     ///
     /// # Errors
     ///

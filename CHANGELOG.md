@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- `bundle` losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
 - `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
 - `dereference` leaving references beside a circular `$ref` in place.
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.

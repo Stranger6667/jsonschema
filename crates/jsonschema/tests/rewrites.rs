@@ -921,12 +921,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         failures: [365, 505, 589, 1006, 1022],
     },
     KnownFailure {
-        operation: Operation::Bundle,
-        reason: "the draft that a registry gives to a document is lost",
-        covers: |rewrite| rewrite.form == Form::Undeclared,
-        failures: [14, 13, 17, 12, 12],
-    },
-    KnownFailure {
         operation: Operation::Dereference,
         reason: "the draft that a registry gives to a document is lost",
         covers: |rewrite| rewrite.form == Form::Undeclared,
