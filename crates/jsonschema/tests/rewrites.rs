@@ -743,9 +743,6 @@ fn has_reference(value: &Value, matches: &dyn Fn(&str) -> bool) -> bool {
 struct Rewrite<'a> {
     case: &'a Case,
     form: Form,
-    draft: Draft,
-    /// Where the reference is.
-    pointer: String,
     schema: Value,
     documents: BTreeMap<String, Value>,
     /// Whether `dereference` may leave the reference to the document.
@@ -824,8 +821,6 @@ fn rewrites<'a>(dialect: &Dialect, case: &'a Case, pointer: &str) -> Vec<Rewrite
             rewrites.push(Rewrite {
                 case,
                 form: *form,
-                draft: dialect.draft,
-                pointer: pointer.to_string(),
                 schema,
                 documents: replacement
                     .document
@@ -892,16 +887,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
             ) && rewrite.has_opaque_id()
         },
         failures: [17, 17, 17, 33, 33],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "definitions beside a Draft 4-7 `$ref` give way to those of its target",
-        covers: |rewrite| {
-            rewrite.form == Form::LocalRecursive
-                && rewrite.draft < Draft::Draft201909
-                && rewrite.pointer.is_empty()
-        },
-        failures: [195, 263, 313, 0, 0],
     },
     KnownFailure {
         operation: Operation::Dereference,

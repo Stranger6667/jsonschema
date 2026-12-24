@@ -29,6 +29,7 @@
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
 - `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
+- `dereference` dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own `definitions`.
 - Names rejected by `propertyNames` left unmasked in error messages with `mask`.
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.
 - Checks of a schema against its meta-schema rejecting a valid subschema, or accepting an invalid one, when its `$schema` names another draft.
