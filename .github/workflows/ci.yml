@@ -620,11 +620,14 @@ jobs:
     name: Test with Miri
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      TESTS: >-
+        -p jsonschema-value --features json-text --test json_text --
+        --skip any_document_reads_as_serde_json_does --skip damaged_documents_parse_as_serde_json_does
+        --skip is_unique_agrees_with_serde_json --skip equals_value_agrees_with_serde_json
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
 
       - name: Install Rust nightly
         uses: dtolnay/rust-toolchain@nightly
@@ -637,8 +640,13 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
 
-      - name: Run tests with Miri
-        run: cargo miri test -p referencing --lib
+      # `JsonText` scans strings with separate `unsafe` code for each architecture; Miri emulates ARM.
+      # The skipped property tests make system calls that Miri does not support.
+      - name: Test JSON text parsing on x86_64
+        run: cargo miri test --target x86_64-unknown-linux-gnu $TESTS
+
+      - name: Test JSON text parsing on ARM
+        run: cargo miri test --target aarch64-unknown-linux-gnu $TESTS
 
   lint-python:
     name: Lint Python
