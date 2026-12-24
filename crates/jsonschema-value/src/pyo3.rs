@@ -772,8 +772,10 @@ fn record_recursion_limit() {
     record_value_error("Recursion limit reached");
 }
 
-fn py_to_value(node: PyNode<'_>, depth: u8) -> Value {
-    match object_type(node) {
+/// `None` past the recursion limit, whose error outranks any result. A value that contains itself twice
+/// has 2^255 more nodes to visit there.
+fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
+    let value = match object_type(node) {
         ObjType::Null => Value::Null,
         ObjType::Unknown => {
             record_unsupported(node);
@@ -787,30 +789,30 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Value {
         ty @ (ObjType::List | ObjType::Tuple) => {
             if depth == RECURSION_LIMIT {
                 record_recursion_limit();
-                return Value::Null;
+                return None;
             }
             let array = PyArray::new(node, ty == ObjType::Tuple);
-            Value::Array(
-                array
-                    .elements()
-                    .map(|element| py_to_value(element, depth + 1))
-                    .collect(),
-            )
+            let mut elements = Vec::with_capacity(array.len());
+            for element in array.elements() {
+                elements.push(py_to_value(element, depth + 1)?);
+            }
+            Value::Array(elements)
         }
         ObjType::Dict => {
             if depth == RECURSION_LIMIT {
                 record_recursion_limit();
-                return Value::Null;
+                return None;
             }
             let dict = unsafe { node.cast_unchecked::<PyDict>() };
             let mut map = Map::new();
             for (key, value) in dict.members() {
-                map.insert(key.into_owned(), py_to_value(value, depth + 1));
+                map.insert(key.into_owned(), py_to_value(value, depth + 1)?);
             }
             Value::Object(map)
         }
-        ObjType::Enum => py_to_value(resolved(node), depth),
-    }
+        ObjType::Enum => return py_to_value(resolved(node), depth),
+    };
+    Some(value)
 }
 
 /// The text of a key whose class is not `str` itself.
@@ -1029,7 +1031,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
     }
 
     fn to_value(&self) -> Cow<'py, Value> {
-        Cow::Owned(py_to_value(*self, 0))
+        Cow::Owned(py_to_value(*self, 0).unwrap_or_default())
     }
 
     fn identity(&self) -> Option<NodeIdentity> {
@@ -1367,10 +1369,11 @@ fn equal_typed(
     }
 }
 
-/// Mirrors `unique::HashedValue` so equal nodes always hash equal.
-fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) {
+/// Mirrors `unique::HashedValue` so equal nodes always hash equal. Breaks past the recursion limit,
+/// as `py_to_value` does.
+fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) -> ControlFlow<()> {
     match object_type(node) {
-        ObjType::Enum => hash_node(resolved(node), state, depth),
+        ObjType::Enum => return hash_node(resolved(node), state, depth),
         ObjType::Unknown => record_unsupported(node),
         ObjType::Null => state.write_u32(3_221_225_473),
         ObjType::Bool => (node.as_ptr() == types(node.py()).true_).hash(state),
@@ -1383,29 +1386,30 @@ fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) {
         ty @ (ObjType::List | ObjType::Tuple) => {
             if depth == RECURSION_LIMIT {
                 record_recursion_limit();
-                return;
+                return ControlFlow::Break(());
             }
             let array = PyArray::new(node, ty == ObjType::Tuple);
             for item in array.elements() {
-                hash_node(item, state, depth + 1);
+                hash_node(item, state, depth + 1)?;
             }
         }
         ObjType::Dict => {
             if depth == RECURSION_LIMIT {
                 record_recursion_limit();
-                return;
+                return ControlFlow::Break(());
             }
             let dict = unsafe { node.cast_unchecked::<PyDict>() };
             let mut hash = 0;
             for (key, value) in dict.members() {
                 let mut item_hasher = AHasher::default();
                 key.as_ref().hash(&mut item_hasher);
-                hash_node(value, &mut item_hasher, depth + 1);
+                hash_node(value, &mut item_hasher, depth + 1)?;
                 hash ^= item_hasher.finish();
             }
             state.write_u64(hash);
         }
     }
+    ControlFlow::Continue(())
 }
 
 struct HashedNode<'py>(PyNode<'py>);
@@ -1420,7 +1424,7 @@ impl Eq for HashedNode<'_> {}
 
 impl Hash for HashedNode<'_> {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_node(self.0, state, 0);
+        let _ = hash_node(self.0, state, 0);
     }
 }
 

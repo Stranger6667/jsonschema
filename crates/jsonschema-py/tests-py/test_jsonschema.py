@@ -344,6 +344,53 @@ def test_unique_items_with_cyclic_elements(build, siblings):
         validate({"uniqueItems": True}, [*siblings, build(), build()])
 
 
+def list_with_itself_before(member):
+    instance = []
+    instance.extend([instance, member])
+    return instance
+
+
+def dict_with_itself_before(member):
+    instance = {}
+    instance.update(a=instance, b=member)
+    return instance
+
+
+# A value that contains itself twice would take 2^255 visits; the second member here only counts them
+@pytest.mark.parametrize("build", (list_with_itself_before, dict_with_itself_before))
+@pytest.mark.parametrize(
+    ("schema", "wrap"),
+    (
+        ({"type": "string"}, lambda value: value),
+        ({"uniqueItems": True}, lambda value: [*range(16), value]),
+    ),
+    ids=("in an error", "hashed"),
+)
+@pytest.mark.parametrize(
+    "check",
+    (
+        validate,
+        lambda schema, instance: list(iter_errors(schema, instance)),
+        lambda schema, instance: evaluate(schema, instance).list(),
+    ),
+    ids=("validate", "iter_errors", "evaluate"),
+)
+def test_no_member_is_read_past_the_recursion_limit(build, schema, wrap, check):
+    reads = []
+
+    class Member(E.Enum):
+        A = 1
+
+        @property
+        def value(self):
+            reads.append(self)
+            return 1
+
+    with pytest.raises(ValueError, match="^Recursion limit reached$"):
+        check(schema, wrap(build(Member.A)))
+    assert reads == []
+
+
 @pytest.mark.parametrize(
     "instance",
     (
