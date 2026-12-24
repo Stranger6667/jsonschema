@@ -10,13 +10,14 @@ name = "jsonschema_rb"
 path = "../../src/lib.rs"
 
 [dependencies]
-jsonschema = { version = "0.67.0", default-features = false, features = ["magnus", "arbitrary-precision", "resolve-http", "resolve-file", "tls-ring", "macros", "idna", "json-text"] }
+jsonschema = { version = "0.67.0", default-features = false, features = ["magnus", "arbitrary-precision", "resolve-http", "resolve-async", "resolve-file", "tls-ring", "macros", "idna", "json-text"] }
 magnus = { version = "0.9", features = ["rb-sys"] }
 rb-sys = "0.9"
 referencing = "0.67.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 strum = "0.28.0"
+tokio = { version = "1", default-features = false, features = ["net", "rt-multi-thread", "sync", "time"] }
 zmij = "1"
 
 [workspace]

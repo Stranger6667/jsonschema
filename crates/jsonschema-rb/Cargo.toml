@@ -14,12 +14,13 @@ crate-type = ["cdylib"]
 
 [dependencies]
 strum = "0.28.0"
-jsonschema = { version = "0.67.0", default-features = false, features = ["magnus", "arbitrary-precision", "resolve-http", "resolve-file", "tls-ring", "macros", "idna", "json-text"] }
+jsonschema = { version = "0.67.0", default-features = false, features = ["magnus", "arbitrary-precision", "resolve-http", "resolve-async", "resolve-file", "tls-ring", "macros", "idna", "json-text"] }
 magnus = { version = "0.9", features = ["rb-sys"] }
 rb-sys = "0.9"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["arbitrary_precision"] }
 referencing = { version = "*", path = "../jsonschema-referencing" }
+tokio = { version = "1", default-features = false, features = ["net", "rt-multi-thread", "sync", "time"] }
 zmij = "1.0.23"
 
 [lints]
