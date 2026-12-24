@@ -1226,6 +1226,7 @@ const DRAFT_4: &str = "http://json-schema.org/draft-04/schema#";
 const DRAFT_7: &str = "http://json-schema.org/draft-07/schema#";
 const DRAFT_202012: &str = "https://json-schema.org/draft/2020-12/schema";
 const COUNT_URI: &str = "https://example.com/count";
+const META_URI: &str = "https://example.com/meta";
 
 // The definition keeps its name, because other references may point at it.
 #[test_case(
@@ -1403,6 +1404,53 @@ fn test_bundle_keeps_a_definition_that_is_the_referenced_resource(root: &Value) 
 
     assert_eq!(&bundled, root);
     assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test]
+fn test_bundle_resolves_references_below_a_draft4_identifier() {
+    let root = json!({
+        "$id": "https://example.com/root",
+        "properties": {
+            "value": {
+                "$schema": DRAFT_4,
+                "id": "https://example.com/nested/",
+                "allOf": [{"$ref": "item.json"}]
+            }
+        }
+    });
+    let resources = [(
+        "https://example.com/nested/item.json",
+        json!({"type": "string"}),
+    )];
+
+    let mut expected = root.clone();
+    expected["$defs"] = json!({
+        "https://example.com/nested/item.json": {
+            "$id": "https://example.com/nested/item.json",
+            "type": "string"
+        }
+    });
+    assert_eq!(
+        try_bundle_with_resources(&root, &resources).expect("bundle failed"),
+        expected
+    );
+}
+
+#[test]
+fn test_bundle_finds_the_referenced_resource_in_the_draft_of_a_custom_meta_schema() {
+    let root = json!({
+        "$ref": COUNT_URI,
+        "$defs": {"count": {"$schema": META_URI, "id": COUNT_URI, "type": "integer"}}
+    });
+    let resources = [
+        (COUNT_URI, json!({"type": "integer"})),
+        (META_URI, json!({"$schema": DRAFT_4, "id": META_URI})),
+    ];
+
+    assert_eq!(
+        try_bundle_with_resources(&root, &resources).expect("bundle failed"),
+        root
+    );
 }
 
 #[test_case(&json!({}); "own name")]

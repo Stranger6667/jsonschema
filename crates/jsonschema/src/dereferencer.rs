@@ -266,7 +266,7 @@ fn walk_keyword(
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
         // A `$schema` below the root switches the draft
-        let draft = draft.detect(value);
+        let draft = resolver.detect_draft(draft, value);
         let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
         return walk(value, draft, &resolver, output, visited);
     }

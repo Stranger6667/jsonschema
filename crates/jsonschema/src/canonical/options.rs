@@ -21,7 +21,8 @@ use crate::{
         CanonicalizationError, DefinitionMap, ROOT_DEFINITION_KEY,
     },
     compiler::{
-        formats_are_assertions_by_default, normalize_base_uri, resolve_base_uri, validate_schema,
+        formats_are_assertions_by_default, normalize_base_uri, resolve_base_uri,
+        validate_before_registry, validate_schema, MetaSchemaCheck,
     },
     options::{PatternEngineOptions, PatternOptions},
 };
@@ -237,6 +238,15 @@ pub struct PreparedOpenApi<'a> {
 }
 
 impl PreparedOpenApi<'_> {
+    fn registry(&self) -> (&Registry<'_>, &Uri<String>) {
+        let (registry, base_uri) = self
+            .document
+            .resolution
+            .as_ref()
+            .expect("an Open API document is prepared with a registry");
+        (registry, base_uri)
+    }
+
     /// Canonicalize the schema at `pointer`, in the document's context.
     ///
     /// # Errors
@@ -259,7 +269,8 @@ impl PreparedOpenApi<'_> {
         let draft = resource
             .as_ref()
             .map_or(self.document.draft, |(_, draft)| *draft);
-        validate_schema(draft, target, self.document.format_assertion)?;
+        let (registry, _) = self.registry();
+        validate_schema(draft, target, self.document.format_assertion, registry)?;
         self.document.reduce(target, resource)
     }
 
@@ -270,11 +281,7 @@ impl PreparedOpenApi<'_> {
     /// Never: an Open API document is always prepared with a registry.
     #[must_use]
     pub fn resolver(&self) -> Resolver<'_> {
-        let (registry, base_uri) = self
-            .document
-            .resolution
-            .as_ref()
-            .expect("an Open API document is prepared with a registry");
+        let (registry, base_uri) = self.registry();
         registry.resolver(base_uri.clone())
     }
 }
@@ -622,7 +629,7 @@ fn prepare<'a, 'r: 'a>(
     if draft == Draft::Unknown {
         return Ok(PreparedDocument::new(value, draft, options, None));
     }
-    validate_schema(draft, value, options.validate_formats)?;
+    let check = validate_before_registry(draft, value, options.validate_formats)?;
     let resource = draft.create_resource_ref(value);
     let base_uri = resolve_base_uri(options.base_uri.as_ref(), resource.id())?;
     let mut builder = match options.registry {
@@ -633,6 +640,9 @@ fn prepare<'a, 'r: 'a>(
         builder = builder.retriever(Arc::clone(retriever));
     }
     let registry = builder.draft(draft).prepare()?;
+    if check == MetaSchemaCheck::NeedsRegistry {
+        validate_schema(draft, value, options.validate_formats, &registry)?;
+    }
     let mut base_uri = normalize_base_uri(&registry, &base_uri);
     if let Some(id) = resource.id() {
         base_uri = (*registry.resolve_uri(&base_uri.borrow(), id)?).clone();

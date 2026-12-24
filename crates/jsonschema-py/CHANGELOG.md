@@ -12,6 +12,8 @@
 
 ### Fixed
 
+- A subschema with a custom meta-schema being read by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
+- `bundle` failing to resolve a relative `$ref` below a Draft 4 `id` when the root schema uses a later draft.
 - `bundle` losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
 - `bundle` output failing to resolve a relative `$ref`, or a `$ref` back to the root schema, when only the options give the base URI.
 - `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.

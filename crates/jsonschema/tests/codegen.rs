@@ -1014,6 +1014,62 @@ fn test_custom_meta_schema_reference_cycle(instance: serde_json::Value, expected
     );
 }
 
+#[jsonschema::validator(
+    schema = r##"{"properties":{"value":{"$schema":"https://example.com/meta","$ref":"#/definitions/Number","minimum":5}},"definitions":{"Number":{"type":"number"}}}"##,
+    resources = { "https://example.com/meta" => { schema = r##"{"$id":"https://example.com/meta","$schema":"http://json-schema.org/draft-07/schema#"}"## } }
+)]
+struct CustomMetaSchemaOfSubschemaValidator;
+
+#[test_case(serde_json::json!({"value": 1}), true ; "number below the ignored minimum")]
+#[test_case(serde_json::json!({"value": "a"}), false ; "string")]
+fn test_custom_meta_schema_draft_of_subschema(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        CustomMetaSchemaOfSubschemaValidator::is_valid(&instance),
+        expected
+    );
+}
+
+// Draft 4 has no `const`, so the branch accepts the object and evaluates `name`
+#[jsonschema::validator(
+    schema = r##"{"unevaluatedProperties":false,"anyOf":[{"$schema":"https://example.com/meta","const":1,"properties":{"name":{}}}]}"##,
+    resources = { "https://example.com/meta" => { schema = r##"{"id":"https://example.com/meta","$schema":"http://json-schema.org/draft-04/schema#"}"## } }
+)]
+struct CustomMetaSchemaOfUnevaluatedBranchValidator;
+
+#[test_case(serde_json::json!({"name": 1}), true ; "evaluated property")]
+#[test_case(serde_json::json!({"other": 1}), false ; "unevaluated property")]
+fn test_custom_meta_schema_of_branch_beside_unevaluated_properties(
+    instance: serde_json::Value,
+    expected: bool,
+) {
+    assert_eq!(
+        CustomMetaSchemaOfUnevaluatedBranchValidator::is_valid(&instance),
+        expected
+    );
+}
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/tree","type":"object","allOf":[{"$schema":"https://example.com/meta","$id":"https://example.com/other/","$ref":"tree"}]}"##,
+    resources = { "https://example.com/meta" => { schema = r##"{"$id":"https://example.com/meta","$schema":"http://json-schema.org/draft-07/schema#"}"## } }
+)]
+struct CustomMetaSchemaOfSubschemaCycleValidator;
+
+#[test_case(serde_json::json!({}), true ; "object")]
+#[test_case(serde_json::json!(1), false ; "number")]
+fn test_custom_meta_schema_of_subschema_reference_cycle(
+    instance: serde_json::Value,
+    expected: bool,
+) {
+    assert_eq!(
+        CustomMetaSchemaOfSubschemaCycleValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        CustomMetaSchemaOfSubschemaCycleValidator::validate(&instance).is_ok(),
+        expected
+    );
+}
+
 #[test_case(serde_json::json!({"name": "Ann"}), true ; "user")]
 #[test_case(serde_json::json!({}), false ; "user without name")]
 fn test_openapi_document_resource_from_path(instance: serde_json::Value, expected: bool) {

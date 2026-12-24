@@ -474,6 +474,14 @@ impl<'r> Resolver<'r> {
             }
         }
     }
+    /// The draft of `schema`, which a schema in `draft` encloses. A custom meta-schema stands for
+    /// the draft it builds on.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn detect_draft(&self, draft: Draft, schema: &Value) -> Draft {
+        self.registry.detect_draft(draft, schema)
+    }
     /// Resolve a reference against a base.
     ///
     /// # Errors

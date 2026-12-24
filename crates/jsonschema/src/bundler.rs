@@ -195,7 +195,7 @@ fn is_resource(
     root_draft: Draft,
     resolver: &Resolver<'_>,
 ) -> Result<bool, referencing::Error> {
-    let draft = root_draft.detect(definition);
+    let draft = resolver.detect_draft(root_draft, definition);
     let resolver = resolver.in_subresource(draft.create_resource_ref(definition))?;
     Ok(resolver.base_uri().as_str() == uri)
 }
@@ -408,6 +408,7 @@ impl<'r> Walker<'r> {
                 self.mark_resource(&resolver, reader_resolver.as_ref());
             }
             for subresource in draft.subresources_of(schema) {
+                let draft = resolver.detect_draft(draft, subresource);
                 self.mark_root_resources(subresource, draft, &resolver, reader_resolver.as_ref())?;
             }
         }
@@ -512,6 +513,7 @@ impl<'r> Walker<'r> {
                 continue;
             }
             let required = required && !is_ignored_conditional_branch(obj, subresource);
+            let draft = resolver.detect_draft(draft, subresource);
             let resolver = resolver.in_subresource(draft.create_resource_ref(subresource))?;
             self.walk(subresource, draft, &resolver, below_target, required)?;
         }

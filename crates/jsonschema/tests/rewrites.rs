@@ -870,7 +870,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "an inlined `$recursiveRef` or `$dynamicRef` names the output, not its document",
         covers: |rewrite| rewrite.form == Form::DynamicRecursive,
-        failures: [0, 0, 0, 44, 53],
+        failures: [0, 0, 0, 43, 53],
     },
     KnownFailure {
         operation: Operation::Dereference,

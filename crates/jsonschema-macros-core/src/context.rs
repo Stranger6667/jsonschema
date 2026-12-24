@@ -594,7 +594,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         {
             return self.dialect();
         }
-        let draft = self.draft.detect(schema);
+        let draft = self.config.registry.detect_draft(self.draft, schema);
         Dialect {
             draft,
             vocabularies: self.config.registry.find_vocabularies(draft, schema),
@@ -619,12 +619,10 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         let Some(dialect) = schema.get("$schema").and_then(serde_json::Value::as_str) else {
             return f(self);
         };
-        let draft = Draft::from_schema_uri(dialect);
-        let (vocabularies, undeclared_vocabulary) = find_vocabularies(
-            self.config,
-            draft,
-            &serde_json::json!({ "$schema": dialect }),
-        );
+        let declaration = serde_json::json!({ "$schema": dialect });
+        let draft = self.config.registry.detect_draft(self.draft, &declaration);
+        let (vocabularies, undeclared_vocabulary) =
+            find_vocabularies(self.config, draft, &declaration);
         if self.undeclared_vocabulary.is_none() {
             self.undeclared_vocabulary = undeclared_vocabulary;
         }
