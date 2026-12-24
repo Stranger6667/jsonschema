@@ -19,8 +19,8 @@ pub struct SuiteEntry {
     pub validate: fn(&Value) -> Result<Option<String>, Error>,
     pub iter_errors: fn(&Value) -> Result<Vec<String>, Error>,
     /// `[generated, runtime]` as JSON, each the `list` and `hierarchical` outputs of a validator
-    /// with the same features and representation; `None` for a schema entry.
-    pub evaluate: fn(&Value) -> Result<Option<String>, Error>,
+    /// with the same features and representation; only the generated part for a schema entry.
+    pub evaluate: fn(&Value) -> Result<String, Error>,
 }
 
 /// The runtime counterpart of a generated `evaluate`, reading the instance the same way.
@@ -218,7 +218,7 @@ fn each_error(ruby: &Ruby, case_id: String, instance: Value) -> Result<Vec<Strin
 }
 
 #[allow(clippy::needless_pass_by_value)]
-fn evaluate(ruby: &Ruby, case_id: String, instance: Value) -> Result<Option<String>, Error> {
+fn evaluate(ruby: &Ruby, case_id: String, instance: Value) -> Result<String, Error> {
     (entry(ruby, &case_id)?.evaluate)(&instance)
 }
 

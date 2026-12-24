@@ -15,6 +15,8 @@ fn name_str(name: impl ToTokens) -> TokenStream {
 }
 
 impl ValueEmitter for MagnusEmitter {
+    const SELF_CONTAINING: bool = true;
+
     fn node_param(lifetime: Option<TokenStream>) -> TokenStream {
         if let Some(lifetime) = lifetime {
             quote! { __Value<#lifetime> }

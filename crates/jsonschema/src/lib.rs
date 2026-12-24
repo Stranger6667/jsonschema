@@ -4048,6 +4048,121 @@ pub mod __private {
             }
         }
     }
+    /// How deep generated code nests through `$ref` cycles, for representations where a value can
+    /// contain itself. A run counts the nesting only; past the limit it stops, and starts over
+    /// with every such `$ref` guarded against validating an instance inside itself.
+    pub mod nesting {
+        use std::{
+            cell::{Cell, RefCell},
+            thread::LocalKey,
+        };
+
+        type Marks = RefCell<Vec<(usize, usize)>>;
+
+        /// Past what documents nest, and well within the stack of a small thread.
+        const LIMIT: u32 = 128;
+        /// A stopped run's count, which stays above `LIMIT` as the run unwinds.
+        const STOPPED: u32 = 1 << 30;
+        /// The count an exact run starts from.
+        const EXACT: u32 = 1 << 31;
+
+        std::thread_local! {
+            static LEVEL: Level = const { Level(Cell::new(0)) };
+        }
+
+        /// How deep the current run on this thread is.
+        pub struct Level(Cell<u32>);
+
+        /// Runs `f` with the level. Generated code passes it down the `$ref` calls, as looking the
+        /// thread-local up again at each costs more than the rest of the count.
+        #[inline]
+        pub fn with<T>(f: impl FnOnce(&Level) -> T) -> T {
+            LEVEL.with(f)
+        }
+
+        impl Level {
+            /// `check` one level deeper, called with whether the run is an exact one. A stopped
+            /// run goes no further, and its result is dropped: `stopped` stands for the check's.
+            #[inline]
+            pub fn nested(&self, stopped: bool, mut check: impl FnMut(bool) -> bool) -> bool {
+                let level = self.0.get();
+                if level >= LIMIT {
+                    return if self.goes_past_limit() {
+                        check(true)
+                    } else {
+                        stopped
+                    };
+                }
+                self.0.set(level + 1);
+                let result = check(false);
+                self.0.set(self.0.get() - 1);
+                result
+            }
+
+            #[cold]
+            #[inline(never)]
+            fn goes_past_limit(&self) -> bool {
+                let exact = self.is_exact();
+                if !exact {
+                    self.0.set(STOPPED);
+                }
+                exact
+            }
+
+            #[inline]
+            #[must_use]
+            pub fn is_exact(&self) -> bool {
+                self.0.get() == EXACT
+            }
+        }
+
+        /// Puts `mark` on `marks`, or returns `false` when it is there: the instance is being
+        /// validated against the target already.
+        #[cold]
+        #[inline(never)]
+        #[must_use]
+        pub fn mark(marks: &'static LocalKey<Marks>, mark: (usize, usize)) -> bool {
+            marks.with_borrow_mut(|marks| {
+                let entered = !marks.contains(&mark);
+                if entered {
+                    marks.push(mark);
+                }
+                entered
+            })
+        }
+
+        /// Takes the last mark off.
+        #[cold]
+        #[inline(never)]
+        pub fn unmark(marks: &'static LocalKey<Marks>) {
+            marks.with_borrow_mut(Vec::pop);
+        }
+
+        /// The result of `run`, from an exact run if the first one stopped.
+        #[inline]
+        pub fn run<T>(mut run: impl FnMut() -> T) -> T {
+            let (result, level) = run_from(0, &mut run);
+            if level <= LIMIT {
+                result
+            } else {
+                run_exactly(run)
+            }
+        }
+
+        #[cold]
+        fn run_exactly<T>(run: impl FnOnce() -> T) -> T {
+            run_from(EXACT, run).0
+        }
+
+        /// The result of `run` started at `level`, and the level it ended at. A custom keyword can
+        /// start a run inside another, which goes on from its own level.
+        #[inline]
+        fn run_from<T>(level: u32, run: impl FnOnce() -> T) -> (T, u32) {
+            let outer = with(|current| current.0.replace(level));
+            let result = run();
+            (result, with(|current| current.0.replace(outer)))
+        }
+    }
     /// Results of `$ref` cycles that reach deeper instances, so the keywords that reach one
     /// instance through the same cycle validate it once per run.
     pub mod ref_memo {

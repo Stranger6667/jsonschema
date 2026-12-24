@@ -11,6 +11,8 @@ use crate::context::MethodGates;
 pub(crate) struct Pyo3Emitter;
 
 impl ValueEmitter for Pyo3Emitter {
+    const SELF_CONTAINING: bool = true;
+
     fn node_param(lifetime: Option<TokenStream>) -> TokenStream {
         if let Some(lifetime) = lifetime {
             quote! { __Value<#lifetime> }

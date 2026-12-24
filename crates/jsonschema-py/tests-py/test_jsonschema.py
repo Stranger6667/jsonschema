@@ -187,19 +187,37 @@ RECURSIVE_ARRAY_SCHEMA = {
 
 
 # A schema that actually walks the cycle, so the test fails without cycle detection
-def test_recursive_dict():
+def test_recursive_dict(backend):
     instance = {}
     instance["foo"] = instance
-    assert is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
+    assert backend.is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
 
 
-def test_recursive_list():
+def test_recursive_list(backend):
     instance = []
     instance.append(instance)
-    assert is_valid(RECURSIVE_ARRAY_SCHEMA, instance)
+    assert backend.is_valid(RECURSIVE_ARRAY_SCHEMA, instance)
 
 
-def test_recursive_dict_reports_nested_error():
+def test_recursive_dict_through_one_of(backend):
+    schema = {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"}
+    instance = {"a": "b"}
+    instance["c"] = instance
+    assert backend.is_valid(schema, instance)
+    instance["a"] = 1
+    assert not backend.is_valid(schema, instance)
+
+
+def test_recursive_list_through_one_of(backend):
+    schema = {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"}
+    instance = ["a"]
+    instance.append(instance)
+    assert backend.is_valid(schema, instance)
+    instance.append(1)
+    assert not backend.is_valid(schema, instance)
+
+
+def test_recursive_dict_reports_nested_error(backend):
     instance = {"a": {}}
     instance["a"]["b"] = instance
     schema = {
@@ -212,25 +230,25 @@ def test_recursive_dict_reports_nested_error():
         },
         "$ref": "#/$defs/node",
     }
-    assert is_valid(schema, instance)
+    assert backend.is_valid(schema, instance)
     instance["toolong"] = {}
-    assert not is_valid(schema, instance)
+    assert not backend.is_valid(schema, instance)
 
 
 @pytest.mark.parametrize("length", (2, 1000))
-def test_cycle_through_several_levels_stays_valid(length):
+def test_cycle_through_several_levels_stays_valid(backend, length):
     instance = {}
     innermost = instance
     for _ in range(length - 1):
         innermost["next"] = {}
         innermost = innermost["next"]
     innermost["next"] = instance
-    assert is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
+    assert backend.is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
 
 
 # A deep sibling switches the cycle guard to counting before the cycle is entered
 @pytest.mark.parametrize("prefix", (40, 100))
-def test_cycle_after_a_deep_sibling_stays_valid(prefix):
+def test_cycle_after_a_deep_sibling_stays_valid(backend, prefix):
     instance = {}
     node = instance
     for _ in range(prefix):
@@ -249,7 +267,7 @@ def test_cycle_after_a_deep_sibling_stays_valid(prefix):
         innermost["next"] = {}
         innermost = innermost["next"]
     innermost["next"] = target
-    assert is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
+    assert backend.is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
 
 
 def chain(length):
@@ -263,10 +281,10 @@ def chain(length):
 
 # Past the depth where the cycle guard starts counting
 @pytest.mark.parametrize("length", (10, 100))
-def test_self_loop_at_the_end_of_a_chain_stays_valid(length):
+def test_self_loop_at_the_end_of_a_chain_stays_valid(backend, length):
     instance, innermost = chain(length)
     innermost["next"] = innermost
-    assert is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
+    assert backend.is_valid(RECURSIVE_OBJECT_SCHEMA, instance)
 
 
 # Two references are entered for every object on the way down

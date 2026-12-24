@@ -23,7 +23,9 @@ pub(crate) fn compile<E: ValueEmitter>(
             .iter()
             .enumerate()
             .map(|(idx, schema)| {
-                ctx.with_schema_path_segment(&idx.to_string(), |ctx| compile_schema(ctx, schema))
+                ctx.with_schema_path_segment(&idx.to_string(), |ctx| {
+                    ctx.in_own_function(|ctx| compile_schema(ctx, schema))
+                })
             })
             .collect()
     });
@@ -33,25 +35,14 @@ pub(crate) fn compile<E: ValueEmitter>(
 
     let branch_helpers: Vec<_> = compiled
         .iter()
-        .map(|compiled| {
-            ctx.register_branch_helper(
-                compiled.is_valid_token_stream(),
-                compiled.errors.as_token_stream(),
-            )
-        })
+        .map(|branch| ctx.register_branch_helper(branch))
         .collect();
     let schema_path = ctx.schema_path_for_keyword("anyOf");
-    let is_valid_checks: Vec<_> = branch_helpers
-        .iter()
-        .map(|idx| {
-            let ident = format_ident!("is_branch_valid_{}", idx);
-            quote! { #ident(instance) }
-        })
-        .collect();
+    let is_valid_checks = branch_helpers.iter().map(|helper| &helper.is_valid);
     let is_valid = quote! { (#(#is_valid_checks)||*) };
     let branch_collectors: Vec<_> = branch_helpers
         .iter()
-        .map(|idx| format_ident!("collect_branch_errors_{}", idx))
+        .map(|helper| &helper.collect_errors)
         .collect();
     let branch_count = branch_collectors.len();
 

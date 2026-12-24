@@ -12,7 +12,9 @@ use std::{
     sync::Arc,
 };
 
-use jsonschema_graph::{ExclusiveEdges, Keyword, NodeId, Position, SchemaGraph, SharedInstances};
+use jsonschema_graph::{
+    Edge, ExclusiveEdges, Keyword, NodeId, Position, SchemaGraph, SharedInstances,
+};
 use referencing::uri::pointer_reference;
 use serde_json::Value;
 
@@ -29,6 +31,9 @@ pub(crate) struct RefCycles {
     pub(crate) revisited: HashSet<String>,
     /// Targets in cycles that come back to the instance they hold.
     pub(crate) same_instance: HashSet<String>,
+    /// Targets in cycles that some value never ends: those of `same_instance`, and every cycle
+    /// when a value can contain itself.
+    pub(crate) endless: HashSet<String>,
     /// The schema has `$recursiveRef` or `$dynamicRef`, so a target's result can depend on the
     /// dynamic scope it runs in.
     pub(crate) through_scope: bool,
@@ -52,22 +57,27 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
         return RefCycles {
             revisited: HashSet::new(),
             same_instance: HashSet::new(),
+            endless: HashSet::new(),
             through_scope: false,
         };
     };
     let mut discriminators = HashMap::new();
     let revisited =
         graph.memo_points(|node| exclusive_branches(ctx, &graph, node, &mut discriminators));
-    let cycles = graph.components_by(|edge| {
+    let same_instance = cyclic(&graph, |edge| {
         edge.position == Position::Instance && edge.keyword != Keyword::PropertyNames
     });
-    let same_instance: Vec<NodeId> = graph
-        .nodes()
-        .filter(|&node| cycles.is_cyclic(cycles.of(node)))
-        .collect();
+    let same_instance = locations(ctx, &graph, &same_instance);
+    let endless = if E::SELF_CONTAINING {
+        let targets = cyclic(&graph, |edge| edge.keyword != Keyword::PropertyNames);
+        locations(ctx, &graph, &targets)
+    } else {
+        same_instance.clone()
+    };
     let result = RefCycles {
         revisited: locations(ctx, &graph, &revisited),
-        same_instance: locations(ctx, &graph, &same_instance),
+        same_instance,
+        endless,
         through_scope: graph
             .nodes()
             .flat_map(|node| graph.edges(node))
@@ -76,6 +86,15 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
     ctx.current_base_uri = base_uri;
     ctx.draft = draft;
     result
+}
+
+/// The nodes in cycles of the edges `follow` picks.
+fn cyclic(graph: &SchemaGraph<'_>, follow: impl Fn(&Edge<'_>) -> bool) -> Vec<NodeId> {
+    let cycles = graph.components_by(follow);
+    graph
+        .nodes()
+        .filter(|&node| cycles.is_cyclic(cycles.of(node)))
+        .collect()
 }
 
 /// Makes the context resolve references the way a node's own keywords do.

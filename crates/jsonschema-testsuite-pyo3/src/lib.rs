@@ -1,6 +1,8 @@
 use std::{collections::HashMap, sync::LazyLock};
 
-use jsonschema::{json::Pyo3, paths::Location, Evaluation, Keyword, ValidationError, Validator};
+use jsonschema::{
+    json::Pyo3, meta, paths::Location, Draft, Evaluation, Keyword, ValidationError, Validator,
+};
 use pyo3::{
     exceptions::PyKeyError,
     prelude::*,
@@ -15,8 +17,8 @@ pub struct SuiteEntry {
     pub validate: for<'py> fn(&Bound<'py, PyAny>) -> PyResult<Option<String>>,
     pub iter_errors: for<'py> fn(&Bound<'py, PyAny>) -> PyResult<Vec<String>>,
     /// `[generated, runtime]` as JSON, each the `list` and `hierarchical` outputs of a validator
-    /// with the same features and representation; `None` for a schema entry.
-    pub evaluate: for<'py> fn(&Bound<'py, PyAny>) -> PyResult<Option<String>>,
+    /// with the same features and representation; only the generated part for a schema entry.
+    pub evaluate: for<'py> fn(&Bound<'py, PyAny>) -> PyResult<String>,
 }
 
 fn runtime_evaluate(
@@ -34,7 +36,8 @@ fn outputs(evaluation: &Evaluation) -> serde_json::Value {
 
 type KeywordResult<'a> = Result<Box<dyn for<'i> Keyword<'i, Pyo3>>, ValidationError<'a>>;
 
-// Mirror `EvenValidator` and `AllPositiveValidator` in `tests-py/test_keywords.py`.
+// Mirror `EvenValidator`, `AllPositiveValidator` and `ValidSchemaValidator` in
+// `tests-py/test_keywords.py`.
 struct Even(bool);
 
 impl<'i> Keyword<'i, Pyo3> for Even {
@@ -115,6 +118,32 @@ pub(crate) fn all_positive<'a>(
     Ok(Box::new(AllPositive))
 }
 
+struct ValidSchema;
+
+impl<'i> Keyword<'i, Pyo3> for ValidSchema {
+    fn validate(&self, instance: Borrowed<'i, 'i, PyAny>) -> Result<(), ValidationError<'i>> {
+        if self.is_valid(instance) {
+            Ok(())
+        } else {
+            Err(ValidationError::custom("invalid schema"))
+        }
+    }
+
+    fn is_valid(&self, instance: Borrowed<'i, 'i, PyAny>) -> bool {
+        meta::pyo3::is_valid_fn(Draft::Draft202012)(&instance).unwrap_or(false)
+    }
+}
+
+// The keyword factory signature returns a `Result`.
+#[allow(clippy::unnecessary_wraps)]
+pub(crate) fn valid_schema<'a>(
+    _: &'a Map<String, Value>,
+    _: &'a Value,
+    _: Location,
+) -> KeywordResult<'a> {
+    Ok(Box::new(ValidSchema))
+}
+
 testsuite::pyo3_suite!(
     path = "crates/jsonschema/tests/suite",
     drafts = ["draft4", "draft6", "draft7", "draft2019-09", "draft2020-12"]
@@ -152,7 +181,7 @@ fn iter_errors(case_id: &str, instance: &Bound<'_, PyAny>) -> PyResult<Vec<Strin
 }
 
 #[pyfunction]
-fn evaluate(case_id: &str, instance: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
+fn evaluate(case_id: &str, instance: &Bound<'_, PyAny>) -> PyResult<String> {
     (entry(case_id)?.evaluate)(instance)
 }
 

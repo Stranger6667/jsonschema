@@ -37,7 +37,7 @@ mod refs;
 mod regex;
 mod stack_emit;
 
-pub(crate) use expr::CompiledExpr;
+pub(crate) use expr::{counting_nesting, reads_level, CompiledExpr};
 pub(crate) use helpers::DynamicAnchorBinding;
 pub(crate) use keywords::unevaluated::EvaluatedBound;
 
@@ -57,17 +57,18 @@ pub(crate) fn generate_from_config<E: ValueEmitter>(
     let ref_cycles = ref_revisits::ref_cycles(&mut ctx);
     ctx.revisited_ref_targets = ref_cycles.revisited;
     ctx.same_instance_ref_targets = ref_cycles.same_instance;
+    ctx.endless_ref_targets = ref_cycles.endless;
     if ref_cycles.through_scope {
         ctx.ref_results_key = RefResultsKey::InstanceAndScope { calls: 0 };
     }
     let validation_expr = if let Some(pointer) = &config.pointer {
         keywords::ref_::compile_pointer(&mut ctx, pointer)
     } else {
-        // A `$ref` to `#` runs the root's code. On a cycle back to the root's instance, the root
-        // compiles as that target, so references back to it take the target's cycle guard and
+        // A `$ref` to `#` runs the root's code. On a cycle that can be endless, the root compiles
+        // as that target, so references back to it take the target's cycle guard and
         // the root's own `$ref: "#"` applies nothing.
         let root = refs::resolve_ref(&mut ctx, "#").expect("the root resolves");
-        if ctx.closes_same_instance_cycle(&root.location) {
+        if ctx.endless_ref_targets.contains(&root.location) {
             get_or_create_is_valid_fn(
                 &mut ctx,
                 &root.location,

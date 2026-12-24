@@ -2388,7 +2388,7 @@ pub mod generated {
     use crate::{
         compiler::resolve_absolute_location,
         error::ValidationErrorKind,
-        json::Array,
+        json::{Array, NodeIdentity},
         paths::{capture_evaluation_path, write_location, LazyLocation, Location},
         properties::{scan_members, HASHMAP_THRESHOLD},
         validator::EVALUATION_PATH_CACHE_THRESHOLD,
@@ -2959,9 +2959,8 @@ pub mod generated {
         /// `$ref` target's, `Built::root_function` at the root, `None` below a reference through
         /// the dynamic scope.
         function: Option<usize>,
-        /// Each schema a reference through the dynamic scope entered, with the address of its
-        /// instance location.
-        active: Vec<(usize, usize)>,
+        /// Each schema a reference through the dynamic scope entered, with its instance.
+        active: Vec<(usize, Option<NodeIdentity>)>,
         /// The dynamic scope, outermost first: each resource a reference left, and each resource
         /// enclosing an embedded one the evaluation entered.
         scope: Vec<usize>,
@@ -2976,7 +2975,7 @@ pub mod generated {
 
     /// The schemas references through the dynamic scope entered, set aside while a name is
     /// evaluated at its object's location.
-    pub struct ActiveTargets(Vec<(usize, usize)>);
+    pub struct ActiveTargets(Vec<(usize, Option<NodeIdentity>)>);
 
     impl<'e, 'i> Evaluator<'e, 'i> {
         fn new(
@@ -3417,8 +3416,7 @@ pub mod generated {
             position: InstancePosition,
         ) -> EvaluationNode {
             self.enter_reference(unit, landed, pushed);
-            // In-place applicators pass the same location on, so its address identifies it.
-            let entry = (landed, std::ptr::from_ref(location).addr());
+            let entry = (landed, instance.identity());
             let node = if self.active.contains(&entry) {
                 self.reentered(landed, position)
             } else {

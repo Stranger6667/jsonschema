@@ -131,6 +131,20 @@ pub(crate) fn item_predicate(is_valid: &TokenStream) -> TokenStream {
     quote! { |instance| #is_valid }
 }
 
+/// Whether `code` reads the nesting level.
+pub(crate) fn reads_level(code: &TokenStream) -> bool {
+    code.clone().into_iter().any(|token| match token {
+        TokenTree::Ident(ident) => ident == "__level",
+        TokenTree::Group(group) => reads_level(&group.stream()),
+        TokenTree::Punct(_) | TokenTree::Literal(_) => false,
+    })
+}
+
+/// `is_valid` run one level of nesting deeper, with `__exact` bound for it.
+pub(crate) fn counting_nesting(is_valid: &TokenStream) -> TokenStream {
+    quote! { __level.nested(true, |__exact| #is_valid) }
+}
+
 impl CompiledExpr {
     pub(crate) fn always_true() -> Self {
         Self {
@@ -256,6 +270,22 @@ impl CompiledExpr {
             ref_errors: self.ref_errors,
         };
         (check, errors)
+    }
+
+    /// The check with the nesting counted around it. Error functions count at their own `$ref`s.
+    pub(crate) fn counting_nesting(mut self) -> Self {
+        if let IsValidExpr::Expr(is_valid) = &mut self.is_valid {
+            *is_valid = counting_nesting(is_valid);
+        }
+        if let ErrorsBlock::Expr(errors) = &mut self.errors {
+            *errors = quote! {
+                {
+                    let __exact = __level.is_exact();
+                    #errors
+                }
+            };
+        }
+        self
     }
 
     pub(crate) fn with_skips_valid(mut self, skips_valid: bool) -> Self {
