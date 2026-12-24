@@ -141,6 +141,31 @@ fn a_custom_vocabulary_reached_through_a_reference_stays_raw(vocabulary: &Value)
     assert!(matches!(canonical.view(), CanonicalView::Raw(_)));
 }
 
+#[test_case("https://json-schema.org/draft/2019-09/schema"; "draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema"; "draft 2020-12")]
+fn a_reference_below_a_custom_meta_schema_reads_the_vocabularies_of_its_draft(draft: &str) {
+    let dialect = "https://example.com/dialect";
+    let registry = Registry::new()
+        .add(dialect, json!({"$schema": draft, "$id": dialect}))
+        .expect("the dialect URI is valid")
+        .prepare()
+        .expect("the dialect registry prepares");
+
+    let canonicalize = |meta_schema: &str| {
+        options()
+            .with_registry(&registry)
+            .canonicalize(&json!({
+                "$schema": draft,
+                "$defs": {"value": {"$schema": meta_schema, "allOf": [{"type": "string"}]}},
+                "$ref": "#/$defs/value/allOf/0"
+            }))
+            .expect("canonicalizes")
+            .to_json_schema()
+    };
+
+    assert_eq!(canonicalize(dialect), canonicalize(draft));
+}
+
 #[test_case(
     &json!({"$schema": "https://example.com/not-a-dialect", "type": "string"}),
     RawReason::UnknownDialect,

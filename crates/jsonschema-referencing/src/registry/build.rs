@@ -3,6 +3,7 @@
 //! [`StoredResource`] holds a borrowed, owned or shared ([`Arc<Value>`]) document.
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, VecDeque},
     num::NonZeroUsize,
     sync::Arc,
@@ -29,7 +30,7 @@ use crate::{
 };
 
 use super::{
-    index::{Index, IndexedResource},
+    index::{CustomDrafts, Index, IndexedResource},
     input::PendingResource,
 };
 
@@ -221,7 +222,7 @@ struct IgnoredBranches {
 
 impl CrawlState {
     /// Queue `references` to be resolved as `$ref`s of added resources are.
-    fn record_references(&mut self, references: Vec<Uri<String>>) {
+    fn record_references(&mut self, references: impl IntoIterator<Item = Uri<String>>) {
         for reference in references {
             self.external
                 .insert((reference.to_string(), reference, ReferenceKind::DollarRef));
@@ -255,11 +256,70 @@ impl CrawlState {
     }
 }
 
+/// Reads the drafts of subschemas.
+#[derive(Clone, Copy)]
+struct Drafts<'s> {
+    custom: &'s CustomDrafts,
+    /// Custom meta-schemas met before the draft they build on is known. `None` where a `$schema`
+    /// is not retrieved.
+    unsettled: Option<&'s RefCell<Vec<String>>>,
+}
+
+impl<'s> Drafts<'s> {
+    fn recording(index: &'s Index<'_>, unsettled: &'s RefCell<Vec<String>>) -> Self {
+        Self {
+            custom: &index.custom_drafts,
+            unsettled: Some(unsettled),
+        }
+    }
+
+    /// The draft of `schema`, which a schema in `draft` encloses.
+    #[inline]
+    fn detect(self, draft: Draft, schema: &Value) -> Draft {
+        match draft.detect(schema) {
+            Draft::Unknown => match declared_meta_schema(schema) {
+                Some(declared) => self.of_custom_meta_schema(declared),
+                None => Draft::Unknown,
+            },
+            draft => draft,
+        }
+    }
+
+    #[inline]
+    fn of_meta_schema(self, declared: &str) -> Draft {
+        match Draft::from_schema_uri(declared) {
+            Draft::Unknown => self.of_custom_meta_schema(declared),
+            draft => draft,
+        }
+    }
+
+    #[cold]
+    fn of_custom_meta_schema(self, declared: &str) -> Draft {
+        if let Some(draft) = bundled_meta_schema_draft(declared) {
+            return draft;
+        }
+        let Some(uri) = meta_schema_uri(declared) else {
+            return Draft::Unknown;
+        };
+        if let Some(draft) = self.custom.get(&uri) {
+            return draft.unwrap_or(Draft::Unknown);
+        }
+        if let Some(unsettled) = self.unsettled {
+            unsettled.borrow_mut().push(declared.to_owned());
+        }
+        Draft::Unknown
+    }
+}
+
 struct BuildState<'a> {
     queue: VecDeque<CrawlTask<'a>>,
     custom_metaschemas: Vec<String>,
-    /// The draft each custom meta-schema builds on, `None` when it cannot be found.
-    custom_drafts: AHashMap<Uri<String>, Option<Draft>>,
+    /// Everything stored so far, to index again once more drafts are settled.
+    added: Vec<Added<'a>>,
+    /// References to resolve as `$ref`s of added resources are.
+    references: Vec<Uri<String>>,
+    /// Custom meta-schemas of subschemas met before the draft they build on is known.
+    unsettled: RefCell<Vec<String>>,
     index: Index<'a>,
     crawl: CrawlState,
     /// The state of crawls that index what is below an ignored `$id`.
@@ -275,15 +335,30 @@ impl<'a> BuildState<'a> {
             && self.crawl.deferred_refs.is_empty())
     }
 
+    fn has_unsettled_drafts(&mut self) -> bool {
+        !self.unsettled.get_mut().is_empty()
+    }
+
+    fn drafts(&self) -> Drafts<'_> {
+        Drafts {
+            custom: &self.index.custom_drafts,
+            // The references of an ignored `then` or `else` are not retrieved
+            unsettled: (self.crawl.ignored_depth == 0).then_some(&self.unsettled),
+        }
+    }
+
     fn new(
         baseline: Option<&'a Registry<'a>>,
+        references: Vec<Uri<String>>,
         retrieve_known_draft_meta_schemas: bool,
         skip_ignored_conditionals: bool,
     ) -> Self {
         Self {
             queue: VecDeque::new(),
             custom_metaschemas: Vec::new(),
-            custom_drafts: AHashMap::new(),
+            added: Vec::new(),
+            references,
+            unsettled: RefCell::new(Vec::new()),
             index: Index::default(),
             crawl: CrawlState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals),
             indexing_only: None,
@@ -313,6 +388,7 @@ pub(super) fn index_resources<'a>(
 ) -> Result<(Vec<String>, Index<'a>), Error> {
     let mut state = BuildState::new(
         baseline,
+        references,
         retrieve_known_draft_meta_schemas,
         skip_ignored_conditionals,
     );
@@ -328,7 +404,9 @@ pub(super) fn index_resources<'a>(
     );
     let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
-    state.crawl.record_references(references);
+    state
+        .crawl
+        .record_references(state.references.iter().cloned());
     fetch_and_index(
         &mut state,
         documents,
@@ -356,6 +434,7 @@ pub(super) async fn index_resources_async<'a>(
 ) -> Result<(Vec<String>, Index<'a>), Error> {
     let mut state = BuildState::new(
         baseline,
+        references,
         retrieve_known_draft_meta_schemas,
         skip_ignored_conditionals,
     );
@@ -372,7 +451,9 @@ pub(super) async fn index_resources_async<'a>(
     .await;
     let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
-    state.crawl.record_references(references);
+    state
+        .crawl
+        .record_references(state.references.iter().cloned());
     fetch_and_index_async(
         &mut state,
         documents,
@@ -391,7 +472,7 @@ pub(super) fn build_index_from_stored<'a>(
     documents: &ResourceStore<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Index<'a>, Error> {
-    let mut state = BuildState::new(None, true, false);
+    let mut state = BuildState::new(None, Vec::new(), true, false);
     let mut known_resources = KnownResources::default();
 
     for (doc_uri, document) in documents {
@@ -450,7 +531,21 @@ fn fetch_and_index<'a>(
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
     while state.has_pending_work() {
-        flush_pending(state, documents, known_resources, resolution_cache)?;
+        let flushed = flush_pending(state, documents, known_resources, resolution_cache);
+        if state.has_unsettled_drafts() {
+            let mut retrieved = Vec::new();
+            settle_drafts(
+                &mut retrieved,
+                documents,
+                state,
+                resolution_cache,
+                default_draft,
+                retriever,
+            );
+            index_again(retrieved, documents, known_resources, state);
+            continue;
+        }
+        flushed?;
         fetch_external_resources(
             state,
             documents,
@@ -475,7 +570,22 @@ async fn fetch_and_index_async<'a>(
     retriever: &dyn crate::AsyncRetrieve,
 ) -> Result<(), Error> {
     while state.has_pending_work() {
-        flush_pending(state, documents, known_resources, resolution_cache)?;
+        let flushed = flush_pending(state, documents, known_resources, resolution_cache);
+        if state.has_unsettled_drafts() {
+            let mut retrieved = Vec::new();
+            settle_drafts_async(
+                &mut retrieved,
+                documents,
+                state,
+                resolution_cache,
+                default_draft,
+                retriever,
+            )
+            .await;
+            index_again(retrieved, documents, known_resources, state);
+            continue;
+        }
+        flushed?;
         fetch_external_resources_async(
             state,
             documents,
@@ -488,6 +598,36 @@ async fn fetch_and_index_async<'a>(
     }
 
     finalize_index(state, documents, known_resources, resolution_cache)
+}
+
+/// Index everything stored so far and `retrieved` again. What the crawl found below a subschema
+/// is wrong until the draft of the subschema is settled.
+#[cold]
+fn index_again<'a>(
+    retrieved: Vec<Added<'a>>,
+    documents: &mut ResourceStore<'a>,
+    known_resources: &mut KnownResources,
+    state: &mut BuildState<'a>,
+) {
+    let mut fresh = BuildState::new(
+        state.baseline,
+        std::mem::take(&mut state.references),
+        state.crawl.retrieve_known_draft_meta_schemas,
+        state.crawl.skip_ignored_conditionals,
+    );
+    fresh.custom_metaschemas = std::mem::take(&mut state.custom_metaschemas);
+    fresh.index.custom_drafts = std::mem::take(&mut state.index.custom_drafts);
+    let mut added = std::mem::take(&mut state.added);
+    added.extend(retrieved);
+    *state = fresh;
+    *known_resources = state
+        .baseline
+        .map(|baseline| baseline.known_resources.clone())
+        .unwrap_or_default();
+    enqueue_resources(added, documents, known_resources, state);
+    state
+        .crawl
+        .record_references(state.references.iter().cloned());
 }
 
 /// The draft of a retrieved meta-schema without `$schema`. `Draft::Unknown` in place of a draft
@@ -619,13 +759,14 @@ fn enqueue_resources<'a>(
     known_resources: &mut KnownResources,
     state: &mut BuildState<'a>,
 ) {
-    for Added {
-        key,
-        draft,
-        document,
-        base_uri,
-    } in added
-    {
+    for resource in added {
+        let Added {
+            key,
+            draft,
+            document,
+            base_uri,
+        } = resource.clone();
+        state.added.push(resource);
         documents.insert(Arc::clone(&key), Arc::clone(&document));
         known_resources.insert((*key).clone());
 
@@ -682,6 +823,7 @@ fn enqueue_resources<'a>(
 }
 
 /// A resource added to the registry or retrieved, before it is indexed.
+#[derive(Clone)]
 struct Added<'a> {
     key: Arc<Uri<String>>,
     draft: Draft,
@@ -702,12 +844,20 @@ impl Added<'_> {
     }
 }
 
-fn declared_meta_schema(schema: &Value) -> Option<&str> {
+/// The URI of the meta-schema that `declared`, a `$schema`, names.
+pub(super) fn meta_schema_uri(declared: &str) -> Option<Uri<String>> {
+    let mut uri = uri::from_str(declared).ok()?;
+    uri.set_fragment(None);
+    Some(uri)
+}
+
+pub(super) fn declared_meta_schema(schema: &Value) -> Option<&str> {
     schema.get("$schema").and_then(Value::as_str)
 }
 
-/// Give each resource in `added` with a custom meta-schema the draft that meta-schema builds on.
-/// Meta-schemas retrieved on the way are appended to `added`.
+/// Give each resource in `added` with a custom meta-schema the draft that meta-schema builds on,
+/// and find the drafts of the custom meta-schemas that subschemas name. Meta-schemas retrieved on
+/// the way are appended to `added`.
 ///
 /// What identifies a schema depends on its draft, so this comes before indexing.
 fn settle_drafts<'a>(
@@ -725,7 +875,7 @@ fn settle_drafts<'a>(
         match retriever.retrieve(&uri) {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
             Err(_) => {
-                state.custom_drafts.insert(uri, None);
+                state.index.custom_drafts.insert(uri, None);
             }
         }
     }
@@ -748,14 +898,15 @@ async fn settle_drafts_async<'a>(
         match retriever.retrieve(&uri).await {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
             Err(_) => {
-                state.custom_drafts.insert(uri, None);
+                state.index.custom_drafts.insert(uri, None);
             }
         }
     }
 }
 
-/// Settle the drafts of `added` from the index `settled` on, up to the first resource that needs
-/// a meta-schema to be retrieved, and return the URI of that meta-schema.
+/// Settle the drafts of `added` from the index `settled` on, then those of the custom meta-schemas
+/// that subschemas name, up to the first that needs a meta-schema to be retrieved, and return the
+/// URI of that meta-schema.
 fn next_missing_meta_schema<'a>(
     added: &mut [Added<'a>],
     settled: &mut usize,
@@ -764,9 +915,10 @@ fn next_missing_meta_schema<'a>(
     resolution_cache: &mut UriCache,
 ) -> Option<Uri<String>> {
     while let Some(resource) = added.get(*settled) {
-        if resource.draft == Draft::Unknown && resource.base_uri.is_none() {
-            let contents = resource.document.contents();
-            match underlying_draft(contents, added, documents, state, resolution_cache) {
+        let declared = declared_meta_schema(resource.document.contents())
+            .filter(|_| resource.draft == Draft::Unknown && resource.base_uri.is_none());
+        if let Some(declared) = declared {
+            match underlying_draft(declared, added, documents, state, resolution_cache) {
                 Ok(Some(draft)) => {
                     let resource = &mut added[*settled];
                     resource.draft = draft;
@@ -786,24 +938,34 @@ fn next_missing_meta_schema<'a>(
         }
         *settled += 1;
     }
+    while let Some(declared) = state.unsettled.get_mut().pop() {
+        match underlying_draft(&declared, added, documents, state, resolution_cache) {
+            Ok(draft) => {
+                if let Some(uri) = meta_schema_uri(&declared) {
+                    state.index.custom_drafts.insert(uri, draft);
+                }
+            }
+            Err(missing) => {
+                state.unsettled.get_mut().push(declared);
+                return Some(missing);
+            }
+        }
+    }
     None
 }
 
-/// The draft at the end of the chain of meta-schemas that starts with the `$schema` of `schema`,
+/// The draft at the end of the chain of meta-schemas that starts with the `$schema` `declared`,
 /// `None` when the chain does not lead to one, or the URI of a meta-schema to retrieve.
 fn underlying_draft<'a>(
-    schema: &Value,
+    declared: &str,
     added: &[Added<'a>],
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<Draft>, Uri<String>> {
     let mut chain: Vec<Uri<String>> = Vec::new();
-    let mut current = schema;
+    let mut declared = declared;
     let draft = loop {
-        let Some(declared) = declared_meta_schema(current) else {
-            break None;
-        };
         let known = match Draft::from_schema_uri(declared) {
             Draft::Unknown => bundled_meta_schema_draft(declared),
             draft => Some(draft),
@@ -811,11 +973,10 @@ fn underlying_draft<'a>(
         if known.is_some() {
             break known;
         }
-        let Ok(mut uri) = uri::from_str(declared) else {
+        let Some(uri) = meta_schema_uri(declared) else {
             break None;
         };
-        uri.set_fragment(None);
-        if let Some(draft) = state.custom_drafts.get(&uri) {
+        if let Some(draft) = state.index.custom_drafts.get(&uri) {
             break *draft;
         }
         if chain.contains(&uri) {
@@ -834,7 +995,7 @@ fn underlying_draft<'a>(
             .or_else(|| state.index.resources.get(&uri)?.resolve())
             .or_else(|| state.baseline?.resource_by_uri(&uri))
             .or_else(|| {
-                added.iter().find_map(|other| {
+                added.iter().chain(&state.added).find_map(|other| {
                     embedded_resource(
                         other.document.contents(),
                         &other.key,
@@ -858,10 +1019,13 @@ fn underlying_draft<'a>(
         if resource.draft() != Draft::Unknown {
             break Some(resource.draft());
         }
-        current = resource.contents();
+        let Some(next) = declared_meta_schema(resource.contents()) else {
+            break None;
+        };
+        declared = next;
     };
     for uri in chain {
-        state.custom_drafts.insert(uri, draft);
+        state.index.custom_drafts.insert(uri, draft);
     }
     Ok(draft)
 }
@@ -1156,6 +1320,7 @@ fn activate_referenced_branches(
         has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
     };
+    let drafts = Drafts::recording(&registry.index, &state.unsettled);
     let mut unresolved = Vec::new();
     let result = (|| {
         let mut activated = false;
@@ -1174,6 +1339,7 @@ fn activate_referenced_branches(
             };
             ignored.looked_up_targets.insert(target);
             let (contents, resolver, draft) = resolved.into_inner();
+            let draft = drafts.detect(draft, contents);
             let Some(doc_key) = ignored.owners.get(&schema_ptr(contents)).cloned() else {
                 continue;
             };
@@ -1192,6 +1358,7 @@ fn activate_referenced_branches(
                 &mut state.crawl,
                 resolution_cache,
                 draft,
+                drafts,
                 &doc_key,
                 &mut visited,
             )?;
@@ -1217,6 +1384,7 @@ fn process_deferred_refs<'a>(
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'a>,
 ) -> Result<(), Error> {
+    let drafts = Drafts::recording(&state.index, &state.unsettled);
     while !state.crawl.deferred_refs.is_empty() {
         let batch = std::mem::take(&mut state.crawl.deferred_refs);
         for PendingLocalRef {
@@ -1270,6 +1438,7 @@ fn process_deferred_refs<'a>(
                         &doc_key,
                         baseline,
                         &state.index,
+                        drafts,
                         &mut state.crawl,
                         resolution_cache,
                     )?;
@@ -1278,7 +1447,9 @@ fn process_deferred_refs<'a>(
             };
             // A target under subschema keywords only (e.g. `#/definitions/Foo`) was walked by
             // the crawl of the document root, which already recorded its references.
-            if openapi_base.is_none() && is_crawled_path(root, document_draft, &pointer_path) {
+            if openapi_base.is_none()
+                && is_crawled_path(root, document_draft, &pointer_path, drafts)
+            {
                 continue;
             }
             let Some(DeferredTarget {
@@ -1292,6 +1463,7 @@ fn process_deferred_refs<'a>(
                 &pointer_path,
                 document_draft,
                 openapi_base,
+                drafts,
                 resolution_cache,
             )?
             else {
@@ -1303,6 +1475,7 @@ fn process_deferred_refs<'a>(
                 &mut state.crawl,
                 resolution_cache,
                 draft,
+                drafts,
                 &doc_key,
                 visited_local_refs,
             )?;
@@ -1319,6 +1492,7 @@ fn record_refs_in_embedded_target(
     document_root_uri: &Arc<Uri<String>>,
     baseline: Option<&Registry<'_>>,
     index: &Index<'_>,
+    drafts: Drafts<'_>,
     crawl: &mut CrawlState,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
@@ -1334,7 +1508,7 @@ fn record_refs_in_embedded_target(
     else {
         return Ok(());
     };
-    if is_crawled_path(resource.contents(), resource.draft(), pointer_path) {
+    if is_crawled_path(resource.contents(), resource.draft(), pointer_path, drafts) {
         return Ok(());
     }
     let Some(DeferredTarget {
@@ -1350,6 +1524,7 @@ fn record_refs_in_embedded_target(
             contents: resource.contents(),
         },
         Some(rest),
+        drafts,
         resolution_cache,
     )?
     else {
@@ -1361,6 +1536,7 @@ fn record_refs_in_embedded_target(
         crawl,
         resolution_cache,
         draft,
+        drafts,
         document_root_uri,
         &mut VisitedLocalRefs::new(),
     )
@@ -1404,7 +1580,9 @@ fn fetch_external_resources<'a>(
     for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
-        if kind == ReferenceKind::DollarSchema && state.custom_drafts.contains_key(&fragmentless) {
+        if kind == ReferenceKind::DollarSchema
+            && state.index.custom_drafts.contains_key(&fragmentless)
+        {
             continue;
         }
         if !known_resources.contains(&fragmentless) {
@@ -1462,7 +1640,12 @@ fn defer_known_target(
     }
     let document_root_uri = match documents.get_key_value(&fragmentless) {
         Some((key, document)) if document.retrieved => {
-            if !is_crawled_path(document.contents(), document.draft(), &pointer) {
+            if !is_crawled_path(
+                document.contents(),
+                document.draft(),
+                &pointer,
+                state.drafts(),
+            ) {
                 enqueue_reference_target(pointer, key, document.draft(), &mut state.queue);
             }
             return;
@@ -1499,7 +1682,9 @@ async fn fetch_external_resources_async<'a>(
     for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
-        if kind == ReferenceKind::DollarSchema && state.custom_drafts.contains_key(&fragmentless) {
+        if kind == ReferenceKind::DollarSchema
+            && state.index.custom_drafts.contains_key(&fragmentless)
+        {
             continue;
         }
         if !known_resources.contains(&fragmentless) {
@@ -1626,7 +1811,7 @@ fn crawl_schema<'v: 'd, 'd>(
     let Some(object) = subschema.as_object() else {
         return Ok(());
     };
-    let (draft, analysis) = analyze_child(draft, object, depth != 0);
+    let (draft, analysis) = analyze_child(draft, object, depth != 0, crawl.state.drafts());
     if analysis.meta_schema.is_some() {
         index_nested_dialect(
             subschema,
@@ -1698,7 +1883,7 @@ fn crawl_schema<'v: 'd, 'd>(
                     in_ignored_branch: crawl.state.crawl.ignored_depth > 0,
                     base: Arc::clone(&base),
                     subschema: child,
-                    draft: child_draft.detect(child),
+                    draft: crawl.state.drafts().detect(child_draft, child),
                 });
                 Ok(())
             } else {
@@ -1721,7 +1906,7 @@ fn crawl_schema<'v: 'd, 'd>(
                     in_ignored_branch: false,
                     base: Arc::clone(&base),
                     subschema: child,
-                    draft: child_draft.detect(child),
+                    draft: crawl.state.drafts().detect(child_draft, child),
                 });
                 Ok(())
             } else {
@@ -1855,7 +2040,7 @@ fn crawl_owned_schema<'r, 'doc>(
         return Ok(());
     };
     let is_document_root = position == SchemaPosition::DocumentRoot;
-    let (draft, analysis) = analyze_child(draft, object, depth != 0);
+    let (draft, analysis) = analyze_child(draft, object, depth != 0, state.drafts());
     if analysis.meta_schema.is_some() {
         index_nested_dialect(
             subschema,
@@ -1935,7 +2120,7 @@ fn crawl_owned_schema<'r, 'doc>(
                         in_ignored_branch: state.crawl.ignored_depth > 0,
                         base: Arc::clone(&base),
                         subschema: child_value,
-                        draft: child_draft.detect(child_value),
+                        draft: state.drafts().detect(child_draft, child_value),
                         pointer: absolute_pointer(base_pointer, child_path),
                     });
                     Ok(())
@@ -1969,7 +2154,7 @@ fn crawl_owned_schema<'r, 'doc>(
                         in_ignored_branch: false,
                         base: Arc::clone(&base),
                         subschema: child_value,
-                        draft: child_draft.detect(child_value),
+                        draft: state.drafts().detect(child_draft, child_value),
                         pointer: absolute_pointer(base_pointer, child_path),
                     });
                     Ok(())
@@ -2032,15 +2217,16 @@ fn index_nested_dialect(
 // Children arrive with their parent's draft; a child's own `$schema` switches it. Entry nodes
 // (depth 0) already carry the draft their caller settled on, which may be a forced override.
 #[inline]
-fn analyze_child(
+fn analyze_child<'v>(
     draft: Draft,
-    object: &serde_json::Map<String, Value>,
+    object: &'v serde_json::Map<String, Value>,
     inherited: bool,
-) -> (Draft, crate::spec::ObjectAnalysis<'_>) {
+    drafts: Drafts<'_>,
+) -> (Draft, crate::spec::ObjectAnalysis<'v>) {
     let analysis = draft.analyze_object(object);
     if inherited {
         if let Some(meta_schema) = analysis.meta_schema {
-            let own = Draft::from_schema_uri(meta_schema);
+            let own = drafts.of_meta_schema(meta_schema);
             if own != draft {
                 return (own, own.analyze_object(object));
             }
@@ -2102,6 +2288,12 @@ fn record_refs<'doc>(
             && (reference.starts_with("https://json-schema.org/draft/")
                 || reference.starts_with("http://json-schema.org/draft-"))
         {
+            // One of the meta-schemas that make up a draft may name vocabularies of its own
+            if Draft::from_schema_uri(reference) == Draft::Unknown {
+                if let Some(draft) = bundled_meta_schema_draft(reference) {
+                    crawl.referenced_meta_schema_drafts.insert(draft);
+                }
+            }
             continue;
         }
         if is_local {
@@ -2244,6 +2436,7 @@ fn record_refs_recursive<'doc>(
     crawl: &mut CrawlState,
     resolution_cache: &mut UriCache,
     draft: Draft,
+    drafts: Drafts<'_>,
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -2255,6 +2448,7 @@ fn record_refs_recursive<'doc>(
         crawl,
         resolution_cache,
         draft,
+        drafts,
         doc_key,
         visited_refs,
         0,
@@ -2272,6 +2466,7 @@ fn record_refs_recursive<'doc>(
             crawl,
             resolution_cache,
             draft,
+            drafts,
             doc_key,
             visited_refs,
             0,
@@ -2288,6 +2483,7 @@ fn record_refs_in_schema<'doc>(
     crawl: &mut CrawlState,
     resolution_cache: &mut UriCache,
     draft: Draft,
+    drafts: Drafts<'_>,
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
     depth: usize,
@@ -2317,7 +2513,7 @@ fn record_refs_in_schema<'doc>(
         if crawl.skip_ignored_conditionals && spec::is_ignored_conditional_branch(object, key) {
             return Ok(());
         }
-        let child_draft = child_draft.detect(child);
+        let child_draft = drafts.detect(child_draft, child);
         let child_base = match enter_id(base, child_draft, child, resolution_cache) {
             Ok(child_base) => child_base,
             Err(_) if is_urn(base) => return Ok(()),
@@ -2337,6 +2533,7 @@ fn record_refs_in_schema<'doc>(
             crawl,
             resolution_cache,
             child_draft,
+            drafts,
             doc_key,
             visited_refs,
             depth + 1,
@@ -2383,6 +2580,7 @@ fn crawl_reference_target<'r, 'doc>(
         pointer_path,
         document_draft,
         None,
+        state.drafts(),
         resolution_cache,
     )?
     else {
@@ -2519,6 +2717,7 @@ fn resolve_deferred_target<'a>(
     pointer_path: &str,
     document_draft: Draft,
     openapi_base_uri: Option<&Arc<Uri<String>>>,
+    drafts: Drafts<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<DeferredTarget<'a>>, Error> {
     let mut contents = document_root;
@@ -2545,6 +2744,7 @@ fn resolve_deferred_target<'a>(
             contents,
         },
         rest,
+        drafts,
         resolution_cache,
     )
 }
@@ -2553,6 +2753,7 @@ fn resolve_deferred_target<'a>(
 fn follow_pointer<'a>(
     start: DeferredTarget<'a>,
     rest: Option<&str>,
+    drafts: Drafts<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<DeferredTarget<'a>>, Error> {
     let DeferredTarget {
@@ -2582,7 +2783,7 @@ fn follow_pointer<'a>(
         contents = next;
         enclosing_base = Arc::clone(&base);
         if draft.is_subschema(&segments) {
-            let own = draft.detect(contents);
+            let own = drafts.detect(draft, contents);
             let own_base = enter_id(&base, own, contents, resolution_cache)?;
             // Keyword positions count from the innermost resource or `$schema`, in its draft.
             if own_base != base || own != draft {
@@ -2618,7 +2819,12 @@ fn enter_id(
 /// with the base URI and draft `resolve_deferred_target` computes for it: every step enters a
 /// subschema keyword of the enclosing schema the way `Draft::walk_children` does, and no
 /// container of subschemas has a `$schema` or an id.
-fn is_crawled_path(root: &Value, root_draft: Draft, pointer_path: &str) -> bool {
+fn is_crawled_path(
+    root: &Value,
+    root_draft: Draft,
+    pointer_path: &str,
+    drafts: Drafts<'_>,
+) -> bool {
     let Some(rest) = pointer_path.strip_prefix('/') else {
         return pointer_path.is_empty();
     };
@@ -2648,7 +2854,7 @@ fn is_crawled_path(root: &Value, root_draft: Draft, pointer_path: &str) -> bool 
             _ => return false,
         };
         current = next;
-        let own = draft.detect(current);
+        let own = drafts.detect(draft, current);
         if pending == Children::None {
             draft = own;
         } else if own != draft || draft.id_of(current).is_some() {
@@ -2755,6 +2961,7 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
+    use super::RECURSION_DEPTH_CAP;
     use crate::{
         registry::SPECIFICATIONS, uri::from_str, Anchor, Draft, OpenApi, Registry, RegistryBuilder,
         Resource, Retrieve,
@@ -4756,6 +4963,12 @@ mod tests {
         json!({"$id": META7, "$schema": "http://json-schema.org/draft-07/schema#"})
     }
 
+    fn nested_around_the_depth_cap(schema: &Value) -> Vec<Value> {
+        (RECURSION_DEPTH_CAP - 4..RECURSION_DEPTH_CAP + 4)
+            .map(|depth| (0..depth).fold(schema.clone(), |schema, _| json!({"items": schema})))
+            .collect()
+    }
+
     fn draft_of(registry: &Registry<'_>, uri: &str) -> Draft {
         registry
             .resource_by_uri(&from_str(uri).expect("Valid URI"))
@@ -4830,6 +5043,270 @@ mod tests {
             *requested.lock().expect("No panic while recording"),
             ["http://x/leaf.json"]
         );
+    }
+
+    #[test_case(|subschema| json!({"items": subschema}); "below a keyword")]
+    #[test_case(|subschema| json!({"items": {"$schema": "http://x/chain", "items": subschema}}); "below another custom meta-schema")]
+    #[test_case(|subschema| json!({"items": subschema, "$defs": {META7: meta7()}}); "beside its meta-schema")]
+    #[test_case(|subschema| json!({"$ref": "#/components/a", "components": {"a": {"items": subschema}}}); "in the target of a reference")]
+    #[test_case(|subschema| json!({"then": subschema, "$ref": "#/then"}); "in a branch without a condition")]
+    #[test_case(|subschema| json!({"allOf": [{"$ref": "#/components/a/allOf/0"}], "components": {"a": subschema}}); "below a place only a reference names")]
+    #[test_case(|subschema| json!({"$ref": "#/items/dependentSchemas/a", "items": {"$schema": META7, "dependentSchemas": {"a": subschema}}}); "in a keyword its draft does not have")]
+    #[test_case(|subschema| json!({"allOf": nested_around_the_depth_cap(&subschema)}); "deep")]
+    #[test_case(|subschema| json!({"then": {"allOf": nested_around_the_depth_cap(&subschema)}, "$ref": "#/then"}); "deep in a branch without a condition")]
+    #[test_case(|subschema| json!({"$ref": "#/components/a", "components": {"a": {"allOf": nested_around_the_depth_cap(&subschema)}}}); "deep in the target of a reference")]
+    fn test_prepare_settles_draft_of_subschema(place: fn(Value) -> Value) {
+        // In Draft 7 the `$id` beside `$ref` does not count, so `leaf.json` is next to the document
+        let document = place(json!({
+            "$schema": META7,
+            "allOf": [{"$id": "http://y/other/", "$ref": "leaf.json"}]
+        }));
+        let requested_for = |build: &dyn Fn(RecordingRetriever) -> Result<(), crate::Error>| {
+            let requested = Arc::new(Mutex::new(Vec::new()));
+            let retriever = RecordingRetriever {
+                schemas: AHashMap::from_iter([
+                    ("http://x/leaf.json".to_string(), json!({})),
+                    ("http://x/doc.json".to_string(), document.clone()),
+                    ("http://x/chain".to_string(), json!({"$schema": META7})),
+                    (META7.to_string(), meta7()),
+                ]),
+                requested: Arc::clone(&requested),
+            };
+            build(retriever).expect("Registry should prepare");
+            let mut requested = requested.lock().expect("No panic while recording").clone();
+            requested.retain(|uri| !uri.starts_with("http://x/chain") && uri != META7);
+            requested
+        };
+
+        let borrowed = requested_for(&|retriever| {
+            Registry::new()
+                .retriever(retriever)
+                .add("http://x/doc.json", &document)?
+                .prepare()
+                .map(drop)
+        });
+        let owned = requested_for(&|retriever| {
+            Registry::new()
+                .retriever(retriever)
+                .add("http://x/doc.json", document.clone())?
+                .prepare()
+                .map(drop)
+        });
+        let without_ignored = requested_for(&|retriever| {
+            Registry::new()
+                .retriever(retriever)
+                .skip_ignored_conditionals()
+                .add("http://x/doc.json", &document)?
+                .prepare()
+                .map(drop)
+        });
+        let owned_without_ignored = requested_for(&|retriever| {
+            Registry::new()
+                .retriever(retriever)
+                .skip_ignored_conditionals()
+                .add("http://x/doc.json", document.clone())?
+                .prepare()
+                .map(drop)
+        });
+        let mut retrieved = requested_for(&|retriever| {
+            Registry::new()
+                .retriever(retriever)
+                .add("http://x/root.json", json!({"$ref": "doc.json"}))?
+                .prepare()
+                .map(drop)
+        });
+        retrieved.retain(|uri| uri != "http://x/doc.json");
+
+        for requested in [
+            borrowed,
+            owned,
+            without_ignored,
+            owned_without_ignored,
+            retrieved,
+        ] {
+            assert_eq!(requested, ["http://x/leaf.json"]);
+        }
+    }
+
+    #[test_case(json!({META7: meta7()}), true; "found")]
+    #[test_case(json!({}), false; "not found")]
+    fn test_prepare_requests_the_meta_schema_of_subschemas_once(schemas: Value, is_found: bool) {
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let registry = Registry::new()
+            .retriever(RecordingRetriever {
+                schemas: serde_json::from_value(schemas).expect("Schemas by URI"),
+                requested: Arc::clone(&requested),
+            })
+            .extend([
+                ("http://x/a", json!({"items": {"$schema": META7}})),
+                (
+                    "http://x/b",
+                    json!({"items": {"$schema": META7}, "not": {"$schema": "http://x/meta7#"}}),
+                ),
+            ])
+            .expect("Resources should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        assert_eq!(
+            *requested.lock().expect("No panic while recording"),
+            [META7]
+        );
+        let meta_schema = from_str(META7).expect("Valid URI");
+        assert_eq!(registry.resource_by_uri(&meta_schema).is_some(), is_found);
+    }
+
+    // Draft 2019-09 has no `prefixItems`, so nothing defines the meta-schema of the document
+    #[test_case(&json!({}); "alone")]
+    #[test_case(&json!({"$schema": "http://x/unknown"}); "above another custom meta-schema")]
+    fn test_prepare_requires_the_meta_schema_of_a_document(items: &Value) {
+        let error = Registry::new()
+            .add(
+                "http://x/a",
+                json!({
+                    "$schema": "http://x/meta",
+                    "items": items,
+                    "prefixItems": [{
+                        "$id": "http://x/meta",
+                        "$schema": "https://json-schema.org/draft/2019-09/schema"
+                    }]
+                }),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect_err("Should fail");
+
+        assert_eq!(
+            error.to_string(),
+            "Unknown meta-schema: 'http://x/meta'. Custom meta-schemas must be registered in the registry before use"
+        );
+    }
+
+    // `then` without `if` does not count, so nothing it names is retrieved
+    #[test]
+    fn test_prepare_does_not_request_the_meta_schema_of_an_ignored_branch() {
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        Registry::new()
+            .retriever(RecordingRetriever {
+                schemas: AHashMap::from_iter([(META7.to_string(), meta7())]),
+                requested: Arc::clone(&requested),
+            })
+            .skip_ignored_conditionals()
+            .add("http://x/a", json!({"then": {"$schema": META7}}))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        assert_eq!(
+            *requested.lock().expect("No panic while recording"),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn test_prepare_forgets_what_the_draft_of_a_subschema_does_not_read() {
+        // In Draft 7 the `$id` beside `$ref` does not count, so another document has this URI
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let registry = Registry::new()
+            .retriever(RecordingRetriever {
+                schemas: AHashMap::from_iter([
+                    (META7.to_string(), meta7()),
+                    ("http://x/a".to_string(), json!({"type": "string"})),
+                ]),
+                requested: Arc::clone(&requested),
+            })
+            .add(
+                "http://x/doc.json",
+                json!({
+                    "$ref": "a",
+                    "items": {
+                        "$schema": META7,
+                        "allOf": [{"$id": "a", "$ref": "#/definitions/any"}],
+                    },
+                    "definitions": {"any": {}}
+                }),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        assert_eq!(
+            *requested.lock().expect("No panic while recording"),
+            [META7, "http://x/a"]
+        );
+        let resolver = registry.resolver(from_str("http://x/doc.json").expect("Valid URI"));
+        assert_eq!(
+            resolver.lookup("a").expect("Lookup failed").contents(),
+            &json!({"type": "string"})
+        );
+    }
+
+    #[test]
+    fn test_prepare_follows_references_to_a_document_whose_subschema_has_a_custom_meta_schema() {
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        Registry::new()
+            .retriever(RecordingRetriever {
+                schemas: AHashMap::from_iter([
+                    (META7.to_string(), meta7()),
+                    ("http://x/leaf.json".to_string(), json!({})),
+                    (
+                        "http://x/doc.json".to_string(),
+                        json!({
+                            "items": {"$schema": META7},
+                            "components": {"a": {"$ref": "leaf.json"}}
+                        }),
+                    ),
+                ]),
+                requested: Arc::clone(&requested),
+            })
+            .reference(from_str("http://x/doc.json#/components/a").expect("Valid URI"))
+            .prepare()
+            .expect("Registry should prepare");
+
+        assert_eq!(
+            *requested.lock().expect("No panic while recording"),
+            ["http://x/doc.json", META7, "http://x/leaf.json"]
+        );
+    }
+
+    #[test_case("#/items"; "subschema")]
+    #[test_case("#/items/allOf/0"; "below the subschema")]
+    #[test_case("http://x/named"; "embedded resource")]
+    #[test_case("http://x/named#/allOf/0"; "below the embedded resource")]
+    #[test_case("http://x/named#anchor"; "anchor")]
+    fn test_lookup_gives_the_draft_of_a_custom_meta_schema(reference: &str) {
+        let documents = Registry::new()
+            .extend([
+                (META7, meta7()),
+                (
+                    "http://x/doc.json",
+                    json!({
+                        "items": {"$schema": META7, "allOf": [{}]},
+                        "not": {
+                            "$schema": META7,
+                            "$id": "http://x/named",
+                            "allOf": [{"$id": "#anchor"}]
+                        }
+                    }),
+                ),
+            ])
+            .expect("Resources should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let extended = documents
+            .add("http://x/other.json", json!({}))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        for registry in [&documents, &extended] {
+            let resolver = registry.resolver(from_str("http://x/doc.json").expect("Valid URI"));
+            let (_, _, draft) = resolver
+                .lookup(reference)
+                .expect("Lookup failed")
+                .into_inner();
+            assert_eq!(draft, Draft::Draft7);
+        }
     }
 
     #[test_case(json!({}), &["http://x/meta", "http://x/other"]; "meta-schema that cannot be retrieved")]

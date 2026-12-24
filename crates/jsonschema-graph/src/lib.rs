@@ -471,7 +471,7 @@ impl<'r> Builder<'r> {
         root: &'r Value,
         contents: &'r Value,
     ) -> Result<NodeId, Error> {
-        let child_draft = draft.detect(contents);
+        let child_draft = resolver.detect_draft(draft, contents);
         let resource = child_draft.create_resource_ref(contents);
         // A subschema with its own identifier starts a resource
         let root = if resource.id().is_some() {

@@ -462,7 +462,12 @@ fn exact_values<'a>(
 /// `resolve` returns are already entered.
 fn enter<'a>(resolver: &Resolver<'a>, draft: Draft, schema: &'a Value) -> Option<Resolver<'a>> {
     if schema.get("$schema").is_some()
-        && !is_read_alike(resolver, draft, draft.detect(schema), schema)
+        && !is_read_alike(
+            resolver,
+            draft,
+            resolver.detect_draft(draft, schema),
+            schema,
+        )
     {
         return None;
     }

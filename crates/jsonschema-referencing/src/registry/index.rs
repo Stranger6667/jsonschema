@@ -12,6 +12,9 @@ use crate::{
 
 use super::build::{schema_ptr, StoredResource};
 
+/// The draft each custom meta-schema builds on, `None` when it cannot be found.
+pub(super) type CustomDrafts = AHashMap<Uri<String>, Option<Draft>>;
+
 /// Lookup tables mapping canonical URIs to resources and anchors.
 #[derive(Debug, Clone, Default)]
 pub(super) struct Index<'a> {
@@ -20,6 +23,7 @@ pub(super) struct Index<'a> {
     /// For each subschema whose vocabularies its resource root does not decide, by address, the
     /// `$schema` above it they come from.
     pub(super) nested_dialects: AHashMap<NonZeroUsize, Arc<str>>,
+    pub(super) custom_drafts: CustomDrafts,
     /// Open API documents, by address. Their roots are not schemas.
     pub(super) openapi_documents: AHashSet<NonZeroUsize>,
     /// For each URI of an Open API document, its base URI there.

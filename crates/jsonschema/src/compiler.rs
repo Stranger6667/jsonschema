@@ -687,9 +687,14 @@ impl<'a, F: Json> Context<'a, F> {
         // A `$schema` below the root names its own vocabularies, even in the same draft: a custom
         // meta-schema around it may turn some off.
         let contents = resource.contents();
-        let vocabularies = if draft == self.draft
-            && (draft.declares(&self.vocabularies) || contents.get("$schema").is_none())
-        {
+        let shares_vocabularies = draft == self.draft
+            && match contents.get("$schema").and_then(Value::as_str) {
+                None => true,
+                Some(uri) => {
+                    draft.declares(&self.vocabularies) && Draft::from_schema_uri(uri) == draft
+                }
+            };
+        let vocabularies = if shares_vocabularies {
             self.vocabularies.clone()
         } else {
             let vocabularies = resolver.find_vocabularies(draft, contents);
@@ -718,7 +723,9 @@ impl<'a, F: Json> Context<'a, F> {
         self
     }
     pub(crate) fn as_resource_ref<'r>(&self, contents: &'r Value) -> ResourceRef<'r> {
-        self.draft.detect(contents).create_resource_ref(contents)
+        self.resolver
+            .detect_draft(self.draft, contents)
+            .create_resource_ref(contents)
     }
 
     #[inline]
@@ -1895,9 +1902,11 @@ pub(crate) fn build_validator<F: Json>(
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
 
-    if config.validate_schema && draft != Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
-    }
+    let check = if config.validate_schema {
+        validate_before_registry(draft, schema, config.validate_formats())?
+    } else {
+        MetaSchemaCheck::Done
+    };
 
     let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
     let builder = match config.registry {
@@ -1910,7 +1919,7 @@ pub(crate) fn build_validator<F: Json>(
         .retrieve_known_draft_meta_schemas(config.draft.is_none())
         .skip_ignored_conditionals()
         .prepare()?;
-    build_validator_with_registry(config, schema, draft, &base_uri, &registry)
+    build_validator_with_registry(config, schema, draft, check, &base_uri, &registry)
 }
 
 #[cfg(feature = "resolve-async")]
@@ -1939,9 +1948,11 @@ pub(crate) async fn build_validator_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource_ref = draft.create_resource_ref(schema);
 
-    if config.validate_schema && draft != Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
-    }
+    let check = if config.validate_schema {
+        validate_before_registry(draft, schema, config.validate_formats())?
+    } else {
+        MetaSchemaCheck::Done
+    };
 
     let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource_ref))?;
     let builder = match config.registry {
@@ -1955,7 +1966,7 @@ pub(crate) async fn build_validator_async<F: Json>(
         .skip_ignored_conditionals()
         .async_prepare()
         .await?;
-    build_validator_with_registry(config, schema, draft, &base_uri, &registry)
+    build_validator_with_registry(config, schema, draft, check, &base_uri, &registry)
 }
 
 /// Upper-bound object-node count in `schema`, used to pre-size the per-location node cache.
@@ -1994,14 +2005,14 @@ fn build_validator_with_registry<R, F: Json>(
     config: &ValidationOptions<'_, R, F>,
     schema: &Value,
     draft: Draft,
+    check: MetaSchemaCheck,
     base_uri: &Uri<String>,
     registry: &Registry<'_>,
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let base_uri = normalize_base_uri(registry, base_uri);
-    let detected = draft;
-    let draft = settled_draft(detected, registry, &base_uri)?;
-    if config.validate_schema && detected == Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
+    let draft = settled_draft(draft, registry, &base_uri)?;
+    if check == MetaSchemaCheck::NeedsRegistry {
+        validate_schema(draft, schema, config.validate_formats(), registry)?;
     }
     let resource = draft.create_resource_ref(schema);
     let vocabularies = registry.find_vocabularies(draft, schema);
@@ -2135,42 +2146,81 @@ pub(crate) fn resolve_base_uri(
     }
 }
 
+/// Whether a schema is checked against its meta-schema.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MetaSchemaCheck {
+    Done,
+    /// The schema or one of its subschemas names a custom meta-schema, and the registry knows the
+    /// draft it builds on.
+    NeedsRegistry,
+}
+
+/// [`validate_schema`] for a schema that no registry holds yet.
+pub(crate) fn validate_before_registry(
+    draft: Draft,
+    schema: &Value,
+    validate_formats: Option<bool>,
+) -> Result<MetaSchemaCheck, ValidationError<'static>> {
+    if draft == Draft::Unknown {
+        return Ok(MetaSchemaCheck::NeedsRegistry);
+    }
+    validate_dialects(draft, schema, validate_formats, None)
+}
+
 /// Check `schema` against the meta-schema of `draft`, whose `format`s are left unchecked when
 /// `validate_formats` is `Some(false)`.
 pub(crate) fn validate_schema(
     draft: Draft,
     schema: &Value,
     validate_formats: Option<bool>,
+    registry: &Registry<'_>,
 ) -> Result<(), ValidationError<'static>> {
+    validate_dialects(draft, schema, validate_formats, Some(registry)).map(drop)
+}
+
+fn validate_dialects(
+    draft: Draft,
+    schema: &Value,
+    validate_formats: Option<bool>,
+    registry: Option<&Registry<'_>>,
+) -> Result<MetaSchemaCheck, ValidationError<'static>> {
     // Boolean schemas skip meta-validation, though the Draft 4 meta-schema rejects them
     if schema.is_boolean() {
-        return Ok(());
+        return Ok(MetaSchemaCheck::Done);
     }
 
     if let Some(obj) = schema.as_object() {
         if obj.is_empty() {
-            return Ok(());
+            return Ok(MetaSchemaCheck::Done);
         }
     }
 
+    let nested = NestedDialects::of(draft, schema, registry);
+    if registry.is_none() && nested.names_custom_meta_schema {
+        return Ok(MetaSchemaCheck::NeedsRegistry);
+    }
     let validator = if validate_formats == Some(false) {
         crate::meta::validator_for_draft_without_formats(draft)
     } else {
         crate::meta::validator_for_draft(draft)
     };
-    let Some(split) = split_by_draft(draft, schema) else {
-        return validator
+    let Some(split) = nested.split(schema) else {
+        validator
             .validate(schema)
-            .map_err(ValidationError::to_owned);
+            .map_err(ValidationError::to_owned)?;
+        return Ok(MetaSchemaCheck::Done);
     };
     validator
         .validate(&split.enclosing)
         .map_err(ValidationError::to_owned)?;
     for nested in split.nested {
-        validate_schema(nested.draft, nested.contents, validate_formats)
+        let check = validate_dialects(nested.draft, nested.contents, validate_formats, registry)
             .map_err(|error| error.with_instance_path_prefix(&nested.location))?;
+        if check == MetaSchemaCheck::NeedsRegistry {
+            return Ok(check);
+        }
     }
-    Ok(())
+    Ok(MetaSchemaCheck::Done)
 }
 
 /// A schema and its subschemas whose `$schema` names another draft, each to be validated against
@@ -2189,17 +2239,58 @@ pub(crate) struct NestedSchema<'a> {
 
 /// Splits `schema`, or `None` if all of it is validated against the meta-schema of `draft`.
 pub(crate) fn split_by_draft(draft: Draft, schema: &Value) -> Option<SplitSchema<'_>> {
-    if !declares_nested_schema(schema) {
-        return None;
+    NestedDialects::of(draft, schema, None).split(schema)
+}
+
+/// The subschemas whose `$schema` names a draft other than that of the schema around them.
+#[derive(Default)]
+struct NestedDialects<'a> {
+    subschemas: Vec<(&'a Value, Draft)>,
+    /// Whether a subschema names a meta-schema that leads to no known draft.
+    names_custom_meta_schema: bool,
+}
+
+impl<'a> NestedDialects<'a> {
+    /// `registry` finds the drafts that custom meta-schemas build on.
+    fn of(draft: Draft, schema: &'a Value, registry: Option<&Registry<'_>>) -> Self {
+        let mut nested = Self::default();
+        if declares_nested_schema(schema) {
+            nested.collect(draft, draft, schema, registry);
+        }
+        nested
     }
-    let mut dialects = Vec::new();
-    collect_nested_dialects(draft, draft, schema, &mut dialects);
-    if dialects.is_empty() {
-        return None;
+
+    /// `meta_draft` is the draft whose meta-schema the enclosing schema is validated against.
+    fn collect(
+        &mut self,
+        draft: Draft,
+        meta_draft: Draft,
+        schema: &'a Value,
+        registry: Option<&Registry<'_>>,
+    ) {
+        for subschema in draft.subresources_of(schema) {
+            let own = match registry {
+                Some(registry) => registry.detect_draft(draft, subschema),
+                None => draft.detect(subschema),
+            };
+            if own != meta_draft && own != Draft::Unknown {
+                self.subschemas.push((subschema, own));
+            } else {
+                self.names_custom_meta_schema |= own == Draft::Unknown;
+                self.collect(own, meta_draft, subschema, registry);
+            }
+        }
     }
-    let mut nested = Vec::with_capacity(dialects.len());
-    let enclosing = without_nested_dialects(schema, &dialects, &Location::new(), &mut nested);
-    Some(SplitSchema { enclosing, nested })
+
+    fn split(&self, schema: &'a Value) -> Option<SplitSchema<'a>> {
+        if self.subschemas.is_empty() {
+            return None;
+        }
+        let mut nested = Vec::with_capacity(self.subschemas.len());
+        let enclosing =
+            without_nested_dialects(schema, &self.subschemas, &Location::new(), &mut nested);
+        Some(SplitSchema { enclosing, nested })
+    }
 }
 
 /// Whether `$schema` appears anywhere below the root. This structural scan is several times
@@ -2217,24 +2308,6 @@ fn declares_nested_schema(schema: &Value) -> bool {
     schema
         .as_object()
         .is_some_and(|map| map.values().any(contains_schema_keyword))
-}
-
-/// Subschemas below `schema` whose `$schema` names a draft other than `meta_draft`, the draft whose
-/// meta-schema the enclosing schema is validated against.
-fn collect_nested_dialects<'a>(
-    draft: Draft,
-    meta_draft: Draft,
-    schema: &'a Value,
-    nested: &mut Vec<(&'a Value, Draft)>,
-) {
-    for subschema in draft.subresources_of(schema) {
-        let subschema_draft = draft.detect(subschema);
-        if subschema_draft != meta_draft && subschema_draft != Draft::Unknown {
-            nested.push((subschema, subschema_draft));
-        } else {
-            collect_nested_dialects(subschema_draft, meta_draft, subschema, nested);
-        }
-    }
 }
 
 /// Copy of `value` with every `nested` subschema replaced by `{}`, which every draft accepts.
@@ -2772,7 +2845,7 @@ fn build_validator_at_with_registry<R, F: Json>(
         .lookup(&uri::pointer_reference(pointer))?
         .into_inner();
     if config.validate_schema {
-        validate_schema(draft, target, config.validate_formats())?;
+        validate_schema(draft, target, config.validate_formats(), registry)?;
     }
     let vocabularies = target_resolver.find_vocabularies(draft, target);
     ensure_vocabularies_supported(config, &vocabularies)?;
@@ -2797,14 +2870,14 @@ fn build_validator_map_with_registry<R, F: Json>(
     config: &ValidationOptions<'_, R, F>,
     schema: &Value,
     draft: Draft,
+    check: MetaSchemaCheck,
     base_uri: &Uri<String>,
     registry: &Registry<'_>,
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
     let base_uri = normalize_base_uri(registry, base_uri);
-    let detected = draft;
-    let draft = settled_draft(detected, registry, &base_uri)?;
-    if detected == Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
+    let draft = settled_draft(draft, registry, &base_uri)?;
+    if check == MetaSchemaCheck::NeedsRegistry {
+        validate_schema(draft, schema, config.validate_formats(), registry)?;
     }
     let resource = draft.create_resource_ref(schema);
     let vocabularies = registry.find_vocabularies(draft, schema);
@@ -2821,9 +2894,7 @@ pub(crate) fn build_validator_map<F: Json>(
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
-    if draft != Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
-    }
+    let check = validate_before_registry(draft, schema, config.validate_formats())?;
 
     if let Some(registry) = config.registry {
         let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
@@ -2834,11 +2905,13 @@ pub(crate) fn build_validator_map<F: Json>(
             .retrieve_known_draft_meta_schemas(config.draft.is_none())
             .skip_ignored_conditionals()
             .prepare()?;
-        return build_validator_map_with_registry(config, schema, draft, &base_uri, &registry);
+        return build_validator_map_with_registry(
+            config, schema, draft, check, &base_uri, &registry,
+        );
     }
 
     let (registry, base_uri) = build_registry(config, draft, resource)?;
-    build_validator_map_with_registry(config, schema, draft, &base_uri, &registry)
+    build_validator_map_with_registry(config, schema, draft, check, &base_uri, &registry)
 }
 
 #[cfg(feature = "resolve-async")]
@@ -2849,9 +2922,7 @@ pub(crate) async fn build_validator_map_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource = draft.create_resource_ref(schema);
 
-    if draft != Draft::Unknown {
-        validate_schema(draft, schema, config.validate_formats())?;
-    }
+    let check = validate_before_registry(draft, schema, config.validate_formats())?;
 
     if let Some(registry) = config.registry {
         let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
@@ -2863,9 +2934,11 @@ pub(crate) async fn build_validator_map_async<F: Json>(
             .skip_ignored_conditionals()
             .async_prepare()
             .await?;
-        return build_validator_map_with_registry(config, schema, draft, &base_uri, &registry);
+        return build_validator_map_with_registry(
+            config, schema, draft, check, &base_uri, &registry,
+        );
     }
 
     let (registry, base_uri) = build_registry_async(config, draft, resource).await?;
-    build_validator_map_with_registry(config, schema, draft, &base_uri, &registry)
+    build_validator_map_with_registry(config, schema, draft, check, &base_uri, &registry)
 }

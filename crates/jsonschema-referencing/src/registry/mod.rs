@@ -427,7 +427,7 @@ impl<'a> Registry<'a> {
                         }
                     }
                 }
-                Draft::Unknown.default_vocabularies()
+                draft.default_vocabularies()
             }
             _ => draft.default_vocabularies(),
         }
@@ -515,6 +515,39 @@ impl<'a> Registry<'a> {
         }
         self.baseline
             .and_then(|baseline| baseline.nested_dialect(contents))
+    }
+
+    /// The draft of `schema`, which a schema in `draft` encloses. A custom meta-schema stands for
+    /// the draft it builds on.
+    #[doc(hidden)]
+    #[must_use]
+    #[inline]
+    pub fn detect_draft(&self, draft: Draft, schema: &Value) -> Draft {
+        match draft.detect(schema) {
+            Draft::Unknown => self.custom_draft(schema),
+            draft => draft,
+        }
+    }
+
+    #[cold]
+    fn custom_draft(&self, schema: &Value) -> Draft {
+        let Some(declared) = build::declared_meta_schema(schema) else {
+            return Draft::Unknown;
+        };
+        if let Some(draft) = meta::bundled_meta_schema_draft(declared) {
+            return draft;
+        }
+        let Some(uri) = build::meta_schema_uri(declared) else {
+            return Draft::Unknown;
+        };
+        let mut registry = Some(self);
+        while let Some(current) = registry {
+            if let Some(Some(draft)) = current.index.custom_drafts.get(&uri) {
+                return *draft;
+            }
+            registry = current.baseline;
+        }
+        Draft::Unknown
     }
 
     pub(crate) fn resource_by_uri(&self, uri: &Uri<String>) -> Option<ResourceRef<'_>> {
