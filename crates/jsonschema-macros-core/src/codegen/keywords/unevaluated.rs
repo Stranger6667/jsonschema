@@ -57,8 +57,8 @@ fn compile_branch_guard<E: ValueEmitter>(
     if obj.len() <= 1 && !has_composable_applicators(ctx, obj) {
         return compile_schema(ctx, subschema);
     }
-    let base_uri = resource_base_uri(ctx, obj);
     let dialect = ctx.dialect_of(subschema);
+    let base_uri = ctx.with_dialect_of(obj, |ctx| resource_base_uri(ctx, obj));
     let location = format!(
         "json-schema-guard:{}|{:?}|{:?}|{}",
         base_uri,
@@ -558,7 +558,6 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
         let Value::Object(schema) = subschema.schema else {
             continue;
         };
-        let dialect = subschema.dialect.clone();
         let evaluates_any = ctx.with_schema_env(
             subschema.schema,
             subschema.base_uri,
@@ -586,8 +585,10 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
                     if let Value::Object(nested_object) = nested {
                         pending.push(PendingSubschema {
                             schema: nested,
-                            base_uri: resource_base_uri(ctx, nested_object),
-                            dialect: dialect.clone(),
+                            base_uri: ctx.with_dialect_of(nested_object, |ctx| {
+                                resource_base_uri(ctx, nested_object)
+                            }),
+                            dialect: ctx.dialect_of(nested),
                         });
                     }
                 }
@@ -676,17 +677,19 @@ fn own_evaluated<E: ValueEmitter>(
     false
 }
 
-/// The code `f` gives in the resource `schema` is in. A subschema with an `$id` is a resource of
-/// its own, which that code enters into the dynamic scope of the `kind` stacks.
+/// The code `f` gives in the dialect and the resource `schema` is in. A subschema with an `$id` is
+/// a resource of its own, which that code enters into the dynamic scope of the `kind` stacks.
 fn in_resource_of<'cfg, E: ValueEmitter>(
     ctx: &mut CompileContext<'cfg, E>,
     schema: &Map<String, Value>,
     kind: EvalKind,
     f: impl FnOnce(&mut CompileContext<'cfg, E>) -> TokenStream,
 ) -> TokenStream {
-    let base_uri = resource_base_uri(ctx, schema);
+    let (base_uri, evaluated) = ctx.with_dialect_of(schema, |ctx| {
+        let base_uri = resource_base_uri(ctx, schema);
+        (base_uri.clone(), ctx.with_base_uri_scope(base_uri, f))
+    });
     let enters = base_uri.as_str() != ctx.current_base_uri.as_str();
-    let evaluated = ctx.with_base_uri_scope(base_uri.clone(), f);
     if !enters || !ctx.uses_dynamic_ref {
         return evaluated;
     }

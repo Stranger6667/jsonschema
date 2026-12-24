@@ -58,6 +58,7 @@
 - `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
 - `#[jsonschema::validator]` validators applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
+- `unevaluatedProperties` and `unevaluatedItems` giving wrong results in `#[jsonschema::validator]` validators when a subschema beside them has another `$schema`.
 - `canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
