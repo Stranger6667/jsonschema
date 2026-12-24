@@ -57,11 +57,12 @@ pub(crate) fn object_iter<'a>((key, value): (&'a String, &'a Value)) -> ChildIte
     }
 }
 
-pub(crate) fn is_subschema(segments: &Segments, contents: &Value) -> bool {
+pub(crate) fn is_subschema(segments: &Segments) -> bool {
     const IN_VALUE: &[&str] = &[
         "additionalItems",
         "additionalProperties",
         "contains",
+        "items",
         "not",
         "propertyNames",
     ];
@@ -70,8 +71,9 @@ pub(crate) fn is_subschema(segments: &Segments, contents: &Value) -> bool {
         "anyOf",
         "oneOf",
         "definitions",
+        "dependencies",
         "patternProperties",
         "properties",
     ];
-    draft202012::is_subschema_with_items_and_dependencies(segments, contents, IN_VALUE, IN_CHILD)
+    draft202012::leads_to_subschema(segments, IN_VALUE, IN_CHILD)
 }

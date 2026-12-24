@@ -2267,7 +2267,7 @@ fn resolve_deferred_target<'a>(
         };
         contents = next;
         enclosing_base = Arc::clone(&base);
-        if draft.is_subschema(&segments, contents) {
+        if draft.is_subschema(&segments) {
             let own = draft.detect(contents);
             let own_base = enter_id(&base, own, contents, resolution_cache)?;
             // Keyword positions count from the innermost resource or `$schema`, in its draft.
@@ -2874,7 +2874,16 @@ mod tests {
     #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "http://b/dir/root.json", "components": {"a": {"allOf": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://b/dir/remote.json"; "id of a draft 4 document")]
     #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "definitions": {"p": {"id": "nested/", "parts": {"a": {"allOf": [{"$ref": "remote.json"}]}}}}}), "#/definitions/p/parts/a", "http://a/nested/remote.json"; "id on the way in a draft 4 document")]
     #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "components": {"a": {"additionalItems": {"$ref": "remote.json"}}}}), "#/components/a", "http://a/remote.json"; "keyword of the draft of the document")]
-    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"parts": {"a": {"$id": "own/", "allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/own/remote.json"; "id of the target under an unknown keyword of draft 7 items")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"parts": {"a": {"$id": "own/", "allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/remote.json"; "id of the target under an unknown keyword of draft 7 items")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"parts": {"$id": "nested/", "a": {"allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/remote.json"; "id under an unknown keyword of draft 7 items")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{"parts": {"$id": "nested/", "a": {"allOf": [{"$ref": "remote.json"}]}}}]}), "#/items/0/parts/a", "http://a/remote.json"; "id under an unknown keyword of an item in a draft 7 array")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "items": {"parts": {"id": "nested/", "a": {"allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/remote.json"; "id under an unknown keyword of draft 4 items")]
+    #[test_case(json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": {"parts": {"$id": "nested/", "a": {"$ref": "remote.json"}}}}), "#/items/parts/a", "http://a/remote.json"; "id under an unknown keyword of draft 2019-09 items")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"p": {"parts": {"$id": "nested/", "a": {"allOf": [{"$ref": "remote.json"}]}}}}}), "#/dependencies/p/parts/a", "http://a/remote.json"; "id under an unknown keyword of a draft 7 dependency")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"$id": "nested/", "a": {"allOf": [{"$ref": "remote.json"}]}}}), "#/dependencies/a", "http://a/remote.json"; "id among draft 7 dependencies")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"$id": "nested/", "parts": {"a": {"allOf": [{"$ref": "remote.json"}]}}}}), "#/items/parts/a", "http://a/nested/remote.json"; "id of draft 7 items")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{"$id": "nested/", "parts": {"a": {"allOf": [{"$ref": "remote.json"}]}}}]}), "#/items/0/parts/a", "http://a/nested/remote.json"; "id of an item in a draft 7 array")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"p": {"$id": "nested/", "parts": {"a": {"allOf": [{"$ref": "remote.json"}]}}}}}), "#/dependencies/p/parts/a", "http://a/nested/remote.json"; "id of a draft 7 dependency")]
     #[allow(clippy::needless_pass_by_value)]
     fn test_prepare_resolves_refs_under_ref_targets_as_lookup_does(
         mut document: Value,
