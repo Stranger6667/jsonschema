@@ -16,6 +16,7 @@
 - `bundle` losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
 - `bundle` output failing to resolve a relative `$ref`, or a `$ref` back to the root schema, when only the options give the base URI.
 - `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
+- `$ref` failing to build when its target is under a keyword that holds no subschemas and references an external resource from inside a schema whose `id` or `$id` is a URN.
 - Validation hanging or running out of memory when an instance contains itself more than once.
 - `dereference` leaving references beside a circular `$ref` in place.
 - Stack overflow in meta-schema checks and in `#[jsonschema::validator]` validators for `Pyo3` and `Magnus` when a schema or instance contains itself.

@@ -194,7 +194,8 @@ struct CrawlState {
     /// Schema Object of an Open API document.
     visited_schemas: AHashSet<VisitedSchemaContext>,
     deferred_refs: Vec<PendingLocalRef>,
-    /// Whether the target of a reference to a retrieved document is being crawled.
+    /// Whether the target of a reference is being crawled or walked. Validation may not follow
+    /// everything below it, so what a URN base does not resolve there is not an error.
     in_reference_target: bool,
     /// Schema/base/draft contexts already crawled in such targets, which may overlap, and whether
     /// each was in an ignored `then` or `else`, whose references are not scanned.
@@ -1185,7 +1186,6 @@ fn activate_referenced_branches(
             {
                 continue;
             }
-            // The root crawl scans schemas under a URN base, so their activation does too.
             record_refs_recursive(
                 &base,
                 contents,
@@ -1194,7 +1194,6 @@ fn activate_referenced_branches(
                 draft,
                 &doc_key,
                 &mut visited,
-                false,
             )?;
             activated = true;
         }
@@ -1306,7 +1305,6 @@ fn process_deferred_refs<'a>(
                 draft,
                 &doc_key,
                 visited_local_refs,
-                true,
             )?;
         }
     }
@@ -1365,7 +1363,6 @@ fn record_refs_in_embedded_target(
         draft,
         document_root_uri,
         &mut VisitedLocalRefs::new(),
-        true,
     )
 }
 
@@ -2132,8 +2129,7 @@ fn record_refs<'doc>(
         }
         let resolved = match resolution_cache.resolve_against(&base.borrow(), reference) {
             Ok(resolved) => resolved,
-            // Validation may never follow a relative reference, which no URN resolves.
-            Err(_) if crawl.in_reference_target && base.scheme().as_str() == "urn" => continue,
+            Err(_) if crawl.in_reference_target && is_urn(base) => continue,
             Err(error) => return Err(error),
         };
         if let Some(draft) = bundled_meta_schema_draft(resolved.as_str()) {
@@ -2155,6 +2151,10 @@ fn record_refs<'doc>(
             .insert((reference.to_string(), resolved, kind));
     }
     Ok(())
+}
+
+fn is_urn(uri: &Uri<String>) -> bool {
+    uri.scheme().as_str() == "urn"
 }
 
 /// Record a reference if it can reach an ignored `then` or `else`: anything but a JSON Pointer
@@ -2207,11 +2207,7 @@ fn record_refs_from_object<'doc>(
     draft: Draft,
     doc_key: &Arc<Uri<String>>,
     visited: &mut VisitedLocalRefs<'doc>,
-    skip_urn_bases: bool,
 ) -> Result<(), Error> {
-    if skip_urn_bases && base.scheme().as_str() == "urn" {
-        return Ok(());
-    }
     if let Some(object) = contents.as_object() {
         let dollar_ref = object.get("$ref").and_then(Value::as_str);
         let dynamic_ref = object
@@ -2250,8 +2246,8 @@ fn record_refs_recursive<'doc>(
     draft: Draft,
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
-    skip_urn_bases: bool,
 ) -> Result<(), Error> {
+    crawl.in_reference_target = true;
     let mut deferred = Vec::new();
     record_refs_in_schema(
         base,
@@ -2261,7 +2257,6 @@ fn record_refs_recursive<'doc>(
         draft,
         doc_key,
         visited_refs,
-        skip_urn_bases,
         0,
         &mut deferred,
     )?;
@@ -2279,11 +2274,11 @@ fn record_refs_recursive<'doc>(
             draft,
             doc_key,
             visited_refs,
-            skip_urn_bases,
             0,
             &mut deferred,
         )?;
     }
+    crawl.in_reference_target = false;
     Ok(())
 }
 
@@ -2295,7 +2290,6 @@ fn record_refs_in_schema<'doc>(
     draft: Draft,
     doc_key: &Arc<Uri<String>>,
     visited_refs: &mut VisitedLocalRefs<'doc>,
-    skip_urn_bases: bool,
     depth: usize,
     deferred: &mut Vec<DeferredRefs<'doc>>,
 ) -> Result<(), Error> {
@@ -2314,7 +2308,6 @@ fn record_refs_in_schema<'doc>(
         draft,
         doc_key,
         visited_refs,
-        skip_urn_bases,
     )?;
 
     let Some(object) = contents.as_object() else {
@@ -2325,7 +2318,11 @@ fn record_refs_in_schema<'doc>(
             return Ok(());
         }
         let child_draft = child_draft.detect(child);
-        let child_base = enter_id(base, child_draft, child, resolution_cache)?;
+        let child_base = match enter_id(base, child_draft, child, resolution_cache) {
+            Ok(child_base) => child_base,
+            Err(_) if is_urn(base) => return Ok(()),
+            Err(error) => return Err(error),
+        };
         if depth + 1 >= RECURSION_DEPTH_CAP {
             deferred.push(DeferredRefs {
                 base: child_base,
@@ -2342,7 +2339,6 @@ fn record_refs_in_schema<'doc>(
             child_draft,
             doc_key,
             visited_refs,
-            skip_urn_bases,
             depth + 1,
             deferred,
         )
@@ -2779,10 +2775,18 @@ mod tests {
         assert_eq!(inner_source.to_string(), "unexpected character at index 0");
     }
 
-    #[test]
-    fn test_prepare_rejects_a_relative_reference_without_a_hierarchical_base() {
+    #[test_case("urn:example:root", json!({"$ref": "item.json"}); "in an added document")]
+    #[test_case("http://a/root.json", json!({"$ref": "#/components/a", "components": {"a": {"$ref": "http://a/remote.json"}}}); "in a document that the target of a reference needs")]
+    fn test_prepare_rejects_a_relative_reference_without_a_hierarchical_base(
+        uri: &str,
+        schema: Value,
+    ) {
         let error = Registry::new()
-            .add("urn:example:root", json!({"$ref": "item.json"}))
+            .retriever(create_test_retriever(&[(
+                "http://a/remote.json",
+                json!({"$id": "urn:example:root", "$ref": "item.json"}),
+            )]))
+            .add(uri, schema)
             .expect("Resource should be accepted")
             .prepare()
             .expect_err("Should fail");
@@ -2797,6 +2801,22 @@ mod tests {
         assert_eq!(
             resolve_error.to_string(),
             "when base has a rootless path and no authority, reference should either have scheme, be empty or start with '#'"
+        );
+    }
+
+    #[test]
+    fn test_prepare_rejects_an_invalid_id_in_the_target_of_a_reference() {
+        let error = Registry::new()
+            .add(
+                "http://a/root.json",
+                json!({"$ref": "#/components/a", "components": {"a": {"allOf": [{"$id": "http://[a"}]}}}),
+            )
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect_err("Should fail");
+        assert_eq!(
+            error.to_string(),
+            "Invalid URI reference 'http://[a': invalid IPv6 address at index 8"
         );
     }
 
@@ -2963,8 +2983,7 @@ mod tests {
 
     // Move each level in; `json!` interpolation re-serializes recursively and would overflow
     // during construction instead of in the code under test.
-    fn nested_all_of(depth: usize) -> Value {
-        let mut schema = json!({"type": "integer"});
+    fn nested_all_of(depth: usize, mut schema: Value) -> Value {
         for _ in 0..depth {
             let mut map = serde_json::Map::new();
             map.insert("allOf".to_string(), Value::Array(vec![schema]));
@@ -2980,7 +2999,10 @@ mod tests {
     #[test]
     fn deeply_nested_owned_resource_does_not_overflow() {
         let registry = Registry::new()
-            .add("https://example.com/deep", nested_all_of(5000))
+            .add(
+                "https://example.com/deep",
+                nested_all_of(5000, json!({"type": "integer"})),
+            )
             .expect("valid resource")
             .prepare()
             .expect("prepare should not overflow");
@@ -2991,7 +3013,7 @@ mod tests {
     #[cfg_attr(miri, ignore)]
     #[test]
     fn deeply_nested_borrowed_resource_does_not_overflow() {
-        let schema = nested_all_of(5000);
+        let schema = nested_all_of(5000, json!({"type": "integer"}));
         let registry = Registry::new()
             .add("https://example.com/deep", &schema)
             .expect("valid resource")
@@ -3007,7 +3029,8 @@ mod tests {
             "$ref": "#/components/schemas/Deep",
             "components": {"schemas": {}}
         });
-        document["components"]["schemas"]["Deep"] = nested_all_of(depth);
+        document["components"]["schemas"]["Deep"] =
+            nested_all_of(depth, json!({"type": "integer"}));
         document
     }
 
@@ -3186,6 +3209,45 @@ mod tests {
         let owned = builder.add("http://a/root.json", schema.clone());
         assert!(prepare_accepted(borrowed).contains_resource("http://a/remote.json"));
         assert!(prepare_accepted(owned).contains_resource("http://a/remote.json"));
+    }
+
+    // A URN resolves no relative reference, so the target holds absolute ones or changes the base
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$ref": "http://a/remote.json"}}}), &["http://a/remote.json"]; "absolute reference")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "urn:example:root", "allOf": [{"$ref": "#/components/a"}], "components": {"a": {"$ref": "http://a/remote.json"}}}), &["http://a/remote.json"]; "absolute reference in draft 4")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$ref": "#/components/b"}, "b": {"$ref": "http://a/remote.json"}}}), &["http://a/remote.json"]; "behind another local reference")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$ref": "urn:example:root#/components/b"}, "b": {"$ref": "http://a/remote.json"}}}), &["http://a/remote.json"]; "behind a reference that names the document")]
+    #[test_case(json!({"$id": "urn:example:root", "allOf": [{"$ref": "#/components/a"}, {"$ref": "#/components/a"}, {"$ref": "#/components/b"}], "components": {"a": {"$ref": "http://a/remote.json"}, "b": {"$ref": "http://a/remote.json#/$defs/x"}}}), &["http://a/remote.json"]; "several references to one document")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$ref": "http://a/remote.json", "$defs": {"x": {"$ref": "remote.json"}}}}}), &["http://a/remote.json"]; "beside a relative reference")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"allOf": [{"$id": "http://a/nested/", "$ref": "remote.json"}]}}}), &["http://a/nested/remote.json"]; "URL inside a URN")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "urn:example:root", "allOf": [{"$ref": "#/components/a"}], "components": {"a": {"allOf": [{"id": "http://a/nested/", "allOf": [{"$ref": "remote.json"}]}]}}}), &["http://a/nested/remote.json"]; "URL inside a URN in draft 4")]
+    #[test_case(json!({"$ref": "#/components/a", "components": {"a": {"allOf": [{"$id": "urn:example:nested", "$ref": "http://a/remote.json"}]}}}), &["http://a/remote.json"]; "URN inside a URL")]
+    #[test_case(json!({"allOf": [{"$id": "urn:example:nested", "$ref": "#/components/a", "components": {"a": {"$ref": "http://a/remote.json"}}}]}), &["http://a/remote.json"]; "in an embedded resource")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": nested_all_of(200, json!({"$ref": "http://a/remote.json"}))}}), &["http://a/remote.json"]; "in a deeply nested target")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$defs": {"x": {"$ref": "remote.json"}}}}}), &[]; "only a relative reference")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"$defs": {"x": {"$ref": "#/components/b"}}}, "b": {"$defs": {"x": {"$id": "nested/", "$ref": "remote.json"}}}}}), &[]; "relative id behind another local reference")]
+    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/components/a", "components": {"a": {"default": {"$ref": "http://a/remote.json"}}, "b": {"$ref": "http://a/remote.json"}}}), &[]; "outside of the target")]
+    #[allow(clippy::needless_pass_by_value)]
+    fn test_prepare_requests_what_local_ref_targets_need_under_a_urn(
+        schema: Value,
+        expected: &[&str],
+    ) {
+        let remote = json!({"$defs": {"x": {"type": "integer"}}});
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let builder = || {
+            Registry::new().retriever(RecordingRetriever {
+                schemas: expected
+                    .iter()
+                    .map(|uri| ((*uri).to_string(), remote.clone()))
+                    .collect(),
+                requested: Arc::clone(&requested),
+            })
+        };
+        prepare_accepted(builder().add("http://a/root.json", &schema));
+        let borrowed = std::mem::take(&mut *requested.lock().expect("No panic while recording"));
+        prepare_accepted(builder().add("http://a/root.json", schema.clone()));
+        let owned = std::mem::take(&mut *requested.lock().expect("No panic while recording"));
+        assert_eq!(borrowed, expected);
+        assert_eq!(owned, expected);
     }
 
     // `$id` and `$schema` count only where a keyword leads to a schema
