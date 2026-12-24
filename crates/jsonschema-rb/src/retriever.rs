@@ -1,10 +1,10 @@
 //! Retriever callback wrapper for Ruby.
 use jsonschema::{Retrieve, Uri};
-use magnus::{block::Proc, prelude::*, value::Opaque, Error, Ruby, Value};
+use magnus::{block::Proc, prelude::*, rb_sys::protect, value::Opaque, Error, Ruby, Value};
 use serde_json::Value as JsonValue;
 use std::{ffi::c_void, panic::AssertUnwindSafe};
 
-use crate::{rescue_standard_error, ser::to_value};
+use crate::{exit_callback, rescue_standard_error, ser::to_value};
 
 #[derive(Debug)]
 pub enum RubyRetrieverError {
@@ -102,16 +102,19 @@ pub fn make_retriever(ruby: &Ruby, value: Value) -> Result<Option<RubyRetriever>
 
 /// Run `operation` with the GVL released, so other Ruby threads keep running while it waits.
 ///
+/// An exception or `Thread#kill` that reaches this thread meanwhile is the error, for the caller to
+/// pass on: Ruby would raise it over the Rust frames, whose destructors then never run.
+///
 /// `operation` must not touch Ruby objects.
 #[allow(unsafe_code)]
-pub fn without_gvl<F: FnOnce() -> T, T>(operation: F) -> T {
+pub fn without_gvl<F: FnOnce() -> T, T>(operation: F) -> Result<T, Error> {
     struct Call<F, T> {
         operation: Option<F>,
         result: Option<std::thread::Result<T>>,
     }
 
     unsafe extern "C" fn call<F: FnOnce() -> T, T>(data: *mut c_void) -> *mut c_void {
-        // SAFETY: `data` is the `Call` below, alive until `rb_thread_call_without_gvl` returns
+        // SAFETY: `data` is the `Call` below, alive until `rb_thread_call_without_gvl2` returns
         let call = unsafe { &mut *data.cast::<Call<F, T>>() };
         let operation = call.operation.take().expect("Called once");
         call.result = Some(std::panic::catch_unwind(AssertUnwindSafe(operation)));
@@ -122,18 +125,27 @@ pub fn without_gvl<F: FnOnce() -> T, T>(operation: F) -> T {
         operation: Some(operation),
         result: None,
     };
-    // SAFETY: `operation` touches no Ruby objects, so it may run without the GVL
-    unsafe {
-        rb_sys::rb_thread_call_without_gvl(
-            Some(call::<F, T>),
-            (&raw mut data).cast(),
-            None,
-            std::ptr::null_mut(),
-        );
-    }
-    match data.result.expect("The operation runs to completion") {
-        Ok(result) => result,
-        Err(panic) => std::panic::resume_unwind(panic),
+    loop {
+        // SAFETY: `operation` touches no Ruby objects, so it may run without the GVL
+        unsafe {
+            rb_sys::rb_thread_call_without_gvl2(
+                Some(call::<F, T>),
+                (&raw mut data).cast(),
+                None,
+                std::ptr::null_mut(),
+            );
+        }
+        protect(|| {
+            // SAFETY: the GVL is held again, and `protect` stops what this raises
+            unsafe { rb_sys::rb_thread_check_ints() };
+            rb_sys::Qnil.into()
+        })?;
+        match data.result.take() {
+            Some(Ok(result)) => return Ok(result),
+            Some(Err(panic)) => std::panic::resume_unwind(panic),
+            // Ruby returns without calling `operation` when an interrupt is already pending
+            None => {}
+        }
     }
 }
 
@@ -150,5 +162,6 @@ impl Retrieve for DetachedRetriever {
             // A client per retrieval, as the core default retriever does; building one up front would cost every validator build
             None => jsonschema::HttpRetriever::new(&jsonschema::HttpOptions::new())?.retrieve(uri),
         })
+        .unwrap_or_else(|error| exit_callback(error))
     }
 }

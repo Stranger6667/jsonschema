@@ -1336,10 +1336,12 @@ fn compiled_meta_validate(
 }
 
 // A meta-schema outside the bundled drafts is fetched, which other Ruby threads must not wait for.
-fn meta_validate_json(schema: &serde_json::Value) -> Result<(), jsonschema::ValidationError<'_>> {
+fn meta_validate_json(
+    schema: &serde_json::Value,
+) -> Result<Result<(), jsonschema::ValidationError<'_>>, Error> {
     match jsonschema::Draft::default().detect(schema) {
         jsonschema::Draft::Unknown => without_gvl(|| jsonschema::meta::validate(schema)),
-        _ => jsonschema::meta::validate(schema),
+        _ => Ok(jsonschema::meta::validate(schema)),
     }
 }
 
@@ -1374,7 +1376,7 @@ fn meta_is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
         return meta_result_to_bool(ruby, result);
     }
     if let Some(json_schema) = json_text_schema(schema) {
-        return meta_result_to_bool(ruby, meta_validate_json(&json_schema));
+        return meta_result_to_bool(ruby, meta_validate_json(&json_schema)?);
     }
     surface_pending_errors(schema, |node| {
         if let Some(result) = compiled_meta_is_valid(schema) {
@@ -1382,7 +1384,7 @@ fn meta_is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
         }
         // Values with no JSON form are read in place: they fail only where the meta-schema reads them.
         if let Ok(json_schema) = to_value(ruby, schema) {
-            return meta_result_to_bool(ruby, meta_validate_json(&json_schema));
+            return meta_result_to_bool(ruby, meta_validate_json(&json_schema)?);
         }
         match jsonschema::meta::is_valid_for::<Magnus>(node) {
             Ok(valid) => Ok(valid),
@@ -1415,7 +1417,7 @@ fn meta_validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
             .map_err(raise);
     }
     if let Some(json_schema) = json_text_schema(schema) {
-        return meta_validate_json(&json_schema).map_err(raise);
+        return meta_validate_json(&json_schema)?.map_err(raise);
     }
     surface_pending_errors(schema, |node| {
         if let Some(result) = compiled_meta_validate(&schema) {
@@ -1423,7 +1425,7 @@ fn meta_validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
         }
         // Values with no JSON form are read in place: they fail only where the meta-schema reads them.
         if let Ok(json_schema) = to_value(ruby, schema) {
-            return meta_validate_json(&json_schema).map_err(raise);
+            return meta_validate_json(&json_schema)?.map_err(raise);
         }
         jsonschema::meta::validate_for::<Magnus>(node).map_err(raise)
     })
