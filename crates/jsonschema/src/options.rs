@@ -138,12 +138,17 @@ impl<'i, R, F: Json> ValidationOptions<'i, R, F> {
         registry: &referencing::Registry<'_>,
     ) -> Result<Draft, referencing::Error> {
         let uri = uri.trim_end_matches('#');
-        crate::meta::walk_meta_schema_chain(uri, |current_uri| {
+        let draft = crate::meta::walk_meta_schema_chain(uri, |current_uri| {
             let uri = referencing::uri::from_str(current_uri)?;
             let resolver = registry.resolver(uri);
             let resolved = resolver.lookup("")?;
             Ok(resolved.contents().clone())
-        })
+        });
+        match draft {
+            // The schema itself or the retriever may have the meta-schema
+            Err(referencing::Error::Unretrievable { .. }) => Ok(Draft::Unknown),
+            result => result,
+        }
     }
 
     /// Sets the JSON Schema draft version.
