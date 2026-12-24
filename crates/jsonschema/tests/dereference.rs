@@ -1558,6 +1558,112 @@ fn test_dereference_target_with_id(schema: Value, expected: Value) {
     assert_eq!(dereferenced, expected);
 }
 
+#[test_case(
+    &json!({
+        "https://example.com/dir/node.json": {
+            "$id": "nested/item.json",
+            "properties": {"next": {"$ref": "#"}, "value": {"$ref": "value.json"}}
+        },
+        "https://example.com/dir/nested/value.json": {"type": "integer"}
+    }),
+    &json!({
+        "$id": "https://example.com/dir/nested/item.json",
+        "properties": {"next": {"$ref": "#"}, "value": {"type": "integer"}}
+    });
+    "recursive"
+)]
+#[test_case(
+    &json!({
+        "https://example.com/dir/node.json": {
+            "properties": {
+                "next": {"$id": "nested/item.json", "properties": {"value": {"$ref": "value.json"}}}
+            }
+        },
+        "https://example.com/dir/nested/value.json": {"type": "integer"}
+    }),
+    &json!({
+        "properties": {
+            "next": {
+                "$id": "https://example.com/dir/nested/item.json",
+                "properties": {"value": {"type": "integer"}}
+            }
+        }
+    });
+    "subschema"
+)]
+#[test_case(
+    &json!({
+        "https://example.com/dir/node.json": {
+            "$id": "nested/item.json",
+            "$ref": "#/$defs/node",
+            "properties": {"value": {"type": "integer"}},
+            "$defs": {
+                "node": {
+                    "$id": "node.json",
+                    "properties": {"next": {"properties": {"value": {"type": "integer"}}}}
+                }
+            }
+        }
+    }),
+    &json!({
+        "$id": "https://example.com/dir/nested/item.json",
+        "properties": {"value": {"type": "integer"}},
+        "$defs": {
+            "node": {
+                "$id": "node.json",
+                "properties": {"next": {"properties": {"value": {"type": "integer"}}}}
+            }
+        },
+        "allOf": [{
+            "$id": "node.json",
+            "properties": {"next": {"properties": {"value": {"type": "integer"}}}}
+        }]
+    });
+    "beside_reference"
+)]
+#[test_case(
+    &json!({
+        "https://example.com/dir/node.json": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "id": "nested/item.json",
+            "properties": {"next": {"$ref": "#"}, "value": {"type": "integer"}}
+        }
+    }),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "id": "https://example.com/dir/nested/item.json",
+        "properties": {"next": {"$ref": "#"}, "value": {"type": "integer"}}
+    });
+    "draft4"
+)]
+fn test_dereference_target_with_relative_id_under_urn(documents: &Value, expected: &Value) {
+    let schema = json!({
+        "$id": "urn:example:root",
+        "properties": {"node": {"$ref": "https://example.com/dir/node.json"}}
+    });
+    let documents = documents.as_object().expect("documents by URI");
+    let registry = Registry::new()
+        .extend(documents)
+        .expect("resources should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let options = jsonschema::options().with_registry(&registry);
+    let dereferenced = options.dereference(&schema).expect("dereferences");
+    assert_eq!(
+        dereferenced,
+        json!({"$id": "urn:example:root", "properties": {"node": expected}})
+    );
+    let original = options.build(&schema).expect("original schema builds");
+    let validator = jsonschema::validator_for(&dereferenced).expect("dereferenced schema builds");
+    for (instance, is_valid) in [
+        (json!({"node": {"value": 1, "next": {"value": 1}}}), true),
+        (json!({"node": {"next": {"value": "a"}}}), false),
+    ] {
+        assert_eq!(original.is_valid(&instance), is_valid, "{instance}");
+        assert_eq!(validator.is_valid(&instance), is_valid, "{instance}");
+    }
+}
+
 #[cfg(all(feature = "resolve-async", not(target_arch = "wasm32")))]
 mod async_tests {
     use super::*;

@@ -45,6 +45,7 @@
 - `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - `CanonicalSchema::subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
+- `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.
 - `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.

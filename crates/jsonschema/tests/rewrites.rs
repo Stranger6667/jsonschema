@@ -750,11 +750,6 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    /// Whether relative references do not resolve against an identifier in the schema.
-    fn has_opaque_id(&self) -> bool {
-        has_identifier(&self.schema, &|id| id.contains(':') && !id.contains("://"))
-    }
-
     fn has_custom_meta_schema(&self) -> bool {
         iter::once(&self.schema)
             .chain(self.documents.values())
@@ -870,17 +865,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         reason: "a custom meta-schema is left out",
         covers: |rewrite| rewrite.has_custom_meta_schema(),
         failures: [0, 0, 0, 99, 109],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "a relative identifier does not resolve against the URN of the output",
-        covers: |rewrite| {
-            matches!(
-                rewrite.form,
-                Form::RelativeId | Form::RecursiveUnderId | Form::SameFragment
-            ) && rewrite.has_opaque_id()
-        },
-        failures: [17, 17, 17, 33, 33],
     },
     KnownFailure {
         operation: Operation::Dereference,
