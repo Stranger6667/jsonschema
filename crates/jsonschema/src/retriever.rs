@@ -114,6 +114,13 @@ fn install_tls_provider() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
+/// Whether an open connection ended before the response, as when the server closes an idle one just
+/// as the next request reuses it.
+#[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+fn is_connection_lost(error: &reqwest::Error) -> bool {
+    error.is_request() && !error.is_connect() && !error.is_timeout()
+}
+
 pub(crate) struct OfflineRetriever;
 
 impl Retrieve for OfflineRetriever {
@@ -189,7 +196,17 @@ impl Retrieve for HttpRetriever {
         uri: &Uri<String>,
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         match uri.scheme().as_str() {
-            "http" | "https" => Ok(self.client.get(uri.as_str()).send()?.json()?),
+            "http" | "https" => {
+                let send = || self.client.get(uri.as_str()).send();
+                let response = send().or_else(|error| {
+                    if is_connection_lost(&error) {
+                        send()
+                    } else {
+                        Err(error)
+                    }
+                })?;
+                Ok(response.json()?)
+            }
             "file" => {
                 #[cfg(feature = "resolve-file")]
                 {
@@ -267,7 +284,14 @@ impl referencing::AsyncRetrieve for AsyncHttpRetriever {
         uri: &Uri<String>,
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         match uri.scheme().as_str() {
-            "http" | "https" => Ok(self.client.get(uri.as_str()).send().await?.json().await?),
+            "http" | "https" => {
+                let send = || self.client.get(uri.as_str()).send();
+                let response = match send().await {
+                    Err(error) if is_connection_lost(&error) => send().await?,
+                    result => result?,
+                };
+                Ok(response.json().await?)
+            }
             "file" => {
                 #[cfg(feature = "resolve-file")]
                 {
@@ -518,27 +542,38 @@ mod tests {
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     use crate::{HttpOptions, HttpRetriever, HttpRetrieverError};
     use serde_json::json;
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    #[cfg(all(
+        not(target_arch = "wasm32"),
+        any(feature = "resolve-file", feature = "resolve-http")
+    ))]
     use std::io::Write;
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    use std::{
+        io::{BufRead, BufReader},
+        net::{TcpListener, TcpStream},
+    };
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     use test_case::test_case;
+
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn read_request(reader: &mut BufReader<TcpStream>) {
+        let mut line = String::new();
+        // The request ends with an empty line; the retriever sends no body.
+        while reader.read_line(&mut line).expect("reads the request") > 2 {
+            line.clear();
+        }
+    }
 
     /// Serve `body` as JSON to one request on a local port and return the URL it listens on.
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     fn serve_once(body: &serde_json::Value) -> String {
-        use std::io::{BufRead, BufReader, Write};
-
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds a local port");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
         let address = listener.local_addr().expect("has an address");
         let body = body.to_string();
         std::thread::spawn(move || {
             let (stream, _) = listener.accept().expect("accepts a connection");
             let mut reader = BufReader::new(stream);
-            let mut line = String::new();
-            // The request ends with an empty line; the retriever sends no body.
-            while reader.read_line(&mut line).expect("reads the request") > 2 {
-                line.clear();
-            }
+            read_request(&mut reader);
             write!(
                 reader.get_mut(),
                 "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -547,6 +582,62 @@ mod tests {
             .expect("writes the response");
         });
         format!("http://{address}/schema.json")
+    }
+
+    /// Answer the first request on a local port, and close its connection on the second one without
+    /// an answer. Every later connection gets one answer.
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn serve_closing_reused_connection() -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
+        let address = listener.local_addr().expect("has an address");
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().enumerate() {
+                let mut reader = BufReader::new(stream.expect("accepts a connection"));
+                read_request(&mut reader);
+                write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{{\"type\":\"integer\"}}"
+                )
+                .expect("writes the response");
+                if index == 0 {
+                    read_request(&mut reader);
+                }
+            }
+        });
+        format!("http://{address}/schema.json")
+    }
+
+    #[test]
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn test_http_retriever_reused_connection_closed_by_server() {
+        let uri =
+            referencing::uri::from_str(&serve_closing_reused_connection()).expect("valid URI");
+        let retriever = HttpRetriever::new(&HttpOptions::new()).expect("builds the client");
+
+        for _ in 0..2 {
+            let schema =
+                referencing::Retrieve::retrieve(&retriever, &uri).expect("retrieves the schema");
+            assert_eq!(schema, json!({"type": "integer"}));
+        }
+    }
+
+    #[tokio::test]
+    #[cfg(all(
+        feature = "resolve-http",
+        feature = "resolve-async",
+        not(target_arch = "wasm32")
+    ))]
+    async fn test_async_http_retriever_reused_connection_closed_by_server() {
+        let uri =
+            referencing::uri::from_str(&serve_closing_reused_connection()).expect("valid URI");
+        let retriever = AsyncHttpRetriever::new(&HttpOptions::new()).expect("builds the client");
+
+        for _ in 0..2 {
+            let schema = referencing::AsyncRetrieve::retrieve(&retriever, &uri)
+                .await
+                .expect("retrieves the schema");
+            assert_eq!(schema, json!({"type": "integer"}));
+        }
     }
 
     #[test]

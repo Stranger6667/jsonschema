@@ -53,6 +53,7 @@
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
 - `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - References resolving against a URI with a repeated directory when the root schema has a relative `$id` with a directory and no base URI is given. Resources registered under such a URI need to move to the URI without the repetition.
+- `$ref` failing to build with `error sending request` when the server closes the connection that an earlier `$ref` was retrieved over.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
