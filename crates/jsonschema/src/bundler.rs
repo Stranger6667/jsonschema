@@ -306,8 +306,10 @@ fn ensure_embedded_ids(
     match obj.get_mut(embedded_keyword) {
         Some(Value::String(id)) => {
             let id = mem::replace(id, uri.to_owned());
-            if id.len() > 1 && id.starts_with('#') {
-                keep_anchor(obj, uri, &id, embedded_draft);
+            let anchor = id.find('#').map_or("", |start| &id[start..]);
+            // A JSON Pointer leads to its target without an anchor
+            if anchor.len() > 1 && !anchor.starts_with("#/") {
+                keep_anchor(obj, uri, anchor, embedded_draft);
             }
         }
         Some(_) => {}
@@ -320,8 +322,8 @@ fn ensure_embedded_ids(
     }
 }
 
-/// Keep `anchor`, the identifier of `obj` before `uri` took its place, pointing at `obj`. Drafts 4-7
-/// write an anchor in the identifier keyword, which holds one value.
+/// Keep `anchor`, from the identifier of `obj` before `uri` took its place, pointing at `obj`.
+/// Drafts 4-7 write an anchor in the identifier keyword, which holds one value.
 fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Draft) {
     if !matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) {
         return;

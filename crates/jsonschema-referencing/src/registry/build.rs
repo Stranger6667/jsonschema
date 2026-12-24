@@ -5526,6 +5526,32 @@ mod tests {
         );
     }
 
+    #[test_case("https://example.com/shared"; "uri")]
+    #[test_case("https://example.com/shared#main"; "anchor")]
+    fn test_resource_added_over_a_prepared_one_replaces_its_id_with_a_fragment(reference: &str) {
+        let document = |kind: &str| {
+            json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$id": "https://example.com/shared#main",
+                "type": kind
+            })
+        };
+        let original = Registry::new()
+            .add("https://example.com/schema.json", document("string"))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let registry = original
+            .add("https://example.com/schema.json", document("integer"))
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+        let resolver =
+            registry.resolver(from_str("https://example.com/schema.json").expect("Invalid URI"));
+        let resolved = resolver.lookup(reference).expect("Should resolve");
+        assert_eq!(resolved.contents(), &document("integer"));
+    }
+
     #[test]
     fn test_prepared_registry_can_be_extended_via_extend() {
         let original = Registry::new()

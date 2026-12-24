@@ -104,6 +104,17 @@ impl Draft {
         }
     }
 
+    /// Whether the identifier of `contents` is a URI with an anchor in the schema it names.
+    pub(crate) fn has_anchor_in_id(self, contents: &Value) -> bool {
+        self.id_of(contents).is_some()
+            && match self {
+                Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => {
+                    self.anchors(contents).next().is_some()
+                }
+                Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown => false,
+            }
+    }
+
     pub fn subresources_of(self, contents: &Value) -> impl Iterator<Item = &Value> {
         match contents.as_object() {
             Some(schema) => {

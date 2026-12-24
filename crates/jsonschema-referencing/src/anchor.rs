@@ -13,7 +13,7 @@ use std::sync::Arc;
 use fluent_uri::Uri;
 use serde_json::Value;
 
-use crate::{Draft, Error, Resolved, Resolver, ResourceRef};
+use crate::{spec::ids::split_legacy, Draft, Error, Resolved, Resolver, ResourceRef};
 
 /// An anchor within a resource.
 #[derive(Debug, Clone, Copy)]
@@ -141,32 +141,28 @@ pub(crate) fn anchor_2019(draft: Draft, contents: &Value) -> AnchorIter<'_> {
 }
 
 pub(crate) fn legacy_anchor_in_dollar_id(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    match contents
-        .as_object()
-        .and_then(|schema| schema.get("$id"))
-        .and_then(Value::as_str)
-        .and_then(|id| id.strip_prefix('#'))
-    {
-        Some(id) => AnchorIter::One(Anchor::Default {
-            name: id,
-            resource: ResourceRef::new(contents, draft),
-        }),
-        None => AnchorIter::Empty,
-    }
+    legacy_anchor(draft, contents, "$id")
 }
 
 pub(crate) fn legacy_anchor_in_id(draft: Draft, contents: &Value) -> AnchorIter<'_> {
-    match contents
-        .as_object()
-        .and_then(|schema| schema.get("id"))
-        .and_then(Value::as_str)
-        .and_then(|id| id.strip_prefix('#'))
-    {
-        Some(id) => AnchorIter::One(Anchor::Default {
-            name: id,
+    legacy_anchor(draft, contents, "id")
+}
+
+fn legacy_anchor<'a>(draft: Draft, contents: &'a Value, keyword: &str) -> AnchorIter<'a> {
+    let Some(schema) = contents.as_object() else {
+        return AnchorIter::Empty;
+    };
+    let Some(id) = schema.get(keyword).and_then(Value::as_str) else {
+        return AnchorIter::Empty;
+    };
+    match split_legacy(id) {
+        // A `$ref` overrides the URI the anchor would belong to
+        (Some(_), Some(_)) if schema.contains_key("$ref") => AnchorIter::Empty,
+        (_, Some(name)) => AnchorIter::One(Anchor::Default {
+            name,
             resource: ResourceRef::new(contents, draft),
         }),
-        None => AnchorIter::Empty,
+        (_, None) => AnchorIter::Empty,
     }
 }
 
