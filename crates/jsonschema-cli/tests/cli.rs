@@ -1519,6 +1519,38 @@ fn test_bundle_output_to_file() {
 }
 
 #[test]
+fn test_bundle_of_relative_reference_validates_in_another_directory() {
+    let source = tempdir().unwrap();
+    create_temp_file(&source, "size.json", r#"{"type":"integer"}"#);
+    let schema = create_temp_file(&source, "root.json", r#"{"$ref":"size.json"}"#);
+    let target = tempdir().unwrap();
+    let bundled = target.path().join("bundled.json");
+    let valid = create_temp_file(&target, "valid.json", "1");
+    let invalid = create_temp_file(&target, "invalid.json", r#""a""#);
+
+    let output = cli()
+        .arg("bundle")
+        .arg(&schema)
+        .arg("--output")
+        .arg(&bundled)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+
+    for (instance, code) in [(valid, 0), (invalid, 1)] {
+        let output = cli()
+            .arg("validate")
+            .arg("--offline")
+            .arg(&bundled)
+            .arg("--instance")
+            .arg(&instance)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code));
+    }
+}
+
+#[test]
 fn test_bundle_supports_legacy_draft() {
     let dir = tempdir().unwrap();
     let person = create_temp_file(

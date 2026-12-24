@@ -13,6 +13,7 @@
 ### Fixed
 
 - `bundle` losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
+- `bundle` output failing to resolve a relative `$ref`, or a `$ref` back to the root schema, when only the options give the base URI.
 - `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
 - Validation hanging or running out of memory when an instance contains itself more than once.
 - `dereference` leaving references beside a circular `$ref` in place.

@@ -135,7 +135,7 @@ Embeds all `$ref` targets into a draft-appropriate container:
 - `$defs` for Draft 2019-09/2020-12
 - For mixed-draft bundles, embedded resources may include both `id` and `$id` for interoperability, and have a `$schema` that names their draft.
 
-A `$ref` stays as written ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)), except one that names a resource by a URI other than its `$id`: it points at that `$id`. An embedded Draft 4, 6 or 7 document that is a `$ref` holds it, with the keywords beside it, under `allOf`, and references to those keywords point there.
+A `$ref` stays as written ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)), except one that names a resource by a URI other than its `$id`: it points at that `$id`. An embedded Draft 4, 6 or 7 document that is a `$ref` holds it, with the keywords beside it, under `allOf`, and references to those keywords point there. The root gets the `file://` URI of its file as its `$id` when a reference needs it to resolve.
 
 ```
 jsonschema-cli bundle [OPTIONS] <SCHEMA>

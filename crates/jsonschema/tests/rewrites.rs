@@ -883,12 +883,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         failures: [0, 0, 0, 99, 109],
     },
     KnownFailure {
-        operation: Operation::Bundle,
-        reason: "a relative reference is kept when only the options hold its base URI",
-        covers: |rewrite| rewrite.form == Form::BaseUri,
-        failures: [365, 505, 589, 1006, 1029],
-    },
-    KnownFailure {
         operation: Operation::Dereference,
         reason: "a relative identifier does not resolve against the URN of the output",
         covers: |rewrite| {

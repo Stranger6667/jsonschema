@@ -2218,7 +2218,7 @@ fn validator_map_for(
 /// Draft 2019-09/2020-12). A `$ref` stays as written, except one that names a resource by a
 /// URI other than its `$id`: it points at that `$id`. An embedded Draft 4, 6 or 7 document that is
 /// a `$ref` holds it, with the keywords beside it, under `allOf`, and references to those keywords
-/// point there.
+/// point there. The root gets `base_uri` as its `$id` when a reference needs it to resolve.
 ///
 /// :raises ReferencingError: if a referenced document cannot be retrieved.
 /// :raises ValueError: for any other `$ref` that cannot be resolved.

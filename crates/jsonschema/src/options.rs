@@ -697,6 +697,8 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// An embedded resource of another draft has both `id` and `$id`, so its own draft and
     /// the root's both find it, and a `$schema` that names its draft.
     ///
+    /// The root gets the base URI in the options as its `$id` when a reference needs it to resolve.
+    ///
     /// # Errors
     ///
     /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,

@@ -5390,7 +5390,7 @@ fn definition_origins(state: &ParseState<'_, '_>) -> DefinitionOrigins {
     DefinitionOrigins { local, undecided }
 }
 
-fn resource_uri(uri: &str) -> &str {
+pub(crate) fn resource_uri(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(resource, _)| resource)
 }
 
