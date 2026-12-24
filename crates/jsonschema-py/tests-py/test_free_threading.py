@@ -1,5 +1,6 @@
 import subprocess
 import sys
+import sysconfig
 import textwrap
 
 import pytest
@@ -74,6 +75,8 @@ PROGRAM = textwrap.dedent(
 )
 
 
+# With the GIL, no other thread runs during these checks.
+@pytest.mark.skipif(not sysconfig.get_config_var("Py_GIL_DISABLED"), reason="Needs free-threaded Python")
 @pytest.mark.parametrize("backend", ["runtime", "codegen", "schema", "canonical"])
 @pytest.mark.parametrize("mutation", ["list", "dict", "clear"])
 def test_concurrent_mutation_does_not_crash(backend, mutation):
