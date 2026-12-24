@@ -29,6 +29,7 @@
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
 - `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Schemas building when the meta-schema of a subschema requires an unknown vocabulary.
 - `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.

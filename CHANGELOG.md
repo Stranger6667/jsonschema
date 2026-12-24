@@ -22,6 +22,7 @@
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Schemas building when the meta-schema of a subschema requires an unknown vocabulary.
 - `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.

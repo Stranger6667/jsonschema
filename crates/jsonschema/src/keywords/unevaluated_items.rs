@@ -658,9 +658,7 @@ fn compile_branch<'a, F: Json>(
         return Ok(None);
     };
     let branch_ctx = ctx.new_at_location(keyword);
-    let inner_ctx = branch_ctx
-        .in_subresource(branch_ctx.as_resource_ref(value))
-        .map_err(ValidationError::from)?;
+    let inner_ctx = branch_ctx.in_subresource(branch_ctx.as_resource_ref(value))?;
     let check = if root {
         Some(unevaluated::subschema(&branch_ctx, value).map_err(ValidationError::to_owned)?)
     } else {
@@ -686,9 +684,7 @@ fn compile_conditional<'a, F: Json>(
     let if_resource = if_ctx.as_resource_ref(subschema);
     let condition = compiler::compile(&if_ctx, if_resource).map_err(ValidationError::to_owned)?;
     let if_ = if let Value::Object(if_parent) = subschema {
-        let if_inner_ctx = if_ctx
-            .in_subresource(if_resource)
-            .map_err(ValidationError::from)?;
+        let if_inner_ctx = if_ctx.in_subresource(if_resource)?;
         Some(
             compile_items_validators(&if_inner_ctx, if_parent, false)
                 .map_err(ValidationError::to_owned)?,
@@ -722,9 +718,7 @@ fn compile_all_of<'a, F: Json>(
                 let resource = subschema_ctx.as_resource_ref(subschema);
                 let node = compiler::compile(&subschema_ctx, resource)
                     .map_err(ValidationError::to_owned)?;
-                let inner_ctx = subschema_ctx
-                    .in_subresource(resource)
-                    .map_err(ValidationError::from)?;
+                let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
                     compile_items_validators(&inner_ctx, parent, false)
@@ -754,9 +748,7 @@ fn compile_any_of<'a, F: Json>(
                 let resource = subschema_ctx.as_resource_ref(subschema);
                 let node = compiler::compile(&subschema_ctx, resource)
                     .map_err(ValidationError::to_owned)?;
-                let inner_ctx = subschema_ctx
-                    .in_subresource(resource)
-                    .map_err(ValidationError::from)?;
+                let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
                     compile_items_validators(&inner_ctx, parent, false)
@@ -786,9 +778,7 @@ fn compile_one_of<'a, F: Json>(
                 let resource = subschema_ctx.as_resource_ref(subschema);
                 let node = compiler::compile(&subschema_ctx, resource)
                     .map_err(ValidationError::to_owned)?;
-                let inner_ctx = subschema_ctx
-                    .in_subresource(resource)
-                    .map_err(ValidationError::from)?;
+                let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
                     compile_items_validators(&inner_ctx, parent, false)
