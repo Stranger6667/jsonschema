@@ -1832,6 +1832,63 @@ fn test_dynamic_scope_cycle_back_to_its_instance_matches_runtime(
     );
 }
 
+// Checking what a branch evaluates leads back to that branch on the same instance.
+const REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","unevaluatedProperties":false,"$defs":{"node":{"properties":{"child":{"$ref":"#/$defs/node"}},"anyOf":[{"allOf":[{"$ref":"#/$defs/node"}]}],"unevaluatedProperties":false}}}"##;
+const REF_CYCLE_THROUGH_UNEVALUATED_ITEMS: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","unevaluatedItems":false,"$defs":{"node":{"prefixItems":[{"$ref":"#/$defs/node"}],"anyOf":[{"allOf":[{"$ref":"#/$defs/node"}]}],"unevaluatedItems":false}}}"##;
+const DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#a","$defs":{"a":{"$dynamicAnchor":"a","allOf":[{"$dynamicRef":"#a"},{"$dynamicRef":"#b"}]},"b":{"$dynamicAnchor":"b","anyOf":[{"allOf":[{"$dynamicRef":"#b"}]}],"unevaluatedProperties":false}}}"##;
+const DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_ITEMS: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#a","$defs":{"a":{"$dynamicAnchor":"a","allOf":[{"$dynamicRef":"#a"},{"$dynamicRef":"#b"}]},"b":{"$dynamicAnchor":"b","anyOf":[{"allOf":[{"$dynamicRef":"#b"}]}],"unevaluatedItems":false}}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","unevaluatedProperties":false,"$defs":{"node":{"properties":{"child":{"$ref":"#/$defs/node"}},"anyOf":[{"allOf":[{"$ref":"#/$defs/node"}]}],"unevaluatedProperties":false}}}"##
+)]
+struct RefCycleThroughUnevaluatedProperties;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","unevaluatedItems":false,"$defs":{"node":{"prefixItems":[{"$ref":"#/$defs/node"}],"anyOf":[{"allOf":[{"$ref":"#/$defs/node"}]}],"unevaluatedItems":false}}}"##
+)]
+struct RefCycleThroughUnevaluatedItems;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#a","$defs":{"a":{"$dynamicAnchor":"a","allOf":[{"$dynamicRef":"#a"},{"$dynamicRef":"#b"}]},"b":{"$dynamicAnchor":"b","anyOf":[{"allOf":[{"$dynamicRef":"#b"}]}],"unevaluatedProperties":false}}}"##
+)]
+struct DynamicRefCycleThroughUnevaluatedProperties;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#a","$defs":{"a":{"$dynamicAnchor":"a","allOf":[{"$dynamicRef":"#a"},{"$dynamicRef":"#b"}]},"b":{"$dynamicAnchor":"b","anyOf":[{"allOf":[{"$dynamicRef":"#b"}]}],"unevaluatedItems":false}}}"##
+)]
+struct DynamicRefCycleThroughUnevaluatedItems;
+
+#[test_case(RefCycleThroughUnevaluatedProperties::is_valid, RefCycleThroughUnevaluatedProperties::validate, RefCycleThroughUnevaluatedProperties::iter_errors, RefCycleThroughUnevaluatedProperties::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"child": {}}) ; "ref_properties_valid")]
+#[test_case(RefCycleThroughUnevaluatedProperties::is_valid, RefCycleThroughUnevaluatedProperties::validate, RefCycleThroughUnevaluatedProperties::iter_errors, RefCycleThroughUnevaluatedProperties::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"child": {"other": 0}}) ; "ref_properties_invalid")]
+#[test_case(RefCycleThroughUnevaluatedItems::is_valid, RefCycleThroughUnevaluatedItems::validate, RefCycleThroughUnevaluatedItems::iter_errors, RefCycleThroughUnevaluatedItems::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([[]]) ; "ref_items_valid")]
+#[test_case(RefCycleThroughUnevaluatedItems::is_valid, RefCycleThroughUnevaluatedItems::validate, RefCycleThroughUnevaluatedItems::iter_errors, RefCycleThroughUnevaluatedItems::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([[[], 0]]) ; "ref_items_invalid")]
+#[test_case(DynamicRefCycleThroughUnevaluatedProperties::is_valid, DynamicRefCycleThroughUnevaluatedProperties::validate, DynamicRefCycleThroughUnevaluatedProperties::iter_errors, DynamicRefCycleThroughUnevaluatedProperties::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({}) ; "dynamic_ref_properties_valid")]
+#[test_case(DynamicRefCycleThroughUnevaluatedProperties::is_valid, DynamicRefCycleThroughUnevaluatedProperties::validate, DynamicRefCycleThroughUnevaluatedProperties::iter_errors, DynamicRefCycleThroughUnevaluatedProperties::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"other": 0}) ; "dynamic_ref_properties_invalid")]
+#[test_case(DynamicRefCycleThroughUnevaluatedItems::is_valid, DynamicRefCycleThroughUnevaluatedItems::validate, DynamicRefCycleThroughUnevaluatedItems::iter_errors, DynamicRefCycleThroughUnevaluatedItems::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([]) ; "dynamic_ref_items_valid")]
+#[test_case(DynamicRefCycleThroughUnevaluatedItems::is_valid, DynamicRefCycleThroughUnevaluatedItems::validate, DynamicRefCycleThroughUnevaluatedItems::iter_errors, DynamicRefCycleThroughUnevaluatedItems::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([0]) ; "dynamic_ref_items_invalid")]
+fn test_ref_cycle_through_unevaluated_keyword_matches_runtime(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    schema: &str,
+    instance: serde_json::Value,
+) {
+    let schema = serde_json::from_str(schema).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        is_valid(&instance),
+        validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
 #[jsonschema::validator(schema = r##"{"not": {"$ref": "#"}}"##, methods = { evaluate = true })]
 struct RootNotReferencingItself;
 

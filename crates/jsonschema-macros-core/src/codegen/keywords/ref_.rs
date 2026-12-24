@@ -23,7 +23,10 @@ fn cycle_guarded_is_valid(node_address: &TokenStream, call: &TokenStream) -> Tok
     shared_cycle_guarded_is_valid(&mark_expr, call)
 }
 
-fn shared_cycle_guarded_is_valid(mark_expr: &TokenStream, call: &TokenStream) -> TokenStream {
+pub(super) fn shared_cycle_guarded_is_valid(
+    mark_expr: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
     quote! {
         {
             let __mark = #mark_expr;
@@ -104,7 +107,7 @@ fn exactly_guarded_errors(mark: &TokenStream, call: &TokenStream) -> TokenStream
 /// The cycle guard mark of a `$ref` target on the instance, by its `is_valid` function in both
 /// dispatches. The dynamic scope stays out of it: a re-entry stops in any scope, as the runtime's
 /// guard on the target does.
-fn ref_mark(
+pub(super) fn ref_mark(
     node: &TokenStream,
     node_address: &TokenStream,
     func_ident: &proc_macro2::Ident,
