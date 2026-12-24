@@ -57,6 +57,7 @@
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `validator_map_for` returning a validator of the wrong draft class, such as `Draft202012Validator`, for a subschema with its own `$schema`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
+- `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
 - `offline=True` fetching external references when `http_options` is set.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
 - `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
