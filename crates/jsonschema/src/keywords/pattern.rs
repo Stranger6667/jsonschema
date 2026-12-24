@@ -791,7 +791,8 @@ mod tests {
         assert!(!validator.is_valid(&invalid));
     }
 
-    // `x?` keeps the count in the engine instead of the character counter.
+    // `x?` keeps the count in the engine instead of the character counter. Each `[ -~]` takes two
+    // engine states, and the count puts the total just past 2^21, the most the backtracker can track.
     #[test_case("", true; "empty")]
     #[test_case("x", true; "optional prefix")]
     #[test_case("xab", true; "prefix and count")]
@@ -799,7 +800,7 @@ mod tests {
     fn large_bounded_count_in_the_engine(text: &str, is_matching: bool) {
         // Shared between the cases: compiling this pattern takes nearly all of the test's time.
         static VALIDATORS: LazyLock<[Validator; 2]> = LazyLock::new(|| {
-            let schema = json!({"type": "string", "pattern": r"^x?.{0,404600}$"});
+            let schema = json!({"type": "string", "pattern": r"^x?[ -~]{0,1049000}$"});
             let fancy = crate::options()
                 .with_pattern_options(PatternOptions::fancy_regex().size_limit(1_000_000_000))
                 .build(&schema)
