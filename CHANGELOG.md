@@ -31,6 +31,7 @@
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - `dereference` inlining a schema from another draft without its `$schema`.
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
+- Meta-schema validation with a registry checking a subschema with a custom meta-schema by the rules of the schema around it instead of the draft the meta-schema builds on.
 - `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - `#[jsonschema::validator]` reading a schema with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.

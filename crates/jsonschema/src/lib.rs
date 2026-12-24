@@ -1988,9 +1988,9 @@ pub mod meta {
         #[cfg(all(feature = "macros", not(target_family = "wasm")))]
         use crate::Draft;
         use crate::{
-            compiler::{split_by_draft, SplitSchema},
+            compiler::{declares_nested_schema, split_by_draft, SplitSchema},
             meta::validator_for_draft,
-            ErrorIterator, Evaluation, ValidationError, Validator,
+            ErrorIterator, Evaluation, Registry, ValidationError, Validator,
         };
         use serde_json::Value;
         use std::{iter, marker::PhantomData, ops::Deref};
@@ -1999,7 +1999,11 @@ pub mod meta {
         ///
         /// A subschema whose `$schema` names another bundled draft is checked against the
         /// meta-schema of that draft, by the methods defined here.
-        pub struct MetaValidator<'a>(MetaValidatorInner<'a>);
+        pub struct MetaValidator<'a> {
+            inner: MetaValidatorInner<'a>,
+            /// Finds the drafts that the custom meta-schemas of subschemas build on.
+            registry: Option<&'a Registry<'a>>,
+        }
 
         // Native builds borrow cached validators or own one built for a custom meta-schema; wasm
         // targets always own them because `Validator` does not implement `Sync` there.
@@ -2031,21 +2035,33 @@ pub mod meta {
             allow(clippy::elidable_lifetime_names)
         )]
         impl<'a> MetaValidator<'a> {
+            fn new(inner: MetaValidatorInner<'a>) -> Self {
+                Self {
+                    inner,
+                    registry: None,
+                }
+            }
+
+            pub(crate) fn with_registry(mut self, registry: Option<&'a Registry<'a>>) -> Self {
+                self.registry = registry;
+                self
+            }
+
             #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
             pub(crate) fn borrowed(validator: &'a Validator, single_draft: &'a Validator) -> Self {
-                Self(MetaValidatorInner::Borrowed {
+                Self::new(MetaValidatorInner::Borrowed {
                     validator,
                     single_draft,
                 })
             }
 
             pub(crate) fn owned(validator: Validator) -> Self {
-                Self(MetaValidatorInner::Owned(Box::new(validator), PhantomData))
+                Self::new(MetaValidatorInner::Owned(Box::new(validator), PhantomData))
             }
 
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
             pub(crate) fn generated(draft: Draft) -> Self {
-                Self(MetaValidatorInner::Generated {
+                Self::new(MetaValidatorInner::Generated {
                     draft,
                     validate_formats: true,
                     single_draft: crate::meta_codegen::single_draft_fn(draft),
@@ -2056,7 +2072,7 @@ pub mod meta {
 
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
             pub(crate) fn generated_without_formats(draft: Draft) -> Self {
-                Self(MetaValidatorInner::Generated {
+                Self::new(MetaValidatorInner::Generated {
                     draft,
                     validate_formats: false,
                     single_draft: crate::meta_codegen::single_draft_fn_without_formats(draft),
@@ -2109,6 +2125,7 @@ pub mod meta {
                 for nested in &split.nested {
                     errors.extend(
                         validator_for_draft(nested.draft)
+                            .with_registry(self.registry)
                             .iter_errors(nested.contents)
                             .map(|error| {
                                 error.to_owned().with_instance_path_prefix(&nested.location)
@@ -2133,7 +2150,9 @@ pub mod meta {
                     enclosing = validator.evaluate(schema);
                 }
                 enclosing.with_parts(split.nested.into_iter().map(|nested| {
-                    let evaluation = validator_for_draft(nested.draft).evaluate(nested.contents);
+                    let evaluation = validator_for_draft(nested.draft)
+                        .with_registry(self.registry)
+                        .evaluate(nested.contents);
                     (nested.location, evaluation)
                 }))
             }
@@ -2146,6 +2165,7 @@ pub mod meta {
                 self.validate_enclosing(schema, split)?;
                 for nested in &split.nested {
                     validator_for_draft(nested.draft)
+                        .with_registry(self.registry)
                         .validate(nested.contents)
                         .map_err(|error| {
                             error.to_owned().with_instance_path_prefix(&nested.location)
@@ -2161,7 +2181,7 @@ pub mod meta {
             ) -> Result<(), ValidationError<'static>> {
                 // A custom meta-schema may require what a subschema replaced by `{}` declares.
                 if self.accepts_as_single_draft(&split.enclosing)
-                    || (matches!(self.0, MetaValidatorInner::Owned(..))
+                    || (matches!(self.inner, MetaValidatorInner::Owned(..))
                         && self.is_valid_as_written(schema))
                 {
                     return Ok(());
@@ -2172,7 +2192,11 @@ pub mod meta {
 
             #[cfg_attr(target_family = "wasm", allow(unused_variables))]
             fn accepts_as_single_draft(&self, schema: &Value) -> bool {
-                match &self.0 {
+                // A custom meta-schema in the registry may build on another draft
+                if self.registry.is_some() && declares_nested_schema(schema) {
+                    return false;
+                }
+                match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { single_draft, .. } => single_draft(schema),
                     #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
@@ -2184,16 +2208,16 @@ pub mod meta {
             }
 
             fn split<'i>(&self, schema: &'i Value) -> Option<SplitSchema<'i>> {
-                let draft = match &self.0 {
+                let draft = match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { draft, .. } => *draft,
                     _ => self.as_ref().draft(),
                 };
-                split_by_draft(draft, schema)
+                split_by_draft(draft, schema, self.registry)
             }
 
             fn is_valid_as_written(&self, schema: &Value) -> bool {
-                match &self.0 {
+                match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { validate, .. } => validate(schema).is_ok(),
                     _ => self.as_ref().is_valid(schema),
@@ -2204,7 +2228,7 @@ pub mod meta {
                 &self,
                 schema: &'i Value,
             ) -> Result<(), ValidationError<'i>> {
-                match &self.0 {
+                match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { validate, .. } => validate(schema),
                     _ => self.as_ref().validate(schema),
@@ -2212,7 +2236,7 @@ pub mod meta {
             }
 
             fn iter_errors_as_written<'i>(&'i self, schema: &'i Value) -> ErrorIterator<'i> {
-                match &self.0 {
+                match &self.inner {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { iter_errors, .. } => iter_errors(schema),
                     _ => self.as_ref().iter_errors(schema),
@@ -2222,7 +2246,7 @@ pub mod meta {
 
         impl AsRef<Validator> for MetaValidator<'_> {
             fn as_ref(&self) -> &Validator {
-                match &self.0 {
+                match &self.inner {
                     #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
                     MetaValidatorInner::Borrowed { validator, .. } => validator,
                     MetaValidatorInner::Owned(validator, _) => validator,
@@ -2857,7 +2881,7 @@ pub mod meta {
                         custom_meta_schema_options::<SerdeJson>(meta_schema_uri, resolved_draft)
                             .with_registry(registry)
                             .build(&custom_meta_schema)?;
-                    return Ok(MetaValidator::owned(validator));
+                    return Ok(MetaValidator::owned(validator).with_registry(Some(registry)));
                 }
 
                 // Use default retriever
@@ -2870,7 +2894,16 @@ pub mod meta {
             }
         }
 
-        Ok(validator_for_draft(draft))
+        Ok(validator_for_draft(draft).with_registry(registry))
+    }
+
+    /// The draft that the meta-schema at `uri` builds on, if `registry` has all it needs to tell.
+    pub(crate) fn draft_in_registry(uri: &str, registry: &Registry<'_>) -> Option<Draft> {
+        walk_meta_schema_chain(uri, |uri| {
+            let resolver = registry.resolver(referencing::uri::from_str(uri)?);
+            Ok(resolver.lookup("")?.contents().clone())
+        })
+        .ok()
     }
 
     fn resolve_meta_schema_with_registry(
@@ -8481,6 +8514,55 @@ mod tests {
 
         assert!(options().is_valid(&json!({"$schema": uri, "title": "text"})));
         assert!(!options().is_valid(&json!({"$schema": uri, "description": "text"})));
+    }
+
+    #[test_case(DRAFT202012, "https://example.com/meta", &json!({}); "directly")]
+    #[test_case(DRAFT202012, "https://example.com/extended", &json!({}); "through another meta-schema")]
+    #[test_case(DRAFT202012, "https://example.com/meta", &json!({"$schema": DRAFT7}); "inside a subschema of another draft")]
+    #[test_case("https://example.com/latest", "https://example.com/meta", &json!({}); "under a custom meta-schema")]
+    fn meta_schema_check_of_a_subschema_with_a_custom_meta_schema(
+        root: &str,
+        meta_schema: &str,
+        enclosing: &Value,
+    ) {
+        let registry = Registry::new()
+            .extend([
+                (
+                    "https://example.com/meta",
+                    json!({"$schema": DRAFT4, "id": "https://example.com/meta"}),
+                ),
+                (
+                    "https://example.com/extended",
+                    json!({"$schema": "https://example.com/meta"}),
+                ),
+                (
+                    "https://example.com/latest",
+                    json!({"$schema": DRAFT202012, "$ref": DRAFT202012}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let options = crate::meta::options().with_registry(&registry);
+        let schema = |minimum: Value| {
+            let mut enclosing = enclosing.clone();
+            enclosing["properties"] = json!({"a": minimum});
+            json!({"$schema": root, "properties": {"nested": enclosing}})
+        };
+        let valid = schema(json!({"$schema": meta_schema, "minimum": 1, "exclusiveMinimum": true}));
+        let invalid = schema(json!({"$schema": meta_schema, "exclusiveMinimum": 1}));
+
+        assert!(options.is_valid(&valid));
+        assert!(options.validate(&valid).is_ok());
+        assert!(!options.is_valid(&invalid));
+        let error = options.validate(&invalid).expect_err("Should be invalid");
+        assert_eq!(
+            error.instance_path().as_str(),
+            "/properties/nested/properties/a/exclusiveMinimum"
+        );
+        let build = |schema| crate::options().with_registry(&registry).build(schema);
+        assert!(build(&valid).is_ok());
+        assert!(build(&invalid).is_err());
     }
 
     #[test_case(OPENAPI_URI, "/components/schemas/Missing", "Pointer '/components/schemas/Missing' does not exist" ; "missing pointer")]

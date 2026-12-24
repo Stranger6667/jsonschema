@@ -2238,8 +2238,13 @@ pub(crate) struct NestedSchema<'a> {
 }
 
 /// Splits `schema`, or `None` if all of it is validated against the meta-schema of `draft`.
-pub(crate) fn split_by_draft(draft: Draft, schema: &Value) -> Option<SplitSchema<'_>> {
-    NestedDialects::of(draft, schema, None).split(schema)
+/// `registry` finds the drafts that custom meta-schemas build on.
+pub(crate) fn split_by_draft<'a>(
+    draft: Draft,
+    schema: &'a Value,
+    registry: Option<&Registry<'_>>,
+) -> Option<SplitSchema<'a>> {
+    NestedDialects::of(draft, schema, registry).split(schema)
 }
 
 /// The subschemas whose `$schema` names a draft other than that of the schema around them.
@@ -2270,7 +2275,7 @@ impl<'a> NestedDialects<'a> {
     ) {
         for subschema in draft.subresources_of(schema) {
             let own = match registry {
-                Some(registry) => registry.detect_draft(draft, subschema),
+                Some(registry) => detect_draft(draft, subschema, registry),
                 None => draft.detect(subschema),
             };
             if own != meta_draft && own != Draft::Unknown {
@@ -2293,9 +2298,22 @@ impl<'a> NestedDialects<'a> {
     }
 }
 
+/// The draft of `schema`, which a schema in `draft` encloses. The registry may hold its custom
+/// meta-schema but not `schema`, and then has no draft recorded for it.
+fn detect_draft(draft: Draft, schema: &Value, registry: &Registry<'_>) -> Draft {
+    match registry.detect_draft(draft, schema) {
+        Draft::Unknown => schema
+            .get("$schema")
+            .and_then(Value::as_str)
+            .and_then(|uri| crate::meta::draft_in_registry(uri, registry))
+            .unwrap_or(Draft::Unknown),
+        draft => draft,
+    }
+}
+
 /// Whether `$schema` appears anywhere below the root. This structural scan is several times
 /// cheaper than the schema-aware traversal, which a single-dialect document never needs.
-fn declares_nested_schema(schema: &Value) -> bool {
+pub(crate) fn declares_nested_schema(schema: &Value) -> bool {
     fn contains_schema_keyword(value: &Value) -> bool {
         match value {
             Value::Object(map) => map
