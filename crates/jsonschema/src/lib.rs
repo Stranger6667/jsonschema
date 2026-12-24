@@ -5725,11 +5725,10 @@ pub(crate) mod tests_util {
             .should_validate_formats(true)
             .build(schema)
             .expect("Invalid schema");
-        let err = validator
+        validator
             .validate(instance)
             .expect_err("Should be an error")
-            .to_owned();
-        err
+            .to_owned()
     }
 
     #[track_caller]

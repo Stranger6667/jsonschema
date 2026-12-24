@@ -8,7 +8,8 @@ readme = "../../README.md"
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-edition.workspace = true
+# Doctests are merged into one binary since this edition.
+edition = "2024"
 authors.workspace = true
 
 [features]
