@@ -24,6 +24,7 @@ pub(crate) fn children(key: &str, _value: &Value) -> Children {
         "$defs" | "definitions" | "dependentSchemas" | "patternProperties" | "properties" => {
             Children::Object
         }
+        "dependencies" => Children::ObjectOfObjects,
         _ => Children::None,
     }
 }
@@ -111,6 +112,13 @@ pub(crate) fn object_iter<'a>((key, value): (&'a String, &'a Value)) -> ChildIte
                 ChildIterInner::Empty
             }
         }
+        "dependencies" => {
+            if let Some(obj) = value.as_object() {
+                ChildIterInner::FilteredObject(obj.values())
+            } else {
+                ChildIterInner::Empty
+            }
+        }
         _ => ChildIterInner::Empty,
     }
 }
@@ -136,6 +144,7 @@ pub(crate) fn is_subschema(segments: &Segments) -> bool {
         "prefixItems",
         "$defs",
         "definitions",
+        "dependencies",
         "dependentSchemas",
         "patternProperties",
         "properties",

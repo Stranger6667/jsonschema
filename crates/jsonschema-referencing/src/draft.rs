@@ -360,6 +360,8 @@ mod tests {
 
     #[test_case(Draft::Draft6, &json!({"items": [{"type": "string"}, {"type": "integer"}]}), &json!([{"type": "string"}, {"type": "integer"}]); "draft 6 items written as an array")]
     #[test_case(Draft::Draft6, &json!({"dependencies": {"a": ["b"], "c": {"type": "object"}}}), &json!([{"type": "object"}]); "draft 6 dependencies beside a property list")]
+    #[test_case(Draft::Draft201909, &json!({"dependencies": {"a": ["b"], "c": {"type": "object"}}}), &json!([{"type": "object"}]); "draft 2019-09 dependencies beside a property list")]
+    #[test_case(Draft::Draft202012, &json!({"dependencies": {"a": ["b"], "c": {"type": "object"}}}), &json!([{"type": "object"}]); "draft 2020-12 dependencies beside a property list")]
     #[test_case(Draft::Draft4, &MALFORMED, &json!([{"type": "string"}]); "draft 4 malformed keywords")]
     #[test_case(Draft::Draft6, &MALFORMED, &json!([{"type": "string"}]); "draft 6 malformed keywords")]
     #[test_case(Draft::Draft7, &MALFORMED, &json!([{"type": "string"}]); "draft 7 malformed keywords")]

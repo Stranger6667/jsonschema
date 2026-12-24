@@ -1325,6 +1325,25 @@ fn test_bundle_embeds_resource_when_another_definition_has_its_uri_as_the_name(
     assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
 }
 
+#[test_case("https://json-schema.org/draft/2019-09/schema"; "draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema"; "draft 2020-12")]
+fn test_bundle_embeds_resource_referenced_from_dependencies(draft: &str) {
+    let root = json!({"$schema": draft, "dependencies": {"a": {"$ref": COUNT_URI}, "b": ["c"]}});
+    let resources = [(COUNT_URI, json!({"$schema": draft, "required": ["b"]}))];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["$defs"] = json!({COUNT_URI: {"$schema": draft, "$id": COUNT_URI, "required": ["b"]}});
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"a": 1, "b": 1, "c": 1})],
+        &[json!({"a": 1})],
+    );
+}
+
 #[test]
 fn test_bundle_keeps_the_name_of_a_resource_when_another_one_needs_a_new_name() {
     let root = json!({

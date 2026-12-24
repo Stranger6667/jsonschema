@@ -451,9 +451,52 @@ pub(crate) fn compile_dependent_schemas<'a, F: Json>(
 }
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
+    use crate::{tests_util, Retrieve, Uri};
     use serde_json::{json, Value};
+    use std::error::Error;
     use test_case::test_case;
+
+    const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
+    const DRAFT201909: &str = "https://json-schema.org/draft/2019-09/schema";
+    const REQUIRES_B: &str = "https://example.com/requires-b";
+
+    struct RequiresB;
+
+    impl Retrieve for RequiresB {
+        fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
+            assert_eq!(uri.as_str(), REQUIRES_B);
+            Ok(json!({"required": ["b"]}))
+        }
+    }
+
+    #[test_case(&json!({"dependencies": {"a": {"$ref": REQUIRES_B}}}); "reference to a retrieved document")]
+    #[test_case(&json!({"$ref": "https://example.com/embedded", "dependencies": {"x": {"$id": "https://example.com/embedded", "required": ["b"]}}}); "identifier")]
+    #[test_case(&json!({"$ref": "#requires-b", "dependencies": {"x": {"$anchor": "requires-b", "required": ["b"]}}}); "anchor")]
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/root",
+            "$ref": "#/dependencies/x/not/not",
+            "dependencies": {"x": {"$id": "https://example.com/nested/x", "not": {"not": {"$ref": "sibling"}}}},
+            "$defs": {"b": {"$id": "https://example.com/nested/sibling", "required": ["b"]}}
+        });
+        "pointer below an identifier"
+    )]
+    #[test_case(
+        &json!({"dependencies": {"a": {"$schema": DRAFT4, "required": ["b"], "properties": {"b": {"maximum": 2, "exclusiveMaximum": true}}}}});
+        "schema of another draft"
+    )]
+    #[test_case(
+        &json!({"$schema": DRAFT201909, "dependencies": {"a": {"$schema": DRAFT4, "required": ["b"], "properties": {"b": {"maximum": 2, "exclusiveMaximum": true}}}}});
+        "schema of another draft under 2019-09"
+    )]
+    fn dependencies_hold_subschemas(schema: &Value) {
+        let validator = crate::options()
+            .with_retriever(RequiresB)
+            .build(schema)
+            .expect("Valid schema");
+        assert!(validator.is_valid(&json!({"a": 1, "b": 1})));
+        assert!(!validator.is_valid(&json!({"a": 1})));
+    }
 
     // Missing names are errors of the keyword's own unit; subschemas get a unit each.
     #[test_case(
