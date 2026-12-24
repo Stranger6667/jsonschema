@@ -450,10 +450,11 @@ jobs:
 
       - name: Run tests without arbitrary-precision
         run: |
-          cargo llvm-cov --no-report -p jsonschema --features macros
+          # The skipped test covers no more lines here than with all features.
+          cargo llvm-cov --no-report -p jsonschema --features macros -- --skip rewritten_suite_schemas_accept_the_same
           cargo llvm-cov --no-report -p jsonschema-value --features conformance,macros,jsonb-testkit,json-text
           # Default features leave out `macros`, so meta-schemas are checked by runtime validators.
-          cargo llvm-cov --no-report -p jsonschema --lib
+          cargo llvm-cov --no-report -p jsonschema --lib -- meta
 
       - name: Generate merged coverage report
         run: cargo llvm-cov report --lcov --output-path lcov.info
