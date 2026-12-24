@@ -336,9 +336,9 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     }),
     json!({
         "$defs": {"low": {"allOf": [{"minimum": -1000}]}},
-        "properties": {"x": {"allOf": [{"allOf": [{"minimum": -1000}]}, {"minimum": 0}]}}
+        "properties": {"x": {"allOf": [{"minimum": 0}, {"allOf": [{"minimum": -1000}]}]}}
     });
-    "colliding_all_of_sibling_prepends_target"
+    "colliding_all_of_sibling_appends_target"
 )]
 #[test_case(
     json!({
@@ -586,6 +586,28 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
         }}
     });
     "draft7_reference_beside_circular_reference"
+)]
+// The first `allOf` branch refers to itself by its position
+#[test_case(
+    json!({
+        "$defs": {"object": {"type": "object"}},
+        "$ref": "#/$defs/object",
+        "allOf": [{"required": ["x"], "properties": {"next": {"$ref": "#/allOf/0"}}}]
+    }),
+    json!({
+        "$defs": {"object": {"type": "object"}},
+        "allOf": [
+            {
+                "required": ["x"],
+                "properties": {"next": {
+                    "required": ["x"],
+                    "properties": {"next": {"$ref": "#/allOf/0"}}
+                }}
+            },
+            {"type": "object"}
+        ]
+    });
+    "reference_to_all_of_branch"
 )]
 // The embedded resource is in Draft 7, which ignores `minimum` beside `$ref`
 #[test_case(

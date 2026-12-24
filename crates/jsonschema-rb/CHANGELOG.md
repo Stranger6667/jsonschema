@@ -17,6 +17,7 @@
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
 - `dereference` reading a nested schema that declares another draft in `$schema` by the rules of the draft around it.
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
+- `dereference` making a circular reference to an `allOf` branch name another branch when a `$ref` is beside the `allOf`.
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
 - `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
