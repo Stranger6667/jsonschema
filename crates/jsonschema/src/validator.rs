@@ -61,6 +61,14 @@ impl EvaluationPathCache {
     }
 }
 
+/// The lower of two entries of `marking`, each counted from 1 with 0 for none.
+#[inline]
+fn lowest_mark(left: u32, right: u32) -> u32 {
+    left.wrapping_sub(1)
+        .min(right.wrapping_sub(1))
+        .wrapping_add(1)
+}
+
 /// Validation state for cycle detection and memoization.
 #[derive(Default)]
 pub struct ValidationContext {
@@ -79,6 +87,9 @@ pub struct ValidationContext {
     /// The lowest guard entry whose walk depends on more than its target and instance, among the
     /// entries above the innermost errors-path visit, which starts it at `usize::MAX`.
     lowest_entangled: usize,
+    /// The lowest entry of `marking`, counted from 1, that the innermost visit to a `$ref` target
+    /// assumed to be accepted, or 0.
+    assumed_mark: u32,
     evaluation_path_calls: u32,
     /// Instance location of the node being evaluated; only the `evaluate` path sets it.
     instance_location: Option<InstancePosition>,
@@ -107,6 +118,7 @@ pub(crate) struct ErrorsVisit {
 pub(crate) struct RefVisit {
     visits: u32,
     guarded_entries: u32,
+    outer_assumed_mark: u32,
 }
 
 /// What a `$ref` target's results for one instance are kept under.
@@ -536,9 +548,39 @@ impl ValidationContext {
         false
     }
 
+    /// Whether what `validators_id` evaluates in the instance is being marked. The result of the
+    /// walk around this then assumes that it accepts the instance.
+    #[inline]
+    pub(crate) fn assume_marking<F: Json>(
+        &mut self,
+        validators_id: usize,
+        instance: &F::Node<'_>,
+    ) -> bool {
+        !self.marking.is_empty() && self.assume_mark(validators_id, instance.identity())
+    }
+
+    fn assume_mark(&mut self, validators_id: usize, identity: Option<NodeIdentity>) -> bool {
+        let Some(identity) = identity else {
+            return false;
+        };
+        let Some(index) = self
+            .marking
+            .iter()
+            .position(|&entry| entry == (validators_id, identity))
+        else {
+            return false;
+        };
+        let mark = u32::try_from(index + 1).expect("marks nest fewer than u32::MAX deep");
+        self.assumed_mark = lowest_mark(self.assumed_mark, mark);
+        true
+    }
+
     #[inline]
     pub(crate) fn exit_marking(&mut self) {
         self.marking.pop();
+        if self.assumed_mark as usize > self.marking.len() {
+            self.assumed_mark = 0;
+        }
     }
 
     /// The key `instance`'s results are kept under while a kept target walks it; the scope ends
@@ -607,6 +649,7 @@ impl ValidationContext {
         RefVisit {
             visits,
             guarded_entries: self.guarded_entries,
+            outer_assumed_mark: std::mem::take(&mut self.assumed_mark),
         }
     }
 
@@ -619,9 +662,15 @@ impl ValidationContext {
         result: bool,
         visit: RefVisit,
     ) {
+        let assumed_mark = self.assumed_mark;
+        self.assumed_mark = lowest_mark(visit.outer_assumed_mark, assumed_mark);
         let Some(key) = key else {
             return;
         };
+        if assumed_mark != 0 {
+            self.lowest_entangled = 0;
+            return;
+        }
         if self.ref_visits.wrapping_sub(visit.visits) < MEMO_MIN_VISITS {
             // A walk that entered no target under the cycle guard cut no cycle short, so walking
             // it again anywhere gives the same result.

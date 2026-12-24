@@ -1632,6 +1632,11 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
+            // A branch checked to see what it evaluates reached this keyword again, and the outer
+            // check decides for both.
+            if ctx.assume_marking::<F>(std::ptr::from_ref(&self.validators) as usize, instance) {
+                return true;
+            }
             if let Some(contributions) = self.contributions() {
                 if contributions.base.saturated {
                     return self.own_valid(instance, ctx);
@@ -2198,6 +2203,58 @@ mod tests {
 
         assert!(validator.is_valid(&json!({"child": {"child": {}}})));
         assert!(!validator.is_valid(&json!({"child": {"other": 1}})));
+    }
+
+    // Checking what `extended` evaluates leads back to `extended` on the same instance
+    #[test_case(&json!({"allOf": [{"$ref": "#/$defs/base"}]}); "all_of")]
+    #[test_case(&json!({"anyOf": [{"$ref": "#/$defs/base"}]}); "any_of")]
+    #[test_case(&json!({"oneOf": [{"$ref": "#/$defs/base"}]}); "one_of")]
+    #[test_case(&json!({"if": {"$ref": "#/$defs/base"}}); "if_")]
+    fn mutual_references_evaluate_what_both_schemas_evaluate(applicator: &Value) {
+        let mut extended = applicator.clone();
+        extended["unevaluatedProperties"] = json!(false);
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/base",
+            "$defs": {
+                "base": {"properties": {"a": true}, "allOf": [{"$ref": "#/$defs/extended"}]},
+                "extended": extended
+            }
+        });
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        let valid = json!({"a": 1});
+        assert!(validator.is_valid(&valid));
+        assert!(validator.validate(&valid).is_ok());
+        assert!(validator.evaluate(&valid).flag().valid);
+        let invalid = json!({"a": 1, "b": 1});
+        assert!(!validator.is_valid(&invalid));
+        assert!(validator.validate(&invalid).is_err());
+        assert!(!validator.evaluate(&invalid).flag().valid);
+    }
+
+    // `closed` rejects the instance, so no result that assumed otherwise is kept for `open`
+    #[test]
+    fn rejected_mutual_reference_stays_rejected_in_a_later_branch() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/open",
+            "$defs": {
+                "open": {"anyOf": [{"$ref": "#/$defs/closed"}, {"$ref": "#/$defs/closed"}]},
+                "members": {
+                    "properties": {"b": {"$ref": "#/$defs/open"}},
+                    "anyOf": [{"$ref": "#/$defs/members"}],
+                    "allOf": [{"$ref": "#/$defs/open"}]
+                },
+                "closed": {"$ref": "#/$defs/members", "unevaluatedProperties": false}
+            }
+        });
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        assert!(validator.is_valid(&json!({"b": {}})));
+        assert!(!validator.is_valid(&json!({"a": 1, "b": {}})));
     }
 
     #[test]

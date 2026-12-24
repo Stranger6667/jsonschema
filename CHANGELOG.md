@@ -36,6 +36,7 @@
 - `#[jsonschema::validator]` reading a schema with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - `dereference` dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own `definitions`.
+- `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or the instance contains itself.
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - Schemas building when the meta-schema of a subschema requires an unknown vocabulary.

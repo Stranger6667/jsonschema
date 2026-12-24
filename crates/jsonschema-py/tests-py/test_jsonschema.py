@@ -217,6 +217,78 @@ def test_recursive_list_through_one_of(backend):
     assert not backend.is_valid(schema, instance)
 
 
+def self_containing_dict(**extra):
+    instance = {"value": 1, **extra}
+    instance["next"] = instance
+    return instance
+
+
+def dicts_containing_each_other(**extra):
+    instance = {"value": 1}
+    instance["next"] = {"value": 1, "next": instance, **extra}
+    return instance
+
+
+@pytest.mark.parametrize("build", (self_containing_dict, dicts_containing_each_other))
+@pytest.mark.parametrize(
+    ("draft", "anchor", "reference"),
+    (
+        ("draft/2020-12", {}, {"$ref": "#"}),
+        ("draft/2020-12", {"$dynamicAnchor": "node"}, {"$dynamicRef": "#node"}),
+        ("draft/2019-09", {"$recursiveAnchor": True}, {"$recursiveRef": "#"}),
+        ("draft/2020-12", {}, {"allOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, {"anyOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, {"oneOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, {"if": {"$ref": "#"}}),
+        ("draft/2020-12", {}, {"if": True, "then": {"$ref": "#"}}),
+        ("draft/2020-12", {}, {"dependentSchemas": {"value": {"$ref": "#"}}}),
+    ),
+)
+def test_recursive_dict_with_unevaluated_properties(build, draft, anchor, reference):
+    schema = {
+        "$schema": f"https://json-schema.org/{draft}/schema",
+        **anchor,
+        "properties": {"value": True, "next": {**reference, "unevaluatedProperties": False}},
+    }
+    validator = validator_for(schema)
+    instance = build()
+    assert validator.is_valid(instance)
+    assert validator.validate(instance) is None
+    assert list(validator.iter_errors(instance)) == []
+    assert validator.evaluate(instance).valid
+    assert not validator.is_valid(build(extra=1))
+
+
+@pytest.mark.parametrize(
+    ("draft", "anchor", "keyword", "reference"),
+    (
+        ("draft/2020-12", {}, "prefixItems", {"$ref": "#"}),
+        ("draft/2020-12", {"$dynamicAnchor": "node"}, "prefixItems", {"$dynamicRef": "#node"}),
+        ("draft/2019-09", {"$recursiveAnchor": True}, "items", {"$recursiveRef": "#"}),
+        ("draft/2020-12", {}, "prefixItems", {"allOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, "prefixItems", {"anyOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, "prefixItems", {"oneOf": [{"$ref": "#"}]}),
+        ("draft/2020-12", {}, "prefixItems", {"if": {"$ref": "#"}}),
+        ("draft/2020-12", {}, "prefixItems", {"if": True, "then": {"$ref": "#"}}),
+    ),
+)
+def test_recursive_list_with_unevaluated_items(draft, anchor, keyword, reference):
+    schema = {
+        "$schema": f"https://json-schema.org/{draft}/schema",
+        **anchor,
+        keyword: [{**reference, "unevaluatedItems": False}],
+    }
+    validator = validator_for(schema)
+    instance = []
+    instance.append(instance)
+    assert validator.is_valid(instance)
+    assert validator.validate(instance) is None
+    assert list(validator.iter_errors(instance)) == []
+    assert validator.evaluate(instance).valid
+    instance.append(1)
+    assert not validator.is_valid(instance)
+
+
 def test_recursive_dict_reports_nested_error(backend):
     instance = {"a": {}}
     instance["a"]["b"] = instance
