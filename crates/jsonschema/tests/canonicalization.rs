@@ -4766,6 +4766,28 @@ fn strings_under_a_format_two_drafts_check_differently_do_not_intersect() {
     ));
 }
 
+#[test_case("http://json-schema.org/draft-06/schema#", "http://json-schema.org/draft-07/schema#"; "the earlier draft first")]
+#[test_case("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-06/schema#"; "the later draft first")]
+fn a_union_of_strings_under_a_format_two_drafts_check_differently_does_not_negate(
+    first: &str,
+    second: &str,
+) {
+    let either = canonicalize(&json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+            {"$id": "https://example.com/first", "$schema": first, "type": "string", "format": "hostname"},
+            {"$id": "https://example.com/second", "$schema": second, "type": "string", "format": "hostname"}
+        ]
+    }))
+    .expect("canonicalizes");
+
+    assert_eq!(either.kind(), CanonicalKind::AnyOf);
+    assert!(matches!(
+        either.negate(),
+        Err(CanonicalizationError::UnsupportedResult)
+    ));
+}
+
 #[test_case(false; "the later format first")]
 #[test_case(true; "the format of the document first")]
 fn a_format_two_drafts_check_differently_combines_with_the_one_of_the_document(swapped: bool) {
