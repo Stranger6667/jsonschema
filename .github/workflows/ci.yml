@@ -1009,15 +1009,11 @@ jobs:
 
       - run: uv python install "3.12"
 
-      - run: uv build --sdist --wheel --out-dir dist
+      # Without `--sdist` or `--wheel`, the wheel is built from the sdist, which checks both.
+      - run: uv build --out-dir dist
         working-directory: crates/jsonschema-py
 
       - run: uv venv
-        working-directory: crates/jsonschema-py
-
-      - name: Install sdist
-        run: |
-          uv pip install dist/*.tar.gz --force-reinstall
         working-directory: crates/jsonschema-py
 
       - name: Install wheel
