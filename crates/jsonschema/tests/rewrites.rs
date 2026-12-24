@@ -753,14 +753,6 @@ struct Rewrite<'a> {
 }
 
 impl Rewrite<'_> {
-    fn is_under_ignored_dependencies(&self) -> bool {
-        self.draft >= Draft::Draft201909
-            && self
-                .pointer
-                .split('/')
-                .any(|segment| segment == "dependencies")
-    }
-
     /// Whether relative references do not resolve against an identifier in the schema.
     fn has_opaque_id(&self) -> bool {
         has_identifier(&self.schema, &|id| id.contains(':') && !id.contains("://"))
@@ -880,26 +872,6 @@ struct KnownFailure {
 const KNOWN_FAILURES: &[KnownFailure] = &[
     KnownFailure {
         operation: Operation::Build,
-        reason: "`dependencies` is not read as holding subschemas since Draft 2019-09",
-        covers: |rewrite| {
-            rewrite.draft == Draft::Draft202012 && rewrite.is_under_ignored_dependencies()
-        },
-        failures: [0, 0, 0, 0, 125],
-    },
-    KnownFailure {
-        operation: Operation::Bundle,
-        reason: "`dependencies` is not read as holding subschemas since Draft 2019-09",
-        covers: |rewrite| rewrite.is_under_ignored_dependencies(),
-        failures: [0, 0, 0, 120, 14],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "`dependencies` is not read as holding subschemas since Draft 2019-09",
-        covers: |rewrite| rewrite.is_under_ignored_dependencies(),
-        failures: [0, 0, 0, 99, 12],
-    },
-    KnownFailure {
-        operation: Operation::Build,
         reason: "a document is not retrieved when its reference is under a keyword that holds no subschemas and the identifier of the schema is a URN",
         covers: |rewrite| rewrite.form == Form::UnknownKeyword && rewrite.has_opaque_id(),
         failures: [8, 8, 8, 8, 8],
@@ -914,7 +886,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Bundle,
         reason: "a relative reference is kept when only the options hold its base URI",
         covers: |rewrite| rewrite.form == Form::BaseUri,
-        failures: [365, 505, 589, 1006, 1022],
+        failures: [365, 505, 589, 1006, 1029],
     },
     KnownFailure {
         operation: Operation::Dereference,
@@ -943,7 +915,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         covers: |rewrite| {
             rewrite.form == Form::DynamicRecursive && !rewrite.has_custom_meta_schema()
         },
-        failures: [0, 0, 0, 50, 53],
+        failures: [0, 0, 0, 43, 53],
     },
     KnownFailure {
         operation: Operation::Dereference,

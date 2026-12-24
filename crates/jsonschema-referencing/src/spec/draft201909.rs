@@ -62,6 +62,13 @@ pub(crate) fn object_iter<'a>((key, value): (&'a String, &'a Value)) -> ChildIte
             Value::Array(arr) => ChildIterInner::Array(arr.iter()),
             _ => ChildIterInner::Once(value),
         },
+        "dependencies" => {
+            if let Some(obj) = value.as_object() {
+                ChildIterInner::FilteredObject(obj.values())
+            } else {
+                ChildIterInner::Empty
+            }
+        }
         _ => ChildIterInner::Empty,
     }
 }

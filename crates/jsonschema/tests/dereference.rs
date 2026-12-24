@@ -37,6 +37,30 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
 )]
 #[test_case(
     json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": {"a": {"type": "object"}},
+        "dependencies": {"b": {"$ref": "#/$defs/a"}, "c": ["d"]}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": {"a": {"type": "object"}},
+        "dependencies": {"b": {"type": "object"}, "c": ["d"]}
+    });
+    "dependencies_in_draft_2019_09"
+)]
+#[test_case(
+    json!({
+        "$defs": {"a": {"type": "object"}},
+        "dependencies": {"b": {"$ref": "#/$defs/a"}, "c": ["d"]}
+    }),
+    json!({
+        "$defs": {"a": {"type": "object"}},
+        "dependencies": {"b": {"type": "object"}, "c": ["d"]}
+    });
+    "dependencies_in_draft_2020_12"
+)]
+#[test_case(
+    json!({
         "$defs": {
             "address": {
                 "type": "object",

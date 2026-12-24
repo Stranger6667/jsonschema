@@ -34,6 +34,7 @@
 - `instance_path`, `schema_path` and `evaluation_path` of `ValidationError`, and the schema path passed to custom keywords, listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
+- `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
 - `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `CanonicalSchema.subtract()` between two drafts misreading a `format` they check differently, such as `hostname`.
