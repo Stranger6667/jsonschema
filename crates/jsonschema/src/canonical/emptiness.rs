@@ -256,6 +256,16 @@ pub(crate) fn dependency_order(definitions: &DefinitionMap) -> Option<Vec<Arc<st
     Some(order)
 }
 
+/// Every definition key, ordered so a body comes after every body it reads. Only the bodies on one
+/// cycle have no such order among themselves.
+pub(crate) fn targets_first(definitions: &DefinitionMap) -> Vec<Arc<str>> {
+    strongly_connected(&reference_edges(&Schema::truthy(), definitions))
+        .into_iter()
+        .flatten()
+        .filter(|key| definitions.contains_key(key))
+        .collect()
+}
+
 /// Every member of a cyclic component whose internal cycles all pass through a
 /// [`Position::Consuming`] edge. The rest keep their references symbolic.
 ///

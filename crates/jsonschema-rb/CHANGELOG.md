@@ -71,6 +71,7 @@
 - `JSONSchema.validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
 - `inspect` of a `validator_map_for` entry naming the wrong draft, such as `Draft202012`, for a subschema with its own `$schema`.
+- `JSONSchema::Canonical.find_unsatisfiable` leaving out a subschema that accepts no value because of what its `$ref` leads to, when the document has a recursive definition elsewhere or the subschema has no effect on the document, such as beside `{}` in `anyOf`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
 - `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
 - `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.

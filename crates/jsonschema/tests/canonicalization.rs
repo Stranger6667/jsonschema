@@ -1005,6 +1005,41 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     "a definition empty only once its references resolve"
 )]
 #[test_case(
+    &json!({
+        "$defs": {
+            "S": {"type": "string"},
+            "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+            "Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}
+        },
+        "anyOf": [{"$ref": "#/$defs/Node"}, {"$ref": "#/$defs/E"}]
+    }),
+    &[
+        ("/$defs/E", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/S", &["type"]),
+            cause("/$defs/E/allOf/1", &["type"]),
+        ])),
+        ("/anyOf/1", UnsatisfiableReason::Empty(cause("/anyOf/1", &["$ref"]))),
+    ];
+    "a definition empty only once its references resolve beside a recursive one"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "S": {"type": "string"},
+            "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+        },
+        "anyOf": [{"$ref": "#/$defs/E"}, {}]
+    }),
+    &[
+        ("/$defs/E", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/S", &["type"]),
+            cause("/$defs/E/allOf/1", &["type"]),
+        ])),
+        ("/anyOf/0", UnsatisfiableReason::Empty(cause("/anyOf/0", &["$ref"]))),
+    ];
+    "a definition empty only once its references resolve beside a branch that accepts everything"
+)]
+#[test_case(
     &json!({"type": "string", "allOf": [{"type": "integer", "unevaluatedProperties": true}]}),
     &[("", UnsatisfiableReason::Conflict(vec![
         cause("", &["type"]),
@@ -1549,6 +1584,113 @@ fn unsatisfiable_keeps_a_branch_whole_when_its_target_is_outside_the_document() 
     },
     "properties": {"a": {"$ref": "#/$defs/T"}, "b": {"$ref": "#/$defs/I", "type": "string"}}
 }) ; "emptiness reached only once references resolve")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+        "Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}
+    },
+    "anyOf": [{"$ref": "#/$defs/Node"}, {"$ref": "#/$defs/E"}]
+}) ; "beside a recursive definition")]
+#[test_case(&json!({
+    "$defs": {"S": {"type": "string"}},
+    "properties": {
+        "a": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+        "child": {"$ref": "#"}
+    }
+}) ; "beside a reference to the document root")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "Node": {"type": "object", "properties": {
+            "next": {"$ref": "#/$defs/Node"},
+            "never": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+            "name": {"allOf": [{"$ref": "#/$defs/S"}, {"minLength": 1}]}
+        }}
+    },
+    "$ref": "#/$defs/Node"
+}) ; "inside a recursive definition that accepts values")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}},
+        "Holder": {"type": "object", "properties": {"node": {"$ref": "#/$defs/Node"}}},
+        "Text": {"allOf": [{"$ref": "#/$defs/S"}, {"minLength": 1}]},
+        "Either": {"anyOf": [{"$ref": "#/$defs/Node"}, {"$ref": "#/$defs/S"}]}
+    },
+    "properties": {
+        "holder": {"allOf": [{"$ref": "#/$defs/Holder"}, {"required": ["node"]}]},
+        "either": {"allOf": [{"$ref": "#/$defs/Either"}, {"type": "string"}]},
+        "collision": {"allOf": [{"$ref": "#/$defs/Holder"}, {"type": "string"}]},
+        "beside": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}, {"$ref": "#/$defs/Node"}]},
+        "text": {"$ref": "#/$defs/Text"}
+    }
+}) ; "definitions reaching a recursive one")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "Names": {"type": "object", "propertyNames": {"$ref": "#/$defs/S"}},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+    },
+    "properties": {
+        "names": {"$ref": "#/$defs/Names"},
+        "collision": {"allOf": [{"$ref": "#/$defs/Names"}, {"type": "string"}]},
+        "a": {"$ref": "#/$defs/E"}
+    }
+}) ; "beside propertyNames holding a reference")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+    },
+    "anyOf": [{"$ref": "#/$defs/E"}, {}]
+}) ; "beside a branch that accepts everything")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+    },
+    "allOf": [{"$ref": "#/$defs/E"}, {"not": {}}]
+}) ; "beside a branch that accepts nothing")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+    },
+    "if": {"$ref": "#/$defs/E"},
+    "then": {}
+}) ; "in a condition that changes nothing")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+        "Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}}}
+    },
+    "anyOf": [{"$ref": "#/$defs/Node"}, {}],
+    "properties": {"a": {"$ref": "#/$defs/E"}}
+}) ; "beside a recursive definition in a branch that changes nothing")]
+#[test_case(&json!({
+    "$defs": {"S": {"type": "string"}, "O": {"type": ["object", "null"]}},
+    "anyOf": [
+        {"$ref": "#/$defs/O"},
+        {"allOf": [
+            {"$ref": "#/$defs/O"},
+            {"type": "string"},
+            {"$ref": "#"},
+            {"anyOf": [{"$ref": "#/$defs/S"}, {}]}
+        ]}
+    ]
+}) ; "a branch that accepts nothing and holds a reference to the document root")]
+#[test_case(&json!({
+    "$defs": {
+        "S": {"type": "string"},
+        "E": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]},
+        "P": {"type": "object", "patternProperties": {"^a": {"type": "string"}}, "additionalProperties": {"type": "integer"}},
+        "Q": {"type": "object", "patternProperties": {"^b": {"type": "string"}}, "additionalProperties": {"type": "integer"}},
+        "Both": {"allOf": [{"$ref": "#/$defs/P"}, {"$ref": "#/$defs/Q"}]}
+    },
+    "properties": {"both": {"$ref": "#/$defs/Both"}, "a": {"$ref": "#/$defs/E"}}
+}) ; "beside definitions whose combination has no exact form")]
 fn unsatisfiable_agrees_with_selecting_each_pointer(document: &Value) {
     let prepared = options().prepare(document).expect("prepares");
     let reported = prepared.unsatisfiable().expect("reports");

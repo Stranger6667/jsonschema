@@ -53,6 +53,8 @@ pub(crate) struct MergedDocument {
     resolving: CanonicalizationContext,
     /// Normalization must not read targets, or it would produce forms the parse cannot.
     plain: CanonicalizationContext,
+    /// Whether bodies may be missing, which stops the merge of every schema naming one.
+    is_partial: bool,
 }
 
 impl MergedDocument {
@@ -85,19 +87,59 @@ impl MergedDocument {
             }
             resolving.targets_mut().insert(uri, merged);
         }
-        Some(Self { resolving, plain })
+        Some(Self {
+            resolving,
+            plain,
+            is_partial: false,
+        })
+    }
+
+    /// The bodies `parsed` read that merge on their own, whatever the rest of the document holds. A
+    /// body on a reference cycle, of a shape `mergeable` refuses, or that the pass could only
+    /// approximate is left out, and so is every body reading one left out.
+    pub(crate) fn of_mergeable(parsed: &ParseOutput, ctx: &CanonicalizationContext) -> Self {
+        let mut definitions = DefinitionMap::new();
+        let mut order = Vec::new();
+        for uri in emptiness::targets_first(&parsed.read_definitions) {
+            let body = &parsed.read_definitions[&uri];
+            if reads_only(body, &definitions) {
+                definitions.insert(Arc::clone(&uri), body.clone());
+                order.push(uri);
+            }
+        }
+        let mut document = Self {
+            resolving: reading(&definitions, ctx),
+            plain: ctx.fresh(),
+            is_partial: true,
+        };
+        for uri in order {
+            let body = &document.definitions()[&uri];
+            match document.merge(body) {
+                Some(merged) if merged == *body => {}
+                Some(merged) => {
+                    document.resolving.targets_mut().insert(uri, merged);
+                }
+                None => {
+                    document.resolving.targets_mut().remove(&uri);
+                }
+            }
+        }
+        document
     }
 
     /// `schema` merged with the document's merged bodies, or `None` where the pass could only
-    /// approximate it.
+    /// approximate it, or it names a body that `of_mergeable` left out.
     pub(crate) fn merge(&self, schema: &Schema) -> Option<Schema> {
-        let merged = merge_until_stable(
-            schema,
-            self.resolving.targets(),
-            &self.resolving,
-            &self.plain,
-        );
-        (!approximated(&self.resolving) && !approximated(&self.plain)).then_some(merged)
+        if self.is_partial && !reads_only(schema, self.definitions()) {
+            return None;
+        }
+        // Each schema is decided on its own: an approximation says nothing about the next one.
+        algebra::computed_exactly(&self.plain, || {
+            algebra::computed_exactly(&self.resolving, || {
+                merge_until_stable(schema, self.definitions(), &self.resolving, &self.plain)
+            })
+        })
+        .flatten()
     }
 
     pub(crate) fn definitions(&self) -> &DefinitionMap {
@@ -156,6 +198,16 @@ fn can_merge(parsed: &ParseOutput) -> bool {
         .values()
         .chain(std::iter::once(&parsed.root))
         .all(mergeable)
+}
+
+/// Whether `schema` can be merged and every body it names is in `definitions`.
+fn reads_only(schema: &Schema, definitions: &DefinitionMap) -> bool {
+    let mut references = Vec::new();
+    emptiness::collect_classified_references(schema, emptiness::Position::InPlace, &mut references);
+    references
+        .iter()
+        .all(|(uri, _)| definitions.contains_key(*uri))
+        && mergeable(schema)
 }
 
 fn mergeable(schema: &Schema) -> bool {

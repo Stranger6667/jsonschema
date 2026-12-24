@@ -427,7 +427,20 @@ impl PreparedDocument<'_> {
         // `canonicalize` simplifies it; it is resolved and named the same way here.
         let mut resolved_reasons = AHashMap::default();
         if !parsed.with_reference.is_empty() {
-            if let Some(resolved) = ref_merge::MergedDocument::of(&parsed, &context) {
+            let unresolved: AHashMap<usize, &Schema> = parsed
+                .with_reference
+                .iter()
+                .map(|(address, schema)| (*address, schema))
+                .collect();
+            let whole = ref_merge::MergedDocument::of(&parsed, &context);
+            // The first pass gives up on a document with a recursive body, and lacks the bodies only
+            // a node simplified away names. The second resolves every subschema that reaches no
+            // recursive body, but none that names one or the document root.
+            let is_partial =
+                whole.is_none() || parsed.definitions.len() < parsed.read_definitions.len();
+            let partial =
+                is_partial.then(|| ref_merge::MergedDocument::of_mergeable(&parsed, &context));
+            for resolved in whole.iter().chain(&partial) {
                 for (key, body) in resolved.definitions() {
                     if matches!(body.kind(), SchemaKind::False) {
                         parsed
@@ -435,15 +448,10 @@ impl PreparedDocument<'_> {
                             .insert(Arc::clone(key), parse::ParsedBody::Unsatisfiable);
                     }
                 }
-                let unresolved: AHashMap<usize, &Schema> = parsed
-                    .with_reference
-                    .iter()
-                    .map(|(address, schema)| (*address, schema))
-                    .collect();
                 resolve_nodes(
                     self.document,
                     &unresolved,
-                    &resolved,
+                    resolved,
                     &parsed.kept(),
                     &mut resolved_reasons,
                 );
@@ -797,7 +805,10 @@ fn resolve_nodes(
     out: &mut AHashMap<usize, parse::RecordedReason>,
 ) {
     let address = std::ptr::from_ref(value) as usize;
-    if let (Some(schema), Value::Object(map)) = (unresolved.get(&address), value) {
+    let schema = unresolved
+        .get(&address)
+        .filter(|_| !out.contains_key(&address));
+    if let (Some(schema), Value::Object(map)) = (schema, value) {
         let simplifies_to_false = resolved
             .merge(schema)
             .is_some_and(|simplified| matches!(simplified.kind(), SchemaKind::False));
