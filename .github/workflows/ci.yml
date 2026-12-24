@@ -21,32 +21,40 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: aevea/commitsar@909c3ab676c9af63cb84f2e38f395c7e89829b04 # v1.0.3
+
+      - name: Check commit messages
+        uses: aevea/commitsar@909c3ab676c9af63cb84f2e38f395c7e89829b04 # v1.0.3
 
   check-msrv:
     name: Check MSRV
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust 1.85.0
+        uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.85.0"
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - run: cargo build -p jsonschema
+      - name: Build jsonschema
+        run: cargo build -p jsonschema
       # Expand the validator macro at MSRV: generated code is not covered by a
       # lib-only build. A scratch crate keeps `jsonschema`'s dev-dependencies
       # (benchmark harnesses etc.) out of the resolution graph — they are free
       # to require a newer toolchain than the library itself.
-      - run: |
+      - name: Compile validator macro output
+        run: |
           cargo new "$RUNNER_TEMP/msrv-macro-check" --lib --edition 2021
           cd "$RUNNER_TEMP/msrv-macro-check"
           # Make the manifest MSRV-aware before the first resolve: edition 2021 defaults
@@ -79,19 +87,23 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
           key: ${{ matrix.os }}
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         if: runner.os == 'Windows'
 
       # `jsonschema-value` is excluded here because `--all-features` runs its pyo3 and magnus test
@@ -100,7 +112,8 @@ jobs:
       # `benchmark-suite` only carries benchmarks for other validators (valico, jsonschema-valid,
       # boon) and has no tests, so building it here costs ~30 extra dependency crates for nothing.
       # The trybuild UI test does not depend on the platform, so it stays off the scarcer macOS runners.
-      - if: runner.os != 'Windows'
+      - name: Test workspace (Linux and macOS)
+        if: runner.os != 'Windows'
         run: cargo test --no-fail-fast --all-features --workspace --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus ${{ runner.os == 'macOS' && '-- --skip ui_compile_failures' || '' }}
 
       # `rb-sys` builds against the Ruby the host provides, and the MSVC runner has none to link,
@@ -109,25 +122,30 @@ jobs:
       # `--tests` leaves out doctests and examples, and the trybuild UI test is skipped: all three
       # compile a fresh crate graph per case, which the Windows runner cannot fit into the job
       # timeout, and none of them depends on the platform.
-      - if: runner.os == 'Windows'
+      - name: Test workspace (Windows)
+        if: runner.os == 'Windows'
         run: >
           cargo test --no-fail-fast --workspace --tests
           --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus
           --features jsonschema/conformance,jsonschema/resolve-http,jsonschema/resolve-file,jsonschema/resolve-async,jsonschema/tls-aws-lc-rs,jsonschema/tls-ring,jsonschema/arbitrary-precision,jsonschema/macros,jsonschema/pyo3,jsonschema/jsonb,jsonschema/json-text,referencing/retrieve-async,jsonschema-macros/arbitrary-precision,jsonschema-macros/float-roundtrip
           -- --skip ui_compile_failures
 
-      - run: cargo test --no-fail-fast -p jsonschema-value --features "pyo3-tests,conformance,arbitrary-precision,macros,jsonb-testkit,json-text"
+      - name: Test jsonschema-value with arbitrary-precision
+        run: cargo test --no-fail-fast -p jsonschema-value --features "pyo3-tests,conformance,arbitrary-precision,macros,jsonb-testkit,json-text"
 
       # The only run of the crate's default feature set, where numbers past `f64` take the
       # digit-based fallbacks instead of the exact arithmetic `arbitrary-precision` brings.
-      - run: cargo test --no-fail-fast -p jsonschema-value --features "conformance,macros,jsonb-testkit,json-text"
+      - name: Test jsonschema-value without arbitrary-precision
+        run: cargo test --no-fail-fast -p jsonschema-value --features "conformance,macros,jsonb-testkit,json-text"
 
       # `serde_json` features enabled by another crate while `jsonschema`'s own stay off.
-      - run: cargo test --no-fail-fast --manifest-path crates/jsonschema-unified-serde-json/Cargo.toml
+      - name: Test with serde_json features enabled by another crate
+        run: cargo test --no-fail-fast --manifest-path crates/jsonschema-unified-serde-json/Cargo.toml
 
       # Every other job enabling `jsonb` or `json-text` also enables `arbitrary-precision`. The feature
       # set rebuilds `jsonschema` from scratch and nothing in it is platform-specific, so Windows skips it.
-      - if: runner.os != 'Windows'
+      - name: Test jsonschema with jsonb and json-text, without arbitrary-precision
+        if: runner.os != 'Windows'
         run: cargo test --no-fail-fast -p jsonschema --features jsonb,json-text,macros --test jsonb --test suite
 
   test-cross:
@@ -141,19 +159,23 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
           key: ${{ matrix.target }}
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - name: Install cross
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cross
 
@@ -198,15 +220,19 @@ jobs:
           --health-timeout 5s
           --health-retries 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - run: cargo test --no-fail-fast -p jsonschema-value --features jsonb-testkit --test jsonb_live -- --ignored
+      - name: Test jsonb against PostgreSQL
+        run: cargo test --no-fail-fast -p jsonschema-value --features jsonb-testkit --test jsonb_live -- --ignored
         env:
           JSONB_LIVE_PG_URL: postgres://postgres@localhost:5432/postgres
 
@@ -228,31 +254,39 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           key: ${{ matrix.os }}
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: cargo build -p jsonschema-sqlite
+      - name: Build SQLite extension
+        run: cargo build -p jsonschema-sqlite
 
-      - run: uv build --wheel --out-dir dist crates/jsonschema-sqlite
+      - name: Build Python wheel
+        run: uv build --wheel --out-dir dist crates/jsonschema-sqlite
         env:
           JSONSCHEMA_SQLITE_LIBRARY: ${{ github.workspace }}/target/debug/${{ matrix.library }}
 
       # uv's own Python builds allow loading SQLite extensions.
-      - run: uvx --python-preference only-managed --with pytest --with dist/jsonschema_sqlite-*.whl pytest crates/jsonschema-sqlite/tests-py
+      - name: Test wheel with uv-managed Python
+        run: uvx --python-preference only-managed --with pytest --with dist/jsonschema_sqlite-*.whl pytest crates/jsonschema-sqlite/tests-py
         shell: bash
 
       # Ubuntu 22.04 ships SQLite 3.37.2.
-      - if: matrix.os == 'ubuntu-22.04'
+      - name: Test wheel with Ubuntu 22.04 system Python
+        if: matrix.os == 'ubuntu-22.04'
         run: uvx --python /usr/bin/python3 --with pytest --with dist/jsonschema_sqlite-*.whl pytest crates/jsonschema-sqlite/tests-py
 
   test-wasm:
@@ -284,15 +318,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
@@ -340,13 +377,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
@@ -368,13 +408,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
@@ -428,21 +471,26 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - name: Install cargo-llvm-cov and just
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov,just
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       # The extensions are built instrumented, so the bindings, the `backend = Pyo3` macro
       # expansions, the SQLite extension and the validators Python calls into all count toward
@@ -477,21 +525,26 @@ jobs:
       JSONSCHEMA_RB_LIFETIME_STRESS_ITERATIONS: "10"
       JSONSCHEMA_RB_LIFETIME_GC_ROUNDS: "3"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - name: Install cargo-llvm-cov and just
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-llvm-cov,just
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.4'
           bundler-cache: true
@@ -522,26 +575,33 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: uv run test.py
+      - name: Test PyO3 example
+        run: uv run test.py
         working-directory: examples/pyo3-extension
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.4'
           bundler-cache: true
           working-directory: examples/magnus-extension
 
-      - run: |
+      - name: Test Magnus example
+        run: |
           bundle exec rake compile
           bundle exec ruby test.rb
         working-directory: examples/magnus-extension
@@ -551,15 +611,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
         with:
           components: miri
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
@@ -572,17 +635,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: uvx ruff check python tests-py
+      - name: Run Ruff
+        run: uvx ruff check python tests-py
         working-directory: crates/jsonschema-py
 
-      - run: uvx mypy --strict python
+      - name: Type-check jsonschema_rs package
+        run: uvx mypy --strict python
         working-directory: crates/jsonschema-py
 
-      - run: uvx mypy --strict tests-py/typing_checks.py
+      - name: Type-check typing_checks.py
+        run: uvx mypy --strict tests-py/typing_checks.py
         working-directory: crates/jsonschema-py
         env:
           MYPYPATH: python
@@ -624,20 +692,25 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Install PyPy 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: pypy3.11
 
-      - run: uvx --with=".[tests]" --with=../jsonschema-testsuite-pyo3 --python='${{ steps.python.outputs.python-path }}' pytest tests-py
+      - name: Build extensions and run tests
+        run: uvx --with=".[tests]" --with=../jsonschema-testsuite-pyo3 --python='${{ steps.python.outputs.python-path }}' pytest tests-py
         working-directory: crates/jsonschema-py
 
   test-python-freethreaded:
@@ -655,15 +728,19 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: "false"
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Install Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         id: python
         with:
           python-version: ${{ matrix.python-version }}
@@ -694,33 +771,39 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           # One cache per OS: only the crates linking libruby differ between Ruby versions.
           save-if: ${{ github.ref == 'refs/heads/master' && matrix.ruby-version == '4.0' }}
           cache-all-crates: "true"
           key: ruby-${{ matrix.os }}
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby ${{ matrix.ruby-version }}
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: true
           working-directory: crates/jsonschema-rb
 
-      - run: bundle exec rake compile
+      - name: Compile extension
+        run: bundle exec rake compile
         env:
           RB_SYS_CARGO_PROFILE: dev
           JSONSCHEMA_RB_CODEGEN_SUITE: "1"
         working-directory: crates/jsonschema-rb
 
       # The test binary links libruby, which `setup-ruby` installs outside the loader's search path.
-      - run: |
+      - name: Test jsonschema-value with Magnus
+        run: |
           libdir="$(ruby -e 'print RbConfig::CONFIG["libdir"]')"
           export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export DYLD_FALLBACK_LIBRARY_PATH="$libdir${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
@@ -728,14 +811,16 @@ jobs:
           export RUBY="$(ruby -e 'print RbConfig.ruby')"
           cargo test --no-fail-fast -p jsonschema-value --features "magnus-tests,conformance,arbitrary-precision,macros"
 
-      - run: bundle exec rspec --tag '~compaction'
+      - name: Run specs
+        run: bundle exec rspec --tag '~compaction'
         env:
           JSONSCHEMA_RB_LIFETIME_STRESS_ITERATIONS: "10"
           JSONSCHEMA_RB_LIFETIME_GC_ROUNDS: "3"
         working-directory: crates/jsonschema-rb
 
       # Forcing every object to move is proportional to heap size, so these run against a fresh one.
-      - run: bundle exec rspec spec/jsonschema_spec.rb --tag compaction
+      - name: Run GC compaction specs
+        run: bundle exec rspec spec/jsonschema_spec.rb --tag compaction
         working-directory: crates/jsonschema-rb
 
   test-ruby-gem-install:
@@ -749,19 +834,23 @@ jobs:
         ruby-version: ["3.2", "3.4", "4.0"]
 
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' && matrix.ruby-version == '4.0' }}
           cache-all-crates: "true"
           key: ruby-gem-install-${{ matrix.os }}
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby ${{ matrix.ruby-version }}
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: ${{ matrix.ruby-version }}
           bundler-cache: false
@@ -794,7 +883,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
@@ -841,11 +931,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: "3.4"
 
@@ -859,7 +951,8 @@ jobs:
       # A single version stages the extension at `lib/jsonschema/jsonschema_rb.so`, which the gem
       # task then satisfies with a host build against the cross target. Two or more versions stage
       # under per-ABI directories instead, so nothing pulls the host Ruby in.
-      - uses: oxidize-rb/actions/cross-gem@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
+      - name: Cross-compile gem
+        uses: oxidize-rb/actions/cross-gem@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
         with:
           platform: x64-mingw-ucrt
           ruby-versions: "3.4,4.0"
@@ -872,18 +965,22 @@ jobs:
     env:
       BUNDLE_WITHOUT: "development:test:benchmark"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
         with:
           ruby-version: '3.4'
           bundler-cache: true
           working-directory: crates/jsonschema-rb
 
-      - run: bundle exec rubocop
+      - name: Run RuboCop
+        run: bundle exec rubocop
         working-directory: crates/jsonschema-rb
 
-      - run: bundle exec rbs -I sig validate
+      - name: Validate RBS signatures
+        run: bundle exec rbs -I sig validate
         working-directory: crates/jsonschema-rb
 
   lint-fmt:
@@ -891,38 +988,53 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
         with:
           components: rustfmt
 
-      - run: cargo fmt --all -- --check
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
 
   lint-clippy:
     name: Lint Clippy
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
 
-      - run: cargo clippy --all-targets --all-features -- -D warnings
-      - run: cargo clippy --all-targets --features arbitrary-precision -p jsonschema -- -D warnings
-      - run: cargo clippy --all-targets --no-default-features -p jsonschema-sqlite -- -D warnings
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Lint workspace with all features
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Lint jsonschema with default features plus arbitrary-precision
+        run: cargo clippy --all-targets --features arbitrary-precision -p jsonschema -- -D warnings
+
+      - name: Lint jsonschema-sqlite without default features
+        run: cargo clippy --all-targets --no-default-features -p jsonschema-sqlite -- -D warnings
+
+      - name: Lint profiler crate
+        run: cargo clippy --all-targets --all-features -- -D warnings
         working-directory: profiler
-      - run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Lint fuzz targets
+        run: cargo clippy --all-targets --all-features -- -D warnings
         working-directory: fuzz
 
   lint-clippy-wasm:
@@ -934,91 +1046,113 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
           key: ${{ matrix.target }}
 
-      - run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p jsonschema -- -D warnings
-      - run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p referencing -- -D warnings
+      - name: Lint jsonschema
+        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p jsonschema -- -D warnings
+
+      - name: Lint referencing
+        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p referencing -- -D warnings
 
   test-wasm-bindgen:
     name: Test jsonschema-wasm (wasm-bindgen)
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: wasm-pack
 
-      - run: wasm-pack test --headless --firefox crates/jsonschema-wasm
+      - name: Run tests in Firefox
+        run: wasm-pack test --headless --firefox crates/jsonschema-wasm
 
   check-release-rust:
     name: Check Rust release
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
       # No cache: the packages unpack under an unchanged version, so cargo would reuse the restored
       # sources and builds of an earlier commit instead of verifying this one.
       # One invocation: separate dry-runs would need every dependency version already on crates.io.
-      - run: cargo publish --dry-run -p referencing -p jsonschema-value -p jsonschema-regex -p jsonschema-graph -p jsonschema-macros-core -p jsonschema-macros -p jsonschema -p jsonschema-cli -p jsonschema-sqlite
+      - name: Dry-run cargo publish
+        run: cargo publish --dry-run -p referencing -p jsonschema-value -p jsonschema-regex -p jsonschema-graph -p jsonschema-macros-core -p jsonschema-macros -p jsonschema -p jsonschema-cli -p jsonschema-sqlite
 
   check-release-python:
     name: Check Python release
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
-      - run: uv python install "3.12"
+      - name: Install Python 3.12
+        run: uv python install "3.12"
 
       # Without `--sdist` or `--wheel`, the wheel is built from the sdist, which checks both.
-      - run: uv build --out-dir dist
+      - name: Build sdist, then wheel from sdist
+        run: uv build --out-dir dist
         working-directory: crates/jsonschema-py
 
-      - run: uv venv
+      - name: Create virtual environment
+        run: uv venv
         working-directory: crates/jsonschema-py
 
-      - name: Install wheel
+      - name: Install and import wheel
         run: |
           uv pip install dist/*.whl --force-reinstall
+          .venv/bin/python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
         working-directory: crates/jsonschema-py
 
   check-features:
@@ -1043,20 +1177,24 @@ jobs:
     env:
       DEPTH: "--depth 2"
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           key: ${{ matrix.target }}
 
-      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+      - name: Install cargo-hack
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: cargo-hack
 
@@ -1082,19 +1220,24 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: dtolnay/rust-toolchain@nightly
+      - name: Install Rust nightly
+        uses: dtolnay/rust-toolchain@nightly
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
 
-      - run: cargo install cargo-fuzz --force
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --force
 
-      - run: cargo +nightly fuzz run --release ${{ matrix.target }} fuzz/seeds -- -dict=fuzz/dict -max_total_time=60
+      - name: Fuzz ${{ matrix.target }} for 60 seconds
+        run: cargo +nightly fuzz run --release ${{ matrix.target }} fuzz/seeds -- -dict=fuzz/dict -max_total_time=60
 
   test-python-musllinux:
     strategy:
@@ -1109,11 +1252,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: true
 
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Install Python 3.10
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.10'
 
@@ -1140,16 +1285,20 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
 
-      - run: cargo doc --workspace --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus --no-deps --all-features --document-private-items
+      - name: Build documentation
+        run: cargo doc --workspace --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus --no-deps --all-features --document-private-items
         env:
           RUSTDOCFLAGS: "-D warnings"
 
@@ -1158,6 +1307,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+      - name: Check spelling
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
