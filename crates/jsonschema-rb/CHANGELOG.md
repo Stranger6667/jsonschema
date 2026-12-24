@@ -96,6 +96,7 @@
 - `JsonTextValidator` reserving up to 8 times the size of a large instance, such as 1.6 GB for a 200 MB string.
 - `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
 - An empty `$ref` or `$dynamicRef` accepting every value instead of leading to its own document as `#` does.
+- `$ref` failing to build in a Draft 4, 6 or 7 schema whose `id` or `$id` is a URI with a fragment.
 - `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.
 - `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
 - `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.

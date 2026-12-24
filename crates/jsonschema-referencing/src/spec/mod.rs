@@ -121,7 +121,7 @@ pub(crate) fn analyze_object_modern(
 
 /// `analyze_object` implementation for drafts 4, 6, and 7.
 ///
-/// In these drafts anchors are encoded as a bare-fragment ID (`"#name"`), the
+/// In these drafts anchors are encoded as the fragment of an ID (`"#name"`), the
 /// ID key differs between draft 4 (`"id"`) and drafts 6/7 (`"$id"`), and
 /// `$ref` suppresses the ID.
 pub(crate) fn analyze_object_classic<'a>(
@@ -143,11 +143,10 @@ pub(crate) fn analyze_object_classic<'a>(
         }
     }
 
-    let has_anchor = raw_id.is_some_and(|id| id.starts_with('#'));
-    let id = match raw_id {
-        Some(id) if !has_anchor && dollar_ref.is_none() => Some(id),
-        _ => None,
-    };
+    let (uri, anchor) = raw_id.map_or((None, None), ids::split_legacy);
+    let id = uri.filter(|_| dollar_ref.is_none());
+    // A `$ref` overrides the URI the anchor would belong to
+    let has_anchor = anchor.is_some() && (uri.is_none() || dollar_ref.is_none());
 
     ObjectAnalysis {
         id,

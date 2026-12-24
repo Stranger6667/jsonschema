@@ -100,7 +100,7 @@ impl<'a> Index<'a> {
         has_id: bool,
         contents: &'a Value,
     ) {
-        if has_id {
+        if has_id && !self.is_anchor_in_known_resource(key, draft, contents) {
             self.resources.insert(
                 Arc::clone(key),
                 IndexedResource::Borrowed {
@@ -121,6 +121,16 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Whether the identifier of `contents` is an anchor in another schema, the one at `key`.
+    fn is_anchor_in_known_resource(
+        &self,
+        key: &Arc<Uri<String>>,
+        draft: Draft,
+        contents: &Value,
+    ) -> bool {
+        draft.has_anchor_in_id(contents) && self.resources.get(key).is_some()
+    }
+
     /// Register a subresource discovered during BFS traversal of an owned document.
     /// If `has_id` is true, the subresource is also registered as a resource entry.
     pub(super) fn register_owned_subresource(
@@ -132,7 +142,7 @@ impl<'a> Index<'a> {
         has_id: bool,
         contents: &Value,
     ) {
-        if has_id {
+        if has_id && !self.is_anchor_in_known_resource(key, draft, contents) {
             self.resources.insert(
                 Arc::clone(key),
                 IndexedResource::Owned {

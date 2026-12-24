@@ -6288,6 +6288,72 @@ mod tests {
         assert_eq!(locations, expected);
     }
 
+    #[test_case("http://json-schema.org/draft-04/schema#", "id", "https://example.com/root#main", "#/definitions/count"; "draft 4 pointer")]
+    #[test_case("http://json-schema.org/draft-06/schema#", "$id", "https://example.com/root#main", "#/definitions/count"; "draft 6 pointer")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#main", "#/definitions/count"; "draft 7 pointer")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#main", "https://example.com/root#/definitions/count"; "absolute reference")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "root.json#main", "#/definitions/count"; "relative identifier")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "urn:example:root#main", "#/definitions/count"; "urn identifier")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#/definitions/other", "#/definitions/count"; "identifier with a pointer")]
+    fn reference_below_an_identifier_with_a_fragment(
+        dialect: &str,
+        keyword: &str,
+        identifier: &str,
+        reference: &str,
+    ) {
+        let schema = json!({
+            "$schema": dialect,
+            keyword: identifier,
+            "properties": {"count": {"$ref": reference}},
+            "definitions": {"count": {"type": "integer"}}
+        });
+        let validator = validator_for(&schema).expect("Should build validator");
+        assert!(validator.is_valid(&json!({"count": 1})));
+        assert!(!validator.is_valid(&json!({"count": "x"})));
+    }
+
+    #[test_case(
+        &json!({"$id": "https://example.com/root#main", "properties": {"child": {"$ref": "#main"}}, "type": "object"}),
+        &json!({"child": {}}),
+        &json!({"child": 1});
+        "root anchor"
+    )]
+    #[test_case(
+        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "count#own"}}, "definitions": {"count": {"$id": "count#own", "type": "integer"}}}),
+        &json!({"count": 1}),
+        &json!({"count": "x"});
+        "anchor of a nested schema"
+    )]
+    #[test_case(
+        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared#count"}, "name": {"$ref": "shared#name"}}, "definitions": {"count": {"$id": "shared#count", "type": "integer"}, "name": {"$id": "shared#name", "type": "string"}}}),
+        &json!({"count": 1, "name": "x"}),
+        &json!({"count": 1, "name": 1});
+        "two anchors in one URI"
+    )]
+    #[test_case(
+        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared"}}, "definitions": {"a": {"$id": "shared", "type": "integer"}, "b": {"$id": "shared#name", "type": "string"}}}),
+        &json!({"count": 1}),
+        &json!({"count": "x"});
+        "anchor after the schema that has the URI"
+    )]
+    #[test_case(
+        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared"}}, "definitions": {"a": {"$id": "shared#name", "type": "string"}, "b": {"$id": "shared", "type": "integer"}}}),
+        &json!({"count": 1}),
+        &json!({"count": "x"});
+        "anchor before the schema that has the URI"
+    )]
+    #[test_case(
+        &json!({"$id": "https://example.com/root", "properties": {"count": {"$id": "https://example.com/root#/properties/count", "items": {"$ref": "#/definitions/count"}}}, "definitions": {"count": {"type": "integer"}}}),
+        &json!({"count": [1]}),
+        &json!({"count": ["x"]});
+        "nested identifier with a pointer into the root"
+    )]
+    fn draft7_identifier_with_a_uri_and_an_anchor(schema: &Value, valid: &Value, invalid: &Value) {
+        let validator = crate::draft7::new(schema).expect("Should build validator");
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+
     #[test_case(
         &json!({"properties": {"tree": {"$id": "https://example.com/tree", "properties": {"value": false}}}}),
         &json!({"tree": {"value": 1}}),

@@ -576,13 +576,14 @@ fn test_bundle_embeds_resource_whose_id_is_only_a_fragment(
     );
 }
 
-#[test]
-fn test_bundle_keeps_the_anchor_of_a_resource_whose_id_is_only_a_fragment() {
+#[test_case("#count"; "only a fragment")]
+#[test_case("https://example.com/count#count"; "uri and a fragment")]
+fn test_bundle_keeps_the_anchor_in_an_id(identifier: &str) {
     let dialect = "http://json-schema.org/draft-07/schema#";
     let root = json!({"$schema": dialect, "allOf": [{"$ref": "https://example.com/count#count"}]});
     let resources = [(
         "https://example.com/count",
-        json!({"$schema": dialect, "$id": "#count", "type": "integer"}),
+        json!({"$schema": dialect, "$id": identifier, "type": "integer"}),
     )];
 
     let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
@@ -600,6 +601,33 @@ fn test_bundle_keeps_the_anchor_of_a_resource_whose_id_is_only_a_fragment() {
                     "definitions": {
                         "https://example.com/count#count": {"$id": "#count", "allOf": [{"$ref": "#"}]}
                     }
+                }
+            }
+        })
+    );
+}
+
+#[test]
+fn test_bundle_replaces_a_pointer_in_an_id() {
+    let dialect = "http://json-schema.org/draft-07/schema#";
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": "https://example.com/count"}]});
+    let resources = [(
+        "https://example.com/count",
+        json!({"$schema": dialect, "$id": "https://example.com/count#/definitions/count", "type": "integer"}),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": dialect,
+            "allOf": [{"$ref": "https://example.com/count"}],
+            "definitions": {
+                "https://example.com/count": {
+                    "$schema": dialect,
+                    "$id": "https://example.com/count",
+                    "type": "integer"
                 }
             }
         })

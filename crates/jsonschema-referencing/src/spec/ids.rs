@@ -16,7 +16,17 @@ pub(crate) fn legacy_id(contents: &Value) -> Option<&str> {
     legacy(contents, "id")
 }
 
-/// The identifier under `keyword`, which a sibling `$ref` overrides.
+/// Splits an identifier before Draft 2019-09 into the URI of the schema and its anchor there.
+pub(crate) fn split_legacy(id: &str) -> (Option<&str>, Option<&str>) {
+    match id.split_once('#') {
+        Some(("", anchor)) => (None, Some(anchor)),
+        Some((uri, "")) => (Some(uri), None),
+        Some((uri, anchor)) => (Some(uri), Some(anchor)),
+        None => (Some(id), None),
+    }
+}
+
+/// The URI in the identifier under `keyword`, which a sibling `$ref` overrides.
 fn legacy<'a>(contents: &'a Value, keyword: &str) -> Option<&'a str> {
     let object = contents.as_object()?;
     // Most objects have no identifier, which one lookup tells.
@@ -24,5 +34,5 @@ fn legacy<'a>(contents: &'a Value, keyword: &str) -> Option<&'a str> {
     if object.contains_key("$ref") {
         return None;
     }
-    id.as_str().filter(|id| !id.starts_with('#'))
+    split_legacy(id.as_str()?).0
 }

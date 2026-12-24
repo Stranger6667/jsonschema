@@ -11437,6 +11437,21 @@ fn ref_to_dynamic_anchor_ignores_dynamic_scope(
     assert!(!is_valid(&invalid));
 }
 
+#[jsonschema::validator(
+    schema = r##"{"$schema":"http://json-schema.org/draft-07/schema#","$id":"https://example.com/root#main","properties":{"child":{"$ref":"#main"},"count":{"$ref":"count#own"}},"definitions":{"count":{"$id":"count#own","items":{"$ref":"#/definitions/item"},"definitions":{"item":{"type":"integer"}}}},"type":"object"}"##
+)]
+struct IdentifierWithFragmentValidator;
+
+#[test_case(serde_json::json!({"child": {"count": [1]}}), true; "accepted")]
+#[test_case(serde_json::json!({"child": 1}), false; "root anchor rejects")]
+#[test_case(serde_json::json!({"count": ["x"]}), false; "reference below a nested identifier rejects")]
+fn references_below_an_identifier_with_a_fragment(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        IdentifierWithFragmentValidator::is_valid(&instance),
+        expected
+    );
+}
+
 #[jsonschema::validator(path = "tests/many_same_length_names.json")]
 struct ManySameLengthNamesValidator;
 
