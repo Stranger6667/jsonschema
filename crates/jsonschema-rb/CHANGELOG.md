@@ -78,6 +78,7 @@
 - `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 - `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.
+- Memory leak when `Timeout.timeout`, `Thread#raise`, `Thread#kill` or `Interrupt` ends a call that retrieves a document without a `retriever`.
 
 ### Performance
 
