@@ -22,6 +22,7 @@ jobs:
     timeout-minutes: 30
     strategy:
       matrix:
+        # `cache` names the entry whose build cache to use; an entry without it saves its own.
         include:
           - name: jsonschema
             package: jsonschema
@@ -31,6 +32,7 @@ jobs:
             package: jsonschema
             features: "--features macros"
             benches: "--bench codegen"
+            cache: jsonschema
           - name: canonicalize
             package: jsonschema
             # Both bindings canonicalize with arbitrary precision and the compile-time metaschema
@@ -42,10 +44,12 @@ jobs:
             package: jsonschema
             features: "--features jsonb"
             benches: "--bench jsonb"
+            cache: jsonschema
           - name: json-text
             package: jsonschema
             features: "--features json-text"
             benches: "--bench json_text"
+            cache: jsonschema
           - name: codegen-generate
             package: jsonschema-macros-core
             features: "--features bench"
@@ -62,8 +66,8 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: ${{ matrix.name }}
+          save-if: ${{ github.ref == 'refs/heads/master' && !matrix.cache }}
+          shared-key: benchmarks-${{ matrix.cache || matrix.name }}
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
@@ -96,10 +100,11 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # The `rust` entry with the same name saves this cache.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-          key: memory-${{ matrix.name }}
+          save-if: false
+          shared-key: benchmarks-${{ matrix.name }}
 
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
