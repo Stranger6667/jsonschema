@@ -1,11 +1,15 @@
 use std::{collections::VecDeque, mem, ptr, sync::Arc};
 
-use crate::{canonical::emit::schema_uri, compiler, options::ValidationOptions};
+use crate::{
+    canonical::{emit::schema_uri, parse::resource_uri},
+    compiler,
+    options::ValidationOptions,
+};
 use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
-use referencing::{Draft, Registry, Resolved, Resolver, Retrieve, Uri};
+use referencing::{uri, Draft, Registry, Resolved, Resolver, Retrieve, Uri};
 use serde_json::{json, Map, Value};
 
 fn bundle_from_registry(
@@ -16,13 +20,33 @@ fn bundle_from_registry(
 ) -> Result<Value, referencing::Error> {
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let resolver = registry.resolver(base_uri.clone());
-    let mut walker = Walker::default();
-    mark_document_resources(schema, draft, &resolver, &mut walker.embedded)?;
-    // Seed the embedded URIs with the root URI so back-references to root are not re-embedded
-    walker.embedded.insert(base_uri.to_string());
-    let resolver_in_root = resolver.in_subresource(draft.create_resource_ref(schema))?;
-    walker.walk(schema, draft, &resolver_in_root, false, true)?;
-    walker.walk_targets()?;
+    let resource = draft.create_resource_ref(schema);
+    let root_uri = resolver.in_subresource(resource)?.base_uri();
+    let reader_base_uri = compiler::resolve_base_uri(None, resource.id())?;
+    let reader_resolver = registry.resolver(reader_base_uri);
+    let walk_root = |moved: AHashSet<String>| {
+        let mut walker = Walker {
+            moved,
+            ..Walker::default()
+        };
+        walker.mark_resource(&resolver, Some(&reader_resolver));
+        walker.mark_root_resources(schema, draft, &resolver, Some(&reader_resolver))?;
+        walker.walk(
+            schema,
+            draft,
+            &resolver.in_subresource(resource)?,
+            false,
+            true,
+        )?;
+        walker.walk_targets()?;
+        Ok::<_, referencing::Error>(walker)
+    };
+    let mut walker = walk_root(AHashSet::new())?;
+    // An identifier takes effect only after `$ref` moves, which changes where references lead
+    let moves_root = walker.needs_root_identifier && is_only_reference(schema, draft);
+    if moves_root {
+        walker = walk_root(AHashSet::from_iter([root_uri.as_str().to_owned()]))?;
+    }
 
     let mut defs = Map::new();
     for Resource {
@@ -50,7 +74,13 @@ fn bundle_from_registry(
         }
         defs.insert(uri, embedded);
     }
-    let root = point_at_embedded_resources(schema, &walker.references);
+    let mut root = point_at_embedded_resources(schema, &walker.references);
+    if let (true, Some(obj)) = (walker.needs_root_identifier, root.as_object_mut()) {
+        if moves_root {
+            move_reference(obj);
+        }
+        ensure_embedded_ids(obj, root_uri.as_str(), draft, draft);
+    }
     merge_defs(root, defs, draft, &resolver)
 }
 
@@ -315,26 +345,6 @@ fn point_at_embedded_resources(value: &Value, references: &References) -> Value 
     }
 }
 
-// Resources the document already holds are referenced in place, never embedded again
-fn mark_document_resources(
-    schema: &Value,
-    draft: Draft,
-    resolver: &Resolver<'_>,
-    visited: &mut AHashSet<String>,
-) -> Result<(), referencing::Error> {
-    if schema.is_object() {
-        let resource = draft.create_resource_ref(schema);
-        let resolver = resolver.in_subresource(resource)?;
-        if resource.id().is_some() {
-            visited.insert(resolver.base_uri().as_str().to_owned());
-        }
-        for subresource in draft.subresources_of(schema) {
-            mark_document_resources(subresource, draft, &resolver, visited)?;
-        }
-    }
-    Ok(())
-}
-
 /// A document or a subschema with `$id` to embed.
 struct Resource<'r> {
     uri: String,
@@ -365,6 +375,11 @@ struct Walker<'r> {
     embedded: AHashSet<String>,
     /// URIs of the embedded resources whose `$ref` moves into `allOf`.
     moved: AHashSet<String>,
+    /// URIs of the resources of the root, each with its URI for a reader who does not know the base
+    /// URI in the options. Holds only those that differ.
+    reader_uris: AHashMap<String, Arc<Uri<String>>>,
+    /// Whether some reference leads elsewhere for that reader.
+    needs_root_identifier: bool,
     resources: Vec<Resource<'r>>,
     references: References,
     targets: VecDeque<Target<'r>>,
@@ -372,6 +387,65 @@ struct Walker<'r> {
 }
 
 impl<'r> Walker<'r> {
+    /// Mark the resources that `schema` of the root holds. They are referenced in place, never
+    /// embedded again.
+    fn mark_root_resources(
+        &mut self,
+        schema: &Value,
+        draft: Draft,
+        resolver: &Resolver<'_>,
+        reader_resolver: Option<&Resolver<'_>>,
+    ) -> Result<(), referencing::Error> {
+        if schema.is_object() {
+            let resource = draft.create_resource_ref(schema);
+            let resolver = resolver.in_subresource(resource)?;
+            let reader_resolver = reader_resolver
+                .map(|reader| reader.in_subresource(resource))
+                .transpose()?
+                // Below a shared base URI every other one is shared too
+                .filter(|reader| reader.base_uri() != resolver.base_uri());
+            if resource.id().is_some() {
+                self.mark_resource(&resolver, reader_resolver.as_ref());
+            }
+            for subresource in draft.subresources_of(schema) {
+                self.mark_root_resources(subresource, draft, &resolver, reader_resolver.as_ref())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn mark_resource(&mut self, resolver: &Resolver<'_>, reader_resolver: Option<&Resolver<'_>>) {
+        let uri = resolver.base_uri().as_str().to_owned();
+        let reader_uri = reader_resolver.map(Resolver::base_uri);
+        if let Some(reader_uri) = reader_uri.filter(|reader_uri| reader_uri.as_str() != uri) {
+            self.reader_uris.insert(uri.clone(), reader_uri);
+        }
+        self.embedded.insert(uri);
+    }
+
+    /// Whether `reference`, without its fragment, leads elsewhere than to the resource at `target`
+    /// for a reader who does not know the base URI in the options.
+    fn is_lost(
+        &self,
+        reference: &str,
+        resolver: &Resolver<'_>,
+        target: &Uri<String>,
+    ) -> Result<bool, referencing::Error> {
+        let base_uri = resolver.base_uri();
+        let reader_base_uri = self
+            .reader_uris
+            .get(base_uri.as_str())
+            .filter(|_| uri::is_relative(reference));
+        let reader_target = self.reader_uris.get(target.as_str());
+        if reader_base_uri.is_none() && reader_target.is_none() {
+            return Ok(false);
+        }
+        let base_uri = reader_base_uri.unwrap_or(&base_uri);
+        let target = resource_uri(reader_target.map_or(target.as_str(), |uri| uri.as_str()));
+        let named = resolver.resolve_uri(&base_uri.borrow(), reference)?;
+        Ok(resource_uri(named.as_str()) != target)
+    }
+
     fn walk_targets(&mut self) -> Result<(), referencing::Error> {
         while let Some(target) = self.targets.pop_front() {
             self.walk(
@@ -488,18 +562,19 @@ impl<'r> Walker<'r> {
         }
         // The bundle holds the resource under its base URI only
         let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
-        let is_renamed = named.as_str().split('#').next() != Some(base_uri.as_str());
+        let is_renamed = resource_uri(named.as_str()) != base_uri.as_str();
         let moved = self.moved_fragment(&base_uri, fragment);
+        let document = if is_renamed {
+            base_uri.as_str()
+        } else {
+            document
+        };
         if is_renamed || moved.is_some() {
-            let document = if is_renamed {
-                base_uri.as_str()
-            } else {
-                document
-            };
             let fragment = moved.as_deref().unwrap_or(fragment);
             self.references
                 .insert(ptr::from_ref(reference), format!("{document}{fragment}"));
         }
+        self.needs_root_identifier |= self.is_lost(document, resolver, &base_uri)?;
         if fragment.starts_with("#/") && !is_walked(fragment, inner_draft) {
             self.add_target(resolver.enter(&target), required);
         }

@@ -1523,6 +1523,7 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
 /// under `allOf`, and references to those keywords point there.
 /// An embedded resource of another draft gets both `id` and `$id`, so the root's draft finds
 /// it too, and a `$schema` that names its draft.
+/// The root gets the base URI in the options as its `$id` when a reference needs it to resolve.
 ///
 /// **Limitation:** only `$ref` is followed; `$dynamicRef` and `$recursiveRef` targets are not
 /// embedded.

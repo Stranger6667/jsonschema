@@ -1687,17 +1687,10 @@ fn test_bundle_keeps_references_at_a_keyword_beside_the_reference_of_the_root() 
         "properties": {"size": {"type": "string"}, "local": {"$ref": "#/properties/size"}},
         "definitions": {}
     });
-    let total = json!({
-        "$schema": DRAFT_7,
-        "properties": {"value": {"$ref": format!("{TEST_ROOT_URI}#/properties/size")}}
-    });
-    let resources = [(TOTAL_URI, total.clone()), (TEST_ROOT_URI, root.clone())];
+    let total = json!({"$schema": DRAFT_7, "type": "object"});
 
-    let bundled = jsonschema::options()
-        .with_registry(&registry_from_resources(&resources))
-        .with_base_uri(TEST_ROOT_URI)
-        .bundle(&root)
-        .expect("bundle failed");
+    let bundled =
+        try_bundle_with_resources(&root, &[(TOTAL_URI, total.clone())]).expect("bundle failed");
 
     let mut expected = root;
     expected["definitions"][TOTAL_URI] = total;
@@ -1939,6 +1932,159 @@ fn test_bundle_keeps_the_draft_of_a_subschema_with_an_identifier() {
         }})
     );
     assert_bundle_parity(&root, &resources, &[json!([1])], &[json!(["a"])]);
+}
+
+const SIZE_URI: &str = "https://example.com/schemas/size";
+const RECORD_URI: &str = "https://example.com/schemas/record";
+const BASE_URI: &str = "https://example.com/schemas/root";
+
+fn definitions_keyword(dialect: &str) -> &str {
+    if dialect == DRAFT_202012 {
+        "$defs"
+    } else {
+        "definitions"
+    }
+}
+
+fn bundle_with_base_uri(root: &Value, resources: &[(&str, Value)]) -> Value {
+    jsonschema::options()
+        .with_registry(&registry_from_resources(resources))
+        .with_base_uri(BASE_URI)
+        .bundle(root)
+        .expect("bundle failed")
+}
+
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "$ref": "size", "maximum": 9}),
+    &json!({"$schema": DRAFT_202012, "$id": BASE_URI, "$ref": "size", "maximum": 9}),
+    &[SIZE_URI];
+    "relative reference"
+)]
+#[test_case(
+    DRAFT_4,
+    &json!({"$schema": DRAFT_4, "allOf": [{"$ref": "size"}]}),
+    &json!({"$schema": DRAFT_4, "id": BASE_URI, "allOf": [{"$ref": "size"}]}),
+    &[SIZE_URI];
+    "draft 4"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$ref": "size"}),
+    &json!({"$schema": DRAFT_7, "$id": BASE_URI, "allOf": [{"$ref": "size"}]}),
+    &[SIZE_URI];
+    "draft 7 reference"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$ref": "#/definitions/local",
+        "properties": {"size": {"$ref": "size"}},
+        "definitions": {"local": {"$ref": "root#/properties/size"}, "other": {"$ref": "#/properties/size"}}
+    }),
+    &json!({"$schema": DRAFT_7, "$id": BASE_URI,
+        "allOf": [{"$ref": "#/definitions/local", "properties": {"size": {"$ref": "size"}}}],
+        "definitions": {
+            "local": {"$ref": "root#/allOf/0/properties/size"},
+            "other": {"$ref": "#/allOf/0/properties/size"}
+        }
+    }),
+    &[SIZE_URI];
+    "draft 7 reference with references beside it"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$id": "#root", "allOf": [{"$ref": "size"}]}),
+    &json!({"$schema": DRAFT_7, "$id": BASE_URI,
+        "allOf": [{"$ref": "size"}],
+        "definitions": {format!("{BASE_URI}#root"): {"$id": "#root", "allOf": [{"$ref": "#"}]}}
+    }),
+    &[SIZE_URI];
+    "anchor in draft 7"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "$id": "../schemas/nested", "$ref": "size"}),
+    &json!({"$schema": DRAFT_202012, "$id": "https://example.com/schemas/nested", "$ref": "size"}),
+    &[SIZE_URI];
+    "relative identifier"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "allOf": [{"$id": "nested/", "$ref": "../size"}]}),
+    &json!({"$schema": DRAFT_202012, "$id": BASE_URI, "allOf": [{"$id": "nested/", "$ref": "../size"}]}),
+    &[SIZE_URI];
+    "below a relative identifier"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "$ref": RECORD_URI, "$defs": {"size": {"type": "integer"}}}),
+    &json!({"$schema": DRAFT_202012, "$id": BASE_URI, "$ref": RECORD_URI, "$defs": {"size": {"type": "integer"}}}),
+    &[RECORD_URI];
+    "reference back to the root"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "$ref": "size", "$defs": {"size": {"$id": "/schemas/size", "type": "integer"}}}),
+    &json!({"$schema": DRAFT_202012, "$id": BASE_URI, "$ref": "size", "$defs": {"size": {"$id": "/schemas/size", "type": "integer"}}}),
+    &[];
+    "identifier with another path"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_202012, "$ref": SIZE_URI, "$defs": {"size": {"$id": "size", "type": "integer"}}}),
+    &json!({"$schema": DRAFT_202012, "$id": BASE_URI, "$ref": SIZE_URI, "$defs": {"size": {"$id": "size", "type": "integer"}}}),
+    &[];
+    "absolute reference to a relative identifier"
+)]
+fn test_bundle_gives_the_root_its_base_uri(
+    dialect: &str,
+    root: &Value,
+    expected: &Value,
+    embedded: &[&str],
+) {
+    let id = if dialect == DRAFT_4 { "id" } else { "$id" };
+    let resources = [
+        (
+            SIZE_URI,
+            json!({"$schema": dialect, id: SIZE_URI, "type": "integer"}),
+        ),
+        (
+            RECORD_URI,
+            json!({"$schema": dialect, id: RECORD_URI, "allOf": [{"$ref": "root#/$defs/size"}]}),
+        ),
+        (BASE_URI, root.clone()),
+    ];
+    let mut expected = expected.clone();
+    for (uri, resource) in &resources {
+        if embedded.contains(uri) {
+            expected[definitions_keyword(dialect)][*uri] = resource.clone();
+        }
+    }
+
+    let bundled = bundle_with_base_uri(root, &resources);
+
+    assert_eq!(bundled, expected);
+    assert_eq!(bundle_with_base_uri(&bundled, &resources), bundled);
+    let validator = jsonschema::options()
+        .offline()
+        .build(&bundled)
+        .expect("bundled compile failed");
+    assert!(validator.is_valid(&json!(1)));
+    assert!(!validator.is_valid(&json!("a")));
+}
+
+#[test_case(&json!({"$ref": "#/$defs/size", "$defs": {"size": {"type": "integer"}}}); "local reference")]
+#[test_case(&json!({"$ref": "size", "$defs": {"size": {"$id": "size", "type": "integer"}}}); "relative identifier")]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/other/root",
+        "$ref": "size",
+        "$defs": {"size": {"$id": "size", "type": "integer"}}
+    });
+    "absolute identifier"
+)]
+fn test_bundle_keeps_a_root_that_does_not_need_its_base_uri(root: &Value) {
+    assert_eq!(&bundle_with_base_uri(root, &[]), root);
 }
 
 struct TupleRetriever;
