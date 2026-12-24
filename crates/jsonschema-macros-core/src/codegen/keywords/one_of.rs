@@ -8,6 +8,7 @@ use super::super::{
     refs::resolve_lone_top_level_ref,
     CompileContext, CompiledExpr,
 };
+use crate::context::BranchHelper;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
@@ -106,23 +107,24 @@ pub(crate) fn compile<E: ValueEmitter>(
         };
         let compiled = ctx.with_schema_path_segment("oneOf", |ctx| {
             ctx.with_schema_path_segment(&idx.to_string(), |ctx| {
-                if let (Some(plan), Some(reduced_property)) =
-                    (&discriminator_plan, reduced_property)
-                {
-                    ctx.with_discriminator_assumption(&plan.key, reduced_property, |ctx| {
+                ctx.in_own_function(|ctx| {
+                    if let (Some(plan), Some(reduced_property)) =
+                        (&discriminator_plan, reduced_property)
+                    {
+                        ctx.with_discriminator_assumption(&plan.key, reduced_property, |ctx| {
+                            compile_schema(ctx, schema)
+                        })
+                    } else {
                         compile_schema(ctx, schema)
-                    })
-                } else {
-                    compile_schema(ctx, schema)
-                }
+                    }
+                })
             })
         });
-        let branch_helper = ctx.register_branch_helper(
-            compiled.is_valid_token_stream(),
-            compiled.errors.as_token_stream(),
-        );
-        branch_collectors.push(format_ident!("collect_branch_errors_{}", branch_helper));
-        let branch_is_valid = format_ident!("is_branch_valid_{}", branch_helper);
+        let BranchHelper {
+            is_valid: branch_is_valid,
+            collect_errors,
+        } = ctx.register_branch_helper(&compiled);
+        branch_collectors.push(collect_errors);
         let branch_validation = if let (Some(_), Some(discriminator_values)) =
             (&discriminator_plan, discriminator_values)
         {
@@ -134,10 +136,10 @@ pub(crate) fn compile<E: ValueEmitter>(
                 .collect();
             quote! {
                 (matches!(__one_of_discriminator, Some(#(#inner)|*))
-                    && { #branch_is_valid(instance) })
+                    && { #branch_is_valid })
             }
         } else {
-            quote! { #branch_is_valid(instance) }
+            branch_is_valid
         };
 
         branch_validations.push(branch_validation);

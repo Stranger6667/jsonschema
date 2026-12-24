@@ -1096,6 +1096,33 @@ RSpec.describe JSONSchema::Meta do
     end
   end
 
+  %w[
+    http://json-schema.org/draft-04/schema#
+    http://json-schema.org/draft-06/schema#
+    http://json-schema.org/draft-07/schema#
+    https://json-schema.org/draft/2019-09/schema
+    https://json-schema.org/draft/2020-12/schema
+  ].each do |draft|
+    describe "with a #{draft} schema that contains itself" do
+      it "accepts a valid one" do
+        schema = { "$schema" => draft }
+        schema["properties"] = { "a" => schema }
+        expect(JSONSchema::Meta.valid?(schema)).to be true
+        expect(JSONSchema::Meta.validate!(schema)).to be_nil
+      end
+
+      it "rejects an invalid one" do
+        schema = { "$schema" => draft }
+        schema["properties"] = { "a" => schema, "b" => { "minLength" => "1" } }
+        expect(JSONSchema::Meta.valid?(schema)).to be false
+        expect { JSONSchema::Meta.validate!(schema) }
+          .to raise_error(JSONSchema::ValidationError, '"1" is not of type "integer"') { |error|
+            expect(error.instance_path).to eq(%w[properties a properties b minLength])
+          }
+      end
+    end
+  end
+
   describe ".validate!" do
     it "returns nil for valid schema" do
       schema = { "type" => "string" }
@@ -3152,46 +3179,70 @@ RSpec.describe "Masking" do
 end
 
 RSpec.describe "Native instance validation" do
-  it "validates self-referential hashes" do
-    schema = {
-      "$defs" => { "node" => { "type" => "object", "additionalProperties" => { "$ref" => "#/$defs/node" } } },
-      "$ref" => "#/$defs/node"
-    }
-    instance = {}
-    instance["foo"] = instance
-    expect(JSONSchema.valid?(schema, instance)).to be true
-  end
-
-  it "validates self-referential arrays" do
-    schema = {
-      "$defs" => { "node" => { "type" => "array", "items" => { "$ref" => "#/$defs/node" } } },
-      "$ref" => "#/$defs/node"
-    }
-    instance = []
-    instance << instance
-    expect(JSONSchema.valid?(schema, instance)).to be true
-  end
-
-  it "reports errors for self-referential hashes without materializing them" do
-    schema = {
-      "$defs" => {
-        "node" => {
-          "type" => "object",
-          "additionalProperties" => { "$ref" => "#/$defs/node" },
-          "propertyNames" => { "maxLength" => 3 }
-        }
-      },
-      "$ref" => "#/$defs/node"
-    }
-    instance = {}
-    instance["foo"] = instance
-    expect(JSONSchema.valid?(schema, instance)).to be true
-
-    instance["toolong"] = {}
-    expect(JSONSchema.valid?(schema, instance)).to be false
-  end
-
   BACKENDS.each do |backend_name, backend|
+    it "validates self-referential hashes with the #{backend_name} backend" do
+      schema = {
+        "$defs" => { "node" => { "type" => "object", "additionalProperties" => { "$ref" => "#/$defs/node" } } },
+        "$ref" => "#/$defs/node"
+      }
+      instance = {}
+      instance["foo"] = instance
+      expect(backend.valid?(schema, instance)).to be true
+    end
+
+    it "validates self-referential arrays with the #{backend_name} backend" do
+      schema = {
+        "$defs" => { "node" => { "type" => "array", "items" => { "$ref" => "#/$defs/node" } } },
+        "$ref" => "#/$defs/node"
+      }
+      instance = []
+      instance << instance
+      expect(backend.valid?(schema, instance)).to be true
+    end
+
+    it "validates self-referential hashes through `oneOf` with the #{backend_name} backend" do
+      schema = {
+        "additionalProperties" => { "oneOf" => [{ "type" => "string" }, { "$ref" => "#" }] },
+        "type" => "object"
+      }
+      instance = { "a" => "b" }
+      instance["c"] = instance
+      expect(backend.valid?(schema, instance)).to be true
+      instance["a"] = 1
+      expect(backend.valid?(schema, instance)).to be false
+    end
+
+    it "validates self-referential arrays through `oneOf` with the #{backend_name} backend" do
+      schema = {
+        "items" => { "oneOf" => [{ "type" => "string" }, { "$ref" => "#" }] },
+        "type" => "array"
+      }
+      instance = ["a"]
+      instance << instance
+      expect(backend.valid?(schema, instance)).to be true
+      instance << 1
+      expect(backend.valid?(schema, instance)).to be false
+    end
+
+    it "reports errors for self-referential hashes without materializing them with the #{backend_name} backend" do
+      schema = {
+        "$defs" => {
+          "node" => {
+            "type" => "object",
+            "additionalProperties" => { "$ref" => "#/$defs/node" },
+            "propertyNames" => { "maxLength" => 3 }
+          }
+        },
+        "$ref" => "#/$defs/node"
+      }
+      instance = {}
+      instance["foo"] = instance
+      expect(backend.valid?(schema, instance)).to be true
+
+      instance["toolong"] = {}
+      expect(backend.valid?(schema, instance)).to be false
+    end
+
     it "validates symbol-keyed instances with the #{backend_name} backend" do
       schema = { "type" => "object", "properties" => { "name" => { "type" => "string" } }, "required" => ["name"] }
       expect(backend.valid?(schema, { name: "Alice" })).to be true

@@ -86,9 +86,7 @@ pub(crate) fn generate(
                         });
                         let generated = #ident::evaluate(instance)?;
                         let runtime = runtime_evaluate(&RUNTIME, instance)?;
-                        Ok(Some(
-                            serde_json::json!([outputs(&generated), outputs(&runtime)]).to_string(),
-                        ))
+                        Ok(serde_json::json!([outputs(&generated), outputs(&runtime)]).to_string())
                     }
                 };
                 definitions.push(quote! {
@@ -144,7 +142,10 @@ pub(crate) fn generate_schemas(
             #[jsonschema::validator(schema = #schema, backend = #backend, keywords = { #(#keywords),* })]
             struct #ident;
         });
-        entries.push(entry(&ident, &schema, &quote! { |_| Ok(None) }));
+        let evaluate = quote! {
+            |instance| Ok(outputs(&#ident::evaluate(instance)?).to_string())
+        };
+        entries.push(entry(&ident, &schema, &evaluate));
     }
     Ok(quote! {
         // Rebuilds when the schema list changes.

@@ -1,5 +1,5 @@
 {
-  "keywords": {"all-positive": "crate::all_positive", "even": "crate::even"},
+  "keywords": {"all-positive": "crate::all_positive", "even": "crate::even", "valid-schema": "crate::valid_schema"},
   "schemas": [
     true,
     {"properties": {"n": {"const": "x"}}},
@@ -40,6 +40,30 @@
     {"exclusiveMinimum": 1},
     {"exclusiveMaximum": 1},
     {"multipleOf": 2},
-    {"multipleOf": 0.5}
+    {"multipleOf": 0.5},
+    {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
+    {"$defs": {"node": {"type": "array", "items": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
+    {
+      "$defs": {
+        "node": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/node"},
+          "propertyNames": {"maxLength": 1}
+        }
+      },
+      "$ref": "#/$defs/node"
+    },
+    {
+      "$defs": {
+        "node": {
+          "properties": {"schema": {"valid-schema": true}},
+          "additionalProperties": {"$ref": "#/$defs/node"}
+        }
+      },
+      "$ref": "#/$defs/node"
+    },
+    {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"},
+    {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"},
+    {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "not": {"$ref": "#/$defs/node"}}
   ]
 }

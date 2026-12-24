@@ -1288,7 +1288,11 @@ pub(super) fn compile<E: ValueEmitter>(
     let validities: Vec<_> = (0..tree.valid.len())
         .map(|index| format_ident!("__valid_{index}"))
         .collect();
-    let checks = &tree.valid;
+    let checks = tree
+        .valid
+        .iter()
+        .cloned()
+        .map(|check| ctx.with_level(check));
     let discriminators: Vec<_> = (0..tree.discriminators.len())
         .map(|index| format_ident!("__candidates_{index}"))
         .collect();
@@ -1302,8 +1306,17 @@ pub(super) fn compile<E: ValueEmitter>(
     let unevaluated_errors_bodies: Vec<_> = (0..tree.unevaluated.len())
         .map(|index| format_ident!("__unevaluated_errors_{index}_body"))
         .collect();
-    let positions = tree.unevaluated.iter().map(|(positions, _)| positions);
-    let subschema_errors = tree.unevaluated.iter().map(|(_, errors)| errors);
+    let positions = tree.unevaluated.iter().map(|(positions, _)| {
+        ctx.with_level(quote! {
+            let mut __unevaluated = Vec::new();
+            #positions
+            __unevaluated
+        })
+    });
+    let subschema_errors = tree
+        .unevaluated
+        .iter()
+        .map(|(_, errors)| ctx.with_level(quote! { #errors false }));
     let borrowed_node = E::node_param(Some(quote! { '__i }));
     let prelude = E::function_prelude();
     let base = ctx.config.base_uri.as_str();
@@ -1450,9 +1463,7 @@ pub(super) fn compile<E: ValueEmitter>(
             fn #unevaluated(instance: &<#json as jsonschema::json::Json>::Node<'_>) -> Vec<usize> {
                 let instance = ::core::clone::Clone::clone(instance);
                 #prelude
-                let mut __unevaluated = Vec::new();
                 #positions
-                __unevaluated
             }
             fn #unevaluated_errors<'__i>(
                 instance: &<#json as jsonschema::json::Json>::Node<'__i>,
@@ -1473,7 +1484,6 @@ pub(super) fn compile<E: ValueEmitter>(
             ) -> bool {
                 #prelude
                 #subschema_errors
-                false
             }
         )*
         type __J = #json;

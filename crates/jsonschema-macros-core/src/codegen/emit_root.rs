@@ -3,7 +3,7 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use std::collections::BTreeSet;
 
-use crate::context::{CompileContext, PatternEngineConfig, RefResultsKey};
+use crate::context::{nested_fn, CompileContext, PatternEngineConfig, RefResultsKey};
 
 use super::{
     helpers::DynamicAnchorBinding,
@@ -58,7 +58,19 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     let ref_memo_import = ctx
         .uses_ref_memo()
         .then(|| quote! { use jsonschema::__private::ref_memo as __ref_memo; });
+    let nesting_import = ctx
+        .counts_nesting()
+        .then(|| quote! { use jsonschema::__private::nesting as __nesting; });
+    // A run that nests too deep starts over with exact guards
+    let run = |body: TokenStream| {
+        if ctx.counts_nesting() {
+            quote! { __nesting::run(|| { #body }) }
+        } else {
+            body
+        }
+    };
     let evaluate_fn = evaluation_body.map(|body| {
+        let body = run(body.clone());
         quote! {
             pub(super) fn evaluate(instance: #node) -> jsonschema::Evaluation {
                 #recompile_trigger
@@ -213,7 +225,8 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 .is_valid_fns
                 .get_errors_body(fname)
                 .expect("every is_valid fn stores an errors body");
-            let (entry, errors_body) = (&errors.entry, &errors.body);
+            let entry = &errors.entry;
+            let errors_body = ctx.with_level(errors.body.clone());
             let body_ident = format_ident!("{}_errors_body", fname);
             let errors_fn = emit_errors.then(|| {
                 quote! {
@@ -241,6 +254,20 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                     }
                 }
             });
+            if ctx.nested_fns.contains(fname) {
+                let nested_ident = nested_fn(&func_ident);
+                return quote! {
+                    fn #func_ident(instance: #node) -> bool {
+                        __nesting::with(|__level| #nested_ident(instance, __level))
+                    }
+                    fn #nested_ident(instance: #node, __level: &__nesting::Level) -> bool {
+                        #function_prelude
+                        #body
+                    }
+                    #errors_fn
+                };
+            }
+            let body = ctx.with_level(body.clone());
             quote! {
                 fn #func_ident(instance: #node) -> bool { #function_prelude #body }
                 #errors_fn
@@ -256,6 +283,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             let is_valid_ident = format_ident!("is_branch_valid_{}", idx);
             let collect_ident = format_ident!("collect_branch_errors_{}", idx);
             let collect_fn = emit_errors.then(|| {
+                let errors = ctx.with_level(quote! { #errors false });
                 quote! {
                     #[cold]
                     #[inline(never)]
@@ -266,12 +294,14 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                     ) -> bool {
                         #function_prelude
                         #errors
-                        false
                     }
                 }
             });
+            let level = ctx
+                .reads_level(is_valid)
+                .then(|| quote! { , __level: &__nesting::Level });
             quote! {
-                fn #is_valid_ident(instance: #node) -> bool {
+                fn #is_valid_ident(instance: #node #level) -> bool {
                     #function_prelude
                     #is_valid
                 }
@@ -309,6 +339,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         .iter_bodies()
         .map(|(fname, body)| {
             let func_ident = format_ident!("{}", fname);
+            let body = ctx.with_level(body.clone());
             quote! {
                 #[inline]
                 fn #func_ident(
@@ -325,6 +356,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         .iter_bodies()
         .map(|(fname, body)| {
             let func_ident = format_ident!("{}", fname);
+            let body = ctx.with_level(body.clone());
             quote! {
                 #[inline]
                 fn #func_ident(
@@ -527,6 +559,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     } else {
         quote! { #validation_expr }
     };
+    let is_valid_body = ctx.with_level(is_valid_body);
 
     let errors_stmts = validation_expr.errors.as_token_stream();
 
@@ -589,6 +622,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 __stop
             }
         };
+        let errors_body = ctx.with_level(errors_body);
         let errors_at = (recursive_stack_needed && !root_recursive_anchor).then(|| {
             quote! {
                 fn errors_at<'__i>(
@@ -638,6 +672,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     } else {
         quote! { is_valid(instance) }
     };
+    let run_is_valid_body = run(run_is_valid_body);
     let run_validate_fn = methods.validate.then(|| {
         let first = quote! {
             let mut __errors = __err::Errors::new(true);
@@ -659,6 +694,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         } else {
             first
         };
+        let body = run(body);
         quote! {
             pub(super) fn run_validate<'__i>(instance: #borrowed_node) -> Option<__VE<'__i>> {
                 #function_prelude
@@ -687,6 +723,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         } else {
             all
         };
+        let body = run(body);
         quote! {
             pub(super) fn run_collect_errors<'__i>(instance: #borrowed_node) -> Vec<__VE<'__i>> {
                 #function_prelude
@@ -709,6 +746,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             use jsonschema::__private::fancy_regex as __fancy;
             use jsonschema::__private::format as __fmt;
             use jsonschema::__private::numeric as __num;
+            #nesting_import
             #ref_memo_import
             use jsonschema::__private::regex as __re;
             use jsonschema::__private::serde_json as __sj;

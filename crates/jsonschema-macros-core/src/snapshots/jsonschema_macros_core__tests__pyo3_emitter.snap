@@ -23,6 +23,7 @@ mod __validator_impl {
     use jsonschema::__private::fancy_regex as __fancy;
     use jsonschema::__private::format as __fmt;
     use jsonschema::__private::numeric as __num;
+    use jsonschema::__private::nesting as __nesting;
     use jsonschema::__private::regex as __re;
     use jsonschema::__private::serde_json as __sj;
     use jsonschema::__private::string as __str;
@@ -46,6 +47,12 @@ mod __validator_impl {
     type __Bound<'py> = __py3::Bound<'py, __py3::PyAny>;
     type __Map<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Object;
     type __Array<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Array;
+    std::thread_local! {
+        static __JSONSCHEMA_VALIDATE_MARK : std::cell::RefCell < Vec < (usize, usize) >>
+        = std::cell::RefCell::new(Vec::new()); static __JSONSCHEMA_EVAL_MARK :
+        std::cell::RefCell < Vec < (usize, usize) >> =
+        std::cell::RefCell::new(Vec::new());
+    }
     fn is_branch_valid_0(instance: __Value<'_>) -> bool {
         let __py = instance.py();
         match __json::narrow_object(instance) {
@@ -710,13 +717,40 @@ mod __validator_impl {
         false
     }
     fn validate_ref_0(instance: __Value<'_>) -> bool {
+        __nesting::with(|__level| validate_ref_0_nested(instance, __level))
+    }
+    fn validate_ref_0_nested(instance: __Value<'_>, __level: &__nesting::Level) -> bool {
         let __py = instance.py();
         match __json::narrow_object(instance) {
             Some(obj) => '__all_6: {
                 for (key, instance) in __ObjectExt::members(&obj) {
                     let key_str = (&*key);
                     if !(match key_str {
-                        "child" => validate_ref_0(instance),
+                        "child" => {
+                            __level
+                                .nested(
+                                    true,
+                                    |__exact| {
+                                        if __exact {
+                                            if __nesting::mark(
+                                                &__JSONSCHEMA_VALIDATE_MARK,
+                                                (
+                                                    (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
+                                                    instance.as_ptr() as usize,
+                                                ),
+                                            ) {
+                                                let __result = validate_ref_0_nested(instance, __level);
+                                                __nesting::unmark(&__JSONSCHEMA_VALIDATE_MARK);
+                                                __result
+                                            } else {
+                                                true
+                                            }
+                                        } else {
+                                            validate_ref_0_nested(instance, __level)
+                                        }
+                                    },
+                                )
+                        }
                         _ => true,
                     }) {
                         break '__all_6 false;
@@ -749,220 +783,311 @@ mod __validator_impl {
         __errors: &mut __err::Errors<'__i>,
     ) -> bool {
         let __py = instance.py();
-        match __json::narrow_object(instance) {
-            Some(obj) => {
-                for (key, value) in __ObjectExt::members(&obj) {
-                    let key_str = (&*key);
-                    match key_str {
-                        "child" => {
-                            let instance = value;
-                            let __path = &__path.push("child");
-                            if validate_ref_0_errors(
-                                instance,
-                                __path,
-                                __errors,
-                                "/$defs/tree/properties/child/$ref",
-                            ) {
-                                return true;
+        __nesting::with(|__level| {
+            match __json::narrow_object(instance) {
+                Some(obj) => {
+                    for (key, value) in __ObjectExt::members(&obj) {
+                        let key_str = (&*key);
+                        match key_str {
+                            "child" => {
+                                let instance = value;
+                                let __path = &__path.push("child");
+                                {
+                                    let __exact = __level.is_exact();
+                                    if __level
+                                        .nested(
+                                            false,
+                                            |__exact| {
+                                                if __exact {
+                                                    if __nesting::mark(
+                                                        &__JSONSCHEMA_VALIDATE_MARK,
+                                                        (
+                                                            (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
+                                                            instance.as_ptr() as usize,
+                                                        ),
+                                                    ) {
+                                                        let __result = validate_ref_0_errors(
+                                                            instance,
+                                                            __path,
+                                                            __errors,
+                                                            "/$defs/tree/properties/child/$ref",
+                                                        );
+                                                        __nesting::unmark(&__JSONSCHEMA_VALIDATE_MARK);
+                                                        __result
+                                                    } else {
+                                                        false
+                                                    }
+                                                } else {
+                                                    validate_ref_0_errors(
+                                                        instance,
+                                                        __path,
+                                                        __errors,
+                                                        "/$defs/tree/properties/child/$ref",
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    {
+                                        return true;
+                                    }
+                                }
                             }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
+                None => {}
             }
-            None => {}
-        }
-        false
+            false
+        })
     }
     pub(super) fn is_valid(instance: __Value<'_>) -> bool {
         let __py = instance.py();
-        match __json::narrow_object(instance) {
-            Some(obj) => '__all_7: {
-                for (key, instance) in __ObjectExt::members(&obj) {
-                    let key_str = (&*key);
-                    if !(match key_str {
-                        "choice" => {
-                            match __NodeExt::json_type(&instance) {
-                                __JT::Null => true,
-                                __JT::Boolean => {
-                                    match __NodeExt::as_boolean(&instance) {
-                                        Some(__boolean) => {
-                                            let b = &__boolean;
-                                            *b
-                                        }
-                                        None => Default::default(),
-                                    }
-                                }
-                                __JT::String => {
-                                    match __NodeExt::as_string(&instance) {
-                                        Some(__text) => {
-                                            let s: &str = &__text;
-                                            (&*s) == "a"
-                                        }
-                                        None => Default::default(),
-                                    }
-                                }
-                                __JT::Number => {
-                                    static NUMBER_VARIANTS: __Lazy<Vec<__sj::Value>> = __Lazy::new(||
-                                    {
-                                        __sj::from_str::<Vec<__sj::Value>>("[1]")
-                                            .expect("Failed to parse number variants")
-                                    });
-                                    NUMBER_VARIANTS
-                                        .iter()
-                                        .any(|variant| __NodeExt::equals_value(&instance, variant))
-                                }
-                                __JT::Object => {
-                                    static COMPLEX_VARIANTS: __Lazy<Vec<__sj::Value>> = __Lazy::new(||
-                                    {
-                                        __sj::from_str::<Vec<__sj::Value>>("[{\"o\":[1]}]")
-                                            .expect("Failed to parse complex variants")
-                                    });
-                                    COMPLEX_VARIANTS
-                                        .iter()
-                                        .any(|variant| __NodeExt::equals_value(&instance, variant))
-                                }
-                                _ => false,
-                            }
-                        }
-                        "code" => {
-                            let __one_of_discriminator = __NodeExt::as_object(&instance)
-                                .and_then(|__object| __ObjectExt::get(
-                                    &__object,
-                                    __py3::intern!(__py, "code").as_unbound(),
-                                ))
-                                .and_then(|__value| __NodeExt::as_number(&__value))
-                                .and_then(|__number| {
-                                    __NumberExt::as_i64(&__number)
-                                        .or_else(|| {
-                                            __NumberExt::as_f64(&__number)
-                                                .and_then(|float| {
-                                                    (float.fract() == 0.0
-                                                        && float >= -9_223_372_036_854_775_808.0_f64
-                                                        && float < 9_223_372_036_854_775_808.0_f64)
-                                                        .then_some(float as i64)
-                                                })
-                                        })
-                                });
-                            let mut matched = (matches!(
-                                __one_of_discriminator, Some(1i64)
-                            ) && { is_branch_valid_0(instance) });
-                            (if (matches!(__one_of_discriminator, Some(2i64))
-                                && { is_branch_valid_1(instance) })
-                            {
-                                if matched {
-                                    false
-                                } else {
-                                    matched = true;
-                                    true
-                                }
-                            } else {
-                                true
-                            }) && matched
-                        }
-                        "empty" => {
-                            match __json::narrow_object(instance) {
-                                Some(obj) => __ObjectExt::is_empty(&obj),
-                                None => true,
-                            }
-                        }
-                        "fallbacks" => {
-                            match __NodeExt::json_type(&instance) {
-                                __JT::Object => {
-                                    match __json::narrow_object(instance) {
-                                        Some(obj) => (__ObjectExt::len(&obj) as u64) >= 1,
-                                        None => Default::default(),
-                                    }
-                                }
-                                __JT::String | __JT::Array => true,
-                                __JT::Number if __NodeExt::as_number(&instance)
-                                    .is_some_and(|__number| __NumberExt::is_integer(
-                                        &__number,
-                                    )) => true,
-                                _ => false,
-                            }
-                        }
-                        "flag" => {
-                            let __one_of_discriminator = __NodeExt::as_object(&instance)
-                                .and_then(|__object| __ObjectExt::get(
-                                    &__object,
-                                    __py3::intern!(__py, "on").as_unbound(),
-                                ))
-                                .and_then(|__value| __NodeExt::as_boolean(&__value));
-                            let mut matched = (matches!(
-                                __one_of_discriminator, Some(true)
-                            ) && { is_branch_valid_2(instance) });
-                            (if (matches!(__one_of_discriminator, Some(false))
-                                && { is_branch_valid_3(instance) })
-                            {
-                                if matched {
-                                    false
-                                } else {
-                                    matched = true;
-                                    true
-                                }
-                            } else {
-                                true
-                            }) && matched
-                        }
-                        "flags" => {
-                            matches!(
-                                __NodeExt::json_type(& instance), __JT::Boolean | __JT::Null
-                                | __JT::Array
-                            )
-                        }
-                        "integer" => {
-                            match __NodeExt::json_type(&instance) {
-                                __JT::Number if __NodeExt::as_number(&instance)
-                                    .is_some_and(|__number| __NumberExt::is_integer(
-                                        &__number,
-                                    )) => {
-                                    match __NodeExt::as_number(&instance) {
-                                        Some(__number) => {
-                                            let __number = __NumberExt::to_number(&__number);
-                                            let n = &*__number;
-                                            __num::ge(n, 1u64)
-                                        }
-                                        None => Default::default(),
-                                    }
-                                }
-                                _ => false,
-                            }
-                        }
-                        "items" => {
-                            match __json::narrow_array(instance) {
-                                Some(arr) => {
-                                    __ArrayExt::elements(&arr)
-                                        .enumerate()
-                                        .all(|(idx, item)| { if false { true } else { false } })
-                                }
-                                None => true,
-                            }
-                        }
-                        "list" => (__NodeExt::json_type(&instance) == __JT::Array),
-                        "nested" => {
-                            (match __json::narrow_object(instance) {
-                                Some(obj) => {
-                                    __ObjectExt::members(&obj)
-                                        .all(|(__key, __value)| {
-                                            let key_str = (&*__key);
-                                            if (false)
-                                                || {
-                                                    __ObjectExt::members(&obj)
-                                                        .find(|(__name, _)| &**__name == key_str)
-                                                        .map(|(_, __value)| __value)
-                                                        .is_some_and(|instance| { __NodeExt::is_string(&instance) })
-                                                }
-                                            {
-                                                true
-                                            } else {
-                                                false
+        __nesting::with(|__level| {
+            match __json::narrow_object(instance) {
+                Some(obj) => '__all_7: {
+                    for (key, instance) in __ObjectExt::members(&obj) {
+                        let key_str = (&*key);
+                        if !(match key_str {
+                            "choice" => {
+                                match __NodeExt::json_type(&instance) {
+                                    __JT::Null => true,
+                                    __JT::Boolean => {
+                                        match __NodeExt::as_boolean(&instance) {
+                                            Some(__boolean) => {
+                                                let b = &__boolean;
+                                                *b
                                             }
-                                        })
+                                            None => Default::default(),
+                                        }
+                                    }
+                                    __JT::String => {
+                                        match __NodeExt::as_string(&instance) {
+                                            Some(__text) => {
+                                                let s: &str = &__text;
+                                                (&*s) == "a"
+                                            }
+                                            None => Default::default(),
+                                        }
+                                    }
+                                    __JT::Number => {
+                                        static NUMBER_VARIANTS: __Lazy<Vec<__sj::Value>> = __Lazy::new(||
+                                        {
+                                            __sj::from_str::<Vec<__sj::Value>>("[1]")
+                                                .expect("Failed to parse number variants")
+                                        });
+                                        NUMBER_VARIANTS
+                                            .iter()
+                                            .any(|variant| __NodeExt::equals_value(&instance, variant))
+                                    }
+                                    __JT::Object => {
+                                        static COMPLEX_VARIANTS: __Lazy<Vec<__sj::Value>> = __Lazy::new(||
+                                        {
+                                            __sj::from_str::<Vec<__sj::Value>>("[{\"o\":[1]}]")
+                                                .expect("Failed to parse complex variants")
+                                        });
+                                        COMPLEX_VARIANTS
+                                            .iter()
+                                            .any(|variant| __NodeExt::equals_value(&instance, variant))
+                                    }
+                                    _ => false,
                                 }
-                                None => true,
-                            })
-                                && (match __json::narrow_object(instance) {
+                            }
+                            "code" => {
+                                let __one_of_discriminator = __NodeExt::as_object(&instance)
+                                    .and_then(|__object| __ObjectExt::get(
+                                        &__object,
+                                        __py3::intern!(__py, "code").as_unbound(),
+                                    ))
+                                    .and_then(|__value| __NodeExt::as_number(&__value))
+                                    .and_then(|__number| {
+                                        __NumberExt::as_i64(&__number)
+                                            .or_else(|| {
+                                                __NumberExt::as_f64(&__number)
+                                                    .and_then(|float| {
+                                                        (float.fract() == 0.0
+                                                            && float >= -9_223_372_036_854_775_808.0_f64
+                                                            && float < 9_223_372_036_854_775_808.0_f64)
+                                                            .then_some(float as i64)
+                                                    })
+                                            })
+                                    });
+                                let mut matched = (matches!(
+                                    __one_of_discriminator, Some(1i64)
+                                ) && { is_branch_valid_0(instance) });
+                                (if (matches!(__one_of_discriminator, Some(2i64))
+                                    && { is_branch_valid_1(instance) })
+                                {
+                                    if matched {
+                                        false
+                                    } else {
+                                        matched = true;
+                                        true
+                                    }
+                                } else {
+                                    true
+                                }) && matched
+                            }
+                            "empty" => {
+                                match __json::narrow_object(instance) {
+                                    Some(obj) => __ObjectExt::is_empty(&obj),
+                                    None => true,
+                                }
+                            }
+                            "fallbacks" => {
+                                match __NodeExt::json_type(&instance) {
+                                    __JT::Object => {
+                                        match __json::narrow_object(instance) {
+                                            Some(obj) => (__ObjectExt::len(&obj) as u64) >= 1,
+                                            None => Default::default(),
+                                        }
+                                    }
+                                    __JT::String | __JT::Array => true,
+                                    __JT::Number if __NodeExt::as_number(&instance)
+                                        .is_some_and(|__number| __NumberExt::is_integer(
+                                            &__number,
+                                        )) => true,
+                                    _ => false,
+                                }
+                            }
+                            "flag" => {
+                                let __one_of_discriminator = __NodeExt::as_object(&instance)
+                                    .and_then(|__object| __ObjectExt::get(
+                                        &__object,
+                                        __py3::intern!(__py, "on").as_unbound(),
+                                    ))
+                                    .and_then(|__value| __NodeExt::as_boolean(&__value));
+                                let mut matched = (matches!(
+                                    __one_of_discriminator, Some(true)
+                                ) && { is_branch_valid_2(instance) });
+                                (if (matches!(__one_of_discriminator, Some(false))
+                                    && { is_branch_valid_3(instance) })
+                                {
+                                    if matched {
+                                        false
+                                    } else {
+                                        matched = true;
+                                        true
+                                    }
+                                } else {
+                                    true
+                                }) && matched
+                            }
+                            "flags" => {
+                                matches!(
+                                    __NodeExt::json_type(& instance), __JT::Boolean | __JT::Null
+                                    | __JT::Array
+                                )
+                            }
+                            "integer" => {
+                                match __NodeExt::json_type(&instance) {
+                                    __JT::Number if __NodeExt::as_number(&instance)
+                                        .is_some_and(|__number| __NumberExt::is_integer(
+                                            &__number,
+                                        )) => {
+                                        match __NodeExt::as_number(&instance) {
+                                            Some(__number) => {
+                                                let __number = __NumberExt::to_number(&__number);
+                                                let n = &*__number;
+                                                __num::ge(n, 1u64)
+                                            }
+                                            None => Default::default(),
+                                        }
+                                    }
+                                    _ => false,
+                                }
+                            }
+                            "items" => {
+                                match __json::narrow_array(instance) {
+                                    Some(arr) => {
+                                        __ArrayExt::elements(&arr)
+                                            .enumerate()
+                                            .all(|(idx, item)| { if false { true } else { false } })
+                                    }
+                                    None => true,
+                                }
+                            }
+                            "list" => (__NodeExt::json_type(&instance) == __JT::Array),
+                            "nested" => {
+                                (match __json::narrow_object(instance) {
+                                    Some(obj) => {
+                                        __ObjectExt::members(&obj)
+                                            .all(|(__key, __value)| {
+                                                let key_str = (&*__key);
+                                                if (false)
+                                                    || {
+                                                        __ObjectExt::members(&obj)
+                                                            .find(|(__name, _)| &**__name == key_str)
+                                                            .map(|(_, __value)| __value)
+                                                            .is_some_and(|instance| { __NodeExt::is_string(&instance) })
+                                                    }
+                                                {
+                                                    true
+                                                } else {
+                                                    false
+                                                }
+                                            })
+                                    }
+                                    None => true,
+                                })
+                                    && (match __json::narrow_object(instance) {
+                                        Some(obj) => {
+                                            __ObjectExt::members(&obj)
+                                                .all(|(__key, __value)| {
+                                                    let key_str = (&*__key);
+                                                    if false {
+                                                        true
+                                                    } else {
+                                                        (|instance: __Value<'_>| __NodeExt::is_string(
+                                                            &instance,
+                                                        ))(__value)
+                                                    }
+                                                })
+                                        }
+                                        None => true,
+                                    })
+                            }
+                            "nothing" => __NodeExt::is_null(&instance),
+                            "open" => {
+                                match __json::narrow_object(instance) {
+                                    Some(obj) => {
+                                        __json::object_values(obj)
+                                            .all(|instance| {
+                                                (__NodeExt::json_type(&instance) == __JT::Boolean)
+                                            })
+                                    }
+                                    None => true,
+                                }
+                            }
+                            "record" => {
+                                match __json::narrow_object(instance) {
+                                    Some(obj) => {
+                                        ({
+                                            let __object_pass = __ObjectExt::members(&obj)
+                                                .all(|(key, instance)| {
+                                                    if (&*key).starts_with("x-") {
+                                                        if !(__NodeExt::as_number(&instance)
+                                                            .is_some_and(|__number| __NumberExt::is_integer(&__number)))
+                                                        {
+                                                            return false;
+                                                        }
+                                                    }
+                                                    true
+                                                });
+                                            __object_pass
+                                        })
+                                            && (__ObjectExt::members(&obj)
+                                                .map(|(__name, _)| __name)
+                                                .all(|__name| {
+                                                    let s: &str = &__name;
+                                                    __str::length_within(s, 0, 5)
+                                                }))
+                                    }
+                                    None => true,
+                                }
+                            }
+                            "rest" => {
+                                match __json::narrow_object(instance) {
                                     Some(obj) => {
                                         __ObjectExt::members(&obj)
                                             .all(|(__key, __value)| {
@@ -977,138 +1102,82 @@ mod __validator_impl {
                                             })
                                     }
                                     None => true,
-                                })
-                        }
-                        "nothing" => __NodeExt::is_null(&instance),
-                        "open" => {
-                            match __json::narrow_object(instance) {
-                                Some(obj) => {
-                                    __json::object_values(obj)
-                                        .all(|instance| {
-                                            (__NodeExt::json_type(&instance) == __JT::Boolean)
-                                        })
                                 }
-                                None => true,
                             }
-                        }
-                        "record" => {
-                            match __json::narrow_object(instance) {
-                                Some(obj) => {
-                                    ({
-                                        let __object_pass = __ObjectExt::members(&obj)
-                                            .all(|(key, instance)| {
-                                                if (&*key).starts_with("x-") {
-                                                    if !(__NodeExt::as_number(&instance)
-                                                        .is_some_and(|__number| __NumberExt::is_integer(&__number)))
-                                                    {
-                                                        return false;
-                                                    }
-                                                }
-                                                true
-                                            });
-                                        __object_pass
-                                    })
-                                        && (__ObjectExt::members(&obj)
-                                            .map(|(__name, _)| __name)
-                                            .all(|__name| {
-                                                let s: &str = &__name;
-                                                __str::length_within(s, 0, 5)
-                                            }))
-                                }
-                                None => true,
-                            }
-                        }
-                        "rest" => {
-                            match __json::narrow_object(instance) {
-                                Some(obj) => {
-                                    __ObjectExt::members(&obj)
-                                        .all(|(__key, __value)| {
-                                            let key_str = (&*__key);
-                                            if false {
-                                                true
-                                            } else {
-                                                (|instance: __Value<'_>| __NodeExt::is_string(
-                                                    &instance,
-                                                ))(__value)
-                                            }
-                                        })
-                                }
-                                None => true,
-                            }
-                        }
-                        "shape" => {
-                            let __one_of_discriminator = __NodeExt::as_object(&instance)
-                                .and_then(|__object| __ObjectExt::get(
-                                    &__object,
-                                    __py3::intern!(__py, "kind").as_unbound(),
-                                ))
-                                .and_then(|__value| match __NodeExt::as_string(&__value) {
-                                    Some(::std::borrow::Cow::Borrowed(__text)) => Some(__text),
-                                    _ => None,
-                                });
-                            let mut matched = (matches!(
-                                __one_of_discriminator, Some("circle")
-                            ) && { is_branch_valid_4(instance) });
-                            (if (matches!(__one_of_discriminator, Some("square"))
-                                && { is_branch_valid_5(instance) })
-                            {
-                                if matched {
-                                    false
+                            "shape" => {
+                                let __one_of_discriminator = __NodeExt::as_object(&instance)
+                                    .and_then(|__object| __ObjectExt::get(
+                                        &__object,
+                                        __py3::intern!(__py, "kind").as_unbound(),
+                                    ))
+                                    .and_then(|__value| match __NodeExt::as_string(&__value) {
+                                        Some(::std::borrow::Cow::Borrowed(__text)) => Some(__text),
+                                        _ => None,
+                                    });
+                                let mut matched = (matches!(
+                                    __one_of_discriminator, Some("circle")
+                                ) && { is_branch_valid_4(instance) });
+                                (if (matches!(__one_of_discriminator, Some("square"))
+                                    && { is_branch_valid_5(instance) })
+                                {
+                                    if matched {
+                                        false
+                                    } else {
+                                        matched = true;
+                                        true
+                                    }
                                 } else {
-                                    matched = true;
                                     true
-                                }
-                            } else {
-                                true
-                            }) && matched
-                        }
-                        "structured" => {
-                            static EXPECTED: __Lazy<__sj::Value> = __Lazy::new(|| {
-                                __sj::from_str("{\"o\":true}")
-                                    .expect("Failed to parse const value")
-                            });
-                            __NodeExt::equals_value(&instance, &*EXPECTED)
-                        }
-                        "tree" => validate_ref_0(instance),
-                        "tuple" => {
-                            match __json::narrow_array(instance) {
-                                Some(arr) => {
-                                    ((__ArrayExt::is_unique(&arr))
-                                        && (__ArrayExt::elements(&arr)
-                                            .nth(0usize)
-                                            .map_or(true, |instance| __NodeExt::is_string(&instance))))
-                                        && (__ArrayExt::elements(&arr)
-                                            .any(|instance| {
-                                                static EXPECTED: __Lazy<__sj::Number> = __Lazy::new(|| {
-                                                    __sj::from_str("1").expect("Failed to parse const number")
-                                                });
-                                                match __NodeExt::json_type(&instance) {
-                                                    __JT::Number => {
-                                                        match __NodeExt::as_number(&instance) {
-                                                            Some(__number) => {
-                                                                let __number = __NumberExt::to_number(&__number);
-                                                                let n = &*__number;
-                                                                __cmp::equal_numbers(n, &*EXPECTED)
-                                                            }
-                                                            None => Default::default(),
-                                                        }
-                                                    }
-                                                    _ => false,
-                                                }
-                                            }))
-                                }
-                                None => true,
+                                }) && matched
                             }
+                            "structured" => {
+                                static EXPECTED: __Lazy<__sj::Value> = __Lazy::new(|| {
+                                    __sj::from_str("{\"o\":true}")
+                                        .expect("Failed to parse const value")
+                                });
+                                __NodeExt::equals_value(&instance, &*EXPECTED)
+                            }
+                            "tree" => validate_ref_0_nested(instance, __level),
+                            "tuple" => {
+                                match __json::narrow_array(instance) {
+                                    Some(arr) => {
+                                        ((__ArrayExt::is_unique(&arr))
+                                            && (__ArrayExt::elements(&arr)
+                                                .nth(0usize)
+                                                .map_or(true, |instance| __NodeExt::is_string(&instance))))
+                                            && (__ArrayExt::elements(&arr)
+                                                .any(|instance| {
+                                                    static EXPECTED: __Lazy<__sj::Number> = __Lazy::new(|| {
+                                                        __sj::from_str("1").expect("Failed to parse const number")
+                                                    });
+                                                    match __NodeExt::json_type(&instance) {
+                                                        __JT::Number => {
+                                                            match __NodeExt::as_number(&instance) {
+                                                                Some(__number) => {
+                                                                    let __number = __NumberExt::to_number(&__number);
+                                                                    let n = &*__number;
+                                                                    __cmp::equal_numbers(n, &*EXPECTED)
+                                                                }
+                                                                None => Default::default(),
+                                                            }
+                                                        }
+                                                        _ => false,
+                                                    }
+                                                }))
+                                    }
+                                    None => true,
+                                }
+                            }
+                            _ => true,
+                        }) {
+                            break '__all_7 false;
                         }
-                        _ => true,
-                    }) {
-                        break '__all_7 false;
                     }
+                    true
                 }
-                true
+                None => true,
             }
-            None => true,
-        }
+        })
     }
     pub(super) fn errors<'__i>(
         instance: __Value<'__i>,
@@ -2357,19 +2426,23 @@ mod __validator_impl {
     }
     pub(super) fn run_is_valid(instance: __Value<'_>) -> bool {
         let __py = instance.py();
-        is_valid(instance)
+        __nesting::run(|| { is_valid(instance) })
     }
     pub(super) fn run_validate<'__i>(instance: __Value<'__i>) -> Option<__VE<'__i>> {
         let __py = instance.py();
-        let mut __errors = __err::Errors::new(true);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_first()
+        __nesting::run(|| {
+            let mut __errors = __err::Errors::new(true);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_first()
+        })
     }
     pub(super) fn run_collect_errors<'__i>(instance: __Value<'__i>) -> Vec<__VE<'__i>> {
         let __py = instance.py();
-        let mut __errors = __err::Errors::new(false);
-        let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
-        __errors.into_vec()
+        __nesting::run(|| {
+            let mut __errors = __err::Errors::new(false);
+            let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
+            __errors.into_vec()
+        })
     }
     pub(super) fn entry_is_valid(instance: &__Bound<'_>) -> __py3::PyResult<bool> {
         __json::inspect(

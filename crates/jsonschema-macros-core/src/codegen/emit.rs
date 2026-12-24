@@ -7,6 +7,9 @@ use referencing::Draft;
 use crate::context::MethodGates;
 
 pub(crate) trait ValueEmitter {
+    /// Whether a value of the representation can contain itself.
+    const SELF_CONTAINING: bool;
+
     /// The type a node is passed by. `serde_json` passes a reference into the document; a
     /// representation whose handle is itself a borrow passes that handle by value.
     fn node_param(lifetime: Option<TokenStream>) -> TokenStream;

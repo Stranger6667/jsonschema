@@ -17,6 +17,7 @@
 - `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
 - Validation hanging or running out of memory when an instance contains itself more than once.
 - `dereference` leaving references beside a circular `$ref` in place.
+- Stack overflow in meta-schema checks and in `#[jsonschema::validator]` validators for `Pyo3` and `Magnus` when a schema or instance contains itself.
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
 - `dereference` reading a nested schema that declares another draft in `$schema` by the rules of the draft around it.
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.

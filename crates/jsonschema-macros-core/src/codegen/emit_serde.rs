@@ -11,6 +11,8 @@ use crate::context::MethodGates;
 pub(crate) struct SerdeEmitter;
 
 impl ValueEmitter for SerdeEmitter {
+    const SELF_CONTAINING: bool = false;
+
     #[inline]
     fn node_param(lifetime: Option<TokenStream>) -> TokenStream {
         if let Some(lifetime) = lifetime {

@@ -15,6 +15,20 @@
     {"customRange": {"min": 0, "max": 10}},
     {"all-positive": true},
     {"not": {"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}},
-    {"anyOf": [{"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}, {"type": "string"}]}
+    {"anyOf": [{"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}, {"type": "string"}]},
+    {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
+    {"$defs": {"node": {"type": "array", "items": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
+    {
+      "$defs": {
+        "node": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/node"},
+          "propertyNames": {"maxLength": 3}
+        }
+      },
+      "$ref": "#/$defs/node"
+    },
+    {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"},
+    {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"}
   ]
 }

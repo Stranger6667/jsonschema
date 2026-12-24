@@ -36,7 +36,9 @@ pub(crate) fn compile_cluster_subschemas<'a, E: ValueEmitter>(
     if let Some(properties) = properties {
         for (name, subschema) in properties {
             let check = ctx.with_schema_path_segment("properties", |ctx| {
-                ctx.with_schema_path_segment(name, |ctx| compile_schema(ctx, subschema))
+                ctx.with_schema_path_segment(name, |ctx| {
+                    ctx.counting_nesting_once(|ctx| compile_schema(ctx, subschema))
+                })
             });
             compiled_properties.push((name.as_str(), check));
         }

@@ -344,6 +344,57 @@ def test_builtin_schemas_work_without_registry():
         meta.validate(schema)
 
 
+DRAFT_URIS = [
+    "http://json-schema.org/draft-04/schema#",
+    "http://json-schema.org/draft-06/schema#",
+    "http://json-schema.org/draft-07/schema#",
+    "https://json-schema.org/draft/2019-09/schema",
+    "https://json-schema.org/draft/2020-12/schema",
+]
+
+
+# As with an instance that contains itself, the schema is read in place and nothing in it is rejected
+@pytest.mark.parametrize("draft", DRAFT_URIS)
+@pytest.mark.parametrize(
+    "keywords_with",
+    [
+        lambda schema: {"properties": {"a": schema}},
+        lambda schema: {"allOf": [schema]},
+        lambda schema: {"not": {"items": schema}},
+    ],
+    ids=["properties", "allOf", "not and items"],
+)
+def test_valid_schema_that_contains_itself(draft, keywords_with):
+    schema = {"$schema": draft}
+    schema.update(keywords_with(schema))
+    assert meta.is_valid(schema) is True
+    assert meta.validate(schema) is None
+
+
+# The first pass through "a" checks the schema again, and the one below it stops
+@pytest.mark.parametrize("draft", DRAFT_URIS)
+def test_invalid_schema_that_contains_itself(draft):
+    schema = {"$schema": draft}
+    schema["properties"] = {"a": schema, "b": {"minLength": "1"}}
+    assert meta.is_valid(schema) is False
+    with pytest.raises(ValidationError) as exc_info:
+        meta.validate(schema)
+    assert exc_info.value.message == '"1" is not of type "integer"'
+    assert exc_info.value.instance_path == ["properties", "a", "properties", "b", "minLength"]
+
+
+# PyPy aborts calls into extensions past 768 KB of stack
+@pytest.mark.parametrize("depth", [100, 200] if sys.implementation.name == "pypy" else [100, 200, 1000])
+def test_error_below_many_levels(depth):
+    schema = {"type": 5}
+    for _ in range(depth):
+        schema = {"properties": {"a": schema}}
+    assert meta.is_valid(schema) is False
+    with pytest.raises(ValidationError) as exc_info:
+        meta.validate(schema)
+    assert exc_info.value.instance_path == ["properties", "a"] * depth + ["type"]
+
+
 def test_builtin_schemas_work_with_empty_registry():
     # Built-in schemas should still work even if registry is provided but doesn't contain them
     registry = Registry([("http://example.com/other", {"type": "object"})])

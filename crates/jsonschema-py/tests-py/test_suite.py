@@ -4,6 +4,7 @@ from pathlib import Path
 
 import jsonschema_testsuite_pyo3
 import pytest
+from conftest import schema_key
 
 import jsonschema_rs
 
@@ -100,6 +101,8 @@ def suite_cases():
 
 
 def pytest_generate_tests(metafunc):
+    if "filename" not in metafunc.fixturenames:
+        return
     metafunc.parametrize(
         "filename, draft, schema, external_schemas, instance, expected, description, validate_formats, case_id",
         list(suite_cases()),
@@ -208,3 +211,36 @@ def test_draft_codegen(
     # The outputs of the generated validator and of a runtime one built like it.
     generated, runtime = json.loads(jsonschema_testsuite_pyo3.evaluate(case_id, instance))
     assert generated == runtime, f"evaluate mismatch: {error_message}"
+
+
+@pytest.mark.parametrize(
+    ("case_id", "member"),
+    (
+        ("draft7|ref.json|0", "foo"),
+        ("draft2019-09|recursiveRef.json|0", "foo"),
+        ("draft2019-09|recursiveRef.json|2", "foo"),
+        ("draft2020-12|unevaluatedProperties.json|36", "x"),
+    ),
+    ids=("ref", "recursiveRef", "recursiveRef to an outer schema", "unevaluatedProperties"),
+)
+def test_codegen_instance_that_contains_itself(case_id, member):
+    instance = {}
+    instance[member] = instance
+    assert jsonschema_testsuite_pyo3.is_valid(case_id, instance) is True
+    assert jsonschema_testsuite_pyo3.validate(case_id, instance) is None
+    assert jsonschema_testsuite_pyo3.iter_errors(case_id, instance) == []
+    generated, runtime = json.loads(jsonschema_testsuite_pyo3.evaluate(case_id, instance))
+    assert generated == runtime
+
+
+@pytest.mark.parametrize(("innermost", "expected"), [({}, False), (1, True)])
+def test_codegen_evaluate_not_with_an_instance_of_many_levels(innermost, expected):
+    schema = {
+        "$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}},
+        "not": {"$ref": "#/$defs/node"},
+    }
+    instance = innermost
+    for _ in range(200):
+        instance = {"foo": instance}
+    flat, _ = json.loads(jsonschema_testsuite_pyo3.evaluate(schema_key(schema), instance))
+    assert flat["valid"] is expected

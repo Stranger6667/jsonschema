@@ -59,6 +59,14 @@ class AllPositiveValidator:
                     yield ValueError(f"item {index} is negative")
 
 
+class ValidSchemaValidator:
+    def __init__(self, parent_schema, value, schema_path):
+        pass
+
+    def validate(self, instance):
+        jsonschema_rs.meta.validate(instance)
+
+
 @pytest.mark.parametrize(
     "instance, expected",
     [
@@ -235,6 +243,22 @@ def test_multiple_custom_keywords():
 def test_nested_schema(backend, instance, expected):
     schema = {"type": "object", "properties": {"count": {"type": "integer", "even": True}}}
     assert backend.is_valid(schema, instance, keywords={"even": EvenValidator}) is expected
+
+
+@pytest.mark.parametrize(("nested", "expected"), [({"type": "string"}, True), ({"type": 5}, False)])
+def test_keyword_validating_inside_an_instance_that_contains_itself(backend, nested, expected):
+    schema = {
+        "$defs": {
+            "node": {
+                "properties": {"schema": {"valid-schema": True}},
+                "additionalProperties": {"$ref": "#/$defs/node"},
+            }
+        },
+        "$ref": "#/$defs/node",
+    }
+    instance = {"schema": nested}
+    instance["a"] = instance
+    assert backend.is_valid(schema, instance, keywords={"valid-schema": ValidSchemaValidator}) is expected
 
 
 @pytest.mark.parametrize(
