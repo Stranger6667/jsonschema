@@ -95,7 +95,7 @@ macro_rules! configure_http_client {
         if $options.danger_accept_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
-        if let Some(ref cert_path) = &$options.root_certificate {
+        if let Some(cert_path) = &$options.root_certificate {
             for certificate in load_certificates(cert_path)? {
                 builder = builder.add_root_certificate(certificate);
             }

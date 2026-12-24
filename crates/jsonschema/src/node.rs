@@ -1347,7 +1347,7 @@ impl<F: Json> SchemaNode<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         match &self.inner.validators {
-            NodeValidators::Boolean { ref validator } => {
+            NodeValidators::Boolean { validator } => {
                 if let Some(validator) = validator {
                     validator.evaluate(instance, location, tracker, ctx)
                 } else {
@@ -1357,7 +1357,7 @@ impl<F: Json> SchemaNode<F> {
                     }
                 }
             }
-            NodeValidators::Keyword(ref kvals) => {
+            NodeValidators::Keyword(kvals) => {
                 let KeywordValidators {
                     ref unmatched_keywords,
                     ref validators,

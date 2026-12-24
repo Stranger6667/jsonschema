@@ -709,7 +709,7 @@ fn opaque_all_of(branches: Vec<Schema>) -> Schema {
             }
         }
     }
-    let schema = match AtLeastTwo::new(branches) {
+    match AtLeastTwo::new(branches) {
         Ok(branches) => {
             debug_assert!(
                 branches.as_slice().iter().all(|branch| !matches!(
@@ -724,8 +724,7 @@ fn opaque_all_of(branches: Vec<Schema>) -> Schema {
             Schema::new(SchemaKind::AllOf(branches))
         }
         Err(mut lone) => lone.pop().unwrap_or_else(Schema::truthy),
-    };
-    schema
+    }
 }
 
 /// One representative per branch appearing at least twice, and the branches appearing exactly once.
