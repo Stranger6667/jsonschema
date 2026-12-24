@@ -30,6 +30,9 @@ use crate::{
 pub(crate) struct ParseOutput {
     pub(crate) root: Schema,
     pub(crate) definitions: DefinitionMap,
+    /// Every definition body the parse read. A node simplified away, such as one beside a branch
+    /// that accepts everything, names bodies `definitions` lacks. Filled only when recording.
+    pub(crate) read_definitions: DefinitionMap,
     /// Whether any `$ref` resolved during this parse. `reference_to_definition` is the only
     /// producer of `SchemaKind::Reference`, so `false` means the emptiness pass has no graph to
     /// build.
@@ -664,6 +667,11 @@ fn parse_once<'a>(
     }
     state.note_parsed_node(value, Some(&root));
     let needs_dynamic_scope = state.dynamic_scope.needs_tracking();
+    let read_definitions = if recording == Recording::Record {
+        state.definitions.clone()
+    } else {
+        DefinitionMap::new()
+    };
     if pruning == Pruning::Prune {
         prune_unreachable_definitions(&root, &mut state.definitions);
     }
@@ -678,6 +686,7 @@ fn parse_once<'a>(
             root,
             definition_origins,
             definitions: state.definitions,
+            read_definitions,
             has_references: state.facts.has_references,
             reads_draft4_under_a_later_draft: state.facts.reads_draft4_under_a_later_draft,
             pending_choices: state.facts.pending_choices,
