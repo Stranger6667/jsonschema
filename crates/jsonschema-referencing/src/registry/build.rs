@@ -47,6 +47,7 @@ pub(super) struct StoredResource<'a> {
     draft: Draft,
     /// An Open API document, whose root is not a schema.
     openapi: bool,
+    retrieved: bool,
 }
 
 impl<'a> StoredResource<'a> {
@@ -56,6 +57,7 @@ impl<'a> StoredResource<'a> {
             value: StoredValue::Owned(value),
             draft,
             openapi: false,
+            retrieved: false,
         }
     }
 
@@ -65,6 +67,7 @@ impl<'a> StoredResource<'a> {
             value: StoredValue::Borrowed(value),
             draft,
             openapi: false,
+            retrieved: false,
         }
     }
 
@@ -74,12 +77,19 @@ impl<'a> StoredResource<'a> {
             value: StoredValue::Shared(value),
             draft,
             openapi: false,
+            retrieved: false,
         }
     }
 
     #[inline]
     pub(super) fn into_openapi(mut self) -> Self {
         self.openapi = true;
+        self
+    }
+
+    #[inline]
+    fn into_retrieved(mut self) -> Self {
+        self.retrieved = true;
         self
     }
 
@@ -182,6 +192,11 @@ struct CrawlState {
     /// Schema Object of an Open API document.
     visited_schemas: AHashSet<VisitedSchemaContext>,
     deferred_refs: Vec<PendingLocalRef>,
+    /// Whether the target of a reference to a retrieved document is being crawled.
+    in_reference_target: bool,
+    /// Schema/base/draft contexts already crawled in such targets, which may overlap, and whether
+    /// each was in an ignored `then` or `else`, whose references are not scanned.
+    crawled_in_targets: AHashSet<(VisitedSchemaContext, bool)>,
     /// Whether a resource whose draft is known has its `$schema` retrieved.
     retrieve_known_draft_meta_schemas: bool,
     skip_ignored_conditionals: bool,
@@ -226,6 +241,8 @@ impl CrawlState {
             referenced_meta_schema_drafts: BTreeSet::new(),
             visited_schemas: AHashSet::new(),
             deferred_refs: Vec::new(),
+            in_reference_target: false,
+            crawled_in_targets: AHashSet::new(),
             retrieve_known_draft_meta_schemas,
             skip_ignored_conditionals,
             ignored_depth: 0,
@@ -240,6 +257,8 @@ struct BuildState<'a> {
     custom_metaschemas: Vec<String>,
     index: Index<'a>,
     crawl: CrawlState,
+    /// The state of crawls that index what is below an ignored `$id`.
+    indexing_only: Option<Box<CrawlState>>,
     /// The registry being extended, which holds documents this build does not.
     baseline: Option<&'a Registry<'a>>,
 }
@@ -261,6 +280,7 @@ impl<'a> BuildState<'a> {
             custom_metaschemas: Vec::new(),
             index: Index::default(),
             crawl: CrawlState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals),
+            indexing_only: None,
             baseline,
         }
     }
@@ -720,9 +740,9 @@ fn reject_replaced_openapi_documents(
     }
 }
 
-/// Local references seen in the Schema Objects of one Open API document, which share a base URI
-/// and reference the same targets.
-struct OpenApiLocalRefs<'a> {
+/// Local references seen in one retrieved document, or in the Schema Objects of one Open API
+/// document, which reference the same targets.
+struct DocumentLocalRefs<'a> {
     document_root_uri: Arc<Uri<String>>,
     visited: VisitedLocalRefs<'a>,
 }
@@ -733,7 +753,7 @@ fn drain_queue<'r>(
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
-    let mut openapi_local_refs: Option<OpenApiLocalRefs<'_>> = None;
+    let mut document_local_refs: Option<DocumentLocalRefs<'_>> = None;
     while let Some(CrawlTask {
         base_uri: base,
         document_root_uri: root_uri,
@@ -745,8 +765,8 @@ fn drain_queue<'r>(
             continue;
         };
         let mut task_visited_local_refs;
-        let visited_local_refs = if document.is_openapi() {
-            let local_refs = openapi_local_refs.get_or_insert_with(|| OpenApiLocalRefs {
+        let visited_local_refs = if document.is_openapi() || document.retrieved {
+            let local_refs = document_local_refs.get_or_insert_with(|| DocumentLocalRefs {
                 document_root_uri: Arc::clone(&root_uri),
                 visited: VisitedLocalRefs::new(),
             });
@@ -818,16 +838,20 @@ fn drain_queue<'r>(
             )?;
             continue;
         }
+        let (subschema, position) = if pointer_path.is_empty() {
+            (document.contents(), SchemaPosition::DocumentRoot)
+        } else if let Some(subschema) = pointer(document.contents(), &pointer_path) {
+            (subschema, SchemaPosition::Subschema)
+        } else {
+            continue;
+        };
         crawl_owned_at(
             base,
             &root_uri,
             document,
             &pointer_path,
-            if pointer_path.is_empty() {
-                SchemaPosition::DocumentRoot
-            } else {
-                SchemaPosition::Subschema
-            },
+            subschema,
+            position,
             draft,
             state,
             known_resources,
@@ -1070,7 +1094,9 @@ fn fetch_external_resources<'a>(
                 &mut state.index,
                 &mut state.custom_metaschemas,
             );
-            enqueue_fragment_entry(&uri, &key, draft, &mut state.queue);
+            if let Some(pointer) = pointer_of(&uri) {
+                enqueue_reference_target(pointer, &key, draft, &mut state.queue);
+            }
             state.queue.push_back(CrawlTask {
                 base_uri: Arc::clone(&key),
                 document_root_uri: key,
@@ -1078,7 +1104,7 @@ fn fetch_external_resources<'a>(
                 draft,
             });
         } else if kind == ReferenceKind::DollarRef {
-            defer_known_target(uri, fragmentless, documents, &mut state.crawl);
+            defer_known_target(uri, fragmentless, documents, state);
         }
     }
     Ok(())
@@ -1094,25 +1120,31 @@ fn pointer_of(uri: &Uri<String>) -> Option<String> {
     Some(pointer.into_owned())
 }
 
-/// Defer the walk of the JSON Pointer target of `uri`, a reference into a document that needs no
+/// Queue or defer the JSON Pointer target of `uri`, a reference into a document that needs no
 /// retrieval: a target no keyword leads to was not walked with its document.
 fn defer_known_target(
     uri: Uri<String>,
     fragmentless: Uri<String>,
     documents: &ResourceStore<'_>,
-    crawl: &mut CrawlState,
+    state: &mut BuildState<'_>,
 ) {
     let Some(pointer) = pointer_of(&uri) else {
         return;
     };
-    if !crawl.known_targets.insert(uri) {
+    if !state.crawl.known_targets.insert(uri) {
         return;
     }
     let document_root_uri = match documents.get_key_value(&fragmentless) {
+        Some((key, document)) if document.retrieved => {
+            if !is_crawled_path(document.contents(), document.draft(), &pointer) {
+                enqueue_reference_target(pointer, key, document.draft(), &mut state.queue);
+            }
+            return;
+        }
         Some((key, _)) => Arc::clone(key),
         None => Arc::new(fragmentless),
     };
-    crawl.deferred_refs.push(PendingLocalRef {
+    state.crawl.deferred_refs.push(PendingLocalRef {
         document_root_uri,
         pointer,
     });
@@ -1145,7 +1177,7 @@ async fn fetch_external_resources_async<'a>(
                 .or_default()
                 .push((original, uri, kind));
         } else if kind == ReferenceKind::DollarRef {
-            defer_known_target(uri, fragmentless, documents, &mut state.crawl);
+            defer_known_target(uri, fragmentless, documents, state);
         }
     }
 
@@ -1173,7 +1205,9 @@ async fn fetch_external_resources_async<'a>(
             &mut state.custom_metaschemas,
         );
         for (_, uri, _) in &refs {
-            enqueue_fragment_entry(uri, &key, draft, &mut state.queue);
+            if let Some(pointer) = pointer_of(uri) {
+                enqueue_reference_target(pointer, &key, draft, &mut state.queue);
+            }
         }
         state.queue.push_back(CrawlTask {
             base_uri: Arc::clone(&key),
@@ -1385,6 +1419,7 @@ fn crawl_owned_at<'r, 'doc>(
     document_root_uri: &Arc<Uri<String>>,
     document: &'doc Arc<StoredResource<'r>>,
     pointer_path: &str,
+    subschema: &'doc Value,
     position: SchemaPosition,
     draft: Draft,
     state: &mut BuildState<'r>,
@@ -1392,15 +1427,6 @@ fn crawl_owned_at<'r, 'doc>(
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
-    let document_root = document.contents();
-    let subschema = if pointer_path.is_empty() {
-        Some(document_root)
-    } else {
-        pointer(document_root, pointer_path)
-    };
-    let Some(subschema) = subschema else {
-        return Ok(());
-    };
     if document.is_openapi() {
         mark_schema_object_visited(
             &current_base_uri,
@@ -1508,6 +1534,8 @@ fn crawl_owned_schema<'r, 'doc>(
         );
     }
 
+    let mut has_own_uri = false;
+    let mut is_indexed = analysis.has_anchor && !is_document_root;
     if let Some(id) = analysis
         .id
         .filter(|_| position != SchemaPosition::IgnoredId)
@@ -1517,24 +1545,28 @@ fn crawl_owned_schema<'r, 'doc>(
             uri_changed,
         } = resolve_subresource_id(&base, id, known_resources, resolution_cache)?;
         base = new_base;
-        if !(is_document_root && base.as_ref() == document_root_uri.as_ref())
-            && (uri_changed || analysis.has_anchor)
-        {
-            let pointer = absolute_pointer(base_pointer, path);
-            state.index.register_owned_subresource(
-                &base,
-                document,
-                &pointer,
-                draft,
-                uri_changed,
-                subschema,
-            );
-        }
-    } else if analysis.has_anchor && !is_document_root {
+        has_own_uri = uri_changed;
+        is_indexed = !(is_document_root && base.as_ref() == document_root_uri.as_ref())
+            && (uri_changed || analysis.has_anchor);
+    }
+    if state.crawl.in_reference_target
+        && !state.crawl.crawled_in_targets.insert((
+            visited_schema_context(&base, draft, subschema),
+            state.crawl.ignored_depth > 0,
+        ))
+    {
+        return Ok(());
+    }
+    if is_indexed {
         let pointer = absolute_pointer(base_pointer, path);
-        state
-            .index
-            .register_owned_subresource(&base, document, &pointer, draft, false, subschema);
+        state.index.register_owned_subresource(
+            &base,
+            document,
+            &pointer,
+            draft,
+            has_own_uri,
+            subschema,
+        );
     }
 
     if state.crawl.ignored_depth == 0 {
@@ -1762,7 +1794,12 @@ fn record_refs<'doc>(
             crawl.referenced_meta_schema_drafts.insert(draft);
             continue;
         }
-        let resolved = resolution_cache.resolve_against(&base.borrow(), reference)?;
+        let resolved = match resolution_cache.resolve_against(&base.borrow(), reference) {
+            Ok(resolved) => resolved,
+            // Validation may never follow a relative reference, which no URN resolves.
+            Err(_) if crawl.in_reference_target && base.scheme().as_str() == "urn" => continue,
+            Err(error) => return Err(error),
+        };
         if let Some(draft) = bundled_meta_schema_draft(resolved.as_str()) {
             crawl.referenced_meta_schema_drafts.insert(draft);
             continue;
@@ -1976,22 +2013,20 @@ fn record_refs_in_schema<'doc>(
     })
 }
 
-/// Queue the target of `uri`, a reference to the document retrieved from `key`: a target no keyword
-/// leads to is not crawled with its document.
-fn enqueue_fragment_entry(
-    uri: &Uri<String>,
+/// Queue the target of a reference to the document retrieved from `key`: a target no keyword leads
+/// to is not crawled with its document.
+fn enqueue_reference_target(
+    pointer: String,
     key: &Arc<Uri<String>>,
     document_draft: Draft,
     queue: &mut VecDeque<CrawlTask<'_>>,
 ) {
-    if let Some(pointer) = pointer_of(uri) {
-        queue.push_back(CrawlTask {
-            base_uri: Arc::clone(key),
-            document_root_uri: Arc::clone(key),
-            target: CrawlTarget::Reference(pointer),
-            draft: document_draft,
-        });
-    }
+    queue.push_back(CrawlTask {
+        base_uri: Arc::clone(key),
+        document_root_uri: Arc::clone(key),
+        target: CrawlTarget::Reference(pointer),
+        draft: document_draft,
+    });
 }
 
 /// Crawl the target of a reference with the base URI and draft `Resolver::lookup` gives it.
@@ -2021,41 +2056,61 @@ fn crawl_reference_target<'r, 'doc>(
     else {
         return Ok(());
     };
+    // The crawl of another target may have reached this one.
+    let crawled = &state.crawl.crawled_in_targets;
+    if crawled.contains(&(visited_schema_context(&base, draft, contents), false)) {
+        return Ok(());
+    }
     let mut position = SchemaPosition::Subschema;
-    if enter_id(&enclosing_base, draft, contents, resolution_cache)? != base {
+    let own_base = enter_id(&enclosing_base, draft, contents, resolution_cache)?;
+    if own_base != base {
+        position = SchemaPosition::IgnoredId;
+    }
+    if own_base != base
+        && !crawled.contains(&(visited_schema_context(&own_base, draft, contents), false))
+    {
         // The target is not based at its ignored `$id`, but a reference may name that URI or what is
         // below it. Index them as in an ignored `then` or `else`, without scanning references.
-        let mut indexing_only = CrawlState::new(false, true);
+        let mut indexing_only = state
+            .indexing_only
+            .take()
+            .unwrap_or_else(|| Box::new(CrawlState::new(false, true)));
         indexing_only.ignored_depth = 1;
-        let crawl = std::mem::replace(&mut state.crawl, indexing_only);
+        indexing_only.in_reference_target = true;
+        std::mem::swap(&mut state.crawl, &mut indexing_only);
         let indexed = crawl_owned_at(
             Arc::clone(&enclosing_base),
             document_root_uri,
             document,
             pointer_path,
-            position,
+            contents,
+            SchemaPosition::Subschema,
             draft,
             state,
             known_resources,
             resolution_cache,
             &mut VisitedLocalRefs::new(),
         );
-        state.crawl = crawl;
+        std::mem::swap(&mut state.crawl, &mut indexing_only);
+        state.indexing_only = Some(indexing_only);
         indexed?;
-        position = SchemaPosition::IgnoredId;
     }
-    crawl_owned_at(
+    state.crawl.in_reference_target = true;
+    let crawled = crawl_owned_at(
         enclosing_base,
         document_root_uri,
         document,
         pointer_path,
+        contents,
         position,
         draft,
         state,
         known_resources,
         resolution_cache,
         visited_local_refs,
-    )
+    );
+    state.crawl.in_reference_target = false;
+    crawled
 }
 
 fn inject_metaschemas<'a>(
@@ -2129,7 +2184,7 @@ fn store_retrieved<'a>(
     let key = Arc::new(fragmentless);
     documents.insert(
         Arc::clone(&key),
-        Arc::new(StoredResource::owned(retrieved, draft)),
+        Arc::new(StoredResource::owned(retrieved, draft).into_retrieved()),
     );
 
     let contents = documents

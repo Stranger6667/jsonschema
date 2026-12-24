@@ -8723,9 +8723,10 @@ mod tests {
 mod async_tests {
     use std::{collections::HashMap, sync::Arc};
 
-    use serde_json::json;
+    use serde_json::{json, Value};
+    use test_case::test_case;
 
-    use crate::{AsyncRetrieve, Draft, Registry, Uri};
+    use crate::{AsyncRetrieve, Draft, Registry, Retrieve, Uri};
 
     #[derive(Clone)]
     struct TestRetriever {
@@ -8757,6 +8758,18 @@ mod async_tests {
             &self,
             uri: &Uri<String>,
         ) -> Result<serde_json::Value, Box<dyn std::error::Error + Send + Sync>> {
+            self.schemas
+                .get(uri.as_str())
+                .cloned()
+                .ok_or_else(|| "Schema not found".into())
+        }
+    }
+
+    impl Retrieve for TestRetriever {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
             self.schemas
                 .get(uri.as_str())
                 .cloned()
@@ -8848,6 +8861,117 @@ mod async_tests {
 
         assert!(validator.is_valid(&json!({"name": "John Doe"})));
         assert!(!validator.is_valid(&json!({"age": 30})));
+    }
+
+    // Whatever a target of a reference into a retrieved document identifies is found, whichever
+    // reference retrieves the document
+    #[test_case(&["#/x/a", "#/x/b"]; "two targets")]
+    #[test_case(&["#/x/b", "#/x/a"]; "two targets reversed")]
+    #[test_case(&["#/x/a", "#/x/b", "#a", "#b"]; "targets and anchors in them")]
+    #[test_case(&["#b", "#a", "#/x/b", "#/x/a"]; "targets and anchors in them reversed")]
+    #[test_case(&["", "#/x/a", "#/x/b"]; "whole document and targets")]
+    #[test_case(&["#/x/a", "other.json"]; "targets in different documents")]
+    #[test_case(&["other.json", "#/x/a"]; "targets in different documents reversed")]
+    #[test_case(&["#/x/a", "indirect.json"]; "target two documents away")]
+    #[test_case(&["other.json", "indirect.json"]; "one target in two documents")]
+    #[test_case(&["#/x/c", "#/x/a", "ids.json"]; "ids of targets")]
+    #[test_case(&["#/x/d", "#/x/d/allOf/0"]; "target in another target")]
+    #[test_case(&["#/x/d/allOf/0", "#/x/d"]; "target in another target reversed")]
+    #[test_case(&["#/x/e", "#/x/e/then"]; "ignored branch of another target")]
+    #[test_case(&["#/x/f", "#/x/f/then/properties"]; "keyword value in an ignored branch of another target")]
+    #[test_case(&["plain.json#/x/a", "plain.json#/x/b"]; "targets in a document without an id")]
+    #[test_case(&["plain.json#b", "plain.json#a", "plain.json#/x/a", "plain.json#/x/b"]; "targets and anchors in a document without an id")]
+    #[test_case(&["urn.json#/x/a", "urn.json#/x/b"]; "relative reference beside a reference under a URN")]
+    #[tokio::test]
+    async fn test_references_into_one_retrieved_document(references: &[&str]) {
+        const DOCUMENT: &str = "https://example.com/document.json";
+        let integer = json!({"type": "integer"});
+        let retriever = TestRetriever {
+            schemas: HashMap::from([
+                (
+                    DOCUMENT.to_string(),
+                    json!({
+                        "$id": "https://example.com/own/document.json",
+                        "x": {
+                            "a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}},
+                            "b": {"$ref": "#b", "$defs": {"b": {"$anchor": "b", "type": "integer"}}},
+                            "c": {"$id": "https://example.com/c.json", "type": "integer"},
+                            "d": {"allOf": [{"$id": "nested/", "allOf": [{"$ref": "leaf.json"}]}]},
+                            "e": {"type": "integer", "then": {"$ref": "leaf.json"}},
+                            "f": {
+                                "type": "integer",
+                                "then": {"properties": {"items": {"$ref": "leaf.json"}}}
+                            }
+                        }
+                    }),
+                ),
+                (
+                    "https://example.com/plain.json".to_string(),
+                    json!({
+                        "x": {
+                            "a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}},
+                            "b": {"$ref": "#b", "$defs": {"b": {"$anchor": "b", "type": "integer"}}}
+                        }
+                    }),
+                ),
+                (
+                    "https://example.com/urn.json".to_string(),
+                    json!({
+                        "$schema": "http://json-schema.org/draft-07/schema#",
+                        "$id": "urn:example:document",
+                        "x": {
+                            "a": {"type": "integer"},
+                            "b": {"$ref": "#/x/a", "items": {"$ref": "leaf.json"}}
+                        }
+                    }),
+                ),
+                (
+                    "https://example.com/other.json".to_string(),
+                    json!({"$ref": "document.json#/x/b"}),
+                ),
+                (
+                    "https://example.com/indirect.json".to_string(),
+                    json!({"$ref": "other.json"}),
+                ),
+                (
+                    "https://example.com/ids.json".to_string(),
+                    json!({"$ref": "c.json"}),
+                ),
+                (
+                    "https://example.com/own/leaf.json".to_string(),
+                    integer.clone(),
+                ),
+                (
+                    "https://example.com/own/nested/leaf.json".to_string(),
+                    integer,
+                ),
+            ]),
+        };
+        let branches: Vec<_> = references
+            .iter()
+            .map(|reference| {
+                if reference.is_empty() || reference.starts_with('#') {
+                    json!({"$ref": format!("{DOCUMENT}{reference}")})
+                } else {
+                    json!({"$ref": format!("https://example.com/{reference}")})
+                }
+            })
+            .collect();
+        let schema = json!({"allOf": branches});
+
+        let blocking = crate::options()
+            .with_retriever(retriever.clone())
+            .build(&schema)
+            .expect("Should build validator");
+        let non_blocking = crate::async_options()
+            .with_retriever(retriever)
+            .build(&schema)
+            .await
+            .expect("Should build validator");
+        for validator in [blocking, non_blocking] {
+            assert!(validator.is_valid(&json!(1)));
+            assert!(!validator.is_valid(&json!("string")));
+        }
     }
 
     #[tokio::test]

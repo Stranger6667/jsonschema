@@ -23,6 +23,7 @@
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when GC compaction runs during the call.
+- `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
