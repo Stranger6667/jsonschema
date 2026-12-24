@@ -27,6 +27,7 @@
 - `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
+- References resolving against a URI with a repeated directory when the root schema has a relative `$id` with a directory and no base URI is given. Resources registered under such a URI need to move to the URI without the repetition.
 - Missing or misplaced errors for values of an unsupported type when an `each_error` enumerator is left unfinished.
 - Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.
 - Retrievers turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a retrieval error, or ignoring them while retrieving a `$schema`.

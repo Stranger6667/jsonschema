@@ -7655,6 +7655,126 @@ mod tests {
         assert!(validator.is_valid(&json!(1)));
     }
 
+    fn registry_of_items() -> Registry<'static> {
+        Registry::new()
+            .extend([
+                ("json-schema:///item.json", json!({"type": "null"})),
+                ("json-schema:///own/item.json", json!({"type": "string"})),
+                (
+                    "json-schema:///own/own/item.json",
+                    json!({"type": "integer"}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry")
+    }
+
+    // Without a base URI, the root `$id` is resolved against the default one.
+    #[test_case(&json!({"$schema": DRAFT4, "id": "own/", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 4 directory")]
+    #[test_case(&json!({"$schema": DRAFT4, "id": "own/root.json#", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 4 file with an empty fragment")]
+    #[test_case(&json!({"$schema": DRAFT6, "$id": "own/", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 6 directory")]
+    #[test_case(&json!({"$schema": DRAFT7, "$id": "own/root.json", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 7 file")]
+    #[test_case(&json!({"$schema": DRAFT7, "$id": "#own", "allOf": [{"$ref": "item.json"}]}), &json!(null); "draft 7 fragment")]
+    #[test_case(&json!({"$schema": DRAFT7, "$id": "own/", "$ref": "item.json"}), &json!(null); "draft 7 beside a reference")]
+    #[test_case(&json!({"$schema": DRAFT201909, "$id": "own/", "$ref": "item.json"}), &json!("a"); "2019-09 beside a reference")]
+    #[test_case(&json!({"$id": "own/", "$ref": "item.json"}), &json!("a"); "2020-12 directory")]
+    #[test_case(&json!({"$id": "own/root.json", "$ref": "item.json"}), &json!("a"); "2020-12 file")]
+    #[test_case(&json!({"$id": "root.json", "$ref": "item.json"}), &json!(null); "file at the default base")]
+    #[test_case(&json!({"$id": "/own/", "$ref": "item.json"}), &json!("a"); "absolute path")]
+    #[test_case(&json!({"$id": "own/", "allOf": [{"$id": "own/", "$ref": "item.json"}]}), &json!(1); "nested relative id")]
+    #[test_case(
+        &json!({"$id": "own/", "allOf": [{"$id": "nested/", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}]}),
+        &json!("a");
+        "local reference in a nested resource"
+    )]
+    #[test_case(
+        &json!({"$id": "own/", "$ref": "/own/nested/", "$defs": {"a": {"$id": "nested/", "type": "string"}}}),
+        &json!("a");
+        "reference to a nested resource"
+    )]
+    fn relative_root_id_without_base_uri(schema: &Value, accepted: &Value) {
+        let registry = registry_of_items();
+        let options = || crate::options().with_registry(&registry);
+        let map = options().build_map(schema).expect("Should build the map");
+        let bundled = options().bundle(schema).expect("Should bundle");
+        let dereferenced = options().dereference(schema).expect("Should dereference");
+        let canonical = crate::canonical::options()
+            .with_registry(&registry)
+            .canonicalize(schema)
+            .expect("Should canonicalize")
+            .to_json_schema();
+        let instances = [json!(null), json!("a"), json!(1)];
+        let read = |validator: &crate::Validator| {
+            instances
+                .iter()
+                .filter(|instance| validator.is_valid(instance))
+                .collect::<Vec<_>>()
+        };
+        let build = |schema| options().build(schema).expect("Should build validator");
+        assert_eq!(read(&build(schema)), [accepted]);
+        assert_eq!(read(map.get("#").expect("The root compiles")), [accepted]);
+        assert_eq!(read(&build(&bundled)), [accepted]);
+        assert_eq!(read(&build(&dereferenced)), [accepted]);
+        assert_eq!(read(&build(&canonical)), [accepted]);
+    }
+
+    // The root wins over a registry resource at the URI its `$id` names.
+    #[test_case(&json!({"$id": "own/", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}); "pointer")]
+    #[test_case(&json!({"$id": "own/", "$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "string"}}}); "anchor")]
+    #[test_case(&json!({"$id": "own/", "$ref": "/own/#/$defs/a", "$defs": {"a": {"type": "string"}}}); "absolute path")]
+    fn relative_root_id_over_a_registry_resource(schema: &Value) {
+        let registry = Registry::new()
+            .add(
+                "json-schema:///own/",
+                json!({"$defs": {"a": {"$anchor": "a", "type": "integer"}}}),
+            )
+            .expect("Should accept schema")
+            .prepare()
+            .expect("Should create registry");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(schema)
+            .expect("Should build validator");
+
+        assert!(validator.is_valid(&json!("a")));
+        assert!(!validator.is_valid(&json!(1)));
+    }
+
+    struct ItemRetriever;
+
+    impl Retrieve for ItemRetriever {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            match uri.as_str() {
+                "json-schema:///own/item.json" => Ok(json!({"type": "string"})),
+                _ => Err(format!("No resource at {uri}").into()),
+            }
+        }
+    }
+
+    #[test]
+    fn relative_root_id_retrieves_from_its_directory() {
+        let schema = json!({"$id": "own/", "$ref": "item.json"});
+        let validator = crate::options()
+            .with_retriever(ItemRetriever)
+            .build(&schema)
+            .expect("Should build validator");
+        let canonical = crate::canonical::options()
+            .with_retriever(ItemRetriever)
+            .canonicalize(&schema)
+            .expect("Should canonicalize")
+            .to_json_schema();
+        let canonical = validator_for(&canonical).expect("Should build validator");
+
+        for validator in [validator, canonical] {
+            assert!(validator.is_valid(&json!("a")));
+            assert!(!validator.is_valid(&json!(1)));
+        }
+    }
+
     #[test]
     fn build_at_retrieved_resource_with_base_uri() {
         let validator = crate::options()
@@ -8872,6 +8992,47 @@ mod async_tests {
             .await
             .expect_err("Draft 7 asserts formats by default");
         assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
+    }
+
+    #[tokio::test]
+    async fn test_async_relative_root_id_without_base_uri() {
+        let registry = Registry::new()
+            .extend([
+                ("json-schema:///own/item.json", json!({"type": "string"})),
+                (
+                    "json-schema:///own/own/item.json",
+                    json!({"type": "integer"}),
+                ),
+            ])
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let schema = json!({"$id": "own/", "$ref": "item.json"});
+        let options = || {
+            crate::async_options()
+                .with_registry(&registry)
+                .with_retriever(TestRetriever::new())
+        };
+        let validator = options().build(&schema).await.expect("Should build");
+        let map = options().build_map(&schema).await.expect("Should build");
+        let bundled = options().bundle(&schema).await.expect("Should bundle");
+        let bundled = options().build(&bundled).await.expect("Should build");
+
+        for validator in [
+            &validator,
+            map.get("#").expect("The root compiles"),
+            &bundled,
+        ] {
+            assert!(validator.is_valid(&json!("a")));
+            assert!(!validator.is_valid(&json!(1)));
+        }
+        assert_eq!(
+            options()
+                .dereference(&schema)
+                .await
+                .expect("Should dereference"),
+            json!({"$id": "own/", "type": "string"})
+        );
     }
 
     #[tokio::test]

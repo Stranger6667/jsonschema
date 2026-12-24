@@ -872,7 +872,7 @@ so the generated methods cannot depend on type parameters",
     let resource_ref = draft.create_resource_ref(&schema);
     let base_uri = if let Some(base_uri) = &attr.base_uri {
         Cow::Owned(base_uri.value())
-    } else if let Some(id) = resource_ref.id() {
+    } else if let Some(id) = resource_ref.id().filter(|id| !uri::is_relative(id)) {
         Cow::Borrowed(id)
     } else {
         Cow::Owned(format!("json-schema:///{name}"))
