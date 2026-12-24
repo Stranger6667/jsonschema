@@ -965,6 +965,13 @@ struct CustomMetaSchemaAtRootValidator;
 )]
 struct CustomMetaSchemaOfResourceValidator;
 
+// In draft 7 an `$id` with only a fragment gives the root a name, not a base URI.
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://example.com/meta","$id":"#root","$ref":"#/definitions/Number","minimum":5,"definitions":{"Number":{"type":"number"}}}"##,
+    resources = { "https://example.com/meta" => { schema = r##"{"$id":"https://example.com/meta","$schema":"http://json-schema.org/draft-07/schema#"}"## } }
+)]
+struct CustomMetaSchemaFragmentIdValidator;
+
 #[test_case(serde_json::json!(1), true ; "number below the ignored minimum")]
 #[test_case(serde_json::json!("a"), false ; "string")]
 fn test_custom_meta_schema_draft(instance: serde_json::Value, expected: bool) {
@@ -974,6 +981,10 @@ fn test_custom_meta_schema_draft(instance: serde_json::Value, expected: bool) {
     );
     assert_eq!(
         CustomMetaSchemaOfResourceValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        CustomMetaSchemaFragmentIdValidator::is_valid(&instance),
         expected
     );
 }

@@ -316,17 +316,16 @@ pub(super) fn index_resources<'a>(
         skip_ignored_conditionals,
     );
     let mut added = collect_resources(pairs, draft_override)?;
-    // `Draft::Unknown` is the draft the caller reads the added resources in
-    if draft_override != Some(Draft::Unknown) {
-        settle_drafts(
-            &mut added,
-            documents,
-            &mut state,
-            resolution_cache,
-            draft_override.unwrap_or_default(),
-            retriever,
-        );
-    }
+    let added_count = added.len();
+    settle_drafts(
+        &mut added,
+        documents,
+        &mut state,
+        resolution_cache,
+        meta_schema_draft(draft_override),
+        retriever,
+    );
+    let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
     state.crawl.record_references(references);
     fetch_and_index(
@@ -334,7 +333,7 @@ pub(super) fn index_resources<'a>(
         documents,
         known_resources,
         resolution_cache,
-        draft_override.unwrap_or_default(),
+        default_draft,
         retriever,
     )?;
     reject_replaced_openapi_documents(&state.index, documents)?;
@@ -360,18 +359,17 @@ pub(super) async fn index_resources_async<'a>(
         skip_ignored_conditionals,
     );
     let mut added = collect_resources(pairs, draft_override)?;
-    // `Draft::Unknown` is the draft the caller reads the added resources in
-    if draft_override != Some(Draft::Unknown) {
-        settle_drafts_async(
-            &mut added,
-            documents,
-            &mut state,
-            resolution_cache,
-            draft_override.unwrap_or_default(),
-            retriever,
-        )
-        .await;
-    }
+    let added_count = added.len();
+    settle_drafts_async(
+        &mut added,
+        documents,
+        &mut state,
+        resolution_cache,
+        meta_schema_draft(draft_override),
+        retriever,
+    )
+    .await;
+    let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
     state.crawl.record_references(references);
     fetch_and_index_async(
@@ -379,7 +377,7 @@ pub(super) async fn index_resources_async<'a>(
         documents,
         known_resources,
         resolution_cache,
-        draft_override.unwrap_or_default(),
+        default_draft,
         retriever,
     )
     .await?;
@@ -489,6 +487,22 @@ async fn fetch_and_index_async<'a>(
     }
 
     finalize_index(state, documents, known_resources, resolution_cache)
+}
+
+/// The draft of a retrieved meta-schema without `$schema`. `Draft::Unknown` in place of a draft
+/// stands for the one the custom meta-schema of the added resource builds on.
+fn meta_schema_draft(draft_override: Option<Draft>) -> Draft {
+    draft_override
+        .filter(|draft| *draft != Draft::Unknown)
+        .unwrap_or_default()
+}
+
+/// The draft of a retrieved document without `$schema`, once the drafts of `added` are settled.
+fn default_draft(draft_override: Option<Draft>, added: &[Added<'_>]) -> Draft {
+    match (draft_override, added) {
+        (Some(Draft::Unknown), [root]) => root.draft,
+        _ => draft_override.unwrap_or_default(),
+    }
 }
 
 /// Convert resources into documents to store.
@@ -758,8 +772,11 @@ fn next_missing_meta_schema<'a>(
                     let document = Arc::get_mut(&mut resource.document)
                         .expect("a document is shared only once it is stored");
                     document.draft = draft;
-                    if let Some(meta_schema) = declared_meta_schema(document.contents()) {
-                        state.custom_metaschemas.push(meta_schema.to_string());
+                    // Earlier drafts read nothing but the draft from the meta-schema
+                    if draft >= Draft::Draft201909 {
+                        if let Some(meta_schema) = declared_meta_schema(document.contents()) {
+                            state.custom_metaschemas.push(meta_schema.to_string());
+                        }
                     }
                 }
                 Ok(None) => {}

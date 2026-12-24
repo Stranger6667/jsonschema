@@ -14,6 +14,7 @@ fn bundle_from_registry(
     registry: &Registry<'_>,
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
+    let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let resolver = registry.resolver(base_uri.clone());
     let mut walker = Walker::default();
     mark_document_resources(schema, draft, &resolver, &mut walker.embedded)?;
@@ -60,7 +61,8 @@ pub(crate) fn bundle_with_options<F: Json>(
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
     if let Some(registry) = config.registry {
-        let base_uri = compiler::resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+        let base_uri =
+            compiler::resolve_base_uri(config.base_uri.as_ref(), compiler::root_id(resource))?;
         let registry = registry
             .add(base_uri.as_str(), resource)?
             .retriever(config.retriever.clone())
@@ -70,7 +72,7 @@ pub(crate) fn bundle_with_options<F: Json>(
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
         return bundle_from_registry(schema, draft, &registry, &base_uri);
     }
-    let (registry, base_uri) = compiler::build_registry(config, draft, resource, resource.id())?;
+    let (registry, base_uri) = compiler::build_registry(config, draft, resource)?;
     bundle_from_registry(schema, draft, &registry, &base_uri)
 }
 
@@ -82,7 +84,8 @@ pub(crate) async fn bundle_with_options_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource = draft.create_resource_ref(schema);
     if let Some(registry) = config.registry {
-        let base_uri = compiler::resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+        let base_uri =
+            compiler::resolve_base_uri(config.base_uri.as_ref(), compiler::root_id(resource))?;
         let registry = registry
             .add(base_uri.as_str(), resource)?
             .async_retriever(config.retriever.clone())
@@ -93,8 +96,7 @@ pub(crate) async fn bundle_with_options_async<F: Json>(
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
         return bundle_from_registry(schema, draft, &registry, &base_uri);
     }
-    let (registry, base_uri) =
-        compiler::build_registry_async(config, draft, resource, resource.id()).await?;
+    let (registry, base_uri) = compiler::build_registry_async(config, draft, resource).await?;
     bundle_from_registry(schema, draft, &registry, &base_uri)
 }
 

@@ -1875,9 +1875,8 @@ pub(crate) fn build_registry<'a, F: Json>(
     config: &'a ValidationOptions<'a, Arc<dyn referencing::Retrieve>, F>,
     draft: Draft,
     resource: ResourceRef<'a>,
-    schema_id: Option<&'a str>,
 ) -> Result<(referencing::Registry<'a>, referencing::Uri<String>), referencing::Error> {
-    let base_uri = resolve_base_uri(config.base_uri.as_ref(), schema_id)?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
     let registry = referencing::Registry::new()
         .retriever(config.retriever.clone())
         .draft(draft)
@@ -1896,11 +1895,11 @@ pub(crate) fn build_validator<F: Json>(
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
 
-    if config.validate_schema {
+    if config.validate_schema && draft != Draft::Unknown {
         validate_schema(draft, schema, config.validate_formats())?;
     }
 
-    let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
     let builder = match config.registry {
         Some(registry) => registry.add(base_uri.as_str(), resource)?,
         None => referencing::Registry::new().add(base_uri.as_str(), resource)?,
@@ -1911,7 +1910,7 @@ pub(crate) fn build_validator<F: Json>(
         .retrieve_known_draft_meta_schemas(config.draft.is_none())
         .skip_ignored_conditionals()
         .prepare()?;
-    build_validator_with_registry(config, schema, draft, resource, &registry)
+    build_validator_with_registry(config, schema, draft, &base_uri, &registry)
 }
 
 #[cfg(feature = "resolve-async")]
@@ -1919,9 +1918,8 @@ pub(crate) async fn build_registry_async<'a, F: Json>(
     config: &'a ValidationOptions<'a, Arc<dyn referencing::AsyncRetrieve>, F>,
     draft: Draft,
     resource: ResourceRef<'a>,
-    schema_id: Option<&'a str>,
 ) -> Result<(referencing::Registry<'a>, referencing::Uri<String>), referencing::Error> {
-    let base_uri = resolve_base_uri(config.base_uri.as_ref(), schema_id)?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
     let registry = referencing::Registry::new()
         .async_retriever(config.retriever.clone())
         .draft(draft)
@@ -1941,11 +1939,11 @@ pub(crate) async fn build_validator_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource_ref = draft.create_resource_ref(schema);
 
-    if config.validate_schema {
+    if config.validate_schema && draft != Draft::Unknown {
         validate_schema(draft, schema, config.validate_formats())?;
     }
 
-    let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource_ref.id())?;
+    let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource_ref))?;
     let builder = match config.registry {
         Some(registry) => registry.add(base_uri.as_str(), resource_ref)?,
         None => referencing::Registry::new().add(base_uri.as_str(), resource_ref)?,
@@ -1957,7 +1955,7 @@ pub(crate) async fn build_validator_async<F: Json>(
         .skip_ignored_conditionals()
         .async_prepare()
         .await?;
-    build_validator_with_registry(config, schema, draft, resource_ref, &registry)
+    build_validator_with_registry(config, schema, draft, &base_uri, &registry)
 }
 
 /// Upper-bound object-node count in `schema`, used to pre-size the per-location node cache.
@@ -1996,11 +1994,16 @@ fn build_validator_with_registry<R, F: Json>(
     config: &ValidationOptions<'_, R, F>,
     schema: &Value,
     draft: Draft,
-    resource: ResourceRef<'_>,
+    base_uri: &Uri<String>,
     registry: &Registry<'_>,
 ) -> Result<Validator<F>, ValidationError<'static>> {
-    let requested_base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
-    let base_uri = normalize_base_uri(registry, &requested_base_uri);
+    let base_uri = normalize_base_uri(registry, base_uri);
+    let detected = draft;
+    let draft = settled_draft(detected, registry, &base_uri)?;
+    if config.validate_schema && detected == Draft::Unknown {
+        validate_schema(draft, schema, config.validate_formats())?;
+    }
+    let resource = draft.create_resource_ref(schema);
     let vocabularies = registry.find_vocabularies(draft, schema);
     ensure_vocabularies_supported(config, &vocabularies)?;
     let resolver = registry.resolver(base_uri);
@@ -2093,6 +2096,25 @@ pub(crate) fn normalize_base_uri(registry: &Registry<'_>, base_uri: &Uri<String>
     }
 
     panic!("generated registry is missing root URI '{base_uri}'");
+}
+
+/// The identifier of the root schema, `None` until the draft that decides its keyword is settled.
+pub(crate) fn root_id(resource: ResourceRef<'_>) -> Option<&str> {
+    resource.id().filter(|_| resource.draft() != Draft::Unknown)
+}
+
+/// The draft of the root schema at `base_uri`. `registry` settles it when a custom meta-schema
+/// leaves `draft` unknown.
+pub(crate) fn settled_draft(
+    draft: Draft,
+    registry: &Registry<'_>,
+    base_uri: &Uri<String>,
+) -> Result<Draft, referencing::Error> {
+    if draft != Draft::Unknown {
+        return Ok(draft);
+    }
+    let (_, _, draft) = registry.resolver(base_uri.clone()).lookup("")?.into_inner();
+    Ok(draft)
 }
 
 /// Parsed once: a document naming no base and carrying no `$id` takes this, and re-parsing the
@@ -2775,11 +2797,16 @@ fn build_validator_map_with_registry<R, F: Json>(
     config: &ValidationOptions<'_, R, F>,
     schema: &Value,
     draft: Draft,
-    resource: ResourceRef<'_>,
+    base_uri: &Uri<String>,
     registry: &Registry<'_>,
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
-    let requested_base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
-    let base_uri = normalize_base_uri(registry, &requested_base_uri);
+    let base_uri = normalize_base_uri(registry, base_uri);
+    let detected = draft;
+    let draft = settled_draft(detected, registry, &base_uri)?;
+    if detected == Draft::Unknown {
+        validate_schema(draft, schema, config.validate_formats())?;
+    }
+    let resource = draft.create_resource_ref(schema);
     let vocabularies = registry.find_vocabularies(draft, schema);
     ensure_vocabularies_supported(config, &vocabularies)?;
     let resolver = registry.resolver(base_uri);
@@ -2794,10 +2821,12 @@ pub(crate) fn build_validator_map<F: Json>(
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
     let draft = config.draft_for(schema)?;
     let resource = draft.create_resource_ref(schema);
-    validate_schema(draft, schema, config.validate_formats())?;
+    if draft != Draft::Unknown {
+        validate_schema(draft, schema, config.validate_formats())?;
+    }
 
     if let Some(registry) = config.registry {
-        let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+        let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
         let registry = registry
             .add(base_uri.as_str(), resource)?
             .retriever(config.retriever.clone())
@@ -2805,11 +2834,11 @@ pub(crate) fn build_validator_map<F: Json>(
             .retrieve_known_draft_meta_schemas(config.draft.is_none())
             .skip_ignored_conditionals()
             .prepare()?;
-        return build_validator_map_with_registry(config, schema, draft, resource, &registry);
+        return build_validator_map_with_registry(config, schema, draft, &base_uri, &registry);
     }
 
-    let (registry, _) = build_registry(config, draft, resource, resource.id())?;
-    build_validator_map_with_registry(config, schema, draft, resource, &registry)
+    let (registry, base_uri) = build_registry(config, draft, resource)?;
+    build_validator_map_with_registry(config, schema, draft, &base_uri, &registry)
 }
 
 #[cfg(feature = "resolve-async")]
@@ -2820,10 +2849,12 @@ pub(crate) async fn build_validator_map_async<F: Json>(
     let draft = config.draft_for(schema).await?;
     let resource = draft.create_resource_ref(schema);
 
-    validate_schema(draft, schema, config.validate_formats())?;
+    if draft != Draft::Unknown {
+        validate_schema(draft, schema, config.validate_formats())?;
+    }
 
     if let Some(registry) = config.registry {
-        let base_uri = resolve_base_uri(config.base_uri.as_ref(), resource.id())?;
+        let base_uri = resolve_base_uri(config.base_uri.as_ref(), root_id(resource))?;
         let registry = registry
             .add(base_uri.as_str(), resource)?
             .async_retriever(config.retriever.clone())
@@ -2832,9 +2863,9 @@ pub(crate) async fn build_validator_map_async<F: Json>(
             .skip_ignored_conditionals()
             .async_prepare()
             .await?;
-        return build_validator_map_with_registry(config, schema, draft, resource, &registry);
+        return build_validator_map_with_registry(config, schema, draft, &base_uri, &registry);
     }
 
-    let (registry, _) = build_registry_async(config, draft, resource, resource.id()).await?;
-    build_validator_map_with_registry(config, schema, draft, resource, &registry)
+    let (registry, base_uri) = build_registry_async(config, draft, resource).await?;
+    build_validator_map_with_registry(config, schema, draft, &base_uri, &registry)
 }
