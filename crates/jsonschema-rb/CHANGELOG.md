@@ -25,6 +25,7 @@
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - Names rejected by `propertyNames` left unmasked in error messages with `mask`.
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.
+- Checks of a schema against its meta-schema rejecting a valid subschema, or accepting an invalid one, when its `$schema` names another draft.
 - Wrong or missing `cause` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or when several `each_error` enumerators take turns.
 - Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - Crash when garbage collection runs while reading the `kind` of a `type` error with several expected types.

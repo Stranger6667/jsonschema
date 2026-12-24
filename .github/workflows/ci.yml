@@ -408,6 +408,8 @@ jobs:
         run: |
           cargo llvm-cov --no-report -p jsonschema --features macros
           cargo llvm-cov --no-report -p jsonschema-value --features conformance,macros,jsonb-testkit,json-text
+          # Default features leave out `macros`, so meta-schemas are checked by runtime validators.
+          cargo llvm-cov --no-report -p jsonschema --lib
 
       - name: Generate merged coverage report
         run: cargo llvm-cov report --lcov --output-path lcov.info

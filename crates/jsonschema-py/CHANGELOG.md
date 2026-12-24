@@ -25,6 +25,7 @@
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - Names rejected by `propertyNames` left unmasked in error messages with `mask`.
 - Missing errors for values of an unsupported type, or reads of freed memory, when a custom keyword, format or `Enum` value switches greenlets during validation.
+- Checks of a schema against its meta-schema rejecting a valid subschema, or accepting an invalid one, when its `$schema` names another draft.
 - Wrong or missing `__cause__` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or that its `context` lists.
 - Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
 - `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.

@@ -1262,6 +1262,25 @@ fn test_validate_schema_with_invalid_ref_structured_output() {
     assert!(stderr.contains("error:"));
 }
 
+#[test_case("text", &json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 0, "exclusiveMinimum": true}}}), 0; "valid as text")]
+#[test_case("flag", &json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 0, "exclusiveMinimum": true}}}), 0; "valid as flag")]
+#[test_case("list", &json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 0, "exclusiveMinimum": true}}}), 0; "valid as list")]
+#[test_case("text", &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}}}), 1; "invalid as text")]
+#[test_case("flag", &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}}}), 1; "invalid as flag")]
+#[test_case("list", &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}}}), 1; "invalid as list")]
+#[test_case("hierarchical", &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}}}), 1; "invalid as hierarchical")]
+fn test_subschema_of_another_draft(output: &str, schema: &Value, expected: i32) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", &schema.to_string());
+    let output = cli()
+        .arg(&schema)
+        .arg("--output")
+        .arg(output)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(expected));
+}
+
 #[test]
 fn test_http_timeout_option() {
     let dir = tempdir().unwrap();

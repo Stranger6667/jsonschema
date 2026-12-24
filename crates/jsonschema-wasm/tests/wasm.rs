@@ -229,6 +229,26 @@ fn meta_validate_own_schema_field_wins_over_selected_draft() {
 }
 
 #[wasm_bindgen_test]
+fn meta_validate_checks_subschema_against_own_meta_schema() {
+    let valid = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"a": {
+        "$schema": "http://json-schema.org/draft-04/schema#", "minimum": 0, "exclusiveMinimum": true
+    }}}"#;
+    let res = meta_validate(valid.into(), JsValue::UNDEFINED).unwrap();
+    assert_eq!(without_ms(res), json!({"valid": true, "errors": []}));
+
+    let invalid = r#"{"$defs": {"a": {
+        "$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5
+    }}}"#;
+    let res = meta_validate(invalid.into(), JsValue::UNDEFINED).unwrap();
+    let v = without_ms(res);
+    assert_eq!(v["valid"], json!(false));
+    assert_eq!(
+        v["errors"][0]["instancePath"],
+        json!(["$defs", "a", "exclusiveMinimum"])
+    );
+}
+
+#[wasm_bindgen_test]
 fn meta_validate_unknown_draft_rejects() {
     let opts = json!({"draft": "not-a-real-draft"})
         .serialize(&serde_wasm_bindgen::Serializer::json_compatible())

@@ -49,6 +49,47 @@ def test_draft201909_nested_type(schema, expected):
     assert meta.is_valid(schema) is expected
 
 
+DRAFT4 = "http://json-schema.org/draft-04/schema#"
+DRAFT7 = "http://json-schema.org/draft-07/schema#"
+
+
+@pytest.mark.parametrize("registry", [None, Registry([("http://example.com/other", {})])])
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"$schema": DRAFT7, "definitions": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": True}}},
+        {"$defs": {"a": {"$schema": DRAFT7, "items": [{}]}}},
+    ],
+)
+def test_valid_subschema_of_another_draft(schema, registry):
+    assert meta.is_valid(schema, registry=registry)
+    meta.validate(schema, registry=registry)
+
+
+@pytest.mark.parametrize("registry", [None, Registry([("http://example.com/other", {})])])
+@pytest.mark.parametrize(
+    ["schema", "message", "instance_path"],
+    [
+        (
+            {"$defs": {"a": {"$schema": DRAFT4, "exclusiveMinimum": 5}}},
+            '5 is not of type "boolean"',
+            ["$defs", "a", "exclusiveMinimum"],
+        ),
+        (
+            {"allOf": [{}, {"$schema": DRAFT4, "definitions": {"b": {"$schema": DRAFT7, "minimum": "x"}}}]},
+            '"x" is not of type "number"',
+            ["allOf", 1, "definitions", "b", "minimum"],
+        ),
+    ],
+)
+def test_invalid_subschema_of_another_draft(schema, message, instance_path, registry):
+    assert not meta.is_valid(schema, registry=registry)
+    with pytest.raises(ValidationError) as exc_info:
+        meta.validate(schema, registry=registry)
+    assert exc_info.value.message == message
+    assert exc_info.value.instance_path == instance_path
+
+
 def test_unknown_schema_requires_known_meta():
     schema = {"$schema": "invalid-uri", "type": "string"}
     with pytest.raises(ReferencingError, match="invalid-uri"):
@@ -92,11 +133,24 @@ def test_unsupported_type_in_read_position():
         meta.validate(schema)
 
 
-def test_unsupported_type_in_unread_position():
+@pytest.mark.parametrize(
+    "schema",
+    [
+        {"type": "string", "customKeyword": object()},
+        {"$schema": DRAFT4, "if": 5, "customKeyword": object(), "default": object()},
+        {"$defs": {"a": {"$schema": "https://example.com/meta", "customKeyword": object()}}},
+    ],
+)
+def test_unsupported_type_in_unread_position(schema):
     # Keywords the meta-schema does not constrain are never converted
-    schema = {"type": "string", "customKeyword": object()}
     assert meta.is_valid(schema)
     meta.validate(schema)
+
+
+def test_schema_that_contains_itself():
+    schema = {"type": "unknown"}
+    schema["properties"] = {"a": schema}
+    assert not meta.is_valid(schema)
 
 
 def test_non_string_keys():
