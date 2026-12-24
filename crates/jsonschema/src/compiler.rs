@@ -659,20 +659,26 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn in_subresource(
         &self,
         resource: ResourceRef<'_>,
-    ) -> Result<Context<'a, F>, referencing::Error> {
+    ) -> Result<Context<'a, F>, ValidationError<'static>> {
         self.entering(resource, Resolver::descend_into)
     }
     /// Create a context for the root schema, which no resource encloses.
-    fn at_root(&self, resource: ResourceRef<'_>) -> Result<Context<'a, F>, referencing::Error> {
+    fn at_root(
+        &self,
+        resource: ResourceRef<'_>,
+    ) -> Result<Context<'a, F>, ValidationError<'static>> {
         self.entering(resource, Resolver::in_subresource)
     }
     /// A context for `resource`, with the resolver `resolve` gives for it.
+    ///
+    /// Returns an error if its meta-schema requires a vocabulary neither built in nor declared
+    /// with `with_vocabulary`.
     #[inline]
     fn entering<R>(
         &self,
         resource: ResourceRef<'_>,
         resolve: R,
-    ) -> Result<Context<'a, F>, referencing::Error>
+    ) -> Result<Context<'a, F>, ValidationError<'static>>
     where
         R: FnOnce(&Resolver<'a>, ResourceRef<'_>) -> Result<Resolver<'a>, referencing::Error>,
     {
@@ -686,7 +692,9 @@ impl<'a, F: Json> Context<'a, F> {
         {
             self.vocabularies.clone()
         } else {
-            resolver.find_vocabularies(draft, contents)
+            let vocabularies = resolver.find_vocabularies(draft, contents);
+            ensure_vocabularies_supported(self.config, &vocabularies)?;
+            vocabularies
         };
         let resource_start = if resource.id().is_some() {
             self.location.as_str().len()

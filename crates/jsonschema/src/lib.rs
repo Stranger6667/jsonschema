@@ -8282,6 +8282,32 @@ mod tests {
         assert_eq!(error.to_string(), UNKNOWN_VOCABULARY_ERROR);
     }
 
+    #[test_case(|inner| json!({"properties": {"a": inner}}) ; "in properties")]
+    #[test_case(|inner| json!({"anyOf": [{"type": "integer"}, inner]}) ; "in a branch of anyOf")]
+    #[test_case(|inner| json!({"items": {"not": inner}}) ; "two levels deep")]
+    #[test_case(|inner| json!({"unevaluatedProperties": inner}) ; "in unevaluatedProperties")]
+    fn required_unknown_vocabulary_is_rejected_below_the_root(place: fn(Value) -> Value) {
+        let registry = dialect_registry(&json!({
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://example.com/vocab/made-up": true,
+        }));
+        let schema = place(json!({
+            "$id": "https://example.com/inner",
+            "$schema": "https://example.com/dialect",
+        }));
+        let options = crate::options().with_registry(&registry);
+
+        let error = options
+            .build(&schema)
+            .expect_err("Should reject required unknown vocabulary");
+        assert_eq!(error.to_string(), UNKNOWN_VOCABULARY_ERROR);
+
+        assert!(options
+            .with_vocabulary("https://example.com/vocab/made-up")
+            .build(&schema)
+            .is_ok());
+    }
+
     #[test]
     fn strict_meta_schema_catches_typos() {
         // A meta-schema with `unevaluatedProperties: false` rejects unknown keywords, top-level
