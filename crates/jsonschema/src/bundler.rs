@@ -1,6 +1,6 @@
 use std::{collections::VecDeque, mem, ptr, sync::Arc};
 
-use crate::{compiler, options::ValidationOptions};
+use crate::{canonical::emit::schema_uri, compiler, options::ValidationOptions};
 use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
@@ -41,6 +41,9 @@ fn bundle_from_registry(
         if let Some(obj) = embedded.as_object_mut() {
             if walker.moved.contains(&uri) {
                 move_reference(obj);
+            }
+            if contents.is_object() {
+                declare_draft(obj, draft, embedded_draft);
             }
             ensure_embedded_ids(obj, &uri, draft, embedded_draft);
         }
@@ -226,6 +229,20 @@ fn move_reference(obj: &mut Map<String, Value>) {
         }
     }
     obj.insert("allOf".to_string(), json!([branch]));
+}
+
+/// Make a reader of the bundle, which is in `root_draft`, read `obj` in `draft`.
+fn declare_draft(obj: &mut Map<String, Value>, root_draft: Draft, draft: Draft) {
+    let declared = obj.get("$schema").and_then(Value::as_str);
+    // A custom meta-schema stays, since it also names the vocabularies
+    if declared.is_some_and(|uri| Draft::from_schema_uri(uri) == Draft::Unknown) {
+        return;
+    }
+    if declared.map_or(root_draft, Draft::from_schema_uri) != draft {
+        if let Some(uri) = schema_uri(draft) {
+            obj.insert("$schema".to_string(), Value::String(uri.to_owned()));
+        }
+    }
 }
 
 fn ensure_embedded_ids(

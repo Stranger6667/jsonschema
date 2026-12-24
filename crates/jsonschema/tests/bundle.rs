@@ -1,5 +1,6 @@
-use jsonschema::{OpenApi, ReferencingError, Registry};
+use jsonschema::{Draft, OpenApi, ReferencingError, Registry, Retrieve, Uri};
 use serde_json::{json, Value};
+use std::error::Error;
 use test_case::test_case;
 
 const TEST_ROOT_URI: &str = "urn:jsonschema:test:root";
@@ -1743,6 +1744,204 @@ fn test_bundle_embeds_resources_that_are_references_and_lead_to_each_other() {
             json!({"next": {"next": "a"}}),
             json!({"size": 1}),
         ],
+    );
+}
+
+fn registry_with_draft<'a>(resources: &'a [(&str, Value)], draft: Option<Draft>) -> Registry<'a> {
+    let mut registry = Registry::new();
+    if let Some(draft) = draft {
+        registry = registry.draft(draft);
+    }
+    for (uri, schema) in resources {
+        registry = registry
+            .add(*uri, schema)
+            .expect("resource should be accepted");
+    }
+    registry.prepare().expect("registry build failed")
+}
+
+#[test_case(
+    DRAFT_7,
+    None,
+    &json!({"$ref": COUNT_URI, "minimum": 5}),
+    &json!({"$schema": DRAFT_202012, "$id": TOTAL_URI, "$ref": COUNT_URI, "minimum": 5}),
+    &json!(7),
+    &json!(1);
+    "default draft in draft 7"
+)]
+#[test_case(
+    DRAFT_4,
+    None,
+    &json!({"prefixItems": [{"type": "integer"}]}),
+    &json!({
+        "$schema": DRAFT_202012,
+        "$id": TOTAL_URI,
+        "id": TOTAL_URI,
+        "prefixItems": [{"type": "integer"}]
+    }),
+    &json!([1]),
+    &json!(["a"]);
+    "default draft in draft 4"
+)]
+#[test_case(
+    DRAFT_202012,
+    Some(Draft::Draft7),
+    &json!({"items": [{"type": "integer"}]}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "items": [{"type": "integer"}]}),
+    &json!([1]),
+    &json!(["a"]);
+    "draft 7 in draft 2020-12"
+)]
+#[test_case(
+    DRAFT_202012,
+    Some(Draft::Draft7),
+    &json!({"$ref": COUNT_URI, "minimum": 5}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI, "minimum": 5}]}),
+    &json!(1),
+    &json!("a");
+    "draft 7 reference in draft 2020-12"
+)]
+#[test_case(
+    DRAFT_7,
+    Some(Draft::Draft7),
+    &json!({"items": [{"type": "integer"}]}),
+    &json!({"$id": TOTAL_URI, "items": [{"type": "integer"}]}),
+    &json!([1]),
+    &json!(["a"]);
+    "draft of the root"
+)]
+#[test_case(
+    DRAFT_202012,
+    Some(Draft::Draft7),
+    &json!({"$schema": DRAFT_202012, "items": [{"type": "integer"}]}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "items": [{"type": "integer"}]}),
+    &json!([1]),
+    &json!(["a"]);
+    "draft in place of the declared one"
+)]
+fn test_bundle_keeps_the_draft_that_a_registry_gives_to_a_resource(
+    dialect: &str,
+    draft: Option<Draft>,
+    resource: &Value,
+    embedded: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": TOTAL_URI}]});
+    let resources = [
+        (TOTAL_URI, resource.clone()),
+        (COUNT_URI, json!({"type": "integer"})),
+    ];
+    let registry = registry_with_draft(&resources, draft);
+    let bundle = |schema: &Value| {
+        jsonschema::options()
+            .with_registry(&registry)
+            .bundle(schema)
+            .expect("bundle failed")
+    };
+    let distributed = jsonschema::options()
+        .with_registry(&registry)
+        .build(&root)
+        .expect("distributed compile failed");
+
+    let bundled = bundle(&root);
+
+    let definitions = if dialect == DRAFT_202012 {
+        "$defs"
+    } else {
+        "definitions"
+    };
+    assert_eq!(&bundled[definitions][TOTAL_URI], embedded);
+    assert_eq!(bundle(&bundled), bundled);
+    let validator = jsonschema::validator_for(&bundled).expect("bundled compile failed");
+    for validator in [&distributed, &validator] {
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+}
+
+#[test_case(&json!(true), &json!({"$id": TOTAL_URI}); "accepts everything")]
+#[test_case(&json!(false), &json!({"$id": TOTAL_URI, "not": {}}); "rejects everything")]
+fn test_bundle_embeds_boolean_schema_without_a_draft(resource: &Value, embedded: &Value) {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+
+    let bundled =
+        try_bundle_with_resources(&root, &[(TOTAL_URI, resource.clone())]).expect("bundle failed");
+
+    assert_eq!(&bundled["definitions"][TOTAL_URI], embedded);
+}
+
+#[test]
+fn test_bundle_keeps_the_custom_meta_schema_of_a_resource() {
+    let meta_schema_uri = "https://example.com/meta-schema";
+    let root = json!({"$schema": DRAFT_202012, "$ref": TOTAL_URI});
+    let resources = [
+        (
+            meta_schema_uri,
+            json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$id": meta_schema_uri}),
+        ),
+        (
+            TOTAL_URI,
+            json!({"$schema": meta_schema_uri, "type": "integer"}),
+        ),
+    ];
+    let registry = registry_with_draft(&resources, Some(Draft::Draft201909));
+
+    let bundled = jsonschema::options()
+        .with_registry(&registry)
+        .bundle(&root)
+        .expect("bundle failed");
+
+    assert_eq!(
+        bundled["$defs"][TOTAL_URI],
+        json!({"$schema": meta_schema_uri, "$id": TOTAL_URI, "type": "integer"})
+    );
+}
+
+#[test]
+fn test_bundle_keeps_the_draft_of_a_subschema_with_an_identifier() {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+    let resources = [(
+        NAME_URI,
+        json!({
+            "$schema": DRAFT_202012,
+            "$defs": {"total": {"$id": TOTAL_URI, "prefixItems": [{"type": "integer"}]}}
+        }),
+    )];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled["definitions"],
+        json!({TOTAL_URI: {
+            "$schema": DRAFT_202012,
+            "$id": TOTAL_URI,
+            "prefixItems": [{"type": "integer"}]
+        }})
+    );
+    assert_bundle_parity(&root, &resources, &[json!([1])], &[json!(["a"])]);
+}
+
+struct TupleRetriever;
+
+impl Retrieve for TupleRetriever {
+    fn retrieve(&self, _: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        Ok(json!({"items": [{"type": "integer"}]}))
+    }
+}
+
+#[test]
+fn test_bundle_embeds_a_retrieved_document_in_the_draft_of_the_root() {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+
+    let bundled = jsonschema::options()
+        .with_retriever(TupleRetriever)
+        .bundle(&root)
+        .expect("bundle failed");
+
+    assert_eq!(
+        bundled["definitions"],
+        json!({TOTAL_URI: {"$id": TOTAL_URI, "items": [{"type": "integer"}]}})
     );
 }
 
