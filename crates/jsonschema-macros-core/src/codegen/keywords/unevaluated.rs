@@ -76,7 +76,18 @@ fn compile_branch_guard<E: ValueEmitter>(
         compile_guard_validity,
     );
     let func_ident = format_ident!("{}", func_name);
-    CompiledExpr::from_bool_expr(quote! { #func_ident(instance) }, "", &err_instance)
+    let mut call = quote! { #func_ident(instance) };
+    // A guard still compiling closes a cycle, as a `$ref` to a target still compiling does.
+    if ctx.is_valid_fns.is_compiling(&location) && !ctx.same_instance_ref_targets.is_empty() {
+        ctx.uses_ref_cycle = true;
+        let mark = super::ref_::ref_mark(
+            &E::node_param(None),
+            &E::node_address(format_ident!("instance")),
+            &func_ident,
+        );
+        call = super::ref_::shared_cycle_guarded_is_valid(&mark, &call);
+    }
+    CompiledExpr::from_bool_expr(call, "", &err_instance)
 }
 
 fn has_composable_applicators<E: ValueEmitter>(

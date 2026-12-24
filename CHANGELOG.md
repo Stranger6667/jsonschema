@@ -46,6 +46,7 @@
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
 - `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
+- Stack overflow in `#[jsonschema::validator]` validators for recursive schemas with `unevaluatedProperties` or `unevaluatedItems`.
 - `bundle` output failing to build on its own when a schema in it has a custom meta-schema.
 - `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
