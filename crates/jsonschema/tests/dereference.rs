@@ -26,6 +26,11 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
 }
 
 #[test_case(
+    json!({"$id": "#root", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}),
+    json!({"$id": "#root", "$defs": {"a": {"type": "string"}}, "type": "string"});
+    "root_with_fragment_id"
+)]
+#[test_case(
     json!({"type": "string", "minLength": 1}),
     json!({"type": "string", "minLength": 1});
     "no_refs_unchanged"

@@ -428,6 +428,65 @@ fn test_one_of_direct_discriminator_keeps_non_implied_checks_and_context() {
 )]
 struct AnyOfDynamicRefContextValidator;
 
+#[jsonschema::validator(
+    schema = r##"{"$id":"own/","$ref":"item.json"}"##,
+    resources = {
+        "json-schema:///own/item.json" => { schema = r##"{"type":"string"}"## },
+        "json-schema:///own/own/item.json" => { schema = r##"{"type":"integer"}"## }
+    }
+)]
+struct RelativeRootIdValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"own/","$ref":"item.json"}"##,
+    base_uri = "https://example.com/root.json",
+    resources = {
+        "https://example.com/item.json" => { schema = r##"{"type":"integer"}"## },
+        "https://example.com/own/item.json" => { schema = r##"{"type":"string"}"## }
+    }
+)]
+struct RelativeRootIdWithBaseUriValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/own/","$ref":"item.json"}"##,
+    base_uri = "https://example.com/root.json",
+    resources = {
+        "https://example.com/item.json" => { schema = r##"{"type":"integer"}"## },
+        "https://example.com/own/item.json" => { schema = r##"{"type":"string"}"## }
+    }
+)]
+struct AbsoluteRootIdWithBaseUriValidator;
+
+#[test_case(serde_json::json!("a"), true; "accepted at the root id")]
+#[test_case(serde_json::json!(1), false; "accepted at another uri")]
+fn test_root_id_resolves_references(instance: serde_json::Value, expected: bool) {
+    assert_eq!(RelativeRootIdValidator::is_valid(&instance), expected);
+    assert_eq!(
+        RelativeRootIdValidator::evaluate(&instance).flag().valid,
+        expected
+    );
+    assert_eq!(
+        RelativeRootIdWithBaseUriValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        RelativeRootIdWithBaseUriValidator::evaluate(&instance)
+            .flag()
+            .valid,
+        expected
+    );
+    assert_eq!(
+        AbsoluteRootIdWithBaseUriValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        AbsoluteRootIdWithBaseUriValidator::evaluate(&instance)
+            .flag()
+            .valid,
+        expected
+    );
+}
+
 // A Draft 4 resource, whose `id` sets a plain-name anchor.
 #[jsonschema::validator(
     schema = r##"{"$ref":"http://example.com/draft4.json#integer"}"##,

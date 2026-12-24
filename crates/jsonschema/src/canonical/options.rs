@@ -626,8 +626,7 @@ fn prepare<'a, 'r: 'a>(
     }
     let registry = builder.draft(draft).prepare()?;
     let mut base_uri = normalize_base_uri(&registry, &base_uri);
-    // Without a given base, `base_uri` is the root's `$id` already.
-    if let (Some(_), Some(id)) = (&options.base_uri, resource.id()) {
+    if let Some(id) = resource.id() {
         base_uri = (*registry.resolve_uri(&base_uri.borrow(), id)?).clone();
     }
     Ok(PreparedDocument::new(

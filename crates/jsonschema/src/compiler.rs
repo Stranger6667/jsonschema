@@ -2092,14 +2092,16 @@ pub(crate) fn normalize_base_uri(registry: &Registry<'_>, base_uri: &Uri<String>
 static DEFAULT_BASE: LazyLock<Uri<String>> =
     LazyLock::new(|| uri::from_str(DEFAULT_BASE_URI).expect("the default base URI is valid"));
 
+/// The URI to register a root schema under. Its `$id` is resolved against this URI later, so a
+/// relative one is not part of it.
 pub(crate) fn resolve_base_uri(
     base_uri: Option<&String>,
     schema_id: Option<&str>,
 ) -> Result<Uri<String>, referencing::Error> {
     match (base_uri, schema_id) {
         (Some(base_uri), _) => uri::from_str(base_uri),
-        (None, Some(schema_id)) => uri::from_str(schema_id),
-        (None, None) => Ok(DEFAULT_BASE.clone()),
+        (None, Some(schema_id)) if !uri::is_relative(schema_id) => uri::from_str(schema_id),
+        (None, _) => Ok(DEFAULT_BASE.clone()),
     }
 }
 

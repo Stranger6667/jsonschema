@@ -50,6 +50,13 @@ pub fn from_str(uri: &str) -> Result<Uri<String>, Error> {
     })
 }
 
+/// Whether `uri` is a valid URI reference without a scheme that is more than a fragment.
+#[doc(hidden)]
+#[must_use]
+pub fn is_relative(uri: &str) -> bool {
+    !uri.starts_with('#') && UriRef::parse(uri).is_ok_and(|uri| !uri.has_scheme())
+}
+
 pub(crate) static DEFAULT_ROOT_URI: LazyLock<Uri<String>> =
     LazyLock::new(|| Uri::parse("json-schema:///".to_string()).expect("Invalid URI"));
 
