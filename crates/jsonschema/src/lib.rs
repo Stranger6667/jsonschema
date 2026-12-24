@@ -8034,6 +8034,55 @@ mod tests {
         assert!(!validator.is_valid(&json!({"id": "1"})));
     }
 
+    struct CustomMetaSchemaRetriever;
+
+    impl Retrieve for CustomMetaSchemaRetriever {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            match uri.as_str() {
+                "https://example.com/draft7" => {
+                    Ok(json!({"$schema": "http://json-schema.org/draft-07/schema#"}))
+                }
+                "https://example.com/draft4" => {
+                    Ok(json!({"$schema": "http://json-schema.org/draft-04/schema#"}))
+                }
+                // `minimum` beside `$ref` does not count in Draft 7
+                "https://example.com/number.json" => Ok(json!({
+                    "$schema": "https://example.com/draft7",
+                    "definitions": {"any": {}},
+                    "$ref": "#/definitions/any",
+                    "minimum": 5
+                })),
+                // `id` is the identifier in Draft 4
+                "https://example.com/string.json" => Ok(json!({
+                    "$schema": "https://example.com/draft4",
+                    "id": "https://example.com/nested/",
+                    "allOf": [{"$ref": "item.json"}]
+                })),
+                "https://example.com/nested/item.json" => Ok(json!({"type": "string"})),
+                _ => Err(format!("No resource at {uri}").into()),
+            }
+        }
+    }
+
+    #[test_case("https://example.com/number.json", &json!(1), true; "keyword beside ref in draft 7")]
+    #[test_case("https://example.com/string.json", &json!("a"), true; "draft 4 identifier")]
+    #[test_case("https://example.com/string.json", &json!(1), false; "draft 4 identifier rejects")]
+    fn referenced_document_reads_as_the_draft_of_its_custom_meta_schema(
+        uri: &str,
+        instance: &Value,
+        expected: bool,
+    ) {
+        let validator = crate::options()
+            .with_retriever(CustomMetaSchemaRetriever)
+            .build(&json!({"$ref": uri}))
+            .expect("Should build validator");
+
+        assert_eq!(validator.is_valid(instance), expected);
+    }
+
     // A retrieved resource without `$schema` reads as the draft the options name
     #[test]
     fn build_at_retrieved_resource_with_draft() {

@@ -119,7 +119,6 @@ impl<'r> SchemaGraph<'r> {
     /// If a reference does not resolve.
     pub fn build(root: Resolved<'r>) -> Result<Self, Error> {
         let (contents, resolver, draft) = root.into_inner();
-        let draft = draft.detect(contents);
         let vocabularies = resolver.find_vocabularies(draft, contents);
         let mut builder = Builder {
             graph: SchemaGraph {
