@@ -1664,6 +1664,418 @@ fn test_dereference_target_with_relative_id_under_urn(documents: &Value, expecte
     }
 }
 
+#[test_case(
+    &json!({"properties": {"node": {"$ref": "node.json"}}}),
+    &json!({
+        "node.json": {
+            "type": "object",
+            "properties": {"next": {"$dynamicRef": "#"}, "node": false}
+        }
+    }),
+    &json!({
+        "properties": {
+            "node": {
+                "$id": "https://example.com/node.json",
+                "type": "object",
+                "properties": {"next": {"$dynamicRef": "#"}, "node": false}
+            }
+        }
+    }),
+    &json!({"node": {"next": {"next": {}}}}),
+    &json!({"node": {"next": {"node": {}}}});
+    "dynamic_reference_to_its_document"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {"node": {"$ref": "node.json"}}
+    }),
+    &json!({
+        "node.json": {
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "type": "object",
+            "properties": {"next": {"$recursiveRef": "#"}, "node": false}
+        }
+    }),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {
+            "node": {
+                "$id": "https://example.com/node.json",
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "type": "object",
+                "properties": {"next": {"$recursiveRef": "#"}, "node": false}
+            }
+        }
+    }),
+    &json!({"node": {"next": {"next": {}}}}),
+    &json!({"node": {"next": {"node": {}}}});
+    "recursive_reference_to_its_document"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {"node": {"$ref": "node.json"}}
+    }),
+    &json!({
+        "node.json": {
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "type": "object",
+            "properties": {
+                "next": {"$schema": "https://example.com/meta.json", "$recursiveRef": "#"},
+                "node": false
+            }
+        },
+        "meta.json": {
+            "$id": "https://example.com/meta.json",
+            "$schema": "https://json-schema.org/draft/2019-09/schema"
+        }
+    }),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {
+            "node": {
+                "$id": "https://example.com/node.json",
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "type": "object",
+                "properties": {
+                    "next": {"$schema": "https://example.com/meta.json", "$recursiveRef": "#"},
+                    "node": false
+                }
+            }
+        }
+    }),
+    &json!({"node": {"next": {"next": {}}}}),
+    &json!({"node": {"next": {"node": {}}}});
+    "recursive_reference_under_a_custom_meta_schema"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/strict-tree.json",
+        "$dynamicAnchor": "node",
+        "$ref": "tree.json",
+        "unevaluatedProperties": false
+    }),
+    &json!({
+        "tree.json": {
+            "$dynamicAnchor": "node",
+            "properties": {"data": true, "next": {"$dynamicRef": "#node"}}
+        }
+    }),
+    &json!({
+        "$id": "https://example.com/strict-tree.json",
+        "$dynamicAnchor": "node",
+        "allOf": [{
+            "$id": "https://example.com/tree.json",
+            "$dynamicAnchor": "node",
+            "properties": {"data": true, "next": {"$dynamicRef": "#node"}}
+        }],
+        "unevaluatedProperties": false
+    }),
+    &json!({"next": {"data": 1}}),
+    &json!({"next": {"date": 1}});
+    "dynamic_anchor_of_the_outer_document"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/a"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "a": {"$dynamicRef": "#name"},
+                "name": {"$dynamicAnchor": "name", "type": "integer"}
+            }
+        }
+    }),
+    &json!({"properties": {"a": {"type": "integer"}}}),
+    &json!({"a": 1}),
+    &json!({"a": "b"});
+    "definition_with_dynamic_reference"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "first.json#/$defs/a"}}}),
+    &json!({
+        "first.json": {
+            "$defs": {"a": {"$ref": "second.json#/$defs/a"}, "name": {"maxLength": 1}}
+        },
+        "second.json": {
+            "$defs": {
+                "a": {"$ref": "third.json#/$defs/a"},
+                "name": {"$dynamicAnchor": "name", "maxLength": 2}
+            }
+        },
+        "third.json": {
+            "$defs": {
+                "a": {"$dynamicRef": "#name", "title": "Name"},
+                "name": {"$dynamicAnchor": "name", "maxLength": 3}
+            }
+        }
+    }),
+    &json!({"properties": {"a": {"maxLength": 2, "title": "Name"}}}),
+    &json!({"a": "ab"}),
+    &json!({"a": "abc"});
+    "dynamic_scope_of_definitions"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/list"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "list": {
+                    "$dynamicAnchor": "list",
+                    "type": "array",
+                    "items": {"$dynamicRef": "#list"}
+                }
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {"type": "array", "items": {"$ref": "https://example.com/types.json#list"}}
+        }
+    }),
+    &json!({"a": [[]]}),
+    &json!({"a": [[1]]});
+    "circular_definition"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/a"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "a": {"$ref": "#/$defs/b", "$dynamicRef": "#name"},
+                "b": {"minLength": 1},
+                "name": {"$dynamicAnchor": "name", "maxLength": 2}
+            }
+        }
+    }),
+    &json!({"properties": {"a": {"allOf": [{"minLength": 1}, {"maxLength": 2}]}}}),
+    &json!({"a": "ab"}),
+    &json!({"a": "abc"});
+    "dynamic_reference_beside_reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {"a": {"$ref": "outer.json#/$defs/a"}}
+    }),
+    &json!({
+        "outer.json": {
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$recursiveAnchor": true,
+            "$defs": {"a": {"$ref": "inner.json#/$defs/a"}},
+            "maxProperties": 1
+        },
+        "inner.json": {
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$recursiveAnchor": true,
+            "$defs": {"a": {"properties": {"b": {"$recursiveRef": "#"}}}}
+        }
+    }),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {
+            "a": {
+                "properties": {
+                    "b": {
+                        "$id": "https://example.com/outer.json",
+                        "$schema": "https://json-schema.org/draft/2019-09/schema",
+                        "$recursiveAnchor": true,
+                        "$defs": {"a": {"$ref": "inner.json#/$defs/a"}},
+                        "maxProperties": 1
+                    }
+                }
+            }
+        }
+    }),
+    &json!({"a": {"b": {"c": 1}}}),
+    &json!({"a": {"b": {"c": 1, "d": 1}}});
+    "recursive_scope_of_definitions"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/embedded/items"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "a": {
+                    "type": "object",
+                    "properties": {"next": {"$dynamicRef": "#/$defs/embedded/items"}}
+                },
+                "embedded": {"$id": "embedded.json", "items": {"$ref": "types.json#/$defs/a"}}
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "type": "object",
+                "properties": {
+                    "next": {"$ref": "https://example.com/types.json#/$defs/embedded/items"}
+                }
+            }
+        }
+    }),
+    &json!({"a": {"next": {}}}),
+    &json!({"a": {"next": 1}});
+    "circular_pointer_into_embedded_resource"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "outer.json#/$defs/a"}}}),
+    &json!({
+        "outer.json": {
+            "$defs": {
+                "a": {
+                    "$dynamicAnchor": "name",
+                    "type": "object",
+                    "properties": {"b": {"$ref": "inner.json#/$defs/b"}}
+                }
+            }
+        },
+        "inner.json": {
+            "$defs": {
+                "b": {"properties": {"next": {"$dynamicRef": "#name"}}},
+                "name": {"$dynamicAnchor": "name"}
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "type": "object",
+                "properties": {
+                    "b": {"properties": {"next": {"$ref": "https://example.com/outer.json#name"}}}
+                }
+            }
+        }
+    }),
+    &json!({"a": {"b": {"next": {}}}}),
+    &json!({"a": {"b": {"next": 1}}});
+    "circular_dynamic_anchor_of_another_document"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/a"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "a": {"allOf": [{
+                    "$id": "embedded.json",
+                    "$dynamicRef": "#name",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+                }]},
+                "name": {"$dynamicAnchor": "name", "maxLength": 2}
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "allOf": [{
+                    "$id": "embedded.json",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}},
+                    "maxLength": 2
+                }]
+            }
+        }
+    }),
+    &json!({"a": "ab"}),
+    &json!({"a": "abc"});
+    "embedded_resource_in_definition"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 2}},
+        "properties": {"a": {
+                    "$id": "embedded.json",
+                    "$dynamicRef": "#name",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+                }}
+    }),
+    &json!({}),
+    &json!({
+        "$id": "https://example.com/root.json",
+        "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 2}},
+        "properties": {"a": {
+                    "$id": "embedded.json",
+                    "$dynamicRef": "#name",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+                }}
+    }),
+    &json!({"a": "ab"}),
+    &json!({"a": "abc"});
+    "embedded_resource_in_root"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "outer.json#/$defs/a"}}}),
+    &json!({
+        "outer.json": {
+            "$defs": {
+                "a": {"$ref": "inner.json"},
+                "name": {"$dynamicAnchor": "name", "maxLength": 2}
+            }
+        },
+        "inner.json": {
+            "items": {"$dynamicRef": "#name"},
+            "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "$id": "https://example.com/inner.json",
+                "items": {"maxLength": 2},
+                "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+            }
+        }
+    }),
+    &json!({"a": ["ab"]}),
+    &json!({"a": ["abc"]});
+    "document_referenced_by_definition"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json"}}}),
+    &json!({"types.json": {"allOf": [{
+                    "$id": "embedded.json",
+                    "$dynamicRef": "#name",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+                }]}}),
+    &json!({"properties": {"a": {"allOf": [{
+                    "$id": "embedded.json",
+                    "$dynamicRef": "#name",
+                    "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 3}}
+                }]}}}),
+    &json!({"a": "abc"}),
+    &json!({"a": "abcd"});
+    "document_with_embedded_resource"
+)]
+fn test_dereference_dynamic_reference(
+    schema: &Value,
+    documents: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let documents = documents.as_object().expect("documents by name");
+    let registry = Registry::new()
+        .extend(
+            documents
+                .iter()
+                .map(|(name, document)| (format!("https://example.com/{name}"), document)),
+        )
+        .expect("resources should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .with_registry(&registry);
+    let dereferenced = options.dereference(schema).expect("dereferences");
+    assert_eq!(&dereferenced, expected);
+    for schema in [schema, &dereferenced] {
+        let validator = options.build(schema).expect("schema builds");
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+    }
+}
+
 #[cfg(all(feature = "resolve-async", not(target_arch = "wasm32")))]
 mod async_tests {
     use super::*;

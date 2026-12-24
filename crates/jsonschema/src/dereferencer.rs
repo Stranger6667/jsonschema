@@ -1,11 +1,11 @@
-use std::{ptr, sync::Arc};
+use std::{borrow::Cow, ptr, sync::Arc};
 
 use ahash::AHashSet;
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
-use referencing::{Draft, Resolver, Retrieve};
-use serde_json::{Map, Value};
+use referencing::{Draft, Resolved, Resolver, ResourceRef, Retrieve, Uri};
+use serde_json::{json, Map, Value};
 
 use crate::{
     bundler::is_ignored_conditional_branch, canonical::emit::schema_uri, compiler,
@@ -16,7 +16,7 @@ fn dereference_from_registry(
     schema: &Value,
     draft: Draft,
     registry: &referencing::Registry<'_>,
-    base_uri: &referencing::Uri<String>,
+    base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let output = registry.resolver(base_uri.clone());
@@ -104,108 +104,305 @@ fn meta_schema_uri<'a>(
         .or_else(|| schema_uri(draft))
 }
 
+/// A reference and the schema it leads to.
+struct Reference<'r, 'a> {
+    keyword: &'static str,
+    /// The base URI that `uri` resolves against
+    base_uri: Arc<Uri<String>>,
+    uri: Cow<'a, str>,
+    target: &'r Value,
+    resolver: Resolver<'r>,
+    draft: Draft,
+}
+
+impl<'r, 'a> Reference<'r, 'a> {
+    /// The `$dynamicRef` or `$recursiveRef` of `obj`, if it leads elsewhere when it stays as written
+    /// where `output` is.
+    fn moved(
+        obj: &'a Map<String, Value>,
+        draft: Draft,
+        resolver: &Resolver<'r>,
+        output: &Resolver<'r>,
+    ) -> Option<Self> {
+        let keyword = dynamic_keywords(draft)?.reference;
+        let uri = obj.get(keyword)?.as_str()?;
+        let lookup = |resolver: &Resolver<'r>| {
+            if keyword == "$recursiveRef" {
+                resolver.lookup_recursive_ref()
+            } else {
+                resolver.lookup_dynamic_ref(uri)
+            }
+        };
+        // Building the schema reports one that does not resolve
+        let (target, inner_resolver, inner_draft) = lookup(resolver).ok()?.into_inner();
+        let is_target = |found: Resolved<'_>| ptr::eq(found.contents(), target);
+        if lookup(output).is_ok_and(is_target) {
+            return None;
+        }
+        let (base_uri, uri) = if resolver.lookup(uri).is_ok_and(is_target) {
+            (resolver.base_uri(), Cow::Borrowed(uri))
+        } else {
+            // The dynamic scope leads to the same fragment of another resource
+            let fragment = uri.rsplit_once('#').map_or("", |(_, fragment)| fragment);
+            (
+                inner_resolver.base_uri(),
+                Cow::Owned(format!("#{fragment}")),
+            )
+        };
+        Some(Reference {
+            keyword,
+            base_uri,
+            uri,
+            target,
+            resolver: inner_resolver,
+            draft: inner_draft,
+        })
+    }
+
+    /// The URI that leads to the target from where `output` is.
+    fn uri_in(&self, output: &Resolver<'_>) -> Result<String, referencing::Error> {
+        if output.base_uri() == self.base_uri {
+            return Ok(self.uri.to_string());
+        }
+        let uri = output.resolve_uri(&self.base_uri.borrow(), &self.uri)?;
+        Ok(uri.to_string())
+    }
+
+    /// Whether the target is a document without an identifier that a `$dynamicRef` or
+    /// `$recursiveRef` may need to name.
+    fn needs_identifier(&self, output: &Resolver<'_>) -> bool {
+        // A JSON Pointer leads into a document
+        !self.uri.contains("#/")
+            && output.base_uri() != self.resolver.base_uri()
+            && self.draft.create_resource_ref(self.target).id().is_none()
+            && has_dynamic_keyword(self.target, self.draft, &self.resolver)
+            && self
+                .resolver
+                .lookup("#")
+                .is_ok_and(|root| ptr::eq(root.contents(), self.target))
+    }
+}
+
+struct DynamicKeywords {
+    reference: &'static str,
+    anchor: &'static str,
+}
+
+fn dynamic_keywords(draft: Draft) -> Option<DynamicKeywords> {
+    match draft {
+        Draft::Draft201909 => Some(DynamicKeywords {
+            reference: "$recursiveRef",
+            anchor: "$recursiveAnchor",
+        }),
+        Draft::Draft202012 | Draft::Unknown => Some(DynamicKeywords {
+            reference: "$dynamicRef",
+            anchor: "$dynamicAnchor",
+        }),
+        _ => None,
+    }
+}
+
+// Whether the resource with `value` has a keyword that reads or extends the dynamic scope
+fn has_dynamic_keyword(value: &Value, draft: Draft, resolver: &Resolver<'_>) -> bool {
+    let has_own = dynamic_keywords(draft).is_some_and(|keywords| {
+        value.get(keywords.reference).is_some() || value.get(keywords.anchor).is_some()
+    });
+    has_own
+        || draft.subresources_of(value).any(|subschema| {
+            let draft = resolver.detect_draft(draft, subschema);
+            draft.create_resource_ref(subschema).id().is_none()
+                && has_dynamic_keyword(subschema, draft, resolver)
+        })
+}
+
+// The resolver inside `resource`; most subschemas have no identifier and share the one around them
+fn descend<'a, 'r>(
+    resolver: &'a Resolver<'r>,
+    resource: ResourceRef<'_>,
+) -> Result<Cow<'a, Resolver<'r>>, referencing::Error> {
+    if resource.id().is_none() {
+        return Ok(Cow::Borrowed(resolver));
+    }
+    resolver.descend_into(resource).map(Cow::Owned)
+}
+
 // `resolver` has the base URI inside `value`, `output` the base URI where its dereferenced form is
 // placed; they differ inside an inlined target
-fn walk(
+fn walk<'r>(
     value: &Value,
     draft: Draft,
-    resolver: &Resolver<'_>,
-    output: &Resolver<'_>,
+    resolver: &Resolver<'r>,
+    output: &Resolver<'r>,
     visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
     // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
     // against a base URI such as a URN, so it becomes absolute.
-    let (output, is_absolute) = match output.in_subresource(draft.create_resource_ref(value)) {
-        Ok(output) => (output, false),
-        Err(_) => (resolver.clone(), true),
-    };
+    match descend(output, draft.create_resource_ref(value)) {
+        Ok(output) => walk_in(value, draft, resolver, &output, visited),
+        Err(_) => walk_identified(value, draft, resolver, output, visited),
+    }
+}
+
+// Dereferences `value` as a resource with the base URI of `resolver` as its identifier
+fn walk_identified<'r>(
+    value: &Value,
+    draft: Draft,
+    resolver: &Resolver<'r>,
+    output: &Resolver<'r>,
+    visited: &mut AHashSet<*const Value>,
+) -> Result<Value, referencing::Error> {
+    let id = resolver.base_uri();
+    let output = output
+        .lookup(id.as_str())
+        .map_or_else(|_| resolver.clone(), |entered| entered.into_inner().1);
     let mut walked = walk_in(value, draft, resolver, &output, visited)?;
-    if let (true, Value::Object(walked)) = (is_absolute, &mut walked) {
+    if let Value::Object(walked) = &mut walked {
         let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
-        let id = resolver.base_uri().to_string();
-        walked.insert(keyword.to_string(), Value::String(id));
+        walked.insert(keyword.to_string(), Value::String(id.to_string()));
     }
     Ok(walked)
 }
 
-// Dereferences `value`, whose own identifier `resolver` and `output` already follow
-fn walk_in(
+/// What stands where a reference was.
+enum Inlined {
+    /// The target is being inlined around the reference, so its URI stays.
+    Circular(String),
+    Target {
+        schema: Value,
+        is_other_draft: bool,
+    },
+}
+
+// Dereferences the target of a reference in `value`
+fn inline<'r>(
+    reference: &Reference<'r, '_>,
     value: &Value,
     draft: Draft,
-    resolver: &Resolver<'_>,
-    output: &Resolver<'_>,
+    resolver: &Resolver<'r>,
+    output: &Resolver<'r>,
+    visited: &mut AHashSet<*const Value>,
+) -> Result<Inlined, referencing::Error> {
+    let (contents, inner_draft) = (reference.target, reference.draft);
+    let inner_resolver = &reference.resolver;
+    // Every reference to a schema finds it at the same address in the registry
+    let target = ptr::from_ref(contents);
+    if !visited.insert(target) {
+        return Ok(Inlined::Circular(reference.uri_in(output)?));
+    }
+    let mut inlined = if reference.needs_identifier(output) {
+        walk_identified(contents, inner_draft, inner_resolver, output, visited)?
+    } else {
+        walk(contents, inner_draft, inner_resolver, output, visited)?
+    };
+    visited.remove(&target);
+    // The target keeps its draft where another one applies
+    let mut is_other_draft = false;
+    // In the same draft, only a custom meta-schema tells them apart
+    if inner_draft != draft || resolver.has_nested_dialects() || value.get("$schema").is_some() {
+        let uri = meta_schema_uri(inner_draft, inner_resolver, contents);
+        is_other_draft = uri != meta_schema_uri(draft, resolver, value);
+        if let (true, Some(uri), Value::Object(inlined)) = (is_other_draft, uri, &mut inlined) {
+            inlined
+                .entry("$schema")
+                .or_insert_with(|| Value::String(uri.to_string()));
+        }
+    }
+    Ok(Inlined::Target {
+        schema: inlined,
+        is_other_draft,
+    })
+}
+
+// Dereferences `value`, whose own identifier `resolver` and `output` already follow
+fn walk_in<'r>(
+    value: &Value,
+    draft: Draft,
+    resolver: &Resolver<'r>,
+    output: &Resolver<'r>,
     visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
-    match value {
-        Value::Object(obj) => {
-            // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
-            // Ignored branches stay as written; a reference that selects one inlines it
-            let subschemas: AHashSet<*const Value> = draft
-                .subresources_of(value)
-                .filter(|subschema| !is_ignored_conditional_branch(obj, subschema))
-                .map(ptr::from_ref)
-                .collect();
+    let Value::Object(obj) = value else {
+        return Ok(value.clone());
+    };
+    // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
+    // Ignored branches stay as written; a reference that selects one inlines it
+    let subschemas: AHashSet<*const Value> = draft
+        .subresources_of(value)
+        .filter(|subschema| !is_ignored_conditional_branch(obj, subschema))
+        .map(ptr::from_ref)
+        .collect();
+    let walk_sibling = |sibling: &Value, visited: &mut AHashSet<*const Value>| {
+        walk_keyword(sibling, &subschemas, draft, resolver, output, visited)
+    };
 
-            if let Some(Value::String(ref_str)) = obj.get("$ref") {
-                let resolved = resolver.lookup(ref_str)?;
-                let (contents, inner_resolver, inner_draft) = resolved.into_inner();
+    let mut dynamic = Reference::moved(obj, draft, resolver, output);
+    let moved_keyword = dynamic.as_ref().map(|reference| reference.keyword);
+    // In another resource, a dynamic anchor would take part in dynamic scopes it is not in
+    let foreign_anchor = dynamic_keywords(draft)
+        .filter(|keywords| {
+            obj.contains_key(keywords.anchor) && output.base_uri() != resolver.base_uri()
+        })
+        .map(|keywords| keywords.anchor);
+    let stays = |keyword: &str| Some(keyword) != moved_keyword && Some(keyword) != foreign_anchor;
 
-                // Every reference to a schema finds it at the same address in the registry
-                let target = ptr::from_ref(contents);
-                // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
-                let ignores_siblings = draft < Draft::Draft201909;
-                if !visited.insert(target) {
-                    // Circular back-edge: leave $ref in place, absolute if it lands under another base
-                    let mut back_edge = obj.clone();
-                    if output.base_uri() != resolver.base_uri() {
-                        let uri = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
-                        back_edge.insert("$ref".to_string(), Value::String(uri.to_string()));
-                    }
-                    if !ignores_siblings {
-                        for (k, v) in obj.iter().filter(|(k, _)| *k != "$ref") {
-                            let walked =
-                                walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
-                            back_edge.insert(k.clone(), walked);
-                        }
-                    }
-                    return Ok(Value::Object(back_edge));
+    let reference = if let Some(Value::String(uri)) = obj.get("$ref") {
+        let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
+        Some(Reference {
+            keyword: "$ref",
+            base_uri: resolver.base_uri(),
+            uri: Cow::Borrowed(uri),
+            target,
+            resolver: inner_resolver,
+            draft: inner_draft,
+        })
+    } else {
+        dynamic.take()
+    };
+    let Some(reference) = reference else {
+        let mut walked = Map::with_capacity(obj.len());
+        for (k, v) in obj.iter().filter(|(k, _)| stays(k)) {
+            walked.insert(k.clone(), walk_sibling(v, visited)?);
+        }
+        return Ok(Value::Object(walked));
+    };
+
+    // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
+    let ignores_siblings = draft < Draft::Draft201909;
+    let mut dereferenced = match inline(&reference, value, draft, resolver, output, visited)? {
+        Inlined::Circular(uri) => {
+            let mut back_edge = Map::with_capacity(obj.len());
+            for (k, v) in obj {
+                if k == reference.keyword {
+                    back_edge.insert("$ref".to_string(), Value::String(uri.clone()));
+                } else if ignores_siblings {
+                    back_edge.insert(k.clone(), v.clone());
+                } else if stays(k) {
+                    back_edge.insert(k.clone(), walk_sibling(v, visited)?);
                 }
+            }
+            back_edge
+        }
+        Inlined::Target {
+            schema: inlined,
+            is_other_draft,
+        } => {
+            let is_other_resource = obj.len() > 1
+                && (is_other_draft
+                    || draft.detect(&inlined) != draft
+                    || draft.create_resource_ref(&inlined).id().is_some());
 
-                let mut inlined = walk(contents, inner_draft, &inner_resolver, output, visited)?;
-                visited.remove(&target);
-                // The target keeps its draft where another one applies
-                let mut is_other_draft = false;
-                // In the same draft, only a custom meta-schema tells them apart
-                if inner_draft != draft
-                    || resolver.has_nested_dialects()
-                    || obj.contains_key("$schema")
-                {
-                    let uri = meta_schema_uri(inner_draft, &inner_resolver, contents);
-                    is_other_draft = uri != meta_schema_uri(draft, resolver, value);
-                    if let (true, Some(uri), Value::Object(inlined)) =
-                        (is_other_draft, uri, &mut inlined)
-                    {
-                        inlined
-                            .entry("$schema")
-                            .or_insert_with(|| Value::String(uri.to_string()));
-                    }
-                }
-
-                let is_other_resource = obj.len() > 1
-                    && (is_other_draft
-                        || draft.detect(&inlined) != draft
-                        || draft.create_resource_ref(&inlined).id().is_some());
-
-                let keep_siblings = !ignores_siblings && obj.len() > 1;
-                // Earlier drafts keep only siblings that neither validate nor set the base URI
-                let is_kept = |keyword: &str| {
-                    keyword != "$ref"
-                        && (!ignores_siblings
-                            || (MERGEABLE_SIBLINGS.contains(&keyword) && keyword != "$id"))
-                };
-                match inlined {
-                    Value::Object(mut merged)
-                        if obj.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
+            let keep_siblings = !ignores_siblings && obj.len() > 1;
+            // Earlier drafts keep only siblings that neither validate nor set the base URI
+            let is_kept = |keyword: &str| {
+                keyword != reference.keyword
+                    && stays(keyword)
+                    && (!ignores_siblings
+                        || (MERGEABLE_SIBLINGS.contains(&keyword) && keyword != "$id"))
+            };
+            match inlined {
+                Value::Object(mut merged)
+                    if dynamic.is_none()
+                        && obj.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
                             let is_free = || merged.get(k.as_str()).is_none_or(|t| t == v);
                             if RESOURCE_SIBLINGS.contains(&k.as_str()) {
                                 // Merged into a target with its own identifier or draft, these
@@ -216,58 +413,60 @@ fn walk_in(
                                     || (MERGEABLE_SIBLINGS.contains(&k.as_str()) && is_free())
                             }
                         }) =>
-                    {
-                        for (k, v) in obj {
-                            if is_kept(k) && !merged.contains_key(k.as_str()) {
-                                // walk sibling values so nested $refs within siblings are also resolved
-                                let walked =
-                                    walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
-                                merged.insert(k.clone(), walked);
-                            }
+                {
+                    for (k, v) in obj {
+                        if is_kept(k) && !merged.contains_key(k.as_str()) {
+                            // walk sibling values so nested $refs within siblings are also resolved
+                            merged.insert(k.clone(), walk_sibling(v, visited)?);
                         }
-                        Ok(Value::Object(merged))
                     }
-                    target if !keep_siblings && !target.is_object() => Ok(target),
-                    // Merging could lose a sibling or change what it accepts, so the target goes under `allOf`
-                    target => {
-                        let mut siblings = Map::with_capacity(obj.len());
-                        for (k, v) in obj {
-                            if is_kept(k) {
-                                let walked =
-                                    walk_keyword(v, &subschemas, draft, resolver, output, visited)?;
-                                siblings.insert(k.clone(), walked);
-                            }
-                        }
-                        if let Some(Value::Array(all_of)) = siblings.get_mut("allOf") {
-                            // Last, so that references to the other branches still find them
-                            all_of.push(target);
-                        } else {
-                            siblings.insert("allOf".to_string(), Value::Array(vec![target]));
-                        }
-                        Ok(Value::Object(siblings))
-                    }
+                    merged
                 }
-            } else {
-                walk_keyword(value, &subschemas, draft, resolver, output, visited)
+                target if !keep_siblings && !target.is_object() => return Ok(target),
+                // Merging could lose a sibling or change what it accepts, so the target goes under `allOf`
+                target => {
+                    let mut siblings = Map::with_capacity(obj.len());
+                    for (k, v) in obj.iter().filter(|(k, _)| is_kept(k)) {
+                        siblings.insert(k.clone(), walk_sibling(v, visited)?);
+                    }
+                    push_branch(&mut siblings, target);
+                    siblings
+                }
             }
         }
-        _ => Ok(value.clone()),
+    };
+    if let Some(reference) = dynamic {
+        let branch = match inline(&reference, value, draft, resolver, output, visited)? {
+            Inlined::Circular(uri) => json!({"$ref": uri}),
+            Inlined::Target { schema, .. } => schema,
+        };
+        push_branch(&mut dereferenced, branch);
+    }
+    Ok(Value::Object(dereferenced))
+}
+
+// Adds `branch` to `allOf`, last, so that references to the other branches still find them
+fn push_branch(schema: &mut Map<String, Value>, branch: Value) {
+    if let Some(Value::Array(branches)) = schema.get_mut("allOf") {
+        branches.push(branch);
+    } else {
+        schema.insert("allOf".to_string(), Value::Array(vec![branch]));
     }
 }
 
 /// Rebuild a keyword value, dereferencing only the subschemas found in it.
-fn walk_keyword(
+fn walk_keyword<'r>(
     value: &Value,
     subschemas: &AHashSet<*const Value>,
     draft: Draft,
-    resolver: &Resolver<'_>,
-    output: &Resolver<'_>,
+    resolver: &Resolver<'r>,
+    output: &Resolver<'r>,
     visited: &mut AHashSet<*const Value>,
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
         // A `$schema` below the root switches the draft
         let draft = resolver.detect_draft(draft, value);
-        let resolver = resolver.in_subresource(draft.create_resource_ref(value))?;
+        let resolver = descend(resolver, draft.create_resource_ref(value))?;
         return walk(value, draft, &resolver, output, visited);
     }
     match value {

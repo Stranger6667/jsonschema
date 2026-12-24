@@ -4,7 +4,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    iter,
 };
 
 use jsonschema::{Draft, Registry, RegistryBuilder, Retrieve, Uri, ValidationOptions, Validator};
@@ -45,8 +44,6 @@ enum Holds {
 
 struct Dialect {
     draft: Draft,
-    /// The place of the draft in `KnownFailure::failures`.
-    index: usize,
     name: &'static str,
     uri: &'static str,
     id: &'static str,
@@ -56,27 +53,23 @@ struct Dialect {
 
 impl Dialect {
     fn new(draft: Draft) -> Self {
-        let (index, name, uri, sources): (_, _, _, &[&str]) = match draft {
+        let (name, uri, sources): (_, _, &[&str]) = match draft {
             Draft::Draft4 => (
-                0,
                 "draft4",
                 "http://json-schema.org/draft-04/schema#",
                 &[include_str!("../../jsonschema-referencing/metaschemas/draft4.json")],
             ),
             Draft::Draft6 => (
-                1,
                 "draft6",
                 "http://json-schema.org/draft-06/schema#",
                 &[include_str!("../../jsonschema-referencing/metaschemas/draft6.json")],
             ),
             Draft::Draft7 => (
-                2,
                 "draft7",
                 DRAFT_7,
                 &[include_str!("../../jsonschema-referencing/metaschemas/draft7.json")],
             ),
             Draft::Draft201909 => (
-                3,
                 "draft2019-09",
                 "https://json-schema.org/draft/2019-09/schema",
                 &[
@@ -87,7 +80,6 @@ impl Dialect {
                 ],
             ),
             Draft::Draft202012 => (
-                4,
                 "draft2020-12",
                 DRAFT_202012,
                 &[
@@ -112,7 +104,6 @@ impl Dialect {
         let legacy = draft < Draft::Draft201909;
         Self {
             draft,
-            index,
             name,
             uri,
             id: if draft == Draft::Draft4 { "id" } else { "$id" },
@@ -668,13 +659,12 @@ fn declare(mut schema: Value, uri: &str) -> Value {
     schema
 }
 
-fn has_identifier(value: &Value, matches: &dyn Fn(&str) -> bool) -> bool {
+fn has_identifier(value: &Value) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
-            (matches!(key.as_str(), "$id" | "id") && value.as_str().is_some_and(matches))
-                || has_identifier(value, matches)
+            (matches!(key.as_str(), "$id" | "id") && value.is_string()) || has_identifier(value)
         }),
-        Value::Array(items) => items.iter().any(|item| has_identifier(item, matches)),
+        Value::Array(items) => items.iter().any(has_identifier),
         _ => false,
     }
 }
@@ -749,14 +739,6 @@ struct Rewrite<'a> {
     keeps_reference: bool,
 }
 
-impl Rewrite<'_> {
-    fn suite_schema_uses(&self, keyword: &str) -> bool {
-        iter::once(&self.case.schema)
-            .chain(self.case.external_schemas.values())
-            .any(|schema| schema.to_string().contains(&format!("\"{keyword}\":")))
-    }
-}
-
 fn rewrites<'a>(dialect: &Dialect, case: &'a Case, pointer: &str) -> Vec<Rewrite<'a>> {
     let schema = &case.schema;
     let target = schema.pointer(pointer).expect("pointer is into the schema");
@@ -779,7 +761,7 @@ fn rewrites<'a>(dialect: &Dialect, case: &'a Case, pointer: &str) -> Vec<Rewrite
         if depends_on_place && *form != Form::Document {
             continue;
         }
-        if matches!(form, Form::LocalId | Form::BaseUri) && has_identifier(schema, &|_| true) {
+        if matches!(form, Form::LocalId | Form::BaseUri) && has_identifier(schema) {
             continue;
         }
         let points_to_root = matches!(
@@ -842,33 +824,6 @@ enum Operation {
     Bundle,
     Dereference,
 }
-
-struct KnownFailure {
-    operation: Operation,
-    reason: &'static str,
-    covers: fn(&Rewrite<'_>) -> bool,
-    /// How many rewrites fail in Draft 4, 6, 7, 2019-09 and 2020-12.
-    failures: [usize; 5],
-}
-
-/// A fix lowers the numbers and removes an entry that has only zeros.
-const KNOWN_FAILURES: &[KnownFailure] = &[
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason: "an inlined `$recursiveRef` or `$dynamicRef` names the output, not its document",
-        covers: |rewrite| rewrite.form == Form::DynamicRecursive,
-        failures: [0, 0, 0, 43, 53],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
-        reason:
-            "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
-        covers: |rewrite| {
-            rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor")
-        },
-        failures: [0, 0, 0, 0, 130],
-    },
-];
 
 /// How the answers after an operation differ from those of the rewritten schema.
 type Outcome = Result<(), String>;
@@ -985,7 +940,6 @@ fn answers(case: &Case, validator: &Validator) -> Vec<bool> {
 fn rewritten_suite_schemas_accept_the_same(draft: Draft) {
     let dialect = Dialect::new(draft);
     let mut failures = Vec::new();
-    let mut known = [0; KNOWN_FAILURES.len()];
     for file in load_files(SUITE, dialect.name).expect("suite loads") {
         for case in &file.cases {
             let documents = Documents(case.external_schemas.clone().into_iter().collect());
@@ -997,35 +951,17 @@ fn rewritten_suite_schemas_accept_the_same(draft: Draft) {
                 for rewrite in rewrites(&dialect, case, &pointer) {
                     for (operation, outcome) in run(&rewrite, original) {
                         let Err(error) = outcome else { continue };
-                        let mut is_known = false;
-                        for (entry, count) in KNOWN_FAILURES.iter().zip(&mut known) {
-                            if entry.operation == operation && (entry.covers)(&rewrite) {
-                                *count += 1;
-                                is_known = true;
-                            }
-                        }
-                        if !is_known {
-                            failures.push(format!(
-                                "{operation:?}, {:?}: {} / {}\n  schema: {}\n  documents: {}\n  {error}",
-                                rewrite.form,
-                                file.relative,
-                                case.description,
-                                rewrite.schema,
-                                json!(rewrite.documents),
-                            ));
-                        }
+                        failures.push(format!(
+                            "{operation:?}, {:?}: {} / {}\n  schema: {}\n  documents: {}\n  {error}",
+                            rewrite.form,
+                            file.relative,
+                            case.description,
+                            rewrite.schema,
+                            json!(rewrite.documents),
+                        ));
                     }
                 }
             }
-        }
-    }
-    for (entry, count) in KNOWN_FAILURES.iter().zip(known) {
-        let expected = entry.failures[dialect.index];
-        if count != expected {
-            failures.push(format!(
-                "{:?}, known: {count} failures instead of {expected}: {}",
-                entry.operation, entry.reason
-            ));
         }
     }
     assert!(
