@@ -99,8 +99,9 @@ jobs:
       # magnus in the Ruby job, where a matching Ruby is set up.
       # `benchmark-suite` only carries benchmarks for other validators (valico, jsonschema-valid,
       # boon) and has no tests, so building it here costs ~30 extra dependency crates for nothing.
+      # The trybuild UI test does not depend on the platform, so it stays off the scarcer macOS runners.
       - if: runner.os != 'Windows'
-        run: cargo test --no-fail-fast --all-features --workspace --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus
+        run: cargo test --no-fail-fast --all-features --workspace --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus ${{ runner.os == 'macOS' && '-- --skip ui_compile_failures' || '' }}
 
       # `rb-sys` builds against the Ruby the host provides, and the MSVC runner has none to link,
       # so `magnus` is named out rather than reached through `--all-features`. The feature carries
