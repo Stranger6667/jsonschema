@@ -484,26 +484,39 @@ impl<'r> Resolver<'r> {
         self.registry.resolve_uri(base, uri)
     }
 
-    /// Vocabulary of `contents` when it declares `$schema`; otherwise of the `$schema` above it
-    /// that its resource root does not decide, or of the containing resource root (the resolver's
-    /// base URI), so a `$schema`-less subschema inherits it.
+    /// The vocabularies of [`dialect`](Self::dialect), or those of `draft` without one.
     #[must_use]
     pub fn find_vocabularies(&self, draft: Draft, contents: &Value) -> VocabularySet {
-        if contents.get("$schema").is_some() {
-            return self.registry.find_vocabularies(draft, contents);
+        self.registry
+            .vocabularies_declared(draft, self.dialect(contents))
+    }
+
+    /// Whether some subschema takes its [`dialect`](Self::dialect) from a `$schema` that its resource
+    /// root does not decide.
+    #[inline]
+    #[must_use]
+    pub fn has_nested_dialects(&self) -> bool {
+        self.registry.has_nested_dialects()
+    }
+
+    /// The `$schema` that `contents` declares; otherwise the `$schema` above it that its resource
+    /// root does not decide, or that of the containing resource root (the resolver's base URI), so
+    /// a subschema without `$schema` inherits it.
+    #[must_use]
+    pub fn dialect<'a>(&'a self, contents: &'a Value) -> Option<&'a str> {
+        if let Some(declared) = contents.get("$schema") {
+            return declared.as_str();
         }
         if let Some(declared) = self.registry.nested_dialect(contents) {
-            return self.registry.vocabularies_declared(draft, Some(declared));
+            return Some(declared);
         }
         // An Open API document is not a schema, so it declares no `$schema`.
-        if let Some(resource) = self
-            .registry
+        self.registry
             .resource_by_uri(self.base_uri.as_ref())
-            .filter(|resource| !self.registry.is_openapi_document(resource.contents()))
-        {
-            return self.registry.find_vocabularies(draft, resource.contents());
-        }
-        self.registry.find_vocabularies(draft, contents)
+            .filter(|resource| !self.registry.is_openapi_document(resource.contents()))?
+            .contents()
+            .get("$schema")?
+            .as_str()
     }
 }
 

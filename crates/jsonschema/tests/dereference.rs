@@ -1,4 +1,4 @@
-use jsonschema::{OpenApi, ReferencingError, Registry};
+use jsonschema::{Draft, OpenApi, ReferencingError, Registry};
 use serde_json::{json, Value};
 use test_case::test_case;
 
@@ -675,6 +675,142 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "draft4_resource_in_draft2020_12_schema"
 )]
+// Draft 7 accepts an array in `items`, Draft 2020-12 does not
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"pair": {"items": [{"type": "string"}]}, "any": true}
+        }},
+        "properties": {
+            "pair": {"$ref": "#/$defs/legacy/definitions/pair"},
+            "any": {"$ref": "#/$defs/legacy/definitions/any"}
+        }
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"pair": {"items": [{"type": "string"}]}, "any": true}
+        }},
+        "properties": {
+            "pair": {"$schema": "http://json-schema.org/draft-07/schema#", "items": [{"type": "string"}]},
+            "any": true
+        }
+    });
+    "reference_to_definition_of_draft7_schema"
+)]
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {"$schema": "http://json-schema.org/draft-07/schema", "type": "string"}},
+        "properties": {"x": {"$ref": "#/$defs/legacy"}}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {"$schema": "http://json-schema.org/draft-07/schema", "type": "string"}},
+        "properties": {"x": {"$schema": "http://json-schema.org/draft-07/schema", "type": "string"}}
+    });
+    "reference_to_schema_with_own_draft"
+)]
+// The keywords beside `$ref` are in Draft 2020-12, so they stay apart from the Draft 4 target
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {"$defs": {"int": {"type": "integer"}}, "$ref": "#/$defs/legacy/definitions/text"}}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {
+            "$defs": {"int": {"type": "integer"}},
+            "allOf": [{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}]
+        }}
+    });
+    "definitions_beside_reference_to_another_draft"
+)]
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {"$anchor": "text", "$ref": "#/$defs/legacy/definitions/text"}}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {
+            "$anchor": "text",
+            "allOf": [{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}]
+        }}
+    });
+    "anchor_beside_reference_to_another_draft"
+)]
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root.json",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {"$id": "https://example.com/text.json", "$ref": "https://example.com/root.json#/$defs/legacy/definitions/text"}}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/root.json",
+        "$defs": {"legacy": {
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "definitions": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {
+            "$id": "https://example.com/text.json",
+            "allOf": [{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}]
+        }}
+    });
+    "id_beside_reference_to_another_draft"
+)]
+#[test_case(
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "legacy": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "definitions": {"text": {"type": "string"}}
+            },
+            "alias": {"$ref": "#/$defs/legacy/definitions/text"}
+        },
+        "properties": {"x": {"$anchor": "text", "$ref": "#/$defs/alias"}}
+    }),
+    json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "legacy": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "definitions": {"text": {"type": "string"}}
+            },
+            "alias": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}
+        },
+        "properties": {"x": {
+            "$anchor": "text",
+            "allOf": [{"$schema": "http://json-schema.org/draft-04/schema#", "type": "string"}]
+        }}
+    });
+    "anchor_beside_reference_that_leads_to_another_draft"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
@@ -721,6 +857,152 @@ fn test_dereference_with_registry() {
                 "city": {"type": "string"}
             },
             "required": ["street", "city"]
+        })
+    );
+}
+
+#[test]
+fn test_dereference_target_with_draft_from_registry() {
+    let registry = Registry::new()
+        .add(
+            ADDR_URI,
+            Draft::Draft7.create_resource(json!({"items": [{"type": "string"}]})),
+        )
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let dereferenced = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(&json!({"properties": {"address": {"$ref": ADDR_URI}}}))
+        .expect("dereference failed");
+    assert_eq!(
+        dereferenced,
+        json!({"properties": {"address": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "items": [{"type": "string"}]
+        }}})
+    );
+}
+
+#[test_case(
+    &json!({"properties": {"x": {"$ref": "https://example.com/document.json#/$defs/text"}}}),
+    &json!({"properties": {"x": {
+        "$schema": "https://example.com/meta.json",
+        "properties": {"y": {"type": "integer"}}
+    }}});
+    "definition of a document"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"inner": {
+            "$schema": "https://example.com/meta.json",
+            "$defs": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {"$ref": "#/$defs/inner/$defs/text"}}
+    }),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {"inner": {
+            "$schema": "https://example.com/meta.json",
+            "$defs": {"text": {"type": "string"}}
+        }},
+        "properties": {"x": {"$schema": "https://example.com/meta.json", "type": "string"}}
+    });
+    "definition of a subschema"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://example.com/meta.json",
+        "properties": {"x": {"$ref": "https://example.com/document.json#/$defs/text"}}
+    }),
+    &json!({
+        "$schema": "https://example.com/meta.json",
+        "properties": {"x": {"properties": {"y": {"type": "integer"}}}}
+    });
+    "same meta-schema around the reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://example.com/other-meta.json",
+        "properties": {"x": {"$ref": "https://example.com/document.json#/$defs/text"}}
+    }),
+    &json!({
+        "$schema": "https://example.com/other-meta.json",
+        "properties": {"x": {
+            "$schema": "https://example.com/meta.json",
+            "properties": {"y": {"type": "integer"}}
+        }}
+    });
+    "another custom meta-schema around the reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://example.com/meta.json",
+        "properties": {"x": {"$ref": "https://example.com/number.json"}}
+    }),
+    &json!({
+        "$schema": "https://example.com/meta.json",
+        "properties": {"x": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "number"
+        }}
+    });
+    "standard draft under a custom meta-schema"
+)]
+fn test_dereference_target_under_custom_meta_schema(schema: &Value, expected: &Value) {
+    let meta_schema = json!({"$schema": "https://json-schema.org/draft/2020-12/schema"});
+    let registry = Registry::new()
+        .add("https://example.com/meta.json", &meta_schema)
+        .expect("meta-schema should be accepted")
+        .add("https://example.com/other-meta.json", &meta_schema)
+        .expect("meta-schema should be accepted")
+        .add(
+            "https://example.com/document.json",
+            json!({
+                "$schema": "https://example.com/meta.json",
+                "$defs": {
+                    "text": {"properties": {"y": {"$ref": "#/$defs/int"}}},
+                    "int": {"type": "integer"}
+                }
+            }),
+        )
+        .expect("document should be accepted")
+        .add("https://example.com/number.json", json!({"type": "number"}))
+        .expect("document should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let dereferenced = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(schema)
+        .expect("dereference failed");
+    assert_eq!(&dereferenced, expected);
+}
+
+#[test]
+fn test_dereference_root_reference_under_custom_meta_schema() {
+    let registry = Registry::new()
+        .add(
+            "https://example.com/meta.json",
+            json!({"$schema": "https://json-schema.org/draft/2020-12/schema"}),
+        )
+        .expect("meta-schema should be accepted")
+        .add(ADDR_URI, json!({"type": "object"}))
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let dereferenced = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(&json!({"$schema": "https://example.com/meta.json", "$ref": ADDR_URI}))
+        .expect("dereference failed");
+    assert_eq!(
+        dereferenced,
+        json!({
+            "$schema": "https://example.com/meta.json",
+            "allOf": [{
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "type": "object"
+            }]
         })
     );
 }
@@ -1048,6 +1330,7 @@ fn test_dereference_beside_circular_reference(definitions: Value, expected: Valu
     });
     "pointer"
 )]
+// Without `$schema`, the item is in Draft 2020-12
 #[test_case(
     json!({
         "$schema": "http://json-schema.org/draft-04/schema#",
@@ -1056,9 +1339,9 @@ fn test_dereference_beside_circular_reference(definitions: Value, expected: Valu
     }),
     json!({
         "$schema": "http://json-schema.org/draft-04/schema#",
-        "definitions": {"a": {"id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}},
+        "definitions": {"a": {"id": "own/", "allOf": [{"$schema": "https://json-schema.org/draft/2020-12/schema", "enum": ["https://example.com/own/item.json"]}]}},
         "properties": {
-            "value": {"id": "own/", "allOf": [{"enum": ["https://example.com/own/item.json"]}]}
+            "value": {"id": "own/", "allOf": [{"$schema": "https://json-schema.org/draft/2020-12/schema", "enum": ["https://example.com/own/item.json"]}]}
         }
     });
     "draft4_pointer"

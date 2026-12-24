@@ -21,6 +21,7 @@
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
 - `dereference` making a circular reference to an `allOf` branch name another branch when a `$ref` is beside the `allOf`.
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
+- `dereference` inlining a schema from another draft without its `$schema`.
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
 - `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - `#[jsonschema::validator]` reading a schema with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
