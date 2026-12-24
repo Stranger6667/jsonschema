@@ -2131,42 +2131,53 @@ pub(crate) fn validate_schema(
         }
     }
 
-    let mut nested = Vec::new();
-    if declares_nested_schema(schema) {
-        collect_nested_dialects(draft, draft, schema, &mut nested);
-    }
     let validator = if validate_formats == Some(false) {
         crate::meta::validator_for_draft_without_formats(draft)
     } else {
         crate::meta::validator_for_draft(draft)
     };
-    if nested.is_empty() {
-        return check_against_meta_schema(&validator, schema);
-    }
-    // Each subschema whose `$schema` names another draft is validated against that draft's
-    // meta-schema, so the enclosing one sees it as `{}`.
-    let mut subschemas = Vec::with_capacity(nested.len());
-    let enclosing = without_nested_dialects(schema, &nested, &Location::new(), &mut subschemas);
-    check_against_meta_schema(&validator, &enclosing)?;
-    for (location, draft, contents) in subschemas {
-        validate_schema(draft, contents, validate_formats)
-            .map_err(|error| error.with_instance_path_prefix(&location))?;
+    let Some(split) = split_by_draft(draft, schema) else {
+        return validator
+            .validate(schema)
+            .map_err(ValidationError::to_owned);
+    };
+    validator
+        .validate(&split.enclosing)
+        .map_err(ValidationError::to_owned)?;
+    for nested in split.nested {
+        validate_schema(nested.draft, nested.contents, validate_formats)
+            .map_err(|error| error.with_instance_path_prefix(&nested.location))?;
     }
     Ok(())
 }
 
-/// The first error `validator` reports for `schema`. Most schemas are accepted, and `is_valid`
-/// reaches that verdict without the error-path bookkeeping of `validate`.
-fn check_against_meta_schema(
-    validator: &crate::meta::MetaValidator<'_>,
-    schema: &Value,
-) -> Result<(), ValidationError<'static>> {
-    if validator.is_valid(schema) {
-        return Ok(());
+/// A schema and its subschemas whose `$schema` names another draft, each to be validated against
+/// its own meta-schema.
+pub(crate) struct SplitSchema<'a> {
+    /// The schema with `{}`, which every draft accepts, in place of those subschemas.
+    pub(crate) enclosing: Value,
+    pub(crate) nested: Vec<NestedSchema<'a>>,
+}
+
+pub(crate) struct NestedSchema<'a> {
+    pub(crate) location: Location,
+    pub(crate) draft: Draft,
+    pub(crate) contents: &'a Value,
+}
+
+/// Splits `schema`, or `None` if all of it is validated against the meta-schema of `draft`.
+pub(crate) fn split_by_draft(draft: Draft, schema: &Value) -> Option<SplitSchema<'_>> {
+    if !declares_nested_schema(schema) {
+        return None;
     }
-    validator
-        .validate(schema)
-        .map_err(ValidationError::to_owned)
+    let mut dialects = Vec::new();
+    collect_nested_dialects(draft, draft, schema, &mut dialects);
+    if dialects.is_empty() {
+        return None;
+    }
+    let mut nested = Vec::with_capacity(dialects.len());
+    let enclosing = without_nested_dialects(schema, &dialects, &Location::new(), &mut nested);
+    Some(SplitSchema { enclosing, nested })
 }
 
 /// Whether `$schema` appears anywhere below the root. This structural scan is several times
@@ -2210,13 +2221,17 @@ fn without_nested_dialects<'a>(
     value: &'a Value,
     nested: &[(&'a Value, Draft)],
     location: &Location,
-    replaced: &mut Vec<(Location, Draft, &'a Value)>,
+    replaced: &mut Vec<NestedSchema<'a>>,
 ) -> Value {
     if let Some((_, draft)) = nested
         .iter()
         .find(|(subschema, _)| std::ptr::eq(*subschema, value))
     {
-        replaced.push((location.clone(), *draft, value));
+        replaced.push(NestedSchema {
+            location: location.clone(),
+            draft: *draft,
+            contents: value,
+        });
         return Value::Object(Map::new());
     }
     match value {

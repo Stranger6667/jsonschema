@@ -1063,6 +1063,57 @@ impl Evaluation {
         Evaluation::new(arena, root)
     }
 
+    /// Adds the units of `parts`, each the evaluation of the value at a location in this instance,
+    /// after the root's own children.
+    pub(crate) fn with_parts(
+        mut self,
+        parts: impl IntoIterator<Item = (Location, Evaluation)>,
+    ) -> Self {
+        let mut last = self.arena.child_indices(self.root).last();
+        for (location, part) in parts {
+            let node = self.copy_unit(&location, part.root());
+            let valid = node.valid;
+            let index = self.arena.push(node);
+            match last {
+                Some(last) => self.arena.set_next_sibling(last, index),
+                None => self.arena.node_mut(self.root).first_child = index,
+            }
+            last = Some(index);
+            let root = self.arena.node_mut(self.root);
+            if !valid && root.valid {
+                root.valid = false;
+                root.dropped_annotations = root.annotations.take();
+            }
+        }
+        self
+    }
+
+    /// A copy of `unit` and those below it, whose instance is at `location` in this one.
+    fn copy_unit(&mut self, location: &Location, unit: OutputUnit<'_>) -> EvaluationNode {
+        let mut children = ChildList::default();
+        for child in unit.children() {
+            let child = self.copy_unit(location, child);
+            children.push(&mut self.arena, child);
+        }
+        EvaluationNode {
+            keyword_location: unit.evaluation_path().clone(),
+            absolute_keyword_location: match unit.unit {
+                Unit::Node(index) => unit.arena.node(index).absolute_keyword_location.clone(),
+                Unit::RunItem { .. } => None,
+            },
+            schema_location: Arc::from(unit.schema_location()),
+            instance_location: self
+                .arena
+                .rendered_position(location.join_raw_suffix(unit.instance_location().as_str())),
+            valid: unit.valid(),
+            annotations: unit.annotations().cloned(),
+            dropped_annotations: unit.dropped_annotations().cloned(),
+            errors: unit.errors().to_vec(),
+            first_child: children.first,
+            next_sibling: NO_NODE,
+        }
+    }
+
     fn root_node(&self) -> &EvaluationNode {
         self.arena.node(self.root)
     }

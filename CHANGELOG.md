@@ -28,6 +28,7 @@
 - Schemas building when the meta-schema of a subschema requires an unknown vocabulary.
 - `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` listing property names with a leading `0` or `+`, such as `01`, as array indices.
 - `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.
+- Checks of a schema against its meta-schema rejecting a valid subschema, or accepting an invalid one, when its `$schema` names another draft.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
 - `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.

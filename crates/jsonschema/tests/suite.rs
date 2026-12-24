@@ -9,7 +9,7 @@ mod tests {
     #[cfg(feature = "jsonb")]
     use jsonschema::json::Jsonb;
     use jsonschema::{
-        canonical::CanonicalKind, uri, Draft, PatternOptions, Registry, Retrieve, Uri,
+        canonical::CanonicalKind, uri, Draft, PatternOptions, Registry, Retrieve, Uri, Validator,
     };
     use jsonschema_graph::SchemaGraph;
     #[cfg(feature = "jsonb")]
@@ -671,29 +671,28 @@ mod tests {
         variants
     }
 
-    // `is_valid` and `validate` check a schema against differently built meta-schemas, so both
-    // must agree on every schema and instance of the suite, and on schemas one value away.
+    // Both checks try a rewritten meta-schema first, so they must agree with the official one, which
+    // the handle derefs to, on every schema and instance of the suite, and on schemas one value away.
     fn check_meta_schema_verdicts(draft: Draft, test: &Test) {
-        if !matches!(draft, Draft::Draft201909 | Draft::Draft202012) {
-            return;
-        }
+        let validator = match draft {
+            Draft::Draft4 => jsonschema::draft4::meta::validator(),
+            Draft::Draft6 => jsonschema::draft6::meta::validator(),
+            Draft::Draft7 => jsonschema::draft7::meta::validator(),
+            Draft::Draft201909 => jsonschema::draft201909::meta::validator(),
+            _ => jsonschema::draft202012::meta::validator(),
+        };
+        let official: &Validator = validator.as_ref();
         for candidate in with_one_value_replaced(&test.schema)
             .iter()
             .chain([&test.schema, &test.data])
         {
-            let (is_valid, validates) = if draft == Draft::Draft201909 {
-                (
-                    jsonschema::draft201909::meta::is_valid(candidate),
-                    jsonschema::draft201909::meta::validate(candidate).is_ok(),
-                )
-            } else {
-                (
-                    jsonschema::draft202012::meta::is_valid(candidate),
-                    jsonschema::draft202012::meta::validate(candidate).is_ok(),
-                )
-            };
+            let expected = official.is_valid(candidate);
             assert_eq!(
-                is_valid, validates,
+                (
+                    validator.is_valid(candidate),
+                    validator.validate(candidate).is_ok()
+                ),
+                (expected, expected),
                 "Meta-schema verdicts differ for {candidate}"
             );
         }

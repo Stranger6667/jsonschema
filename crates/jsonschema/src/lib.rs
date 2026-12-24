@@ -1983,30 +1983,41 @@ pub mod meta {
     }
 
     mod validator_handle {
-        use crate::{ValidationError, Validator};
+        #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+        use crate::Draft;
+        use crate::{
+            compiler::{split_by_draft, SplitSchema},
+            meta::validator_for_draft,
+            ErrorIterator, Evaluation, ValidationError, Validator,
+        };
         use serde_json::Value;
-        use std::{marker::PhantomData, ops::Deref};
+        use std::{iter, marker::PhantomData, ops::Deref};
 
         /// Handle to a meta-schema [`Validator`].
+        ///
+        /// A subschema whose `$schema` names another bundled draft is checked against the
+        /// meta-schema of that draft, by the methods defined here.
         pub struct MetaValidator<'a>(MetaValidatorInner<'a>);
 
         // Native builds borrow cached validators or own one built for a custom meta-schema; wasm
         // targets always own them because `Validator` does not implement `Sync` there.
         // Under `macros`, native builds dispatch to compile-time generated validators; the cached
         // runtime validator is resolved lazily by draft only for the `evaluate` path (`AsRef`).
+        //
+        // `single_draft` accepts the valid schemas in which no subschema names another draft, so
+        // only a schema it rejects is searched for such subschemas.
         enum MetaValidatorInner<'a> {
-            // `accepts` answers `is_valid` and accepts the same schemas as `validator`.
             #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
             Borrowed {
                 validator: &'a Validator,
-                accepts: &'a Validator,
+                single_draft: &'a Validator,
             },
             Owned(Box<Validator>, PhantomData<&'a Validator>),
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
             Generated {
-                draft: crate::Draft,
+                draft: Draft,
                 validate_formats: bool,
-                is_valid: fn(&Value) -> bool,
+                single_draft: fn(&Value) -> bool,
                 validate: crate::meta_codegen::ValidateFn,
                 iter_errors: crate::meta_codegen::IterErrorsFn,
             },
@@ -2019,8 +2030,11 @@ pub mod meta {
         )]
         impl<'a> MetaValidator<'a> {
             #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
-            pub(crate) fn borrowed(validator: &'a Validator, accepts: &'a Validator) -> Self {
-                Self(MetaValidatorInner::Borrowed { validator, accepts })
+            pub(crate) fn borrowed(validator: &'a Validator, single_draft: &'a Validator) -> Self {
+                Self(MetaValidatorInner::Borrowed {
+                    validator,
+                    single_draft,
+                })
             }
 
             pub(crate) fn owned(validator: Validator) -> Self {
@@ -2028,22 +2042,22 @@ pub mod meta {
             }
 
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-            pub(crate) fn generated(draft: crate::Draft) -> Self {
+            pub(crate) fn generated(draft: Draft) -> Self {
                 Self(MetaValidatorInner::Generated {
                     draft,
                     validate_formats: true,
-                    is_valid: crate::meta_codegen::is_valid_fn(draft),
+                    single_draft: crate::meta_codegen::single_draft_fn(draft),
                     validate: crate::meta_codegen::validate_fn(draft),
                     iter_errors: crate::meta_codegen::iter_errors_fn(draft),
                 })
             }
 
             #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-            pub(crate) fn generated_without_formats(draft: crate::Draft) -> Self {
+            pub(crate) fn generated_without_formats(draft: Draft) -> Self {
                 Self(MetaValidatorInner::Generated {
                     draft,
                     validate_formats: false,
-                    is_valid: crate::meta_codegen::is_valid_fn_without_formats(draft),
+                    single_draft: crate::meta_codegen::single_draft_fn_without_formats(draft),
                     validate: crate::meta_codegen::validate_fn_without_formats(draft),
                     iter_errors: crate::meta_codegen::iter_errors_fn_without_formats(draft),
                 })
@@ -2052,13 +2066,11 @@ pub mod meta {
             /// Validate `schema` against the meta-schema, returning `true` if valid.
             #[must_use]
             pub fn is_valid(&self, schema: &Value) -> bool {
-                match &self.0 {
-                    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
-                    MetaValidatorInner::Generated { is_valid, .. } => is_valid(schema),
-                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
-                    MetaValidatorInner::Borrowed { accepts, .. } => accepts.is_valid(schema),
-                    _ => self.as_ref().is_valid(schema),
-                }
+                self.accepts_as_single_draft(schema)
+                    || match self.split(schema) {
+                        None => self.is_valid_as_written(schema),
+                        Some(split) => self.validate_split(schema, &split).is_ok(),
+                    }
             }
 
             /// Validate `schema` against the meta-schema, returning the first error if any.
@@ -2067,6 +2079,129 @@ pub mod meta {
             ///
             /// Returns the first [`ValidationError`] describing why the schema violates the meta-schema.
             pub fn validate<'i>(&self, schema: &'i Value) -> Result<(), ValidationError<'i>> {
+                if self.accepts_as_single_draft(schema) {
+                    return Ok(());
+                }
+                match self.split(schema) {
+                    None => self.validate_as_written(schema),
+                    Some(split) => self.validate_split(schema, &split),
+                }
+            }
+
+            /// Validate `schema` against the meta-schema, yielding every error.
+            #[must_use]
+            pub fn iter_errors<'i>(&'i self, schema: &'i Value) -> ErrorIterator<'i> {
+                if self.accepts_as_single_draft(schema) {
+                    return ErrorIterator::from_iterator(iter::empty());
+                }
+                let Some(split) = self.split(schema) else {
+                    return self.iter_errors_as_written(schema);
+                };
+                let mut errors = Vec::new();
+                if self.validate_enclosing(schema, &split).is_err() {
+                    errors.extend(
+                        self.iter_errors_as_written(&split.enclosing)
+                            .map(ValidationError::to_owned),
+                    );
+                }
+                for nested in &split.nested {
+                    errors.extend(
+                        validator_for_draft(nested.draft)
+                            .iter_errors(nested.contents)
+                            .map(|error| {
+                                error.to_owned().with_instance_path_prefix(&nested.location)
+                            }),
+                    );
+                }
+                ErrorIterator::from_iterator(errors.into_iter())
+            }
+
+            /// Evaluate `schema` against the meta-schema and expose structured output formats.
+            ///
+            /// The results for a subschema of another draft are further units below the root, at the
+            /// location of that subschema.
+            #[must_use]
+            pub fn evaluate(&self, schema: &Value) -> Evaluation {
+                let validator = self.as_ref();
+                let Some(split) = self.split(schema) else {
+                    return validator.evaluate(schema);
+                };
+                let mut enclosing = validator.evaluate(&split.enclosing);
+                if !enclosing.is_valid() && self.validate_enclosing(schema, &split).is_ok() {
+                    enclosing = validator.evaluate(schema);
+                }
+                enclosing.with_parts(split.nested.into_iter().map(|nested| {
+                    let evaluation = validator_for_draft(nested.draft).evaluate(nested.contents);
+                    (nested.location, evaluation)
+                }))
+            }
+
+            fn validate_split(
+                &self,
+                schema: &Value,
+                split: &SplitSchema<'_>,
+            ) -> Result<(), ValidationError<'static>> {
+                self.validate_enclosing(schema, split)?;
+                for nested in &split.nested {
+                    validator_for_draft(nested.draft)
+                        .validate(nested.contents)
+                        .map_err(|error| {
+                            error.to_owned().with_instance_path_prefix(&nested.location)
+                        })?;
+                }
+                Ok(())
+            }
+
+            fn validate_enclosing(
+                &self,
+                schema: &Value,
+                split: &SplitSchema<'_>,
+            ) -> Result<(), ValidationError<'static>> {
+                // A custom meta-schema may require what a subschema replaced by `{}` declares.
+                if self.accepts_as_single_draft(&split.enclosing)
+                    || (matches!(self.0, MetaValidatorInner::Owned(..))
+                        && self.is_valid_as_written(schema))
+                {
+                    return Ok(());
+                }
+                self.validate_as_written(&split.enclosing)
+                    .map_err(ValidationError::to_owned)
+            }
+
+            #[cfg_attr(target_family = "wasm", allow(unused_variables))]
+            fn accepts_as_single_draft(&self, schema: &Value) -> bool {
+                match &self.0 {
+                    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+                    MetaValidatorInner::Generated { single_draft, .. } => single_draft(schema),
+                    #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
+                    MetaValidatorInner::Borrowed { single_draft, .. } => {
+                        single_draft.is_valid(schema)
+                    }
+                    MetaValidatorInner::Owned(..) => false,
+                }
+            }
+
+            fn split<'i>(&self, schema: &'i Value) -> Option<SplitSchema<'i>> {
+                let draft = match &self.0 {
+                    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+                    MetaValidatorInner::Generated { draft, .. } => *draft,
+                    _ => self.as_ref().draft(),
+                };
+                split_by_draft(draft, schema)
+            }
+
+            fn is_valid_as_written(&self, schema: &Value) -> bool {
+                match &self.0 {
+                    #[cfg(all(feature = "macros", not(target_family = "wasm")))]
+                    MetaValidatorInner::Generated { validate, .. } => validate(schema).is_ok(),
+                    _ => self.as_ref().is_valid(schema),
+                }
+            }
+
+            fn validate_as_written<'i>(
+                &self,
+                schema: &'i Value,
+            ) -> Result<(), ValidationError<'i>> {
                 match &self.0 {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { validate, .. } => validate(schema),
@@ -2074,9 +2209,7 @@ pub mod meta {
                 }
             }
 
-            /// Validate `schema` against the meta-schema, yielding every error.
-            #[must_use]
-            pub fn iter_errors<'i>(&'i self, schema: &'i Value) -> crate::ErrorIterator<'i> {
+            fn iter_errors_as_written<'i>(&'i self, schema: &'i Value) -> ErrorIterator<'i> {
                 match &self.0 {
                     #[cfg(all(feature = "macros", not(target_family = "wasm")))]
                     MetaValidatorInner::Generated { iter_errors, .. } => iter_errors(schema),
@@ -2182,29 +2315,29 @@ pub mod meta {
             build_validator(&referencing::meta::DRAFT7)
         }
 
-        // The bundled meta-schemas with their vocabularies merged into one object: they accept the
-        // same schemas and check them several times faster, while errors keep pointing into the
-        // official ones.
         #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
-        pub(crate) static DRAFT201909_MERGED_META_VALIDATOR: LazyLock<Validator> =
-            LazyLock::new(|| {
-                build_validator(
-                    &serde_json::from_slice(include_bytes!(
-                        "../metaschemas/draft2019-09/merged.json"
-                    ))
-                    .expect("Merged meta-schema should be valid JSON"),
-                )
-            });
-        #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
-        pub(crate) static DRAFT202012_MERGED_META_VALIDATOR: LazyLock<Validator> =
-            LazyLock::new(|| {
-                build_validator(
-                    &serde_json::from_slice(include_bytes!(
-                        "../metaschemas/draft2020-12/merged.json"
-                    ))
-                    .expect("Merged meta-schema should be valid JSON"),
-                )
-            });
+        pub(crate) mod single_draft {
+            use super::{build_validator, build_validator_without_formats};
+            use crate::{meta::single_draft, Validator};
+            use std::sync::LazyLock;
+
+            pub(crate) static DRAFT4: LazyLock<Validator> =
+                LazyLock::new(|| build_validator(&single_draft::DRAFT4));
+            pub(crate) static DRAFT6: LazyLock<Validator> =
+                LazyLock::new(|| build_validator(&single_draft::DRAFT6));
+            pub(crate) static DRAFT7: LazyLock<Validator> =
+                LazyLock::new(|| build_validator(&single_draft::DRAFT7));
+            pub(crate) static DRAFT201909: LazyLock<Validator> =
+                LazyLock::new(|| build_validator(&single_draft::DRAFT201909));
+            pub(crate) static DRAFT202012: LazyLock<Validator> =
+                LazyLock::new(|| build_validator(&single_draft::DRAFT202012));
+            pub(crate) static DRAFT4_WITHOUT_FORMATS: LazyLock<Validator> =
+                LazyLock::new(|| build_validator_without_formats(&single_draft::DRAFT4));
+            pub(crate) static DRAFT6_WITHOUT_FORMATS: LazyLock<Validator> =
+                LazyLock::new(|| build_validator_without_formats(&single_draft::DRAFT6));
+            pub(crate) static DRAFT7_WITHOUT_FORMATS: LazyLock<Validator> =
+                LazyLock::new(|| build_validator_without_formats(&single_draft::DRAFT7));
+        }
 
         #[cfg(not(target_family = "wasm"))]
         pub(crate) static DRAFT201909_META_VALIDATOR: LazyLock<Validator> =
@@ -2248,29 +2381,30 @@ pub mod meta {
         }
         #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
         {
-            match draft {
-                Draft::Draft4 => MetaValidator::borrowed(
+            let (validator, single_draft): (&'static Validator, &'static Validator) = match draft {
+                Draft::Draft4 => (
                     &validators::DRAFT4_META_VALIDATOR,
-                    &validators::DRAFT4_META_VALIDATOR,
+                    &validators::single_draft::DRAFT4,
                 ),
-                Draft::Draft6 => MetaValidator::borrowed(
+                Draft::Draft6 => (
                     &validators::DRAFT6_META_VALIDATOR,
-                    &validators::DRAFT6_META_VALIDATOR,
+                    &validators::single_draft::DRAFT6,
                 ),
-                Draft::Draft7 => MetaValidator::borrowed(
+                Draft::Draft7 => (
                     &validators::DRAFT7_META_VALIDATOR,
-                    &validators::DRAFT7_META_VALIDATOR,
+                    &validators::single_draft::DRAFT7,
                 ),
-                Draft::Draft201909 => MetaValidator::borrowed(
+                Draft::Draft201909 => (
                     &validators::DRAFT201909_META_VALIDATOR,
-                    &validators::DRAFT201909_MERGED_META_VALIDATOR,
+                    &validators::single_draft::DRAFT201909,
                 ),
                 // Draft202012, Unknown, or any future draft variants
-                _ => MetaValidator::borrowed(
+                _ => (
                     &validators::DRAFT202012_META_VALIDATOR,
-                    &validators::DRAFT202012_MERGED_META_VALIDATOR,
+                    &validators::single_draft::DRAFT202012,
                 ),
-            }
+            };
+            MetaValidator::borrowed(validator, single_draft)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -2298,12 +2432,21 @@ pub mod meta {
         }
         #[cfg(all(not(feature = "macros"), not(target_family = "wasm")))]
         {
-            let validator: &'static Validator = match draft {
-                Draft::Draft4 => &validators::DRAFT4_META_VALIDATOR_WITHOUT_FORMATS,
-                Draft::Draft6 => &validators::DRAFT6_META_VALIDATOR_WITHOUT_FORMATS,
-                _ => &validators::DRAFT7_META_VALIDATOR_WITHOUT_FORMATS,
+            let (validator, single_draft): (&'static Validator, &'static Validator) = match draft {
+                Draft::Draft4 => (
+                    &validators::DRAFT4_META_VALIDATOR_WITHOUT_FORMATS,
+                    &validators::single_draft::DRAFT4_WITHOUT_FORMATS,
+                ),
+                Draft::Draft6 => (
+                    &validators::DRAFT6_META_VALIDATOR_WITHOUT_FORMATS,
+                    &validators::single_draft::DRAFT6_WITHOUT_FORMATS,
+                ),
+                _ => (
+                    &validators::DRAFT7_META_VALIDATOR_WITHOUT_FORMATS,
+                    &validators::single_draft::DRAFT7_WITHOUT_FORMATS,
+                ),
             };
-            MetaValidator::borrowed(validator, validator)
+            MetaValidator::borrowed(validator, single_draft)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -2427,10 +2570,21 @@ pub mod meta {
     /// Panics if a bundled meta-schema fails to build.
     pub fn validate_for<F: Json>(schema: F::Node<'_>) -> Result<(), ValidationError<'_>> {
         let cache = meta_cache::<F>();
-        match cache.draft_of(&schema) {
-            Draft::Unknown => custom_meta_validator(cache, &schema)?.validate(schema),
-            draft => cache.validator(draft).validate(schema),
+        let draft = cache.draft_of(&schema);
+        if draft == Draft::Unknown {
+            let validator = custom_meta_validator(cache, &schema)?;
+            if !nested_drafts::present::<F>(&schema, validator.draft()) {
+                return validator.validate(schema);
+            }
+        } else {
+            if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+                return Ok(());
+            }
+            if !nested_drafts::present::<F>(&schema, draft) {
+                return cache.validator(draft).validate(schema);
+            }
         }
+        validate(&schema.to_value()).map_err(ValidationError::to_owned)
     }
 
     /// Check a schema document held in a custom JSON representation against its meta-schema.
@@ -2445,10 +2599,22 @@ pub mod meta {
     /// Panics if a bundled meta-schema fails to build.
     pub fn is_valid_for<F: Json>(schema: F::Node<'_>) -> Result<bool, ValidationError<'static>> {
         let cache = meta_cache::<F>();
-        Ok(match cache.draft_of(&schema) {
-            Draft::Unknown => custom_meta_validator(cache, &schema)?.is_valid(schema),
-            draft => cache.validator(draft).is_valid(schema),
-        })
+        let draft = cache.draft_of(&schema);
+        if draft == Draft::Unknown {
+            let validator = custom_meta_validator(cache, &schema)?;
+            if !nested_drafts::present::<F>(&schema, validator.draft()) {
+                return Ok(validator.is_valid(schema));
+            }
+        } else {
+            if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+                return Ok(true);
+            }
+            if !nested_drafts::present::<F>(&schema, draft) {
+                return Ok(cache.validator(draft).is_valid(schema));
+            }
+        }
+        let schema = schema.to_value();
+        Ok(validator_for(&schema)?.is_valid(&schema))
     }
 
     /// Meta-schemas outside the bundled drafts are resolved through the `$schema` chain.
@@ -2481,6 +2647,8 @@ pub mod meta {
     struct MetaCache<F: Json> {
         schema_key: F::PreparedKey,
         validators: [OnceLock<Validator<F>>; 5],
+        /// Accept the valid schemas in which no subschema names another draft.
+        single_draft_validators: [OnceLock<Validator<F>>; 5],
     }
 
     impl<F: Json> MetaCache<F> {
@@ -2502,12 +2670,135 @@ pub mod meta {
                 // Draft202012, Unknown, or any future draft variants
                 _ => (4, &referencing::meta::DRAFT202012),
             };
-            self.validators[index].get_or_init(|| {
-                crate::options_for::<F>()
-                    .without_schema_validation()
-                    .build(meta_schema)
-                    .expect("Meta-schema should be valid")
-            })
+            self.validators[index].get_or_init(|| Self::build(meta_schema))
+        }
+
+        fn single_draft_validator(&self, draft: Draft) -> &Validator<F> {
+            let (index, meta_schema) = match draft {
+                Draft::Draft4 => (0, &single_draft::DRAFT4),
+                Draft::Draft6 => (1, &single_draft::DRAFT6),
+                Draft::Draft7 => (2, &single_draft::DRAFT7),
+                Draft::Draft201909 => (3, &single_draft::DRAFT201909),
+                // Draft202012, Unknown, or any future draft variants
+                _ => (4, &single_draft::DRAFT202012),
+            };
+            self.single_draft_validators[index].get_or_init(|| Self::build(meta_schema))
+        }
+
+        fn build(meta_schema: &Value) -> Validator<F> {
+            crate::options_for::<F>()
+                .without_schema_validation()
+                .build(meta_schema)
+                .expect("Meta-schema should be valid")
+        }
+    }
+
+    /// Meta-schemas that accept what the bundled ones accept if no subschema names another draft in
+    /// `$schema`.
+    mod single_draft {
+        use serde_json::Value;
+        use std::sync::LazyLock;
+
+        fn parse(meta_schema: &[u8]) -> Value {
+            serde_json::from_slice(meta_schema).expect("Meta-schema should be valid JSON")
+        }
+
+        pub(crate) static DRAFT4: LazyLock<Value> =
+            LazyLock::new(|| parse(include_bytes!("../metaschemas/single-draft/draft4.json")));
+        pub(crate) static DRAFT6: LazyLock<Value> =
+            LazyLock::new(|| parse(include_bytes!("../metaschemas/single-draft/draft6.json")));
+        pub(crate) static DRAFT7: LazyLock<Value> =
+            LazyLock::new(|| parse(include_bytes!("../metaschemas/single-draft/draft7.json")));
+        pub(crate) static DRAFT201909: LazyLock<Value> = LazyLock::new(|| {
+            parse(include_bytes!(
+                "../metaschemas/single-draft/draft2019-09.json"
+            ))
+        });
+        pub(crate) static DRAFT202012: LazyLock<Value> = LazyLock::new(|| {
+            parse(include_bytes!(
+                "../metaschemas/single-draft/draft2020-12.json"
+            ))
+        });
+    }
+
+    /// The search for subschemas of another draft in a schema that is not a [`Value`].
+    pub(crate) mod nested_drafts {
+        use crate::{
+            json::{Array, Json, Node, Object},
+            Draft,
+        };
+        use ahash::AHashSet;
+
+        /// Whether a subschema of `schema` names a bundled draft other than `draft`.
+        ///
+        /// Covers the keywords of every draft and reads no other values, which a representation
+        /// may be unable to give a JSON form.
+        pub(crate) fn present<F: Json>(schema: &F::Node<'_>, draft: Draft) -> bool {
+            let Some(root) = schema.as_object() else {
+                return false;
+            };
+            let mut subschemas = Vec::new();
+            add_subschemas::<F>(&root, &mut subschemas);
+            let mut visited = AHashSet::new();
+            while let Some(subschema) = subschemas.pop() {
+                let Some(object) = subschema.as_object() else {
+                    continue;
+                };
+                if !F::ACYCLIC
+                    && subschema
+                        .container_identity()
+                        .is_some_and(|identity| !visited.insert(identity))
+                {
+                    continue;
+                }
+                let other_draft = object
+                    .members()
+                    .find(|(name, _)| name.as_ref() == "$schema")
+                    .and_then(|(_, uri)| uri.as_string())
+                    .map(|uri| Draft::from_schema_uri(&uri))
+                    .is_some_and(|named| named != draft && named != Draft::Unknown);
+                if other_draft {
+                    return true;
+                }
+                add_subschemas::<F>(&object, &mut subschemas);
+            }
+            false
+        }
+
+        fn add_subschemas<'a, F: Json>(
+            schema: &<F::Node<'a> as Node<'a, F>>::Object,
+            subschemas: &mut Vec<F::Node<'a>>,
+        ) {
+            for (keyword, value) in schema.members() {
+                match keyword.as_ref() {
+                    "$defs" | "definitions" | "dependencies" | "dependentSchemas"
+                    | "patternProperties" | "properties" => {
+                        if let Some(object) = value.as_object() {
+                            subschemas.extend(object.members().map(|(_, subschema)| subschema));
+                        }
+                    }
+                    "additionalItems"
+                    | "additionalProperties"
+                    | "allOf"
+                    | "anyOf"
+                    | "contains"
+                    | "contentSchema"
+                    | "else"
+                    | "if"
+                    | "items"
+                    | "not"
+                    | "oneOf"
+                    | "prefixItems"
+                    | "propertyNames"
+                    | "then"
+                    | "unevaluatedItems"
+                    | "unevaluatedProperties" => match value.as_array() {
+                        Some(array) => subschemas.extend(array.elements()),
+                        None => subschemas.push(value),
+                    },
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -2537,6 +2828,7 @@ pub mod meta {
         let cache: &'static MetaCache<F> = Box::leak(Box::new(MetaCache {
             schema_key: F::prepare_key("$schema"),
             validators: Default::default(),
+            single_draft_validators: Default::default(),
         }));
         entries.push((TypeId::of::<F>(), cache));
         cache
@@ -6364,6 +6656,238 @@ mod tests {
             ),
             (true, false)
         );
+    }
+
+    /// What `jsonschema::meta` finds in `schema`: the message and instance path of every error.
+    fn meta_schema_errors(schema: &Value) -> Vec<(String, String)> {
+        fn describe(error: &ValidationError<'_>) -> (String, String) {
+            (error.to_string(), error.instance_path().to_string())
+        }
+
+        let validator = crate::meta::validator_for(schema).expect("Meta-schema is resolvable");
+        let errors: Vec<_> = validator
+            .iter_errors(schema)
+            .map(|error| describe(&error))
+            .collect();
+        for result in [
+            crate::meta::validate(schema),
+            crate::meta::options().validate(schema),
+            crate::meta::validate_for::<SerdeJson>(schema),
+            validator.validate(schema),
+        ] {
+            assert_eq!(result.err().as_ref().map(describe), errors.first().cloned());
+        }
+        assert_eq!(
+            [
+                crate::meta::is_valid(schema),
+                crate::meta::options().is_valid(schema),
+                crate::meta::is_valid_for::<SerdeJson>(schema).expect("Meta-schema is resolvable"),
+                validator.is_valid(schema),
+                validator.evaluate(schema).is_valid(),
+            ],
+            [errors.is_empty(); 5]
+        );
+        errors
+    }
+
+    // `meta` checks each subschema against the meta-schema its own `$schema` names.
+    #[test_case(&json!({"$schema": DRAFT7, "definitions": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in draft 7")]
+    #[test_case(&json!({"$schema": DRAFT4, "definitions": {"a": {"$schema": DRAFT6, "exclusiveMinimum": 0}}}), &[] ; "valid draft 6 in draft 4")]
+    #[test_case(&json!({"$schema": DRAFT6, "definitions": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in draft 6")]
+    #[test_case(&json!({"$schema": DRAFT201909, "$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in 2019-09")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT7, "items": [{}]}}}), &[] ; "valid draft 7 in 2020-12")]
+    #[test_case(&json!({"$defs": {"a": {"$id": "https://example.com/a", "$schema": DRAFT7, "items": [{}]}}}), &[] ; "valid draft 7 with id in 2020-12")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "definitions": {"b": {"$schema": DRAFT202012, "exclusiveMinimum": 0}}}}}), &[] ; "valid 2020-12 in draft 4 in 2020-12")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}}}), &[("5 is not of type \"boolean\"", "/$defs/a/exclusiveMinimum")] ; "draft 4 in 2020-12")]
+    #[test_case(&json!({"$schema": DRAFT4, "definitions": {"a": {"$schema": DRAFT6, "contains": 5}}}), &[("5 is not of types \"boolean\", \"object\"", "/definitions/a/contains")] ; "draft 6 in draft 4")]
+    #[test_case(&json!({"$schema": DRAFT6, "definitions": {"a": {"$schema": DRAFT7, "if": 5}}}), &[("5 is not of types \"boolean\", \"object\"", "/definitions/a/if")] ; "draft 7 in draft 6")]
+    #[test_case(&json!({"$schema": DRAFT7, "properties": {"a/b": {"$schema": DRAFT201909, "minContains": -1}}}), &[("-1 is less than the minimum of 0", "/properties/a~1b/minContains")] ; "2019-09 in draft 7")]
+    #[test_case(&json!({"$schema": DRAFT201909, "allOf": [{}, {"$schema": DRAFT202012, "prefixItems": 5}]}), &[("5 is not of type \"array\"", "/allOf/1/prefixItems")] ; "2020-12 in 2019-09")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "definitions": {"b": {"$schema": DRAFT202012, "minContains": -1}}}}}), &[("-1 is less than the minimum of 0", "/$defs/a/definitions/b/minContains")] ; "2020-12 in draft 4 in 2020-12")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}, "b": {"$schema": DRAFT7, "if": 5}}, "minimum": "x"}), &[
+        ("\"x\" is not of type \"number\"", "/minimum"),
+        ("5 is not of type \"boolean\"", "/$defs/a/exclusiveMinimum"),
+        ("5 is not of types \"boolean\", \"object\"", "/$defs/b/if"),
+    ] ; "errors in every part")]
+    fn meta_checks_subschema_against_own_meta_schema(schema: &Value, expected: &[(&str, &str)]) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(message, path)| ((*message).to_owned(), (*path).to_owned()))
+            .collect();
+        assert_eq!(meta_schema_errors(schema), expected);
+        assert_eq!(crate::validator_for(schema).is_ok(), expected.is_empty());
+    }
+
+    #[test_case("$defs/a")]
+    #[test_case("additionalItems")]
+    #[test_case("additionalProperties")]
+    #[test_case("allOf/0")]
+    #[test_case("anyOf/0")]
+    #[test_case("contains")]
+    #[test_case("contentSchema")]
+    #[test_case("definitions/a")]
+    #[test_case("dependencies/a")]
+    #[test_case("dependentSchemas/a")]
+    #[test_case("else")]
+    #[test_case("if")]
+    #[test_case("items")]
+    #[test_case("items/0")]
+    #[test_case("not")]
+    #[test_case("oneOf/0")]
+    #[test_case("patternProperties/a")]
+    #[test_case("prefixItems/0")]
+    #[test_case("properties/a")]
+    #[test_case("propertyNames")]
+    #[test_case("then")]
+    #[test_case("unevaluatedItems")]
+    #[test_case("unevaluatedProperties")]
+    fn meta_finds_subschema_of_another_draft_under(place: &str) {
+        let subschema = json!({"$schema": DRAFT202012, "minContains": -1});
+        let mut schema = match place.split_once('/') {
+            Some((keyword, "0")) => json!({keyword: [subschema]}),
+            Some((keyword, name)) => json!({keyword: {name: subschema}}),
+            None => json!({place: subschema}),
+        };
+        schema["$schema"] = json!(DRAFT4);
+        assert_eq!(
+            meta_schema_errors(&schema),
+            [(
+                "-1 is less than the minimum of 0".to_owned(),
+                format!("/{place}/minContains")
+            )]
+        );
+    }
+
+    // Only a subschema that names another bundled draft is checked on its own.
+    #[test_case(&json!({"$defs": {"a": {"$schema": "https://example.com/meta", "minimum": 5}}}), &[] ; "valid under a custom meta-schema")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": "https://example.com/meta", "minimum": "x"}}}), &[("\"x\" is not of type \"number\"", "/$defs/a/minimum")] ; "invalid under a custom meta-schema")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": 5}}}), &[("5 is not of type \"string\"", "/$defs/a/$schema")] ; "not a string")]
+    #[test_case(&json!({"const": {"$schema": DRAFT4, "exclusiveMinimum": 5}}), &[] ; "in a value")]
+    #[test_case(&json!({"properties": 5}), &[("5 is not of type \"object\"", "/properties")] ; "in no subschema")]
+    #[test_case(&json!({"$defs": {"a": {"$schema": "https://json-schema.org/schema", "minimum": 5}}}), &[] ; "version-less")]
+    fn meta_checks_other_subschema_with_enclosing_schema(
+        schema: &Value,
+        expected: &[(&str, &str)],
+    ) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(message, path)| ((*message).to_owned(), (*path).to_owned()))
+            .collect();
+        assert_eq!(meta_schema_errors(schema), expected);
+    }
+
+    #[test_case(crate::draft4::meta::validate, crate::draft4::meta::is_valid, &json!({"$schema": DRAFT6, "exclusiveMinimum": 0}) ; "draft 4")]
+    #[test_case(crate::draft6::meta::validate, crate::draft6::meta::is_valid, &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}) ; "draft 6")]
+    #[test_case(crate::draft7::meta::validate, crate::draft7::meta::is_valid, &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}) ; "draft 7")]
+    #[test_case(crate::draft201909::meta::validate, crate::draft201909::meta::is_valid, &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}) ; "draft 2019-09")]
+    #[test_case(crate::draft202012::meta::validate, crate::draft202012::meta::is_valid, &json!({"$schema": DRAFT7, "items": [{}]}) ; "draft 2020-12")]
+    fn draft_meta_checks_subschema_against_own_meta_schema(
+        validate: fn(&Value) -> Result<(), ValidationError<'_>>,
+        is_valid: fn(&Value) -> bool,
+        subschema: &Value,
+    ) {
+        let schema = json!({"properties": {"a": subschema}});
+        assert_eq!(validate(&schema).map_err(|error| error.to_string()), Ok(()));
+        assert!(is_valid(&schema));
+    }
+
+    // A meta-schema of the root's own decides over the enclosing schema, which it may see with or
+    // without the subschemas of another draft.
+    #[test_case(&json!({}), &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}), &[] ; "valid subschema")]
+    #[test_case(&json!({}), &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}), &[("5 is not of type \"boolean\"", "/$defs/a/exclusiveMinimum")] ; "invalid subschema")]
+    #[test_case(&json!({"$ref": DRAFT202012}), &json!({"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}), &[] ; "accepted without the subschema")]
+    #[test_case(&json!({"properties": {"$defs": {"additionalProperties": {"required": ["$schema"]}}}}), &json!({"$schema": DRAFT4}), &[] ; "accepted as written")]
+    #[test_case(&json!({"required": ["title"]}), &json!({"$schema": DRAFT4}), &[("\"title\" is a required property", "")] ; "rejected both ways")]
+    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
+    fn meta_checks_subschema_in_custom_meta_schema(
+        meta_schema: &Value,
+        subschema: &Value,
+        expected: &[(&str, &str)],
+    ) {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(message, path)| ((*message).to_owned(), (*path).to_owned()))
+            .collect();
+        let mut meta_schema = meta_schema.clone();
+        meta_schema["$schema"] = json!(DRAFT202012);
+        let file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
+        std::fs::write(file.path(), meta_schema.to_string()).expect("Failed to write a file");
+        let uri = crate::retriever::path_to_uri(file.path());
+        let schema = json!({"$schema": uri, "$defs": {"a": subschema}});
+        assert_eq!(meta_schema_errors(&schema), expected);
+        let registry = Registry::new()
+            .add(&uri, &meta_schema)
+            .expect("Valid resource")
+            .prepare()
+            .expect("Registry builds");
+        let options = crate::meta::options().with_registry(&registry);
+        assert_eq!(options.is_valid(&schema), expected.is_empty());
+        assert_eq!(options.validate(&schema).is_ok(), expected.is_empty());
+    }
+
+    // The units of a subschema of another draft follow those of the enclosing schema.
+    #[test]
+    fn meta_evaluate_reports_subschema_at_own_location() {
+        let schema =
+            json!({"$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}}});
+        let validator = crate::meta::validator_for(&schema).expect("Meta-schema is resolvable");
+        let evaluation = validator.evaluate(&schema);
+        let errors: Vec<_> = evaluation
+            .iter_errors()
+            .map(|entry| {
+                (
+                    entry.error.to_string(),
+                    entry.instance_location.to_string(),
+                    entry.schema_location.to_string(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            errors,
+            [(
+                "5 is not of type \"boolean\"".to_owned(),
+                "/$defs/a/exclusiveMinimum".to_owned(),
+                "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type"
+                    .to_owned()
+            )]
+        );
+        let units: Vec<_> = evaluation
+            .root()
+            .children()
+            .filter(|unit| unit.schema_location().starts_with(DRAFT4))
+            .map(|unit| (unit.instance_location().to_string(), unit.valid()))
+            .collect();
+        assert_eq!(units, [("/$defs/a".to_owned(), false)]);
+    }
+
+    // `required` holds valid items only, which `evaluate` stores together
+    #[test]
+    fn meta_evaluate_reports_every_item_in_subschema_of_another_draft() {
+        let subschema = json!({"$schema": DRAFT4, "required": ["b", "c", "d"]});
+        let schema = json!({"$defs": {"a": subschema}});
+        let units = |schema: &Value| {
+            let validator = crate::meta::validator_for(schema).expect("Meta-schema is resolvable");
+            let list = serde_json::to_value(validator.evaluate(schema).list())
+                .expect("Output is serializable");
+            list["details"].as_array().expect("Units").clone()
+        };
+        let expected: Vec<_> = units(&subschema)
+            .into_iter()
+            .map(|mut unit| {
+                let location = unit["instanceLocation"].as_str().expect("Location");
+                unit["instanceLocation"] = json!(format!("/$defs/a{location}"));
+                unit
+            })
+            .collect();
+        let actual: Vec<_> = units(&schema)
+            .into_iter()
+            .filter(|unit| {
+                unit["schemaLocation"]
+                    .as_str()
+                    .is_some_and(|location| location.starts_with(DRAFT4))
+            })
+            .collect();
+        assert_eq!(actual, expected);
     }
 
     // The error points at the offending keyword inside the subschema.

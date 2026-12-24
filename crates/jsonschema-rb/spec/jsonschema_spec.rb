@@ -972,6 +972,67 @@ RSpec.describe JSONSchema::Meta do
     end
   end
 
+  describe "with a subschema of another draft" do
+    let(:draft4) { "http://json-schema.org/draft-04/schema#" }
+    let(:valid) do
+      { "$schema" => "http://json-schema.org/draft-07/schema#",
+        "definitions" => { "a" => { "$schema" => draft4, "minimum" => 0, "exclusiveMinimum" => true } } }
+    end
+    let(:invalid) { { "$defs" => { "a" => { "$schema" => draft4, "exclusiveMinimum" => 5 } } } }
+    let(:registry) { JSONSchema::Registry.new([["https://example.com/other", {}]]) }
+
+    it "accepts one its own meta-schema accepts" do
+      [valid, JSON.generate(valid)].each do |schema|
+        expect(JSONSchema::Meta.valid?(schema)).to be true
+        expect(JSONSchema::Meta.validate!(schema)).to be_nil
+        expect(JSONSchema::Meta.valid?(schema, registry: registry)).to be true
+        expect(JSONSchema::Meta.validate!(schema, registry: registry)).to be_nil
+      end
+    end
+
+    it "rejects one its own meta-schema rejects" do
+      [invalid, JSON.generate(invalid)].each do |schema|
+        [{}, { registry: registry }].each do |options|
+          expect(JSONSchema::Meta.valid?(schema, **options)).to be false
+          expect { JSONSchema::Meta.validate!(schema, **options) }
+            .to raise_error(JSONSchema::ValidationError, '5 is not of type "boolean"') { |error|
+              expect(error.instance_path).to eq(["$defs", "a", "exclusiveMinimum"])
+            }
+        end
+      end
+    end
+
+    it "raises TypeError for a value in it that has no JSON form" do
+      schema = { "$defs" => { "a" => { "$schema" => draft4, "x-vendor" => Object.new } } }
+      expect { JSONSchema::Meta.valid?(schema) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+      expect { JSONSchema::Meta.validate!(schema) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+    end
+  end
+
+  [
+    ["http://json-schema.org/draft-04/schema#", 1, '1 is not of type "boolean"'],
+    ["http://json-schema.org/draft-06/schema#", true, 'true is not of type "number"'],
+    ["https://json-schema.org/draft/2019-09/schema", true, 'true is not of type "number"']
+  ].each do |draft, exclusive_minimum, message|
+    it "checks a schema against the meta-schema of #{draft}" do
+      schema = { "$schema" => draft, "minimum" => 0 }
+      expect(JSONSchema::Meta.valid?(schema)).to be true
+      expect(JSONSchema::Meta.validate!(schema)).to be_nil
+      schema["exclusiveMinimum"] = exclusive_minimum
+      expect(JSONSchema::Meta.valid?(schema)).to be false
+      expect { JSONSchema::Meta.validate!(schema) }
+        .to raise_error(JSONSchema::ValidationError, message) { |error|
+          expect(error.instance_path).to eq(["exclusiveMinimum"])
+        }
+    end
+  end
+
+  it "rejects a schema that contains itself" do
+    schema = { "type" => "unknown" }
+    schema["properties"] = { "a" => schema }
+    expect(JSONSchema::Meta.valid?(schema)).to be false
+  end
+
   # The schema is read in place, so a value the meta-schema never looks at needs no JSON form.
   describe "reading the schema in place" do
     let(:schema) { { "type" => "string", "x-vendor" => Object.new } }
