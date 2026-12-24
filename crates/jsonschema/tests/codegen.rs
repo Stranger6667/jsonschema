@@ -312,6 +312,29 @@ fn test_one_of_multiple_valid_error_context_matches_runtime() {
     );
 }
 
+#[jsonschema::validator(schema = r#"{"type": "object", "properties": {"child": {"$ref": ""}}}"#)]
+struct EmptyReferenceValidator;
+
+#[test]
+fn test_empty_reference_matches_runtime() {
+    let schema = serde_json::json!({
+        "type": "object",
+        "properties": {"child": {"$ref": ""}}
+    });
+    let instance = serde_json::json!({"child": {"child": 1}});
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+
+    assert_error_parity(
+        &EmptyReferenceValidator::validate(&instance).expect_err("invalid instance"),
+        &runtime.validate(&instance).expect_err("invalid instance"),
+    );
+    assert_iter_errors_parity(
+        EmptyReferenceValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
 #[jsonschema::validator(
     schema = r#"{"$id": "http://example.com/root", "anyOf": [{"maxLength": 0}, {"minLength": 5}]}"#
 )]

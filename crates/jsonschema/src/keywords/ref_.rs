@@ -360,11 +360,6 @@ fn compile_reference_validator<'a, F: Json>(
     reference: &str,
     keyword: &str,
 ) -> Option<CompilationResult<'a, F>> {
-    // An empty reference ("" per RFC 3986) targets the enclosing resource - skip to avoid
-    // infinite recursion.
-    if reference.is_empty() {
-        return None;
-    }
     let dynamic = keyword == "$dynamicRef";
     let ((alias, ref_target_base), resolved) =
         match ctx.resolve_ref_target(reference, dynamic, extract_ref_target_base) {
@@ -1802,6 +1797,80 @@ mod tests {
         // Should compile without error and validate without stack overflow
         let validator = crate::validator_for(&schema).expect("Should compile");
         assert!(validator.is_valid(&instance));
+    }
+
+    #[test_case("http://json-schema.org/draft-04/schema#", "$ref"; "draft 4")]
+    #[test_case("http://json-schema.org/draft-06/schema#", "$ref"; "draft 6")]
+    #[test_case("http://json-schema.org/draft-07/schema#", "$ref"; "draft 7")]
+    #[test_case("https://json-schema.org/draft/2019-09/schema", "$ref"; "draft 2019 09")]
+    #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef"; "recursive ref")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema", "$ref"; "draft 2020 12")]
+    #[test_case("https://json-schema.org/draft/2020-12/schema", "$dynamicRef"; "dynamic ref")]
+    fn empty_reference_names_the_document(meta_schema: &str, keyword: &str) {
+        let schema = json!({
+            "$schema": meta_schema,
+            "type": "object",
+            "properties": {"child": {keyword: ""}}
+        });
+        let validator = crate::validator_for(&schema).expect("schema builds");
+        assert!(validator.is_valid(&json!({"child": {"child": {}}})));
+        let instance = json!({"child": {"child": 1}});
+        assert!(!validator.is_valid(&instance));
+        let error = validator.validate(&instance).expect_err("rejected");
+        assert_eq!(error.to_string(), r#"1 is not of type "object""#);
+        assert_eq!(error.instance_path().as_str(), "/child/child");
+        assert_eq!(error.schema_path().as_str(), "/type");
+        assert_eq!(
+            error.evaluation_path().as_str(),
+            format!("/properties/child/{keyword}/properties/child/{keyword}/type")
+        );
+    }
+
+    #[test_case(
+        &json!({
+            "required": ["child"],
+            "properties": {
+                "child": {
+                    "$id": "http://example.com/child",
+                    "properties": {"child": {"$ref": ""}, "name": {"type": "string"}}
+                }
+            }
+        }),
+        &json!({"child": {"child": {"name": "a"}}}),
+        &json!({"child": {"child": {"name": 1}}});
+        "embedded resource"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "urn:example:root",
+            "properties": {"child": {"$ref": ""}, "name": {"type": "string"}}
+        }),
+        &json!({"child": {"name": "a"}}),
+        &json!({"child": {"name": 1}});
+        "urn"
+    )]
+    #[test_case(
+        &json!({"properties": {"child": {"$ref": "", "required": ["name"]}}}),
+        &json!({"child": {"name": 1}}),
+        &json!({"child": {"name": 1, "child": {}}});
+        "beside other keywords"
+    )]
+    #[test_case(
+        &json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {
+                "child": {"$ref": "", "required": ["name"]},
+                "name": {"type": "string"}
+            }
+        }),
+        &json!({"child": {}}),
+        &json!({"child": {"name": 1}});
+        "beside ignored keywords"
+    )]
+    fn empty_reference_validates(schema: &Value, valid: &Value, invalid: &Value) {
+        let validator = crate::validator_for(schema).expect("schema builds");
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
     }
 
     struct IndirectExternalRetrieve;
