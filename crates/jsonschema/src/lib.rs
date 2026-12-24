@@ -1519,6 +1519,8 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
 /// Draft 4/6/7 use `definitions`; Draft 2019-09/2020-12 use `$defs`.
 /// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`: it
 /// points at that `$id`.
+/// An embedded Draft 4, 6 or 7 document that is a `$ref` holds it, with the keywords beside it,
+/// under `allOf`, and references to those keywords point there.
 /// An embedded resource of another draft gets both `id` and `$id`, so the root's draft finds
 /// it too.
 ///

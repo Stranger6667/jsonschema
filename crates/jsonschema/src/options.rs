@@ -691,6 +691,8 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// Draft 2019-09/2020-12). The bundled document validates identically.
     /// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`:
     /// it points at that `$id`.
+    /// An embedded Draft 4, 6 or 7 document that is a `$ref` holds it, with the keywords beside it,
+    /// under `allOf`, and references to those keywords point there.
     ///
     /// An embedded resource of another draft has both `id` and `$id`, so its own draft and
     /// the root's both find it.

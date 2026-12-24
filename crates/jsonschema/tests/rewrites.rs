@@ -910,19 +910,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Bundle,
-        reason: "a Draft 4-7 document that is a `$ref` gets an identifier beside it, which is ignored",
-        covers: |rewrite| {
-            rewrite.document().is_some_and(|document| {
-                document.get("$ref").is_some()
-                    && document["$schema"]
-                        .as_str()
-                        .map_or(rewrite.draft < Draft::Draft201909, |uri| uri.contains("draft-0"))
-            })
-        },
-        failures: [153, 159, 150, 23, 24],
-    },
-    KnownFailure {
-        operation: Operation::Bundle,
         reason: "a custom meta-schema is left out",
         covers: |rewrite| rewrite.has_custom_meta_schema(),
         failures: [0, 0, 0, 99, 109],

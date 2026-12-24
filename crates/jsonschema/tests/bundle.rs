@@ -1385,7 +1385,6 @@ fn test_bundle_keeps_a_definition_that_is_the_referenced_resource(root: &Value) 
     assert_bundle_parity(root, &resources, &[json!(1)], &[json!("a")]);
 }
 
-// Drafts 4-7 ignore `$id` beside `$ref`
 #[test_case(&json!({}); "own name")]
 #[test_case(&json!({"https://example.com/total": {"type": "string"}}); "new name")]
 fn test_bundle_of_a_bundle_embeds_no_second_copy_of_a_resource_that_is_a_reference(
@@ -1409,6 +1408,341 @@ fn test_bundle_of_a_bundle_embeds_no_second_copy_of_a_resource_that_is_a_referen
     assert_eq!(
         try_bundle_with_resources(&bundled, &resources).expect("bundle failed"),
         bundled
+    );
+}
+
+const TOTAL_URI: &str = "https://example.com/total";
+
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$ref": COUNT_URI}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI}]});
+    "draft 7"
+)]
+#[test_case(
+    DRAFT_4,
+    &json!({"$schema": DRAFT_4, "$ref": COUNT_URI}),
+    &json!({"$schema": DRAFT_4, "id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI}]});
+    "draft 4"
+)]
+#[test_case(
+    "http://json-schema.org/draft-06/schema#",
+    &json!({"$schema": "http://json-schema.org/draft-06/schema#", "$ref": COUNT_URI}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-06/schema#",
+        "$id": TOTAL_URI,
+        "allOf": [{"$ref": COUNT_URI}]
+    });
+    "draft 6"
+)]
+#[test_case(
+    DRAFT_202012,
+    &json!({"$schema": DRAFT_7, "$ref": COUNT_URI}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI}]});
+    "draft 7 in draft 2020-12"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_4, "$ref": COUNT_URI}),
+    &json!({"$schema": DRAFT_4, "id": TOTAL_URI, "$id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI}]});
+    "draft 4 in draft 7"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$ref": "count"}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "allOf": [{"$ref": "count"}]});
+    "relative reference"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$ref": "#/definitions/count", "definitions": {"count": {"type": "integer"}}}),
+    &json!({
+        "$schema": DRAFT_7,
+        "$id": TOTAL_URI,
+        "allOf": [{"$ref": "#/definitions/count"}],
+        "definitions": {"count": {"type": "integer"}}
+    });
+    "reference to its definition"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({
+        "$schema": DRAFT_7,
+        "$ref": "#/$defs/count",
+        "$defs": {"count": {"$ref": "#/$defs/integer"}, "integer": {"type": "integer"}}
+    }),
+    &json!({
+        "$schema": DRAFT_7,
+        "$id": TOTAL_URI,
+        "allOf": [{
+            "$ref": "#/allOf/0/$defs/count",
+            "$defs": {"count": {"$ref": "#/allOf/0/$defs/integer"}, "integer": {"type": "integer"}}
+        }]
+    });
+    "reference under a keyword without subschemas"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$id": "https://example.com/other/", "$ref": "count", "minimum": 5, "if": true, "then": false}),
+    &json!({
+        "$schema": DRAFT_7,
+        "$id": TOTAL_URI,
+        "allOf": [{"$ref": "count", "minimum": 5, "if": true, "then": false}]
+    });
+    "ignored keywords"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_7, "$id": "#total", "$ref": COUNT_URI}),
+    &json!({"$schema": DRAFT_7, "$id": TOTAL_URI, "allOf": [{"$ref": COUNT_URI}]});
+    "ignored anchor"
+)]
+#[test_case(
+    DRAFT_7,
+    &json!({"$schema": DRAFT_202012, "$ref": COUNT_URI, "minimum": 0}),
+    &json!({"$schema": DRAFT_202012, "$id": TOTAL_URI, "$ref": COUNT_URI, "minimum": 0});
+    "draft 2020-12 in draft 7"
+)]
+fn test_bundle_embeds_resource_that_is_a_reference(
+    dialect: &str,
+    resource: &Value,
+    embedded: &Value,
+) {
+    let root = json!({"$schema": dialect, "allOf": [{"$ref": TOTAL_URI}]});
+    let resources = [
+        (TOTAL_URI, resource.clone()),
+        (COUNT_URI, json!({"$schema": dialect, "type": "integer"})),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    let definitions = if dialect == DRAFT_202012 {
+        "$defs"
+    } else {
+        "definitions"
+    };
+    assert_eq!(&bundled[definitions][TOTAL_URI], embedded);
+    assert_eq!(
+        try_bundle_with_resources(&bundled, &resources).expect("bundle failed"),
+        bundled
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
+}
+
+#[test_case(
+    "https://example.com/total#/properties/size",
+    "https://example.com/total#/allOf/0/properties/size";
+    "keyword beside the reference"
+)]
+#[test_case(
+    "total#/properties/size",
+    "total#/allOf/0/properties/size";
+    "relative reference"
+)]
+#[test_case(
+    "https://example.com/total#/allOf/1",
+    "https://example.com/total#/allOf/0/allOf/1";
+    "branch beside the reference"
+)]
+#[test_case(
+    "https://example.com/total#/not",
+    "https://example.com/total#/allOf/0/not";
+    "keyword that is the target"
+)]
+#[test_case(
+    "https://example.com/total#/definitions/size",
+    "https://example.com/total#/definitions/size";
+    "definition"
+)]
+#[test_case(
+    "https://example.com/total#/definitions/local",
+    "https://example.com/total#/definitions/local";
+    "local reference in a definition"
+)]
+#[test_case(
+    "https://example.com/total#/%64efinitions/size",
+    "https://example.com/total#/%64efinitions/size";
+    "percent-encoded definition"
+)]
+#[test_case(
+    "https://example.com/total#/components/size",
+    "https://example.com/total#/allOf/0/components/size";
+    "keyword without subschemas"
+)]
+#[test_case(
+    "https://example.com/total#/%24defs/size",
+    "https://example.com/total#/allOf/0/%24defs/size";
+    "percent-encoded keyword without subschemas"
+)]
+fn test_bundle_points_reference_at_a_keyword_that_moves_with_the_reference_beside_it(
+    reference: &str,
+    expected: &str,
+) {
+    let size = json!({"type": "string"});
+    let root = json!({
+        "$schema": DRAFT_7,
+        "$id": "https://example.com/root",
+        "properties": {"value": {"$ref": reference}}
+    });
+    let resources = [
+        (
+            TOTAL_URI,
+            json!({
+                "$schema": DRAFT_7,
+                "$ref": COUNT_URI,
+                "properties": {"size": size, "local": {"$ref": "#/not"}},
+                "allOf": [true, size],
+                "not": size,
+                "definitions": {"size": size, "local": {"$ref": "#/properties/size"}},
+                "components": {"size": size},
+                "$defs": {"size": size}
+            }),
+        ),
+        (COUNT_URI, json!({"$schema": DRAFT_7, "type": "integer"})),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(bundled["properties"]["value"]["$ref"], json!(expected));
+    assert_eq!(
+        bundled["definitions"][TOTAL_URI],
+        json!({
+            "$schema": DRAFT_7,
+            "$id": TOTAL_URI,
+            "allOf": [{
+                "$ref": COUNT_URI,
+                "properties": {"size": size, "local": {"$ref": "#/allOf/0/not"}},
+                "allOf": [true, size],
+                "not": size,
+                "components": {"size": size},
+                "$defs": {"size": size}
+            }],
+            "definitions": {"size": size, "local": {"$ref": "#/allOf/0/properties/size"}}
+        })
+    );
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"value": "a"})],
+        &[json!({"value": 1})],
+    );
+}
+
+#[test]
+fn test_bundle_of_a_reference_gives_the_annotations_of_the_schema() {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+    let resources = [
+        (
+            TOTAL_URI,
+            json!({"$schema": DRAFT_7, "$ref": COUNT_URI, "title": "Total", "x-unit": "items"}),
+        ),
+        (
+            COUNT_URI,
+            json!({"$schema": DRAFT_7, "type": "integer", "title": "Count"}),
+        ),
+    ];
+    let annotations = |validator: &jsonschema::Validator| -> Vec<Value> {
+        validator
+            .evaluate(&json!(1))
+            .iter_annotations()
+            .map(|entry| entry.annotations.value().clone())
+            .collect()
+    };
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+    let validator = jsonschema::validator_for(&bundled).expect("bundled compile failed");
+
+    assert_eq!(
+        annotations(&validator_with_resources(&root, &resources)),
+        [json!({"title": "Count"})]
+    );
+    assert_eq!(annotations(&validator), [json!({"title": "Count"})]);
+}
+
+#[test]
+fn test_bundle_keeps_references_at_a_keyword_beside_the_reference_of_the_root() {
+    let root = json!({
+        "$schema": DRAFT_7,
+        "$ref": TOTAL_URI,
+        "properties": {"size": {"type": "string"}, "local": {"$ref": "#/properties/size"}},
+        "definitions": {}
+    });
+    let total = json!({
+        "$schema": DRAFT_7,
+        "properties": {"value": {"$ref": format!("{TEST_ROOT_URI}#/properties/size")}}
+    });
+    let resources = [(TOTAL_URI, total.clone()), (TEST_ROOT_URI, root.clone())];
+
+    let bundled = jsonschema::options()
+        .with_registry(&registry_from_resources(&resources))
+        .with_base_uri(TEST_ROOT_URI)
+        .bundle(&root)
+        .expect("bundle failed");
+
+    let mut expected = root;
+    expected["definitions"][TOTAL_URI] = total;
+    expected["definitions"][TOTAL_URI]["$id"] = json!(TOTAL_URI);
+    assert_eq!(bundled, expected);
+}
+
+#[test]
+fn test_bundle_embeds_resources_that_are_references_and_lead_to_each_other() {
+    let root = json!({"$schema": DRAFT_7, "allOf": [{"$ref": TOTAL_URI}]});
+    let resources = [
+        (
+            TOTAL_URI,
+            json!({
+                "$schema": DRAFT_7,
+                "$ref": COUNT_URI,
+                "properties": {"size": {"type": "string"}}
+            }),
+        ),
+        (
+            COUNT_URI,
+            json!({
+                "$schema": DRAFT_7,
+                "$ref": "#/definitions/count",
+                "definitions": {"count": {
+                    "type": ["integer", "object"],
+                    "properties": {"next": {"$ref": TOTAL_URI}, "size": {"$ref": "total#/properties/size"}}
+                }}
+            }),
+        ),
+    ];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled["definitions"],
+        json!({
+            TOTAL_URI: {
+                "$schema": DRAFT_7,
+                "$id": TOTAL_URI,
+                "allOf": [{"$ref": COUNT_URI, "properties": {"size": {"type": "string"}}}]
+            },
+            COUNT_URI: {
+                "$schema": DRAFT_7,
+                "$id": COUNT_URI,
+                "allOf": [{"$ref": "#/definitions/count"}],
+                "definitions": {"count": {
+                    "type": ["integer", "object"],
+                    "properties": {
+                        "next": {"$ref": TOTAL_URI},
+                        "size": {"$ref": "total#/allOf/0/properties/size"}
+                    }
+                }}
+            }
+        })
+    );
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!(1), json!({"next": {"next": 1}}), json!({"size": "a"})],
+        &[
+            json!("a"),
+            json!({"next": {"next": "a"}}),
+            json!({"size": 1}),
+        ],
     );
 }
 

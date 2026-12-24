@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
 - `dereference` leaving references beside a circular `$ref` in place.
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
 - `dereference` reading a nested schema that declares another draft in `$schema` by the rules of the draft around it.
