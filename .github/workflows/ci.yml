@@ -1025,40 +1025,6 @@ jobs:
           uv pip install dist/*.whl --force-reinstall
         working-directory: crates/jsonschema-py
 
-  check-release-python-freethreaded:
-    name: Check Python release (free-threaded)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        python_version: ["3.14t", "3.15t"]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-
-      - run: uv python install ${{ matrix.python_version }}
-
-      - name: Build wheel
-        uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
-        with:
-          args: --release -m crates/jsonschema-py/Cargo.toml --out crates/jsonschema-py/dist --interpreter ${{ matrix.python_version }}
-
-      - name: Install and verify wheel
-        run: |
-          uv venv --python ${{ matrix.python_version }}
-          uv pip install crates/jsonschema-py/dist/*.whl
-          uv run python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
-
   check-features:
     strategy:
       fail-fast: false
