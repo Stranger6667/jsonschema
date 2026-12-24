@@ -143,9 +143,9 @@ jobs:
         run: cargo test --no-fail-fast --manifest-path crates/jsonschema-unified-serde-json/Cargo.toml
 
       # Every other job enabling `jsonb` or `json-text` also enables `arbitrary-precision`. The feature
-      # set rebuilds `jsonschema` from scratch and nothing in it is platform-specific, so Windows skips it.
+      # set rebuilds `jsonschema` from scratch and nothing in it is platform-specific, so only Linux runs it.
       - name: Test jsonschema with jsonb and json-text, without arbitrary-precision
-        if: runner.os != 'Windows'
+        if: runner.os == 'Linux'
         run: cargo test --no-fail-fast -p jsonschema --features jsonb,json-text,macros --test jsonb --test suite
 
   test-cross:
