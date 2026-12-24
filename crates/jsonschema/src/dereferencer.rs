@@ -187,7 +187,8 @@ fn walk(
                             }
                         }
                         if let Some(Value::Array(all_of)) = siblings.get_mut("allOf") {
-                            all_of.insert(0, target);
+                            // Last, so that references to the other branches still find them
+                            all_of.push(target);
                         } else {
                             siblings.insert("allOf".to_string(), Value::Array(vec![target]));
                         }

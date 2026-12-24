@@ -979,12 +979,6 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
     },
     KnownFailure {
         operation: Operation::Dereference,
-        reason: "inlining into `allOf` moves the branches that references name",
-        covers: |rewrite| rewrite.form == Form::RecursiveBranch,
-        failures: [0, 0, 0, 311, 322],
-    },
-    KnownFailure {
-        operation: Operation::Dereference,
         reason: "definitions beside a Draft 4-7 `$ref` give way to those of its target",
         covers: |rewrite| {
             rewrite.form == Form::LocalRecursive
@@ -1003,7 +997,7 @@ const KNOWN_FAILURES: &[KnownFailure] = &[
         operation: Operation::Dereference,
         reason: "a `$dynamicRef` or `$dynamicAnchor` is inlined into a resource it does not belong to",
         covers: |rewrite| rewrite.suite_schema_uses("$dynamicRef") || rewrite.suite_schema_uses("$dynamicAnchor"),
-        failures: [0, 0, 0, 0, 137],
+        failures: [0, 0, 0, 0, 136],
     },
 ];
 
