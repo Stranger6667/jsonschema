@@ -1233,12 +1233,7 @@ impl CanonicalSchema {
         let document = Self::combined_document(merged, &inner, definitions);
         // Formats and content keywords two resources read under different drafts may have met on one
         // string, which no single draft asserting them reads as the string holds them.
-        if !iter::once(&inner)
-            .chain(document.definitions.values())
-            .all(|schema| {
-                emit::strings_have_an_asserting_draft(schema, self.draft, self.validate_formats)
-            })
-        {
+        if !self.can_write_strings_of(&inner, &document.definitions) {
             return Err(CanonicalizationError::UnsupportedResult);
         }
         let inner = if merged.root_as_pointer && is_root_pointer(&inner) {
@@ -1566,6 +1561,10 @@ impl CanonicalSchema {
         // would emit unreferenced definitions and block combination with other documents.
         let mut definitions = (*self.document.definitions).clone();
         parse::prune_unreachable_definitions(&inner, &mut definitions);
+        // The formats of two branches read under different drafts meet on one string here.
+        if !self.can_write_strings_of(&inner, &definitions) {
+            return Err(CanonicalizationError::UnsupportedResult);
+        }
         let local = narrowed(&self.document.local, &definitions);
         Ok(Self::new(
             inner,
@@ -1657,6 +1656,13 @@ impl CanonicalSchema {
             .reading_integers(self.integers)
             .ignoring_unknown_formats(self.ignore_unknown_formats)
             .resolving(Arc::clone(definitions), cyclic)
+    }
+
+    /// Whether a form of this schema's draft can write each string of `inner` and `definitions`.
+    fn can_write_strings_of(&self, inner: &Schema, definitions: &DefinitionMap) -> bool {
+        iter::once(inner).chain(definitions.values()).all(|schema| {
+            emit::strings_have_an_asserting_draft(schema, self.draft, self.validate_formats)
+        })
     }
 
     /// Whether this schema's draft has a keyword for everything the schema and the definitions it
