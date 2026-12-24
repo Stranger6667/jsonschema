@@ -529,12 +529,14 @@ fn number_of(value: VALUE) -> Option<Number> {
     }
 }
 
-fn to_json(value: VALUE, depth: u16) -> Value {
+/// `None` past the depth limit, whose error outranks any result. A value that contains itself twice
+/// has 2^255 more nodes to visit there.
+fn to_json(value: VALUE, depth: u16) -> Option<Value> {
     if depth >= RECURSION_LIMIT {
         record_depth();
-        return Value::Null;
+        return None;
     }
-    match value_kind(value) {
+    let value = match value_kind(value) {
         Kind::Null => Value::Null,
         Kind::True => Value::Bool(true),
         Kind::False => Value::Bool(false),
@@ -542,11 +544,14 @@ fn to_json(value: VALUE, depth: u16) -> Value {
             number_of(value).map_or(Value::Null, Value::Number)
         }
         Kind::Str | Kind::Symbol => Value::String(text_of(value).unwrap_or_default().to_owned()),
-        Kind::Array => Value::Array(
-            raw_elements(value)
-                .map(|element| to_json(element, depth + 1))
-                .collect(),
-        ),
+        Kind::Array => {
+            let source = raw_elements(value);
+            let mut elements = Vec::with_capacity(source.size_hint().0);
+            for element in source {
+                elements.push(to_json(element, depth + 1)?);
+            }
+            Value::Array(elements)
+        }
         Kind::Hash => {
             let mut map = Map::new();
             for (key, element) in raw_members(value).iter() {
@@ -554,7 +559,7 @@ fn to_json(value: VALUE, depth: u16) -> Value {
                     record_unusable_key(key);
                     continue;
                 };
-                map.insert(name.to_owned(), to_json(element, depth + 1));
+                map.insert(name.to_owned(), to_json(element, depth + 1)?);
             }
             Value::Object(map)
         }
@@ -562,7 +567,8 @@ fn to_json(value: VALUE, depth: u16) -> Value {
             record_unsupported(value);
             Value::Null
         }
-    }
+    };
+    Some(value)
 }
 
 fn raw_elements(value: VALUE) -> impl Iterator<Item = VALUE> {
@@ -959,7 +965,7 @@ impl<'a> Node<'a, Magnus> for RbNode<'a> {
     }
 
     fn to_value(&self) -> Cow<'a, Value> {
-        Cow::Owned(to_json(self.value, 0))
+        Cow::Owned(to_json(self.value, 0).unwrap_or_default())
     }
 
     fn identity(&self) -> Option<NodeIdentity> {
@@ -1268,14 +1274,15 @@ impl Eq for HashedElement {}
 
 impl Hash for HashedElement {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        hash_node(self.value(), state, 0);
+        let _ = hash_node(self.value(), state, 0);
     }
 }
 
-fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) {
+/// Breaks past the depth limit, as `to_json` does.
+fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) -> ControlFlow<()> {
     if depth >= RECURSION_LIMIT {
         record_depth();
-        return;
+        return ControlFlow::Break(());
     }
     match value_kind(value) {
         Kind::Null => state.write_u32(3_221_225_473),
@@ -1287,7 +1294,7 @@ fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) {
         Kind::Array => {
             3u8.hash(state);
             for element in raw_elements(value) {
-                hash_node(element, state, depth + 1);
+                hash_node(element, state, depth + 1)?;
             }
         }
         Kind::Hash => {
@@ -1296,20 +1303,21 @@ fn hash_node<H: Hasher>(value: VALUE, state: &mut H, depth: u16) {
             for (key, element) in raw_members(value).iter() {
                 let mut member = AHasher::default();
                 text_of(key).unwrap_or_default().hash(&mut member);
-                hash_node(element, &mut member, depth + 1);
+                hash_node(element, &mut member, depth + 1)?;
                 combined ^= member.finish();
             }
             state.write_u64(combined);
         }
         _ => {
             let Some(number) = number_of(value) else {
-                return;
+                return ControlFlow::Continue(());
             };
             if let Some(number) = number.as_f64() {
                 crate::unique::number_bits(number).hash(state);
             }
         }
     }
+    ControlFlow::Continue(())
 }
 
 // Needs a real interpreter, which only `magnus-tests` links in.

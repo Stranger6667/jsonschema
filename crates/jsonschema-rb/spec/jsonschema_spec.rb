@@ -766,6 +766,34 @@ RSpec.describe JSONSchema::ValidationError do
         expect { JSONSchema.each_error(schema, { "a" => value }).to_a }.to raise_error(error, message)
       end
     end
+
+    # A value that contains itself twice would take 2^255 visits; the second member here only counts
+    # them, as every read of a `BigDecimal` calls `to_s`.
+    {
+      "an array" => ->(member) { [].tap { |array| array.push(array, member) } },
+      "a hash" => ->(member) { {}.tap { |hash| hash.merge!("a" => hash, "b" => member) } }
+    }.each do |label, build|
+      {
+        "in an error" => [{ "type" => "string" }, ->(value) { value }],
+        "hashed" => [{ "uniqueItems" => true }, ->(value) { [*0...16, value] }]
+      }.each do |place, (schema, wrap)|
+        {
+          "validate!" => ->(instance) { JSONSchema.validate!(schema, instance) },
+          "each_error" => ->(instance) { JSONSchema.each_error(schema, instance).to_a },
+          "evaluate" => ->(instance) { JSONSchema.evaluate(schema, instance).list }
+        }.each do |method, check|
+          it "reads no member of #{label} #{place} past the depth limit in #{method}" do
+            instance = wrap.call(build.call(BigDecimal("1.5")))
+            reads = 0
+            trace = TracePoint.new(:c_call) { |call| reads += 1 if call.defined_class == BigDecimal }
+            trace.enable do
+              expect { check.call(instance) }.to raise_error(ArgumentError, "Exceeded maximum nesting depth (255)")
+            end
+            expect(reads).to eq(0)
+          end
+        end
+      end
+    end
   end
 
   describe "#==" do
