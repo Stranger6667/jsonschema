@@ -230,6 +230,7 @@ fn is_literal_char(b: u8) -> bool {
     )
 }
 
+/// Whether `pointer` is a valid `json-pointer`.
 #[must_use]
 pub fn is_valid_json_pointer(pointer: &str) -> bool {
     if pointer.is_empty() {
@@ -246,6 +247,7 @@ pub fn is_valid_json_pointer(pointer: &str) -> bool {
     is_valid_json_pointer_impl(chars)
 }
 
+/// Whether `s` is a valid `relative-json-pointer`.
 #[must_use]
 pub fn is_valid_relative_json_pointer(s: &str) -> bool {
     let mut chars = s.chars();
@@ -297,6 +299,7 @@ fn is_valid_json_pointer_impl<I: Iterator<Item = char>>(chars: I) -> bool {
     !escaped
 }
 
+/// Whether `date` is a valid `date`.
 #[must_use]
 pub fn is_valid_date(date: &str) -> bool {
     if date.len() != 10 {
@@ -421,6 +424,7 @@ macro_rules! handle_offset {
     }};
 }
 
+/// Whether `time` is a valid `time`.
 #[must_use]
 pub fn is_valid_time(time: &str) -> bool {
     let bytes = time.as_bytes();
@@ -478,6 +482,7 @@ pub fn is_valid_time(time: &str) -> bool {
     }
 }
 
+/// Whether `datetime` is a valid `date-time`.
 #[must_use]
 pub fn is_valid_datetime(datetime: &str) -> bool {
     let Some(t_pos) = datetime.bytes().position(|b| b == b'T' || b == b't') else {
@@ -620,6 +625,7 @@ fn is_valid_ascii_hostname(hostname: &str) -> bool {
     validate_hostname_label(&hostname_bytes[label_start..])
 }
 
+/// Whether `hostname` is a valid `hostname` as Drafts 4 and 6 define it, without checking Punycode labels.
 #[must_use]
 pub fn is_valid_hostname_rfc1034(hostname: &str) -> bool {
     is_valid_ascii_hostname(hostname)
@@ -710,6 +716,8 @@ fn decode_punycode(input: &str) -> Option<String> {
     Some(output.into_iter().collect())
 }
 
+/// Whether `hostname` is a valid `hostname`.
+///
 /// # Panics
 ///
 /// Panics if a punycode label contains non-UTF-8 bytes, which cannot happen
@@ -892,6 +900,7 @@ fn validate_unicode_label(label: &str) -> bool {
         || (has_arabic_indic_digits && has_extended_arabic_indic_digits))
 }
 
+/// Whether `hostname` is a valid `idn-hostname`.
 #[cfg(feature = "idna")]
 #[must_use]
 pub fn is_valid_idn_hostname(hostname: &str) -> bool {
@@ -927,6 +936,7 @@ fn unit_index(units: &[u8], unit: u8) -> Option<usize> {
     units.iter().position(|&u| u == unit)
 }
 
+/// Whether `duration` is a valid `duration`.
 #[must_use]
 pub fn is_valid_duration(duration: &str) -> bool {
     let bytes = duration.as_bytes();
@@ -1024,37 +1034,44 @@ pub fn is_valid_duration(duration: &str) -> bool {
     !(has_time_h && has_time_s && !has_time_m)
 }
 
+/// Whether `ip` is a valid `ipv4`.
 #[must_use]
 pub fn is_valid_ipv4(ip: &str) -> bool {
     Ipv4Addr::from_str(ip).is_ok()
 }
 
+/// Whether `ip` is a valid `ipv6`.
 #[must_use]
 pub fn is_valid_ipv6(ip: &str) -> bool {
     Ipv6Addr::from_str(ip).is_ok()
 }
 
+/// Whether `iri` is a valid `iri`.
 #[must_use]
 pub fn is_valid_iri(iri: &str) -> bool {
     referencing::Iri::parse(iri).is_ok()
 }
 
+/// Whether `iri_reference` is a valid `iri-reference`.
 #[must_use]
 pub fn is_valid_iri_reference(iri_reference: &str) -> bool {
     referencing::IriRef::parse(iri_reference).is_ok()
 }
 
+/// Whether `uri` is a valid `uri`.
 #[must_use]
 pub fn is_valid_uri(uri: &str) -> bool {
     rfc3986::check(uri, true).unwrap_or_else(|| referencing::Uri::parse(uri).is_ok())
 }
 
+/// Whether `uri_reference` is a valid `uri-reference`.
 #[must_use]
 pub fn is_valid_uri_reference(uri_reference: &str) -> bool {
     rfc3986::check(uri_reference, false)
         .unwrap_or_else(|| referencing::UriRef::parse(uri_reference).is_ok())
 }
 
+/// Whether `uuid` is a valid `uuid`.
 #[must_use]
 pub fn is_valid_uuid(uuid: &str) -> bool {
     let mut out = [0; 16];
