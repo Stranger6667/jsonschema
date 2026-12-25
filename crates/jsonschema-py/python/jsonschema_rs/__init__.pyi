@@ -907,10 +907,17 @@ def dereference(
     """
     ...
 
-def validator_cls_for(schema: _Schema | str) -> type[Validator]:
+def validator_cls_for(schema: _Schema | str, registry: Registry | None = None) -> type[Validator]:
     """Detect the JSON Schema draft for a schema and return the corresponding validator class.
 
-    Draft is detected automatically from the $schema field. Defaults to Draft202012Validator.
+    Draft is detected automatically from the `$schema` field. Without it, the class is Draft202012Validator.
+    Schemas with unknown `$schema` values raise `jsonschema_rs.ReferencingError`.
+
+    For custom meta-schemas, provide a registry:
+
+        >>> custom_meta = {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}
+        >>> registry = Registry([("http://example.com/meta", custom_meta)])
+        >>> cls = validator_cls_for({"$schema": "http://example.com/meta"}, registry=registry)
     """
     ...
 

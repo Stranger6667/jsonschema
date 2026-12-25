@@ -2349,37 +2349,53 @@ fn parse_schema_str(schema: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
     }
 }
 
-fn detect_draft(schema: &Bound<'_, PyAny>) -> PyResult<Draft> {
+fn meta_schema_uri(schema: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
     if let Ok(dict) = schema.cast::<PyDict>() {
-        if let Ok(Some(val)) = dict.get_item("$schema") {
-            if let Ok(s) = val.extract::<&str>() {
-                return Ok(Draft::from_schema_uri(s));
-            }
-        }
-        return Ok(Draft::default());
+        return Ok(dict
+            .get_item("$schema")
+            .ok()
+            .flatten()
+            .and_then(|uri| uri.extract().ok()));
     }
-    let value = parse_schema_str(schema)?;
-    if let serde_json::Value::Object(map) = &value {
-        if let Some(serde_json::Value::String(s)) = map.get("$schema") {
-            return Ok(Draft::from_schema_uri(s));
-        }
-    }
-    Ok(Draft::default())
+    Ok(parse_schema_str(schema)?
+        .get("$schema")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned))
 }
 
-/// validator_cls_for(schema)
+/// validator_cls_for(schema, registry=None)
 ///
 /// Detect the JSON Schema draft for a schema and return the corresponding validator class.
-/// Draft is detected automatically from the `$schema` field. Defaults to Draft202012Validator.
+/// Draft is detected automatically from the `$schema` field. Without it, the class is Draft202012Validator.
+/// Schemas with unknown `$schema` values raise `jsonschema_rs.ReferencingError`.
 ///
 ///     >>> cls = validator_cls_for({"type": "string"})
 ///     >>> validator = cls({"type": "string"})
 ///     >>> cls = validator_cls_for({"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"})
 ///     >>> validator = cls({"$schema": "http://json-schema.org/draft-07/schema#", "type": "string"})
 ///
+/// For custom meta-schemas, provide a registry:
+///
+///     >>> custom_meta = {"$schema": "http://json-schema.org/draft-07/schema#", "type": "object"}
+///     >>> registry = Registry([("http://example.com/meta", custom_meta)])
+///     >>> cls = validator_cls_for({"$schema": "http://example.com/meta"}, registry=registry)
+///
 #[pyfunction]
-fn validator_cls_for(py: Python<'_>, schema: &Bound<'_, PyAny>) -> PyResult<Py<PyType>> {
-    let cls: Bound<'_, PyType> = match detect_draft(schema)? {
+#[pyo3(signature = (schema, registry=None))]
+fn validator_cls_for(
+    py: Python<'_>,
+    schema: &Bound<'_, PyAny>,
+    registry: Option<&registry::Registry>,
+) -> PyResult<Py<PyType>> {
+    let draft = match meta_schema_uri(schema)? {
+        Some(uri) => jsonschema::meta::draft_for_meta_schema(
+            &uri,
+            registry.map(|registry| registry.inner.as_ref()),
+        )
+        .or_else(|error| Err(referencing_error_pyerr(py, error.to_string())?))?,
+        None => Draft::default(),
+    };
+    let cls: Bound<'_, PyType> = match draft {
         Draft::Draft4 => py.get_type::<Draft4Validator>(),
         Draft::Draft6 => py.get_type::<Draft6Validator>(),
         Draft::Draft7 => py.get_type::<Draft7Validator>(),

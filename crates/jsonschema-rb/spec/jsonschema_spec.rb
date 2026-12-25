@@ -424,9 +424,44 @@ RSpec.describe JSONSchema do
       end
     end
 
-    it "defaults to Draft202012Validator for unknown $schema" do
-      schema = { "$schema" => "https://unknown.example.com/schema" }
-      expect(JSONSchema.validator_cls_for(schema)).to eq(JSONSchema::Draft202012Validator)
+    # `inner` builds on Draft 4, `outer` on `inner`, and `loop` on itself
+    custom_meta_schemas = [
+      ["https://example.com/inner", { "$schema" => "http://json-schema.org/draft-04/schema#" }],
+      ["https://example.com/outer", { "$schema" => "https://example.com/inner" }],
+      ["https://example.com/loop", { "$schema" => "https://example.com/loop" }]
+    ]
+
+    {
+      "a Hash" => ->(schema) { schema },
+      "a Hash with Symbol keys" => ->(schema) { schema.transform_keys(&:to_sym) },
+      "JSON text" => ->(schema) { JSON.generate(schema) }
+    }.each do |form, convert|
+      {
+        "https://example.com/inner" => JSONSchema::Draft4Validator,
+        "https://example.com/inner#" => JSONSchema::Draft4Validator,
+        "https://example.com/outer" => JSONSchema::Draft4Validator,
+        "http://json-schema.org/draft-07/schema#" => JSONSchema::Draft7Validator
+      }.each do |uri, expected_cls|
+        it "returns #{expected_cls} for #{form} with $schema: #{uri.inspect} and a registry" do
+          registry = JSONSchema::Registry.new(custom_meta_schemas)
+          expect(JSONSchema.validator_cls_for(convert.call({ "$schema" => uri }), registry: registry)).to eq(expected_cls)
+        end
+      end
+
+      {
+        "https://example.com/inner" => nil,
+        "https://example.com/unknown" => custom_meta_schemas,
+        "https://example.com/loop" => custom_meta_schemas
+      }.each do |uri, resources|
+        it "raises ReferencingError for #{form} with $schema: #{uri.inspect}" do
+          registry = resources && JSONSchema::Registry.new(resources)
+          expect { JSONSchema.validator_cls_for(convert.call({ "$schema" => uri }), registry: registry) }
+            .to raise_error(
+              JSONSchema::ReferencingError,
+              "Unknown meta-schema: '#{uri}'. Custom meta-schemas must be registered in the registry before use"
+            )
+        end
+      end
     end
 
     [true, false, nil, 42, [], "true"].each do |input|

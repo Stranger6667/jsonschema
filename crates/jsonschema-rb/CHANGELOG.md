@@ -5,10 +5,12 @@
 ### Added
 
 - `JSONSchema::Canonical::StringView#encoded_contents` for every `contentMediaType` a string decoded from the `contentEncoding` beside it must have.
+- `registry` argument in `JSONSchema.validator_cls_for`.
 
 ### Changed
 
 - Canonicalization of Draft 7 `contentMediaType` beside `contentEncoding`, which kept the document `Raw`.
+- The result of `JSONSchema.validator_cls_for` for a custom meta-schema from the Draft 2020-12 class to the class of the draft it builds on. Pass the meta-schema in `registry`; an unknown `$schema` raises `ReferencingError`.
 
 ### Fixed
 
@@ -84,6 +86,7 @@
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
 - `JSONSchema.validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
 - `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
+- `JSONSchema.validator_cls_for` ignoring a Symbol `:$schema` key.
 - `inspect` of a `validator_map_for` entry naming the wrong draft, such as `Draft202012`, for a subschema with its own `$schema`.
 - `JSONSchema::Canonical.find_unsatisfiable` leaving out a subschema that accepts no value because of what its `$ref` leads to, when the document has a recursive definition elsewhere or the subschema has no effect on the document, such as beside `{}` in `anyOf`.
 - `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.

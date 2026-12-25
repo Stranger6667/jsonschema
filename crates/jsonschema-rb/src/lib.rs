@@ -31,7 +31,7 @@ use magnus::{
     prelude::*,
     r_hash::ForEach,
     rb_sys::AsRawValue,
-    scan_args::scan_args,
+    scan_args::{get_kwargs, scan_args, KwArgs},
     value::{Lazy, ReprValue},
     DataTypeFunctions, Error, Exception, ExceptionClass, RArray, RClass, RHash, RModule, RObject,
     RString, Ruby, Value,
@@ -869,21 +869,31 @@ impl Validator {
     }
 }
 
-/// validator_cls_for(schema) -> Class
+/// validator_cls_for(schema, registry: nil) -> Class
 ///
 /// Detect the JSON Schema draft for a schema and return the corresponding validator class.
-/// Draft is detected automatically from the `$schema` field. Defaults to Draft202012Validator.
+/// Draft is detected automatically from the `$schema` field. Without it, the class is Draft202012Validator.
+/// Schemas with unknown `$schema` values raise `JSONSchema::ReferencingError`.
 ///
 ///     JSONSchema.validator_cls_for({ "type" => "string" })  # => JSONSchema::Draft202012Validator
 ///     JSONSchema.validator_cls_for({ "$schema" => "http://json-schema.org/draft-07/schema#" })  # => JSONSchema::Draft7Validator
 ///
-fn validator_cls_for(ruby: &Ruby, schema: Value) -> Result<RClass, Error> {
-    let draft = if let Some(hash) = RHash::from_value(schema) {
-        if let Ok(uri) = hash.aref::<_, String>(ruby.str_new("$schema")) {
-            jsonschema::Draft::from_schema_uri(&uri)
-        } else {
-            jsonschema::Draft::default()
-        }
+/// For custom meta-schemas, provide a registry:
+///
+///     registry = JSONSchema::Registry.new([["http://example.com/meta", { "$schema" => "http://json-schema.org/draft-07/schema#" }]])
+///     JSONSchema.validator_cls_for({ "$schema" => "http://example.com/meta" }, registry: registry)  # => JSONSchema::Draft7Validator
+///
+fn validator_cls_for(ruby: &Ruby, args: &[Value]) -> Result<RClass, Error> {
+    let parsed_args = scan_args::<(Value,), (), (), (), _, ()>(args)?;
+    let (schema,) = parsed_args.required;
+    let kw: KwArgs<(), (Option<Option<&Registry>>,), ()> =
+        get_kwargs(parsed_args.keywords, &[], &[*options::KW_REGISTRY])?;
+    let registry = kw.optional.0.flatten();
+
+    let uri = if let Some(hash) = RHash::from_value(schema) {
+        hash.aref::<_, String>(ruby.str_new("$schema"))
+            .or_else(|_| hash.aref(ruby.to_symbol("$schema")))
+            .ok()
     } else if let Some(rstring) = RString::from_value(schema) {
         #[allow(unsafe_code)]
         let bytes = unsafe { rstring.as_slice() };
@@ -893,17 +903,20 @@ fn validator_cls_for(ruby: &Ruby, schema: Value) -> Result<RClass, Error> {
                 format!("Invalid JSON string: {e}"),
             )
         })?;
-        if let serde_json::Value::Object(map) = &value {
-            if let Some(serde_json::Value::String(s)) = map.get("$schema") {
-                jsonschema::Draft::from_schema_uri(s)
-            } else {
-                jsonschema::Draft::default()
-            }
-        } else {
-            jsonschema::Draft::default()
-        }
+        value
+            .get("$schema")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
     } else {
-        jsonschema::Draft::default()
+        None
+    };
+    let draft = match uri {
+        Some(uri) => jsonschema::meta::draft_for_meta_schema(
+            &uri,
+            registry.map(|registry| registry.inner.as_ref()),
+        )
+        .map_err(|error| referencing_error(ruby, error.to_string()))?,
+        None => jsonschema::Draft::default(),
     };
 
     let module = ruby.define_module("JSONSchema")?;
@@ -1538,7 +1551,7 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_error("ReferencingError", ruby.exception_standard_error())?;
 
     // Module-level functions
-    module.define_singleton_method("validator_cls_for", function!(validator_cls_for, 1))?;
+    module.define_singleton_method("validator_cls_for", function!(validator_cls_for, -1))?;
     module.define_singleton_method("validator_for", function!(validator_for, -1))?;
     module.define_singleton_method("validator_map_for", function!(validator_map_for, -1))?;
     module.define_singleton_method("validator_at", function!(validator_at, -1))?;

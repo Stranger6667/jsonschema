@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 import jsonschema_rs
@@ -7,7 +9,10 @@ from jsonschema_rs import (
     Draft7Validator,
     Draft201909Validator,
     Draft202012Validator,
+    ReferencingError,
+    Registry,
     validator_cls_for,
+    validator_for,
 )
 
 
@@ -39,12 +44,57 @@ from jsonschema_rs import (
         # Draft 2020-12
         ({"$schema": "https://json-schema.org/draft/2020-12/schema"}, Draft202012Validator),
         ({"$schema": "http://json-schema.org/draft/2020-12/schema"}, Draft202012Validator),
-        # Unknown $schema falls back to Draft202012
-        ({"$schema": "http://custom.example.com/schema"}, Draft202012Validator),
+        # A `$schema` that is not a string names no meta-schema
+        ({"$schema": 42}, Draft202012Validator),
     ],
 )
 def test_draft_detection(schema, expected_cls):
     assert validator_cls_for(schema) is expected_cls
+
+
+# `inner` builds on Draft 4, `outer` on `inner`, and `loop` on itself
+CUSTOM_META_SCHEMAS = [
+    ("http://example.com/inner", {"$schema": "http://json-schema.org/draft-04/schema#"}),
+    ("http://example.com/outer", {"$schema": "http://example.com/inner"}),
+    ("http://example.com/loop", {"$schema": "http://example.com/loop"}),
+]
+
+
+@pytest.mark.parametrize("convert", [lambda schema: schema, json.dumps], ids=["dict", "string"])
+@pytest.mark.parametrize(
+    ["uri", "expected_cls"],
+    [
+        ("http://example.com/inner", Draft4Validator),
+        ("http://example.com/inner#", Draft4Validator),
+        ("http://example.com/outer", Draft4Validator),
+        ("http://json-schema.org/draft-07/schema#", Draft7Validator),
+    ],
+)
+def test_draft_detection_with_registry(uri, expected_cls, convert):
+    registry = Registry(CUSTOM_META_SCHEMAS)
+    schema = {"$schema": uri}
+    assert validator_cls_for(convert(schema), registry=registry) is expected_cls
+    assert type(validator_for(schema, registry=registry)) is expected_cls
+
+
+@pytest.mark.parametrize("convert", [lambda schema: schema, json.dumps], ids=["dict", "string"])
+@pytest.mark.parametrize(
+    ["uri", "registry"],
+    [
+        ("http://example.com/inner", None),
+        ("http://example.com/unknown", Registry(CUSTOM_META_SCHEMAS)),
+        ("http://example.com/loop", Registry(CUSTOM_META_SCHEMAS)),
+        ("", None),
+    ],
+    ids=["no_registry", "not_in_registry", "circular", "empty"],
+)
+def test_unknown_meta_schema(uri, registry, convert):
+    with pytest.raises(ReferencingError) as exc:
+        validator_cls_for(convert({"$schema": uri}), registry=registry)
+    assert (
+        str(exc.value)
+        == f"Unknown meta-schema: '{uri}'. Custom meta-schemas must be registered in the registry before use"
+    )
 
 
 def test_returned_class_creates_working_validator():
