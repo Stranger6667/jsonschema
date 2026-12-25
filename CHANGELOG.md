@@ -81,6 +81,7 @@
 - `#[jsonschema::validator]` validators applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
 - `unevaluatedProperties` and `unevaluatedItems` giving wrong results in `#[jsonschema::validator]` validators when a subschema beside them has another `$schema`.
 - `canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
+- `canonicalize` writing two definitions for a referenced schema that refers to itself with `#`.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
 - `canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
 - `CanonicalSchema::negate` returning a wrong schema for a union of strings when two drafts check their `format` differently.

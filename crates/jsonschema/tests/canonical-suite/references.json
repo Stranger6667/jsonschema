@@ -1915,15 +1915,15 @@
     "description": "a $defs member literally named like a minted canonical URI does not merge the document root",
     "schema": {
       "anyOf": [
-        {"$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523"},
+        {"$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F"},
         {"$ref": "#/$defs/k"},
         {"type": "string"}
       ],
       "$defs": {
-        "urn:jsonschema:canonical:json-schema%3A%2F%2F%2F%23": {
+        "urn:jsonschema:canonical:json-schema%3A%2F%2F%2F": {
           "type": "object",
           "required": ["q"],
-          "properties": {"q": {"$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523"}}
+          "properties": {"q": {"$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F"}}
         },
         "k": {"type": "object", "required": ["z"], "properties": {"z": {"$ref": "#"}}}
       }

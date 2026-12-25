@@ -5128,9 +5128,8 @@ fn resolve_recursive_reference<'a>(
     scope: &Scope<'a>,
     state: &mut ParseState<'a, '_>,
 ) -> Result<ResolvedReference<'a>, CanonicalizationError> {
-    let base_uri = scope.base_uri();
-    let location = scope.resolve_uri(&base_uri.borrow(), "#")?;
     let resolved = scope.lookup_recursive_ref()?;
+    let location = resolved.resolver().base_uri();
     reference_to_definition("#", location.as_str(), resolved, scope, state)
 }
 
@@ -5293,6 +5292,8 @@ fn canonical_reference_uri(reference: &str, location: &str, root_base_uri: &str)
         }
         break;
     }
+    // An empty fragment names the resource itself.
+    let location = location.strip_suffix('#').unwrap_or(location);
     if location.starts_with(CANONICAL_REFERENCE_PREFIX) {
         return Arc::from(location);
     }

@@ -716,20 +716,20 @@
             },
             {
               "additionalProperties": {
-                "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Frecursive-ref-without-anchor%252Fmyobject.json%2523"
+                "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Frecursive-ref-without-anchor%252Fmyobject.json"
               },
               "type": "object"
             }
           ]
         },
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Frecursive-ref-without-anchor%2Fmyobject.json%23": {
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Frecursive-ref-without-anchor%2Fmyobject.json": {
           "anyOf": [
             {
               "type": "string"
             },
             {
               "additionalProperties": {
-                "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Frecursive-ref-without-anchor%252Fmyobject.json%2523"
+                "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Frecursive-ref-without-anchor%252Fmyobject.json"
               },
               "type": "object"
             }
