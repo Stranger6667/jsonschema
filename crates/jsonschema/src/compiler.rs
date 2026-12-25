@@ -17,7 +17,6 @@ use crate::{
     paths::{Location, LocationSegment},
     regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
     types::{JsonType, JsonTypeSet},
-    validator::Validate,
     Json, LazyInstance, SerdeJson, ValidationError, Validator, ValidatorMap,
 };
 use ahash::{AHashMap, AHashSet};
@@ -415,13 +414,6 @@ impl<F: Json> TargetNode<F> {
     pub(crate) fn into_node(self) -> SchemaNode<F> {
         match self {
             TargetNode::Owned(node) | TargetNode::Shared(node) => node,
-        }
-    }
-
-    pub(crate) fn into_validator(self) -> Box<dyn Validate<F>> {
-        match self {
-            TargetNode::Owned(node) => Box::new(node),
-            TargetNode::Shared(node) => Box::new(PendingSchemaNode::pointing_at(&node)),
         }
     }
 }
@@ -1728,26 +1720,6 @@ impl<'a, F: Json> Context<'a, F> {
         }
 
         Ok(regex)
-    }
-
-    /// Lookup a reference that is potentially recursive and return already
-    /// compiled nodes when available.
-    ///
-    /// `target` is the resolver the reference resolved to: the node is cached under the dynamic
-    /// scope it was compiled in, which is the target's, not this context's.
-    pub(crate) fn lookup_maybe_recursive(
-        &self,
-        identity: &TargetIdentity,
-        target: &Resolver<'_>,
-    ) -> Option<Box<dyn Validate<F>>> {
-        self.lookup_cached_target(identity, target)
-            .map(|(target, recorded)| {
-                self.record_reference(EdgeKeyword::RecursiveRef, recorded);
-                match target {
-                    CachedTarget::Node(node) => node.into_validator(),
-                    CachedTarget::Placeholder(placeholder) => Box::new(placeholder),
-                }
-            })
     }
 
     /// The target `identity` names among the nodes compiled or deferred so far.

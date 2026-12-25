@@ -2,10 +2,15 @@
 //! the compiler records as it compiles them.
 use jsonschema_graph::{
     memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, Keyword, MemoNode, MemoNodes, MergedEdges,
-    Position, RepeatedEdges, SharedInstances,
+    Position, RepeatedEdges, SameInstanceCycle, SharedInstances,
 };
 
-use crate::{keywords::BuiltinKeyword, node::SchemaNode, types::JsonTypeSet, Json};
+use crate::{
+    keywords::BuiltinKeyword,
+    node::{KeptResults, SchemaNode},
+    types::JsonTypeSet,
+    Json,
+};
 
 /// The subschemas compiled so far, by the order they started compiling in, and the keywords that
 /// apply them.
@@ -189,17 +194,26 @@ impl Recording {
     }
 
     /// Gives the edges in `unclassified` the kind the locations of their subschemas tell, and
-    /// drops those to a subschema deeper than the keywords of the one they start from.
-    fn classify<F: Json>(&mut self, nodes: &[Option<&SchemaNode<F>>]) {
+    /// drops those to a subschema deeper than the keywords of the one they start from. Returns
+    /// the subschemas with an edge whose locations do not tell its keyword.
+    fn classify<F: Json>(&mut self, nodes: &[Option<&SchemaNode<F>>]) -> Vec<MemoNode> {
+        let mut unknown = Vec::new();
         // Ascending, as `unclassified` is
         let mut deeper = Vec::new();
         for index in self.unclassified.drain(..) {
             let edge = &mut self.edges[index];
-            let (Some(parent), Some(child)) = (nodes[edge.from.index()], nodes[edge.to.index()])
-            else {
+            let ends = nodes[edge.from.index()].zip(nodes[edge.to.index()]);
+            let Some(suffix) = ends.and_then(|(parent, child)| {
+                let suffix = child
+                    .location()
+                    .as_str()
+                    .strip_prefix(parent.location().as_str())?;
+                suffix.strip_prefix('/')
+            }) else {
+                unknown.push(edge.from);
                 continue;
             };
-            if let Some(kind) = inline_edge(parent.location().as_str(), child.location().as_str()) {
+            if let Some(kind) = inline_edge(suffix) {
                 edge.kind = kind;
             } else {
                 deeper.push(index);
@@ -214,6 +228,7 @@ impl Recording {
                 !dropped
             });
         }
+        unknown
     }
 
     /// Keeps the results of the compiled nodes one validation can reach more than once on one
@@ -227,37 +242,39 @@ impl Recording {
         }
         let count = self.nodes as usize;
         let mut nodes = vec![None; count];
-        // Nodes a later compilation of the same recorded node replaced
-        let mut replaced = Vec::new();
         for (id, node) in compiled {
-            if let Some(previous) = nodes[id.index()].replace(node) {
-                replaced.push((id, previous));
-            }
+            let previous = nodes[id.index()].replace(node);
+            debug_assert!(previous.is_none(), "a recorded node compiles once");
         }
-        self.classify(&nodes);
+        let unknown = self.classify(&nodes);
         let edges = MergedEdges::new(count, &self.edges, RepeatedEdges::Merged);
         let mut graph = RecordedGraph {
             nodes: &nodes,
             edges: &edges,
             unevaluated: self.unevaluated,
         };
-        let points = memo_points(&edges, &mut graph);
-        if points.is_empty() {
-            return;
+        let mut kept = vec![KeptResults::None; count];
+        for point in memo_points(&edges, &mut graph) {
+            kept[point.index()] = KeptResults::ForRun;
         }
         // The cycle guard cuts short a walk that comes back to a node on its instance, so through a
         // cycle that stays on one instance, a walk's result depends on where it entered the cycle
-        let cut_short = edges.reaching_same_instance_cycles();
-        let mut reached = vec![false; count];
-        for point in points.into_iter().filter(|point| !cut_short[point.index()]) {
-            reached[point.index()] = true;
-            if let Some(node) = nodes[point.index()] {
-                node.memoize();
+        let cycles = edges.same_instance_cycles(&unknown);
+        if self.unevaluated && cycles.iter().any(|&cycle| cycle != SameInstanceCycle::None) {
+            // Collecting evaluated members follows the cycle too, from schemas that are not on it
+            kept.fill(KeptResults::EvaluatingCycle);
+        } else {
+            for (kept, cycle) in kept.iter_mut().zip(cycles) {
+                match cycle {
+                    SameInstanceCycle::None | SameInstanceCycle::SingleTarget => {}
+                    SameInstanceCycle::Positive => *kept = KeptResults::PositiveCycle,
+                    SameInstanceCycle::Inverting => *kept = KeptResults::InvertingCycle,
+                }
             }
         }
-        for (id, node) in replaced {
-            if reached[id.index()] {
-                node.memoize();
+        for (node, &kept) in nodes.iter().zip(&kept) {
+            if let Some(node) = node {
+                node.keep_results(kept);
             }
         }
     }
@@ -342,15 +359,9 @@ macro_rules! edge {
 }
 use edge;
 
-/// The kind of the edge to a subschema at `child`, written directly in the schema at `parent`.
+/// The kind of the edge to a subschema at `suffix` below the schema it is written directly in.
 /// `None` for one deeper in it.
-fn inline_edge(parent: &str, child: &str) -> Option<EdgeKind> {
-    let Some(suffix) = child
-        .strip_prefix(parent)
-        .and_then(|suffix| suffix.strip_prefix('/'))
-    else {
-        return Some(edge!(AllOf, Position::Instance));
-    };
+fn inline_edge(suffix: &str) -> Option<EdgeKind> {
     let (keyword, argument) = match suffix.split_once('/') {
         None => (suffix, None),
         Some((_, argument)) if argument.contains('/') => return None,

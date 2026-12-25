@@ -1,5 +1,6 @@
 use jsonschema_graph::{
-    Edge, ExclusiveEdges, Keyword, NodeId, Position, SchemaGraph, SharedInstances,
+    AppliedEdge, Edge, EdgeKind, ExclusiveEdges, Keyword, MemoNode, MergedEdges, NodeId, Position,
+    RepeatedEdges, SameInstanceCycle, SchemaGraph, SharedInstances,
 };
 use referencing::{Draft, Registry};
 use serde_json::{json, Map, Value};
@@ -520,6 +521,54 @@ fn memo_points_on_a_cycle() {
         let points = memo_point_pointers(graph, |_| Vec::new());
         assert_eq!(points, vec!["/$defs/node".to_string()]);
     });
+}
+
+// `edges` name the subschemas they connect by number. One holding only a reference is merged into
+// the edges leading to it, so it is on no cycle itself.
+#[test_case(&[(0, 1, Keyword::Ref), (1, 2, Keyword::AllOf)], &[], &[SameInstanceCycle::None; 3]; "no cycle")]
+#[test_case(
+    &[(0, 1, Keyword::Ref), (1, 1, Keyword::Ref)], &[],
+    &[SameInstanceCycle::None, SameInstanceCycle::SingleTarget];
+    "target referring to itself"
+)]
+#[test_case(
+    &[(0, 1, Keyword::Ref), (1, 2, Keyword::AnyOf), (2, 1, Keyword::Ref), (2, 3, Keyword::AllOf)], &[],
+    &[SameInstanceCycle::None, SameInstanceCycle::SingleTarget, SameInstanceCycle::SingleTarget, SameInstanceCycle::None];
+    "target referring to itself below anyOf"
+)]
+#[test_case(
+    &[(0, 1, Keyword::Ref), (1, 2, Keyword::Ref), (2, 1, Keyword::Ref), (2, 3, Keyword::Not)], &[],
+    &[SameInstanceCycle::None, SameInstanceCycle::Positive, SameInstanceCycle::Positive, SameInstanceCycle::None];
+    "two targets, with not beside the cycle"
+)]
+#[test_case(
+    &[(0, 1, Keyword::Ref), (1, 2, Keyword::Not), (2, 1, Keyword::Ref)], &[],
+    &[SameInstanceCycle::None, SameInstanceCycle::Inverting, SameInstanceCycle::None];
+    "through not"
+)]
+#[test_case(&[(0, 1, Keyword::OneOf), (1, 0, Keyword::Ref)], &[], &[SameInstanceCycle::Inverting, SameInstanceCycle::None]; "through oneOf")]
+#[test_case(&[(0, 1, Keyword::If), (1, 0, Keyword::Ref)], &[], &[SameInstanceCycle::Inverting, SameInstanceCycle::None]; "through if")]
+#[test_case(&[(0, 1, Keyword::Then), (1, 0, Keyword::Ref)], &[], &[SameInstanceCycle::SingleTarget, SameInstanceCycle::None]; "through then")]
+#[test_case(&[(0, 1, Keyword::AllOf), (1, 0, Keyword::Ref)], &[0], &[SameInstanceCycle::Inverting, SameInstanceCycle::None]; "with an uncertain keyword")]
+fn same_instance_cycles(
+    edges: &[(u32, u32, Keyword)],
+    unknown: &[u32],
+    expected: &[SameInstanceCycle],
+) {
+    let edges: Vec<AppliedEdge> = edges
+        .iter()
+        .map(|&(from, to, keyword)| AppliedEdge {
+            from: MemoNode::new(from),
+            to: MemoNode::new(to),
+            kind: EdgeKind::new(keyword, Position::Instance),
+        })
+        .collect();
+    let unknown: Vec<MemoNode> = unknown.iter().copied().map(MemoNode::new).collect();
+    assert_eq!(
+        MergedEdges::new(expected.len(), &edges, RepeatedEdges::Merged)
+            .same_instance_cycles(&unknown),
+        expected
+    );
 }
 
 fn chain() -> Value {
