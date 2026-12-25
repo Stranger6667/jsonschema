@@ -9,11 +9,11 @@ narrowed: {FILE_2} rejects values {FILE_1} accepts
   "allOf": [
     {
       "not": {
-        "pattern": "^\\b(\\d+)(s|m)$"
+        "pattern": "^(\\d+)(s|m) {0,3000}$"
       }
     }
   ],
-  "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+  "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)? {0,3000}$",
   "type": "string"
 }
 undecided: {FILE_2} may accept values {FILE_1} rejects

@@ -4,7 +4,7 @@ use std::{
     mem, str,
 };
 
-use regex_syntax::hir::{Class, Hir, HirKind, Look};
+use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look};
 
 /// The most automaton states one pattern compiles to. Bounded repetitions are written out, so a
 /// large count costs a state per repeated part.
@@ -15,6 +15,14 @@ const SEARCH_STATES: usize = 4096;
 
 /// The most character classes one search steps through, over every combination it visits.
 const SEARCH_STEPS: usize = 262_144;
+
+/// The characters `\w` takes when it reads ASCII only.
+const ASCII_WORD: [(u32, u32); 4] = [
+    (0x30, 0x39), // 0-9
+    (0x41, 0x5A), // A-Z
+    (0x5F, 0x5F), // _
+    (0x61, 0x7A), // a-z
+];
 
 /// The last Unicode scalar value.
 const LAST_CHARACTER: u32 = 0x0010_FFFF;
@@ -67,8 +75,63 @@ enum State {
     Start(usize),
     /// Goes on where the position is the end of the string.
     End(usize),
+    /// Goes on where one of the two characters around the position is a word character and the
+    /// other is not, or where that does not hold if `negated`.
+    WordBoundary {
+        word: WordCharacters,
+        negated: bool,
+        next: usize,
+    },
     /// The pattern matched.
     Match,
+}
+
+/// Which characters a word boundary reads as word characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WordCharacters {
+    Ascii,
+    Unicode,
+}
+
+/// What is before a position in the string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Before {
+    /// Nothing, where `^` holds.
+    Start,
+    AsciiWord,
+    /// A word character outside ASCII.
+    UnicodeWord,
+    /// A character no word boundary reads as a word character, or one no pattern asks about.
+    Other,
+}
+
+impl Before {
+    fn character(character: char) -> Self {
+        if takes(&ASCII_WORD, u32::from(character)) {
+            Before::AsciiWord
+        } else if regex_syntax::is_word_character(character) {
+            Before::UnicodeWord
+        } else {
+            Before::Other
+        }
+    }
+
+    fn is_word(self, word: WordCharacters) -> bool {
+        match self {
+            Before::AsciiWord => true,
+            Before::UnicodeWord => word == WordCharacters::Unicode,
+            Before::Start | Before::Other => false,
+        }
+    }
+}
+
+/// What is known of the string after a position.
+#[derive(Debug, Clone, Copy)]
+enum After {
+    /// Nothing yet: `$` and word boundaries wait for it.
+    Unread,
+    Character(char),
+    End,
 }
 
 /// A pattern as states that take characters and states that move between them.
@@ -76,29 +139,33 @@ struct Automaton {
     states: Vec<State>,
     /// The ranges of characters each class holds, sorted and apart.
     classes: Vec<Vec<(u32, u32)>>,
+    /// The classes of the word characters its word boundaries read.
+    word_classes: BTreeSet<usize>,
     start: usize,
 }
 
 impl Automaton {
     /// The automaton of a pattern, or `None` where it holds a construct other than characters,
-    /// repetition, alternation and the `^` and `$` of a single-line search.
+    /// repetition, alternation, word boundaries and the `^` and `$` of a single-line search.
     fn compile(hir: &Hir) -> Option<Self> {
         let mut builder = Builder {
             states: vec![State::Match],
             classes: Vec::new(),
             class_indices: HashMap::new(),
+            word_classes: BTreeSet::new(),
         };
         let start = compile_into(hir, 0, &mut builder)?;
         Some(Self {
             states: builder.states,
             classes: builder.classes,
+            word_classes: builder.word_classes,
             start,
         })
     }
 
     /// The states taking a character next from `seeds`, beside whether one of them reaches a
-    /// match first. An `$` is held where the position is not the end, to be read at the end.
-    fn close(&self, seeds: &[usize], at_start: bool, at_end: bool) -> Run {
+    /// match first. A `$` or a word boundary is held while what follows is unread.
+    fn close(&self, seeds: &[usize], before: Before, after: After) -> Run {
         let mut seen = vec![false; self.states.len()];
         let mut pending: Vec<usize> = seeds.to_vec();
         let mut held = Vec::new();
@@ -111,15 +178,30 @@ impl Automaton {
                 State::Class { .. } => held.push(index),
                 State::Split(targets) => pending.extend(targets),
                 State::Start(next) => {
-                    if at_start {
+                    if before == Before::Start {
                         pending.push(*next);
                     }
                 }
-                State::End(next) => {
-                    if at_end {
+                State::End(next) => match after {
+                    After::Unread => held.push(index),
+                    After::Character(_) => {}
+                    After::End => pending.push(*next),
+                },
+                State::WordBoundary {
+                    word,
+                    negated,
+                    next,
+                } => {
+                    let word_after = match after {
+                        After::Unread => {
+                            held.push(index);
+                            continue;
+                        }
+                        After::Character(character) => Before::character(character).is_word(*word),
+                        After::End => false,
+                    };
+                    if (before.is_word(*word) != word_after) != *negated {
                         pending.push(*next);
-                    } else {
-                        held.push(index);
                     }
                 }
                 State::Match => matched = true,
@@ -137,38 +219,77 @@ impl Automaton {
 
     /// Where a search stands before reading any character.
     fn initial(&self) -> Run {
-        self.close(&[self.start], true, false)
+        self.close(&[self.start], Before::Start, After::Unread)
     }
 
     /// Where a search stands after reading `character` from `run`. A match may start at any
     /// position, so the start state joins the states the character leads to.
-    fn step(&self, run: &Run, character: u32) -> Run {
+    fn step(&self, run: &Run, before: Before, character: char) -> Run {
         if run.matched {
             return Run::matched();
         }
+        let decided;
+        let states = if self.word_classes.is_empty() {
+            &run.states
+        } else {
+            decided = self.close(&run.states, before, After::Character(character));
+            if decided.matched {
+                return decided;
+            }
+            &decided.states
+        };
         let mut seeds = vec![self.start];
-        for &index in &run.states {
+        for &index in states {
             if let State::Class { class, next } = &self.states[index] {
-                if takes(&self.classes[*class], character) {
+                if takes(&self.classes[*class], u32::from(character)) {
                     seeds.push(*next);
                 }
             }
         }
-        self.close(&seeds, false, false)
+        self.close(&seeds, Before::character(character), After::Unread)
     }
 
     /// Whether a string ending where the search stands holds a match.
-    fn accepts_at_end(&self, run: &Run, at_start: bool) -> bool {
-        if run.matched {
-            return true;
-        }
-        let ends: Vec<usize> = run
-            .states
+    fn accepts_at_end(&self, run: &Run, before: Before) -> bool {
+        run.matched
+            || (self.holds_condition(run) && self.close(&run.states, before, After::End).matched)
+    }
+
+    /// Whether `run` holds a `$` or a word boundary.
+    fn holds_condition(&self, run: &Run) -> bool {
+        run.states
             .iter()
-            .copied()
-            .filter(|index| matches!(self.states[*index], State::End(_)))
-            .collect();
-        !ends.is_empty() && self.close(&ends, at_start, true).matched
+            .any(|index| !matches!(self.states[*index], State::Class { .. }))
+    }
+
+    /// Whether what is before the position can change where `run` leads.
+    fn reads_before(&self, run: &Run) -> bool {
+        !self.word_classes.is_empty() && self.holds_condition(run)
+    }
+
+    /// The classes telling apart the characters `run` may read next: those its states take, also
+    /// behind a word boundary, and those the word boundaries read.
+    fn classes_ahead(&self, run: &Run) -> BTreeSet<usize> {
+        if run.matched {
+            return BTreeSet::new();
+        }
+        let mut classes = self.word_classes.clone();
+        let mut seen = vec![false; self.states.len()];
+        let mut pending = run.states.clone();
+        while let Some(index) = pending.pop() {
+            if mem::replace(&mut seen[index], true) {
+                continue;
+            }
+            match &self.states[index] {
+                State::Class { class, next: _ } => {
+                    classes.insert(*class);
+                }
+                State::Split(targets) => pending.extend(targets),
+                State::Start(next) | State::WordBoundary { next, .. } => pending.push(*next),
+                State::End(_) | State::Match => {}
+            }
+        }
+        classes
     }
 }
 
@@ -188,12 +309,7 @@ fn compile_into(hir: &Hir, next: usize, builder: &mut Builder) -> Option<usize> 
             }))
         }
         HirKind::Class(Class::Unicode(class)) => {
-            let ranges = class
-                .ranges()
-                .iter()
-                .map(|range| (u32::from(range.start()), u32::from(range.end())))
-                .collect();
-            let class = builder.class(ranges);
+            let class = builder.class(character_ranges(class));
             Some(builder.push(State::Class { class, next }))
         }
         // A byte past ASCII stands for part of a character, which a search over characters
@@ -214,7 +330,26 @@ fn compile_into(hir: &Hir, next: usize, builder: &mut Builder) -> Option<usize> 
         }
         HirKind::Look(Look::Start) => Some(builder.push(State::Start(next))),
         HirKind::Look(Look::End) => Some(builder.push(State::End(next))),
-        HirKind::Look(_) => None,
+        HirKind::Look(look) => {
+            let (word, negated) = match look {
+                Look::WordAscii => (WordCharacters::Ascii, false),
+                Look::WordAsciiNegate => (WordCharacters::Ascii, true),
+                Look::WordUnicode => (WordCharacters::Unicode, false),
+                Look::WordUnicodeNegate => (WordCharacters::Unicode, true),
+                _ => return None,
+            };
+            let ranges = match word {
+                WordCharacters::Ascii => ASCII_WORD.to_vec(),
+                WordCharacters::Unicode => unicode_word()?,
+            };
+            let class = builder.class(ranges);
+            builder.word_classes.insert(class);
+            Some(builder.push(State::WordBoundary {
+                word,
+                negated,
+                next,
+            }))
+        }
         HirKind::Capture(capture) => compile_into(&capture.sub, next, builder),
         HirKind::Concat(parts) => parts
             .iter()
@@ -254,12 +389,30 @@ fn compile_into(hir: &Hir, next: usize, builder: &mut Builder) -> Option<usize> 
     }
 }
 
+/// The characters `\w` takes when it reads Unicode.
+fn unicode_word() -> Option<Vec<(u32, u32)>> {
+    let hir = regex_syntax::parse(r"\w").ok()?;
+    let HirKind::Class(Class::Unicode(class)) = hir.kind() else {
+        return None;
+    };
+    Some(character_ranges(class))
+}
+
+fn character_ranges(class: &ClassUnicode) -> Vec<(u32, u32)> {
+    class
+        .ranges()
+        .iter()
+        .map(|range| (u32::from(range.start()), u32::from(range.end())))
+        .collect()
+}
+
 /// The states and classes of an automaton being compiled.
 struct Builder {
     states: Vec<State>,
     classes: Vec<Vec<(u32, u32)>>,
     /// Where each class is, so a class written several times is held once.
     class_indices: HashMap<Vec<(u32, u32)>, usize>,
+    word_classes: BTreeSet<usize>,
 }
 
 impl Builder {
@@ -301,8 +454,9 @@ impl Run {
 /// Where the search over every pattern stands after one string.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct Combined {
-    /// Whether no character was read, where `^` still holds.
-    at_start: bool,
+    /// What is before the position. [`Before::Other`] past the start where no run reads it, so
+    /// strings that differ only there lead to one combination.
+    before: Before,
     /// The runs of the matching patterns, then of the failing ones.
     runs: Vec<Run>,
 }
@@ -326,7 +480,7 @@ struct Search {
 impl Search {
     fn run(mut self) -> StringSearch {
         let initial = Combined {
-            at_start: true,
+            before: Before::Start,
             runs: self.automata().map(Automaton::initial).collect(),
         };
         let mut queue = VecDeque::new();
@@ -340,15 +494,21 @@ impl Search {
                 return StringSearch::Undecided;
             };
             for character in characters {
-                let runs = self
+                let runs: Vec<Run> = self
                     .automata()
                     .zip(&combined.runs)
-                    .map(|(automaton, run)| automaton.step(run, u32::from(character)))
+                    .map(|(automaton, run)| automaton.step(run, combined.before, character))
                     .collect();
-                let next = Combined {
-                    at_start: false,
-                    runs,
+                let is_read = self
+                    .automata()
+                    .zip(&runs)
+                    .any(|(automaton, run)| automaton.reads_before(run));
+                let before = if is_read {
+                    Before::character(character)
+                } else {
+                    Before::Other
                 };
+                let next = Combined { before, runs };
                 if !self.visit(next, Some((index, character)), &mut queue) {
                     return StringSearch::Undecided;
                 }
@@ -397,12 +557,12 @@ impl Search {
         self.matching
             .iter()
             .zip(matching)
-            .all(|(automaton, run)| automaton.accepts_at_end(run, combined.at_start))
+            .all(|(automaton, run)| automaton.accepts_at_end(run, combined.before))
             && !self
                 .failing
                 .iter()
                 .zip(failing)
-                .any(|(automaton, run)| automaton.accepts_at_end(run, combined.at_start))
+                .any(|(automaton, run)| automaton.accepts_at_end(run, combined.before))
     }
 
     /// One character per class of characters every state of `combined` reads alike, or `None`
@@ -410,10 +570,8 @@ impl Search {
     fn characters(&mut self, combined: &Combined) -> Option<Vec<char>> {
         let mut held = BTreeSet::new();
         for (position, (automaton, run)) in self.automata().zip(&combined.runs).enumerate() {
-            for &index in &run.states {
-                if let State::Class { class, next: _ } = automaton.states[index] {
-                    held.insert((position, class));
-                }
+            for class in automaton.classes_ahead(run) {
+                held.insert((position, class));
             }
         }
         let automata: Vec<&Automaton> = self.automata().collect();
@@ -518,7 +676,19 @@ mod tests {
     #[test_case(&["^a$", "^b$"], &[], &StringSearch::NoString; "two patterns matching apart")]
     #[test_case(&["$^"], &[], &found(""); "both anchors on the empty string")]
     #[test_case(&[""], &["x*"], &StringSearch::NoString; "two patterns matching every string")]
-    #[test_case(&[r"\bword"], &[], &StringSearch::Undecided; "a word boundary")]
+    #[test_case(&[r"\bword"], &[], &found("word"); "a word boundary at the start")]
+    #[test_case(&[r"a\b."], &[], &found("a "); "a word boundary between characters")]
+    #[test_case(&[r"a\bb"], &[], &StringSearch::NoString; "a word boundary inside a word")]
+    #[test_case(&[r"a\Bb"], &[], &found("ab"); "no word boundary inside a word")]
+    #[test_case(&[r"a\B$"], &[], &StringSearch::NoString; "no word boundary at the end of a word")]
+    #[test_case(&[r"^\b"], &[], &found("a"); "a word boundary beside the start anchor")]
+    #[test_case(&[r"\b^a$\b"], &[], &found("a"); "word boundaries outside the anchors")]
+    #[test_case(&[r"^\B$"], &[], &found(""); "no word boundary in the empty string")]
+    #[test_case(&[r"\b\B"], &[], &StringSearch::NoString; "a word boundary and none at one position")]
+    #[test_case(&[""], &[r"^(?:[^a]|a|\b)*$"], &StringSearch::NoString; "a word boundary as an alternative")]
+    #[test_case(&[r"^a\b.$"], &[r"^a(?-u:\b).$"], &StringSearch::NoString; "an ASCII word boundary where a Unicode one is")]
+    #[test_case(&[r"^a(?-u:\b).$"], &[r"^a\b.$"], &found("a\u{AA}"); "a letter outside ASCII after a word boundary")]
+    #[test_case(&[r"\b{start}a"], &[], &StringSearch::Undecided; "the start of a word")]
     #[test_case(&["^(?:){1000000000}$"], &[], &found(""); "an empty part repeated many times")]
     #[test_case(&["^ab$"], &["a$"], &found("ab"); "an end anchor before the end")]
     #[test_case(&["a", "$^"], &[], &StringSearch::NoString; "both anchors on a longer string")]
@@ -557,6 +727,10 @@ mod tests {
                     "(?-u:[bc])",
                     "^",
                     "$",
+                    r"\b",
+                    r"\B",
+                    r"(?-u:\b)",
+                    r"(?-u:\B)",
                     "",
                 ]))
                 .to_owned(),
@@ -588,7 +762,7 @@ mod tests {
         for _ in 0..length {
             let end = strings.len();
             for index in start..end {
-                for character in ['a', 'b', 'c', 'd', '\n'] {
+                for character in ['a', 'b', 'c', 'd', ' ', '\n', '\u{E9}'] {
                     strings.push(format!("{}{character}", strings[index]));
                 }
             }

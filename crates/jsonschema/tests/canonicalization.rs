@@ -7552,10 +7552,10 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     })
 }
 
-// A word boundary keeps the inclusion between the two patterns undecided.
+// A lookahead keeps the inclusion between the two patterns undecided.
 #[test_case(
-    &json!({"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
-    &json!({"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}),
+    &json!({"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}),
+    &json!({"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}),
     UnknownContainmentReason::CounterexampleNotFound;
     "two patterns"
 )]
@@ -7572,8 +7572,8 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a size limit next to a choice whose exclusion outgrows the allowance"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^\\b(\\d+)(s|m)$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"})),
     UnknownContainmentReason::TooManyRecursiveReferences;
     "a recursive choice between more kinds than a proof may compare"
 )]
@@ -7586,26 +7586,26 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
 // The receiver accepts every value the argument accepts in each of these, so no restriction taken from
 // it may give `No`.
 #[test_case(
-    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
-    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"type": "object", "properties": {"inner": {"type": "object", "required": ["k"], "properties": {"k": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern under a required key of a property"
 )]
 #[test_case(
-    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
-    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}),
+    &json!({"properties": {"a": {"$ref": "#/$defs/keyed"}, "b": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}, "$defs": {"keyed": {"type": "object", "required": ["z"]}}}),
+    &json!({"properties": {"a": {"type": "object", "required": ["z"]}, "b": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern beside a property one side refers to"
 )]
 #[test_case(
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "properties": {"p": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern beside a recursive reference"
 )]
 #[test_case(
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
-    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}}}}),
+    &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern inside a recursive reference"
 )]
@@ -7616,14 +7616,14 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     "a negated recursive reference beside a required key"
 )]
 #[test_case(
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"required": ["k"]}]}, {"type": "array", "items": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern in a union beside a recursive reference with a required key"
 )]
 #[test_case(
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
-    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^\\b(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(?=\\d)(\\d+(?:\\.\\d+)?)(ms|s|m)?$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
+    &json!({"anyOf": [{"allOf": [{"$ref": "#/$defs/node"}, {"$ref": "#/$defs/other"}]}, {"type": "array", "items": {"type": "string", "pattern": "^(?=\\d)(\\d+)(s|m)$"}}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}}}, "other": {"type": "object", "properties": {"back": {"$ref": "#/$defs/other"}}}}}),
     UnknownContainmentReason::CounterexampleNotFound;
     "a pattern in a union beside two recursive references"
 )]
@@ -14150,6 +14150,22 @@ fn regex_word_boundary_in_a_constant() {
         .canonicalize(&json!({"const": "aβ", "pattern": r"^a\b"}))
         .expect("canonicalizes");
     assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
+
+// Only the default engine reads a letter outside ASCII as a word character.
+#[test_case(options, Containment::Yes; "default engine")]
+#[test_case(|| options().with_pattern_options(PatternOptions::regex()), Containment::No; "regex engine")]
+fn word_boundary_beside_a_letter_outside_ascii(
+    options: fn() -> CanonicalizeOptions<'static>,
+    expected: Containment,
+) {
+    let canonical = |pattern: &str| {
+        options()
+            .canonicalize(&json!({"type": "string", "pattern": pattern}))
+            .expect("canonicalizes")
+    };
+    let covers = canonical("^a[^\u{E9}]").covers(&canonical(r"^a\b."));
+    assert_eq!(covers.expect("decides"), expected);
 }
 
 // The fancy-regex engine reads its own syntax with its own parser, so no length is derived there.
