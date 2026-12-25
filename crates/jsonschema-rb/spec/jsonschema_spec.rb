@@ -212,10 +212,7 @@ RSpec.describe JSONSchema do
     end
 
     [
-      ["a symbol that is not valid UTF-8", "\xFF".b.to_sym, EncodingError, "expected utf-8, got ASCII-8BIT"],
-      # `10**n` is infinite before Ruby 3.4 and raises since
-      ["a BigDecimal too large to write out", BigDecimal("1e4000000000000000000"), ArgumentError,
-       /\A(?:Infinity|exponent is too large)\z/]
+      ["a symbol that is not valid UTF-8", "\xFF".b.to_sym, EncodingError, "expected utf-8, got ASCII-8BIT"]
     ].each do |label, value, error, message|
       it "raises #{error} for #{label}" do
         expect { JSONSchema::Canonical::JSON.to_string(value) }.to raise_error(error, message)
@@ -236,11 +233,20 @@ RSpec.describe JSONSchema do
       2**70 => "1180591620717411303424",
       -(2**70) => "-1180591620717411303424",
       BigDecimal("1e30") => "1000000000000000000000000000000",
+      BigDecimal("-0.0") => "0",
+      # More digits than a canonical number writes out
+      BigDecimal("-15e2000000") => "-1.5e2000001",
+      BigDecimal("15e-2000000") => "1.5e-1999999",
       BigDecimal("Infinity") => "null"
     }.each do |value, expected|
       it "serializes #{value.inspect} as #{expected}" do
         expect(JSONSchema::Canonical::JSON.to_string(value)).to eq(expected)
       end
+    end
+
+    it "gives equal Integer and BigDecimal values past the digits a canonical number writes out one canonical form" do
+      expect(JSONSchema::Canonical::JSON.to_string(10**(2**20))).to eq("1e1048576")
+      expect(JSONSchema::Canonical::JSON.to_string(BigDecimal("1e1048576"))).to eq("1e1048576")
     end
 
     {
@@ -266,9 +272,6 @@ RSpec.describe JSONSchema do
       ["an unsupported type", Object.new, TypeError, "Unsupported type: 'Object'"],
       ["NaN", Float::NAN, ArgumentError, "Cannot convert NaN or Infinity to JSON"],
       ["a BigDecimal NaN", BigDecimal("NaN"), ArgumentError, "Cannot convert BigDecimal NaN or Infinity to JSON"],
-      # Some `bigdecimal` versions read this exponent as Infinity
-      ["a BigDecimal with too many digits", BigDecimal("1e4000000000000000000"), ArgumentError,
-       /\ACannot convert BigDecimal (NaN or Infinity )?to JSON\z/],
       ["arrays nested past the depth limit", 256.times.reduce(1) { |inner, _| [inner] }, ArgumentError,
        "Exceeded maximum nesting depth (255)"],
       ["hashes nested past the depth limit", 256.times.reduce(1) { |inner, _| { "a" => inner } }, ArgumentError,
@@ -2539,9 +2542,27 @@ RSpec.describe "BigDecimal and large numbers" do
         expect(backend.valid?(schema, BigDecimal("-1.5"))).to be false
       end
 
-      it "raises for a BigDecimal too large to write out" do
-        expect { backend.valid?({ "type" => "number", "minimum" => 0 }, BigDecimal("1e4000000000000000000")) }
-          .to raise_error(ArgumentError, "Cannot convert BigDecimal to JSON")
+      {
+        "1e9999" => "1#{'0' * 9999}.0",
+        "1e10000" => "0.1e+10001",
+        "1e2000000" => "0.1e+2000001"
+      }.each do |number, text|
+        it "compares BigDecimal(#{number.inspect})" do
+          value = BigDecimal(number)
+          expect(backend.valid?({ "type" => "integer", "minimum" => 0 }, value)).to be true
+          expect(backend.valid?({ "type" => "integer", "minimum" => 0 }, -value)).to be false
+          expect(backend.valid?({ "multipleOf" => 7 }, value)).to be false
+          expect(backend.each_error({ "maximum" => 5 }, value).map(&:message))
+            .to eq(["#{text} is greater than the maximum of 5"])
+        end
+      end
+
+      it "compares a BigDecimal with a large negative exponent" do
+        value = BigDecimal("1e-2000000")
+        expect(backend.valid?({ "type" => "number", "minimum" => 0 }, value)).to be true
+        expect(backend.valid?({ "type" => "number", "minimum" => 0 }, -value)).to be false
+        expect(backend.each_error({ "type" => "integer", "minimum" => 0 }, value).map(&:message))
+          .to eq(["0.1e-1999999 is not of type \"integer\""])
       end
 
       it "handles BigDecimal values nested in input data" do
@@ -2554,6 +2575,14 @@ RSpec.describe "BigDecimal and large numbers" do
         expect(backend.valid?(schema, { "price" => BigDecimal("1234567890.123456789") })).to be true
       end
     end
+  end
+
+  it "compares with a BigDecimal with a large exponent in a schema" do
+    limit = BigDecimal("1e2000000")
+    expect(JSONSchema.valid?({ "const" => limit }, limit)).to be true
+    expect(JSONSchema.valid?({ "maximum" => limit }, 5)).to be true
+    expect(JSONSchema.each_error({ "minimum" => limit }, 5).map(&:message))
+      .to eq(["5 is less than the minimum of 0.1e+2000001"])
   end
 
   it "reads a BigDecimal when the library is loaded after an earlier validation" do
