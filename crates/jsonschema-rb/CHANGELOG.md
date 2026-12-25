@@ -125,6 +125,7 @@
 #### Errors
 
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.
+- Absolute keyword location and `evaluate` output of errors naming a place that does not exist when a long chain of `$ref` leads into a subschema with its own `$id`.
 - Absolute keyword location and `evaluate` output of errors from a Draft 4 boolean `exclusiveMinimum` or `exclusiveMaximum` naming the limit beside it.
 - Absolute keyword location and `evaluate` output of `contentEncoding` errors naming `contentMediaType` in Draft 7 schemas with both.
 - Empty property names dropped, and names such as `01` or `+1` listed as array indices, in `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError` and in the schema path passed to custom keywords.
