@@ -15,10 +15,9 @@ use crate::{
     properties::{
         are_properties_valid, compile_big_map, compile_dynamic_prop_map_validator,
         compile_fancy_regex_patterns, compile_regex_patterns, compile_small_map, BigValidatorsMap,
-        CompiledPattern, PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap,
-        HASHMAP_THRESHOLD,
+        PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap, HASHMAP_THRESHOLD,
     },
-    regex::{Compiled, RegexEngine},
+    regex::RegexEngine,
     types::JsonType,
     unfinished_matches::MatchSite,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -393,17 +392,25 @@ pub(crate) struct AdditionalPropertiesNotEmptyFalseValidator<M> {
     location: Location,
     sites: ObjectSites,
 }
+impl<M> AdditionalPropertiesNotEmptyFalseValidator<M> {
+    fn new<F: Json>(properties: M, ctx: &compiler::Context<F>) -> Self {
+        AdditionalPropertiesNotEmptyFalseValidator {
+            properties,
+            location: ctx.location().join("additionalProperties"),
+            sites: ObjectSites::new(ctx, true, false),
+        }
+    }
+}
 impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<SmallValidatorsMap<F>> {
     #[inline]
     pub(crate) fn compile<'a>(
         map: &'a Map<String, Value>,
         ctx: &compiler::Context<F>,
     ) -> CompilationResult<'a, F> {
-        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator {
-            properties: compile_small_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
-            sites: ObjectSites::new(ctx, true, false),
-        }))
+        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator::new(
+            compile_small_map(ctx, map)?,
+            ctx,
+        )))
     }
 }
 impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<BigValidatorsMap<F>> {
@@ -412,11 +419,10 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<BigValidatorsMap<F>> {
         map: &'a Map<String, Value>,
         ctx: &compiler::Context<F>,
     ) -> CompilationResult<'a, F> {
-        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator {
-            properties: compile_big_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
-            sites: ObjectSites::new(ctx, true, false),
-        }))
+        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator::new(
+            compile_big_map(ctx, map)?,
+            ctx,
+        )))
     }
 }
 
@@ -458,11 +464,8 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<SmallValida
         ctx: &compiler::Context<F>,
         required: &[Value],
     ) -> CompilationResult<'a, F> {
-        let closed = AdditionalPropertiesNotEmptyFalseValidator {
-            properties: compile_small_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
-            sites: ObjectSites::new(ctx, true, false),
-        };
+        let closed =
+            AdditionalPropertiesNotEmptyFalseValidator::new(compile_small_map(ctx, map)?, ctx);
         let by_entry = required_bits(
             closed.properties.iter().map(|(name, _)| name.as_str()),
             required,
@@ -477,11 +480,8 @@ impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<BigValidato
         ctx: &compiler::Context<F>,
         required: &[Value],
     ) -> CompilationResult<'a, F> {
-        let closed = AdditionalPropertiesNotEmptyFalseValidator {
-            properties: compile_big_map(ctx, map)?,
-            location: ctx.location().join("additionalProperties"),
-            sites: ObjectSites::new(ctx, true, false),
-        };
+        let closed =
+            AdditionalPropertiesNotEmptyFalseValidator::new(compile_big_map(ctx, map)?, ctx);
         let by_entry = required_bits(
             closed
                 .properties
@@ -670,19 +670,15 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
 /// `properties` with `additionalProperties: false` and one `required` name, which `is_valid`
 /// checks in its walk.
 pub(crate) struct AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
-    properties: M,
+    closed: AdditionalPropertiesNotEmptyFalseValidator<M>,
     /// Checked by `is_valid` only; the `required` validator beside this one reports it.
     required: String,
-    location: Location,
-    sites: ObjectSites,
 }
 impl<M> AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
     fn new<F: Json>(properties: M, ctx: &compiler::Context<F>, required: String) -> Self {
         AdditionalPropertiesNotEmptyFalseWithRequired1Validator {
-            properties,
+            closed: AdditionalPropertiesNotEmptyFalseValidator::new(properties, ctx),
             required,
-            location: ctx.location().join("additionalProperties"),
-            sites: ObjectSites::new(ctx, true, false),
         }
     }
 }
@@ -731,7 +727,7 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
             let mut count = 0;
             let mut found_required = false;
             for (property, value) in object.members() {
-                let Some(node) = self.properties.get_validator(property.as_ref()) else {
+                let Some(node) = self.closed.properties.get_validator(property.as_ref()) else {
                     return false;
                 };
                 found_required |= property.as_ref() == self.required.as_str();
@@ -761,22 +757,7 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                    node.validate(&value, &location.push(name), tracker, ctx)?;
-                } else {
-                    return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
-                        location.into(),
-                        instance.lazy_value(),
-                        vec![property.as_ref().to_owned()],
-                    ));
-                }
-            }
-        }
-        Ok(())
+        self.closed.validate(instance, location, tracker, ctx)
     }
 
     fn collect_errors<'i>(
@@ -787,26 +768,8 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         ctx: &mut ValidationContext,
         errors: &mut Vec<ValidationError<'i>>,
     ) {
-        let Some(object) = instance.as_object() else {
-            return;
-        };
-        let mut unexpected = vec![];
-        for (property, value) in object.members() {
-            if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                node.collect_errors(&value, &location.push(name), tracker, ctx, errors);
-            } else {
-                unexpected.push(property.as_ref().to_owned());
-            }
-        }
-        if !unexpected.is_empty() {
-            errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
-                location.into(),
-                instance.lazy_value(),
-                unexpected,
-            ));
-        }
+        self.closed
+            .collect_errors(instance, location, tracker, ctx, errors);
     }
 
     fn reports_units(&self) -> bool {
@@ -822,23 +785,15 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         ctx: &mut ValidationContext,
         children: &mut ChildList,
     ) -> bool {
-        let Some(object) = instance.as_object() else {
-            return self
-                .sites
-                .report_non_object(instance_location, tracker, ctx, children);
-        };
-        let mut units = ObjectUnits::new(object.len());
-        for (property, value) in object.members() {
-            let name = property.as_ref();
-            let path = location.push(name);
-            if let Some((_, node)) = self.properties.get_key_validator(name) {
-                let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.property(ctx, name, child);
-            } else {
-                units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
-            }
-        }
-        units.report(&self.sites, true, instance_location, tracker, ctx, children)
+        Validate::<F>::evaluate_units(
+            &self.closed,
+            instance,
+            location,
+            instance_location,
+            tracker,
+            ctx,
+            children,
+        )
     }
 }
 
@@ -995,162 +950,39 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
     }
 }
 
-/// `additionalProperties` as a schema beside `patternProperties`.
-pub(crate) struct AdditionalPropertiesWithPatternsValidator<R, F: Json = SerdeJson> {
-    node: SchemaNode<F>,
+/// `additionalProperties` as a schema or `false`: a type parameter of the validators, so their loops
+/// over members do not branch on it.
+trait AdditionalSchema<F: Json>: Send + Sync {
+    /// The schema, or `None` for `false`.
+    fn node(&self) -> Option<&SchemaNode<F>>;
+}
+
+impl<F: Json> AdditionalSchema<F> for SchemaNode<F> {
+    #[inline]
+    fn node(&self) -> Option<&SchemaNode<F>> {
+        Some(self)
+    }
+}
+
+/// `additionalProperties: false`.
+struct FalseSchema;
+
+impl<F: Json> AdditionalSchema<F> for FalseSchema {
+    #[inline]
+    fn node(&self) -> Option<&SchemaNode<F>> {
+        None
+    }
+}
+
+/// `additionalProperties` beside `patternProperties`.
+struct AdditionalPropertiesWithPatternsValidator<A, R, F: Json> {
+    additional: A,
     patterns: Vec<(R, SchemaNode<F>)>,
     sites: ObjectSites,
 }
 
-impl<F: Json, R: PropertyPattern> Validate<F> for AdditionalPropertiesWithPatternsValidator<R, F> {
-    fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                let mut has_match = false;
-                for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::schema(node.location())
-                    }) {
-                        has_match = true;
-                        if !node.is_valid_child(&value, ctx) {
-                            return false;
-                        }
-                    }
-                }
-                if !has_match && !self.node.is_valid_child(&value, ctx) {
-                    return false;
-                }
-            }
-        }
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                let property_location = location.push(property.as_ref());
-                let mut has_match = false;
-                for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::located(node.location(), tracker, location)
-                    }) {
-                        has_match = true;
-                        node.validate(&value, &property_location, tracker, ctx)?;
-                    }
-                }
-                if !has_match {
-                    self.node
-                        .validate(&value, &property_location, tracker, ctx)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_errors<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        errors: &mut Vec<ValidationError<'i>>,
-    ) {
-        let Some(object) = instance.as_object() else {
-            return;
-        };
-        for (property, value) in object.members() {
-            let mut has_match = false;
-            for (re, node) in &self.patterns {
-                if re.is_match_in(property.as_ref(), ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
-                }) {
-                    has_match = true;
-                    node.collect_errors(
-                        &value,
-                        &location.push(property.as_ref()),
-                        tracker,
-                        ctx,
-                        errors,
-                    );
-                }
-            }
-            if !has_match {
-                self.node.collect_errors(
-                    &value,
-                    &location.push(property.as_ref()),
-                    tracker,
-                    ctx,
-                    errors,
-                );
-            }
-        }
-    }
-
-    fn reports_units(&self) -> bool {
-        true
-    }
-
-    fn evaluate_units(
-        &self,
-        instance: &F::Node<'_>,
-        location: &LazyLocation,
-        instance_location: InstancePosition,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        children: &mut ChildList,
-    ) -> bool {
-        let Some(object) = instance.as_object() else {
-            return self
-                .sites
-                .report_non_object(instance_location, tracker, ctx, children);
-        };
-        let mut units = ObjectUnits::new(object.len());
-        for (property, value) in object.members() {
-            let name = property.as_ref();
-            let path = location.push(name);
-            let mut matched = false;
-            for (index, (pattern, node)) in self.patterns.iter().enumerate() {
-                if pattern.is_match_in(name, ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
-                }) {
-                    matched = true;
-                    let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
-                }
-            }
-            if !matched {
-                let child = self
-                    .node
-                    .evaluate_instance_below(&value, &path, tracker, ctx);
-                units.additional(ctx, name, child);
-            }
-        }
-        units.report(
-            &self.sites,
-            false,
-            instance_location,
-            tracker,
-            ctx,
-            children,
-        )
-    }
-}
-
-/// `additionalProperties: false` beside `patternProperties`.
-pub(crate) struct AdditionalPropertiesWithPatternsFalseValidator<R, F: Json = SerdeJson> {
-    patterns: Vec<(R, SchemaNode<F>)>,
-    location: Location,
-    sites: ObjectSites,
-}
-
-impl<F: Json, R: PropertyPattern> Validate<F>
-    for AdditionalPropertiesWithPatternsFalseValidator<R, F>
+impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
+    for AdditionalPropertiesWithPatternsValidator<A, R, F>
 {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
@@ -1166,7 +998,12 @@ impl<F: Json, R: PropertyPattern> Validate<F>
                         }
                     }
                 }
-                if !has_match {
+                if !has_match
+                    && !self
+                        .additional
+                        .node()
+                        .is_some_and(|node| node.is_valid_child(&value, ctx))
+                {
                     return false;
                 }
             }
@@ -1194,13 +1031,19 @@ impl<F: Json, R: PropertyPattern> Validate<F>
                     }
                 }
                 if !has_match {
-                    return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
-                        location.into(),
-                        instance.lazy_value(),
-                        vec![property.as_ref().to_owned()],
-                    ));
+                    let Some(node) = self.additional.node() else {
+                        return Err(ValidationError::additional_properties(
+                            self.sites.additional.location.clone(),
+                            crate::paths::capture_evaluation_path(
+                                tracker,
+                                &self.sites.additional.location,
+                            ),
+                            location.into(),
+                            instance.lazy_value(),
+                            vec![property.as_ref().to_owned()],
+                        ));
+                    };
+                    node.validate(&value, &property_location, tracker, ctx)?;
                 }
             }
         }
@@ -1236,13 +1079,23 @@ impl<F: Json, R: PropertyPattern> Validate<F>
                 }
             }
             if !has_match {
-                unexpected.push(property.as_ref().to_owned());
+                if let Some(node) = self.additional.node() {
+                    node.collect_errors(
+                        &value,
+                        &location.push(property.as_ref()),
+                        tracker,
+                        ctx,
+                        errors,
+                    );
+                } else {
+                    unexpected.push(property.as_ref().to_owned());
+                }
             }
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                self.sites.additional.location.clone(),
+                crate::paths::capture_evaluation_path(tracker, &self.sites.additional.location),
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -1283,16 +1136,28 @@ impl<F: Json, R: PropertyPattern> Validate<F>
                 }
             }
             if !matched {
-                units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                if let Some(node) = self.additional.node() {
+                    let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
+                    units.additional(ctx, name, child);
+                } else {
+                    units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                }
             }
         }
-        units.report(&self.sites, true, instance_location, tracker, ctx, children)
+        units.report(
+            &self.sites,
+            self.additional.node().is_none(),
+            instance_location,
+            tracker,
+            ctx,
+            children,
+        )
     }
 }
 
-/// `additionalProperties` as a schema beside `properties` and `patternProperties`.
-pub(crate) struct AdditionalPropertiesWithPatternsNotEmptyValidator<M, R, F: Json = SerdeJson> {
-    node: SchemaNode<F>,
+/// `additionalProperties` beside `properties` and `patternProperties`.
+struct AdditionalPropertiesWithPatternsNotEmptyValidator<A, M, R, F: Json> {
+    additional: A,
     properties: M,
     patterns: Vec<(R, SchemaNode<F>)>,
     /// Pre-computed pattern indices for properties defined in `properties`.
@@ -1302,8 +1167,8 @@ pub(crate) struct AdditionalPropertiesWithPatternsNotEmptyValidator<M, R, F: Jso
     sites: ObjectSites,
 }
 
-impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
-    for AdditionalPropertiesWithPatternsNotEmptyValidator<M, R, F>
+impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
+    for AdditionalPropertiesWithPatternsNotEmptyValidator<A, M, R, F>
 {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
@@ -1348,7 +1213,12 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
                             }
                         }
                     }
-                    if !has_match && !self.node.is_valid_child(&value, ctx) {
+                    if !has_match
+                        && !self
+                            .additional
+                            .node()
+                            .is_some_and(|node| node.is_valid_child(&value, ctx))
+                    {
                         return false;
                     }
                 }
@@ -1411,289 +1281,19 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
                         }
                     }
                     if !has_match {
-                        self.node
-                            .validate(&value, &property_location, tracker, ctx)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_errors<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        errors: &mut Vec<ValidationError<'i>>,
-    ) {
-        let Some(object) = instance.as_object() else {
-            return;
-        };
-        for (property, value) in object.members() {
-            if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                let name_location = location.push(name);
-                node.collect_errors(&value, &name_location, tracker, ctx, errors);
-                // Patterns known to match this declared name; unfinished ones match again
-                if let Some(pattern_indices) = self.property_pattern_indices.get(property.as_ref())
-                {
-                    for &PatternIndex {
-                        index: idx,
-                        finished,
-                    } in pattern_indices
-                    {
-                        if !finished
-                            && !self.patterns[idx]
-                                .0
-                                .is_match_in(property.as_ref(), ctx, || {
-                                    MatchSite::located(
-                                        self.patterns[idx].1.location(),
-                                        tracker,
-                                        location,
-                                    )
-                                })
-                        {
-                            continue;
-                        }
-                        self.patterns[idx].1.collect_errors(
-                            &value,
-                            &name_location,
-                            tracker,
-                            ctx,
-                            errors,
-                        );
-                    }
-                }
-            } else {
-                // Unknown property - need runtime regex matching
-                let mut has_match = false;
-                for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::located(node.location(), tracker, location)
-                    }) {
-                        has_match = true;
-                        node.collect_errors(
-                            &value,
-                            &location.push(property.as_ref()),
-                            tracker,
-                            ctx,
-                            errors,
-                        );
-                    }
-                }
-                if !has_match {
-                    self.node.collect_errors(
-                        &value,
-                        &location.push(property.as_ref()),
-                        tracker,
-                        ctx,
-                        errors,
-                    );
-                }
-            }
-        }
-    }
-
-    fn reports_units(&self) -> bool {
-        true
-    }
-
-    fn evaluate_units(
-        &self,
-        instance: &F::Node<'_>,
-        location: &LazyLocation,
-        instance_location: InstancePosition,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        children: &mut ChildList,
-    ) -> bool {
-        let Some(object) = instance.as_object() else {
-            return self
-                .sites
-                .report_non_object(instance_location, tracker, ctx, children);
-        };
-        let mut units = ObjectUnits::new(object.len());
-        for (property, value) in object.members() {
-            let name = property.as_ref();
-            let path = location.push(name);
-            if let Some((_, node)) = self.properties.get_key_validator(name) {
-                let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.property(ctx, name, child);
-                // Patterns matching declared names are known ahead; only unfinished ones need a match.
-                for &PatternIndex { index, finished } in self
-                    .property_pattern_indices
-                    .get(name)
-                    .map_or(&[][..], |indices| &indices[..])
-                {
-                    let (pattern, node) = &self.patterns[index];
-                    if !finished
-                        && !pattern.is_match_in(name, ctx, || {
-                            MatchSite::located(node.location(), tracker, location)
-                        })
-                    {
-                        continue;
-                    }
-                    let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
-                }
-                continue;
-            }
-            let mut matched = false;
-            for (index, (pattern, node)) in self.patterns.iter().enumerate() {
-                if pattern.is_match_in(name, ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
-                }) {
-                    matched = true;
-                    let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
-                }
-            }
-            if !matched {
-                let child = self
-                    .node
-                    .evaluate_instance_below(&value, &path, tracker, ctx);
-                units.additional(ctx, name, child);
-            }
-        }
-        units.report(
-            &self.sites,
-            false,
-            instance_location,
-            tracker,
-            ctx,
-            children,
-        )
-    }
-}
-
-/// `additionalProperties: false` beside `properties` and `patternProperties`.
-pub(crate) struct AdditionalPropertiesWithPatternsNotEmptyFalseValidator<M, R, F: Json = SerdeJson>
-{
-    properties: M,
-    patterns: Vec<(R, SchemaNode<F>)>,
-    /// Pre-computed pattern indices for properties defined in `properties`.
-    /// Maps property name -> indices into `patterns` Vec for patterns that match.
-    /// Matches that did not finish at compile time run again at validation.
-    property_pattern_indices: AHashMap<String, Box<[PatternIndex]>>,
-    location: Location,
-    sites: ObjectSites,
-}
-
-impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
-    for AdditionalPropertiesWithPatternsNotEmptyFalseValidator<M, R, F>
-{
-    fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                if let Some(node) = self.properties.get_validator(property.as_ref()) {
-                    if !node.is_valid_child(&value, ctx) {
-                        return false;
-                    }
-                    // Patterns known to match this declared name; unfinished ones match again
-                    if let Some(pattern_indices) =
-                        self.property_pattern_indices.get(property.as_ref())
-                    {
-                        for &PatternIndex {
-                            index: idx,
-                            finished,
-                        } in pattern_indices
-                        {
-                            if !finished
-                                && !self.patterns[idx]
-                                    .0
-                                    .is_match_in(property.as_ref(), ctx, || {
-                                        MatchSite::schema(self.patterns[idx].1.location())
-                                    })
-                            {
-                                continue;
-                            }
-                            if !self.patterns[idx].1.is_valid(&value, ctx) {
-                                return false;
-                            }
-                        }
-                    }
-                } else {
-                    // Unknown property - need runtime regex matching
-                    let mut has_match = false;
-                    for (re, node) in &self.patterns {
-                        if re.is_match_in(property.as_ref(), ctx, || {
-                            MatchSite::schema(node.location())
-                        }) {
-                            has_match = true;
-                            if !node.is_valid_child(&value, ctx) {
-                                return false;
-                            }
-                        }
-                    }
-                    if !has_match {
-                        return false;
-                    }
-                }
-            }
-        }
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                    let name_location = location.push(name);
-                    node.validate(&value, &name_location, tracker, ctx)?;
-                    // Patterns known to match this declared name; unfinished ones match again
-                    if let Some(pattern_indices) =
-                        self.property_pattern_indices.get(property.as_ref())
-                    {
-                        for &PatternIndex {
-                            index: idx,
-                            finished,
-                        } in pattern_indices
-                        {
-                            if !finished
-                                && !self.patterns[idx]
-                                    .0
-                                    .is_match_in(property.as_ref(), ctx, || {
-                                        MatchSite::located(
-                                            self.patterns[idx].1.location(),
-                                            tracker,
-                                            location,
-                                        )
-                                    })
-                            {
-                                continue;
-                            }
-                            self.patterns[idx]
-                                .1
-                                .validate(&value, &name_location, tracker, ctx)?;
-                        }
-                    }
-                } else {
-                    // Unknown property - need runtime regex matching
-                    let property_location = location.push(property.as_ref());
-                    let mut has_match = false;
-                    for (re, node) in &self.patterns {
-                        if re.is_match_in(property.as_ref(), ctx, || {
-                            MatchSite::located(node.location(), tracker, location)
-                        }) {
-                            has_match = true;
-                            node.validate(&value, &property_location, tracker, ctx)?;
-                        }
-                    }
-                    if !has_match {
-                        return Err(ValidationError::additional_properties(
-                            self.location.clone(),
-                            crate::paths::capture_evaluation_path(tracker, &self.location),
-                            location.into(),
-                            instance.lazy_value(),
-                            vec![property.as_ref().to_owned()],
-                        ));
+                        let Some(node) = self.additional.node() else {
+                            return Err(ValidationError::additional_properties(
+                                self.sites.additional.location.clone(),
+                                crate::paths::capture_evaluation_path(
+                                    tracker,
+                                    &self.sites.additional.location,
+                                ),
+                                location.into(),
+                                instance.lazy_value(),
+                                vec![property.as_ref().to_owned()],
+                            ));
+                        };
+                        node.validate(&value, &property_location, tracker, ctx)?;
                     }
                 }
             }
@@ -1765,14 +1365,24 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
                     }
                 }
                 if !has_match {
-                    unexpected.push(property.as_ref().to_owned());
+                    if let Some(node) = self.additional.node() {
+                        node.collect_errors(
+                            &value,
+                            &location.push(property.as_ref()),
+                            tracker,
+                            ctx,
+                            errors,
+                        );
+                    } else {
+                        unexpected.push(property.as_ref().to_owned());
+                    }
                 }
             }
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                self.sites.additional.location.clone(),
+                crate::paths::capture_evaluation_path(tracker, &self.sites.additional.location),
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -1835,10 +1445,22 @@ impl<F: Json, M: PropertiesValidatorsMap<F>, R: PropertyPattern> Validate<F>
                 }
             }
             if !matched {
-                units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                if let Some(node) = self.additional.node() {
+                    let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
+                    units.additional(ctx, name, child);
+                } else {
+                    units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                }
             }
         }
-        units.report(&self.sites, true, instance_location, tracker, ctx, children)
+        units.report(
+            &self.sites,
+            self.additional.node().is_none(),
+            instance_location,
+            tracker,
+            ctx,
+            children,
+        )
     }
 }
 
@@ -1889,72 +1511,82 @@ fn precompute_property_pattern_indices<R: RegexEngine, F: Json>(
     result
 }
 
-fn compile_pattern_non_empty<'a, R, F: Json>(
+/// The validator for the keywords the schema has beside `patternProperties`.
+fn build_with_patterns<'a, A, R, F: Json>(
     ctx: &compiler::Context<F>,
-    map: &'a Map<String, Value>,
+    properties: Option<&'a Map<String, Value>>,
+    patterns: Vec<(R, SchemaNode<F>)>,
+    additional: A,
+) -> CompilationResult<'a, F>
+where
+    A: AdditionalSchema<F> + 'static,
+    R: PropertyPattern + 'static,
+{
+    let Some(map) = properties else {
+        return Ok(Box::new(AdditionalPropertiesWithPatternsValidator {
+            additional,
+            patterns,
+            sites: ObjectSites::new(ctx, false, true),
+        }));
+    };
+    let property_pattern_indices = precompute_property_pattern_indices(map.keys(), &patterns);
+    let sites = ObjectSites::new(ctx, true, true);
+    if map.len() < HASHMAP_THRESHOLD {
+        Ok(Box::new(
+            AdditionalPropertiesWithPatternsNotEmptyValidator {
+                additional,
+                properties: compile_small_map(ctx, map)?,
+                patterns,
+                property_pattern_indices,
+                sites,
+            },
+        ))
+    } else {
+        Ok(Box::new(
+            AdditionalPropertiesWithPatternsNotEmptyValidator {
+                additional,
+                properties: compile_big_map(ctx, map)?,
+                patterns,
+                property_pattern_indices,
+                sites,
+            },
+        ))
+    }
+}
+
+/// Compiles `additionalProperties` beside `patternProperties`, whose patterns are compiled already.
+fn compile_with_patterns<'a, R, F: Json>(
+    ctx: &compiler::Context<F>,
+    properties: Option<&'a Value>,
     patterns: Vec<(R, SchemaNode<F>)>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>>
 where
     R: PropertyPattern + 'static,
 {
-    let kctx = ctx.new_at_location("additionalProperties");
-    let property_pattern_indices = precompute_property_pattern_indices(map.keys(), &patterns);
-
-    if map.len() < HASHMAP_THRESHOLD {
-        Some(Ok(Box::new(
-            AdditionalPropertiesWithPatternsNotEmptyValidator::<SmallValidatorsMap<F>, R, F> {
-                node: try_compile!(compiler::compile(&kctx, kctx.as_resource_ref(schema))),
-                properties: try_compile!(compile_small_map(ctx, map)),
-                patterns,
-                property_pattern_indices,
-                sites: ObjectSites::new(ctx, true, true),
-            },
-        )))
-    } else {
-        Some(Ok(Box::new(
-            AdditionalPropertiesWithPatternsNotEmptyValidator::<BigValidatorsMap<F>, R, F> {
-                node: try_compile!(compiler::compile(&kctx, kctx.as_resource_ref(schema))),
-                properties: try_compile!(compile_big_map(ctx, map)),
-                patterns,
-                property_pattern_indices,
-                sites: ObjectSites::new(ctx, true, true),
-            },
-        )))
+    if let Value::Bool(true) = schema {
+        return None; // "additionalProperties" are "true" by default
     }
-}
-
-fn compile_pattern_non_empty_false<'a, R, F: Json>(
-    ctx: &compiler::Context<F>,
-    map: &'a Map<String, Value>,
-    patterns: Vec<(R, SchemaNode<F>)>,
-) -> Option<CompilationResult<'a, F>>
-where
-    R: PropertyPattern + 'static,
-{
-    let kctx = ctx.new_at_location("additionalProperties");
-    let property_pattern_indices = precompute_property_pattern_indices(map.keys(), &patterns);
-
-    if map.len() < HASHMAP_THRESHOLD {
-        Some(Ok(Box::new(
-            AdditionalPropertiesWithPatternsNotEmptyFalseValidator::<SmallValidatorsMap<F>, R, F> {
-                properties: try_compile!(compile_small_map(ctx, map)),
-                patterns,
-                property_pattern_indices,
-                sites: ObjectSites::new(ctx, true, true),
-                location: kctx.location().clone(),
-            },
-        )))
+    let properties = match properties {
+        Some(Value::Object(map)) => Some(map),
+        Some(properties) => {
+            let location = ctx.location().join("properties");
+            return Some(Err(ValidationError::compile_error(
+                location.clone(),
+                location,
+                Location::new(),
+                LazyInstance::Ready(Cow::Borrowed(properties)),
+                "Unexpected type",
+            )));
+        }
+        None => None,
+    };
+    if let Value::Bool(false) = schema {
+        Some(build_with_patterns(ctx, properties, patterns, FalseSchema))
     } else {
-        Some(Ok(Box::new(
-            AdditionalPropertiesWithPatternsNotEmptyFalseValidator::<BigValidatorsMap<F>, R, F> {
-                properties: try_compile!(compile_big_map(ctx, map)),
-                patterns,
-                property_pattern_indices,
-                sites: ObjectSites::new(ctx, true, true),
-                location: kctx.location().clone(),
-            },
-        )))
+        let kctx = ctx.new_at_location("additionalProperties");
+        let node = try_compile!(compiler::compile(&kctx, kctx.as_resource_ref(schema)));
+        Some(build_with_patterns(ctx, properties, patterns, node))
     }
 }
 
@@ -1970,134 +1602,12 @@ pub(crate) fn compile<'a, F: Json>(
             // `patternProperties` steps aside here, so this validator compiles its patterns
             match ctx.config().pattern_options() {
                 PatternEngineOptions::FancyRegex { .. } => {
-                    let patterns = match compile_fancy_regex_patterns(ctx, obj) {
-                        Ok(patterns) => patterns,
-                        Err(error) => return Some(Err(error)),
-                    };
-                    match schema {
-                        Value::Bool(true) => None, // "additionalProperties" are "true" by default
-                        Value::Bool(false) => {
-                            if let Some(properties) = properties {
-                                if let Value::Object(map) = properties {
-                                    compile_pattern_non_empty_false::<
-                                        CompiledPattern<Compiled<fancy_regex::Regex>>,
-                                        F,
-                                    >(ctx, map, patterns)
-                                } else {
-                                    let location = ctx.location().join("properties");
-                                    Some(Err(ValidationError::compile_error(
-                                        location.clone(),
-                                        location,
-                                        Location::new(),
-                                        LazyInstance::Ready(Cow::Borrowed(properties)),
-                                        "Unexpected type",
-                                    )))
-                                }
-                            } else {
-                                Some(Ok(Box::new(
-                                    AdditionalPropertiesWithPatternsFalseValidator {
-                                        patterns,
-                                        location: ctx.location().join("additionalProperties"),
-                                        sites: ObjectSites::new(ctx, false, true),
-                                    },
-                                )))
-                            }
-                        }
-                        _ => {
-                            if let Some(properties) = properties {
-                                if let Value::Object(map) = properties {
-                                    compile_pattern_non_empty::<
-                                        CompiledPattern<Compiled<fancy_regex::Regex>>,
-                                        F,
-                                    >(ctx, map, patterns, schema)
-                                } else {
-                                    let location = ctx.location().join("properties");
-                                    Some(Err(ValidationError::compile_error(
-                                        location.clone(),
-                                        location,
-                                        Location::new(),
-                                        LazyInstance::Ready(Cow::Borrowed(properties)),
-                                        "Unexpected type",
-                                    )))
-                                }
-                            } else {
-                                let kctx = ctx.new_at_location("additionalProperties");
-                                Some(Ok(Box::new(AdditionalPropertiesWithPatternsValidator {
-                                    node: try_compile!(compiler::compile(
-                                        &kctx,
-                                        kctx.as_resource_ref(schema),
-                                    )),
-                                    patterns,
-                                    sites: ObjectSites::new(ctx, false, true),
-                                })))
-                            }
-                        }
-                    }
+                    let patterns = try_compile!(compile_fancy_regex_patterns(ctx, obj));
+                    compile_with_patterns(ctx, properties, patterns, schema)
                 }
                 PatternEngineOptions::Regex { .. } => {
-                    let patterns = match compile_regex_patterns(ctx, obj) {
-                        Ok(patterns) => patterns,
-                        Err(error) => return Some(Err(error)),
-                    };
-                    match schema {
-                        Value::Bool(true) => None, // "additionalProperties" are "true" by default
-                        Value::Bool(false) => {
-                            if let Some(properties) = properties {
-                                if let Value::Object(map) = properties {
-                                    compile_pattern_non_empty_false::<
-                                        CompiledPattern<Compiled<regex::Regex>>,
-                                        F,
-                                    >(ctx, map, patterns)
-                                } else {
-                                    let location = ctx.location().join("properties");
-                                    Some(Err(ValidationError::compile_error(
-                                        location.clone(),
-                                        location,
-                                        Location::new(),
-                                        LazyInstance::Ready(Cow::Borrowed(properties)),
-                                        "Unexpected type",
-                                    )))
-                                }
-                            } else {
-                                Some(Ok(Box::new(
-                                    AdditionalPropertiesWithPatternsFalseValidator {
-                                        patterns,
-                                        location: ctx.location().join("additionalProperties"),
-                                        sites: ObjectSites::new(ctx, false, true),
-                                    },
-                                )))
-                            }
-                        }
-                        _ => {
-                            if let Some(properties) = properties {
-                                if let Value::Object(map) = properties {
-                                    compile_pattern_non_empty::<
-                                        CompiledPattern<Compiled<regex::Regex>>,
-                                        F,
-                                    >(ctx, map, patterns, schema)
-                                } else {
-                                    let location = ctx.location().join("properties");
-                                    Some(Err(ValidationError::compile_error(
-                                        location.clone(),
-                                        location,
-                                        Location::new(),
-                                        LazyInstance::Ready(Cow::Borrowed(properties)),
-                                        "Unexpected type",
-                                    )))
-                                }
-                            } else {
-                                let kctx = ctx.new_at_location("additionalProperties");
-                                Some(Ok(Box::new(AdditionalPropertiesWithPatternsValidator {
-                                    node: try_compile!(compiler::compile(
-                                        &kctx,
-                                        kctx.as_resource_ref(schema),
-                                    )),
-                                    patterns,
-                                    sites: ObjectSites::new(ctx, false, true),
-                                })))
-                            }
-                        }
-                    }
+                    let patterns = try_compile!(compile_regex_patterns(ctx, obj));
+                    compile_with_patterns(ctx, properties, patterns, schema)
                 }
             }
         } else {
@@ -2260,7 +1770,7 @@ mod tests {
     }
 
     fn schema_1() -> Value {
-        // For `AdditionalPropertiesWithPatternsNotEmptyFalseValidator`
+        // For `AdditionalPropertiesWithPatternsNotEmptyValidator` with `FalseSchema`
         json!({
             "additionalProperties": false,
             "properties": {
@@ -2340,7 +1850,7 @@ mod tests {
     }
 
     fn schema_2() -> Value {
-        // For `AdditionalPropertiesWithPatternsFalseValidator`
+        // For `AdditionalPropertiesWithPatternsValidator` with `FalseSchema`
         json!({
             "additionalProperties": false,
             "patternProperties": {
@@ -3088,6 +2598,25 @@ mod tests {
                 (first.is_none(), first.map(str::to_string), expected.clone())
             );
         }
+    }
+
+    // With `backtrack_limit(1)` the match of `(?<=ab)c` against "abc" does not finish, so neither the
+    // schema nor its negation is known to accept the instance.
+    #[test_case(&json!(false); "false")]
+    #[test_case(&json!({}); "schema")]
+    fn negation_over_an_unfinished_match_of_a_declared_name(additional: &Value) {
+        let schema = json!({
+            "not": {
+                "properties": {"abc": true},
+                "patternProperties": {"(?<=ab)c": {"type": "integer"}},
+                "additionalProperties": additional,
+            }
+        });
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
+            .build(&schema)
+            .expect("Invalid schema");
+        assert!(!validator.is_valid(&json!({"abc": "x"})));
     }
 
     #[test_case(&json!({"additionalProperties": 5}), "5 is not of types \"boolean\", \"object\"", "/additionalProperties"; "not schema")]
