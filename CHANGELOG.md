@@ -104,6 +104,7 @@
 - Running out of memory instead of returning an error when definitions refer to each other many times.
 - Inlining a schema from another draft without its `$schema`.
 - Reading a subschema by the draft of the schema around it instead of its own `$schema`.
+- Overflowing the stack or hanging when definitions form a long chain of references.
 - Dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own.
 - Leaving references under `dependencies` in place in Draft 2019-09 and later.
 - Changing where a `$dynamicRef` or `$recursiveRef` in a referenced schema leads.
