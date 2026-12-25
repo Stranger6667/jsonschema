@@ -56,7 +56,7 @@ use crate::{
         CallbackRoots, CompilationRoots, CompilationRootsRef, ExtractedKwargs, ParsedOptions,
     },
     registry::Registry,
-    retriever::{retriever_error_message, without_gvl, RubyRetriever},
+    retriever::{retriever_error_message, without_gvl, DetachedRetriever, RubyRetriever},
     ser::{to_canonical_string, to_schema_value, to_value},
     static_id::define_rb_intern,
 };
@@ -1388,7 +1388,10 @@ fn meta_is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
         if let Ok(json_schema) = to_value(ruby, schema) {
             return meta_result_to_bool(ruby, meta_validate_json(&json_schema)?);
         }
-        match jsonschema::meta::is_valid_for::<Magnus>(node) {
+        let result = catch_callback_exit(|| {
+            jsonschema::meta::is_valid_for_with_retriever::<Magnus>(node, DetachedRetriever(None))
+        })?;
+        match result {
             Ok(valid) => Ok(valid),
             Err(error) => meta_result_to_bool(ruby, Err(error)),
         }
@@ -1429,7 +1432,10 @@ fn meta_validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
         if let Ok(json_schema) = to_value(ruby, schema) {
             return meta_validate_json(&json_schema)?.map_err(raise);
         }
-        jsonschema::meta::validate_for::<Magnus>(node).map_err(raise)
+        catch_callback_exit(|| {
+            jsonschema::meta::validate_for_with_retriever::<Magnus>(node, DetachedRetriever(None))
+        })?
+        .map_err(raise)
     })
 }
 

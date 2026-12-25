@@ -2850,6 +2850,41 @@ mod meta {
         None
     }
 
+    // Other Python threads keep running while a meta-schema outside the bundled ones is fetched.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn custom_is_valid(
+        schema: &Bound<'_, PyAny>,
+    ) -> Result<bool, jsonschema::ValidationError<'static>> {
+        jsonschema::meta::is_valid_for_with_retriever::<Pyo3>(
+            schema.as_borrowed(),
+            crate::DetachedRetriever(None),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn custom_is_valid(
+        schema: &Bound<'_, PyAny>,
+    ) -> Result<bool, jsonschema::ValidationError<'static>> {
+        jsonschema::meta::is_valid_for::<Pyo3>(schema.as_borrowed())
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn custom_validate<'i>(
+        schema: &'i Bound<'i, PyAny>,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        jsonschema::meta::validate_for_with_retriever::<Pyo3>(
+            schema.as_borrowed(),
+            crate::DetachedRetriever(None),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn custom_validate<'i>(
+        schema: &'i Bound<'i, PyAny>,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        jsonschema::meta::validate_for::<Pyo3>(schema.as_borrowed())
+    }
+
     /// is_valid(schema, registry=None)
     ///
     /// Validate a JSON Schema document against its meta-schema. Draft version is detected automatically.
@@ -2880,7 +2915,7 @@ mod meta {
                 if let Some(result) = compiled_is_valid(schema) {
                     return result;
                 }
-                match jsonschema::meta::is_valid_for::<Pyo3>(schema.as_borrowed()) {
+                match custom_is_valid(schema) {
                     Ok(valid) => Ok(valid),
                     Err(error) => {
                         raise_if_unresolvable(py, &error)?;
@@ -2949,7 +2984,7 @@ mod meta {
                         Err(error) => Err(crate::into_py_err(py, error, None, None)?),
                     };
                 }
-                match jsonschema::meta::validate_for::<Pyo3>(schema.as_borrowed()) {
+                match custom_validate(schema) {
                     Ok(()) => Ok(()),
                     Err(error) => {
                         raise_if_unresolvable(py, &error)?;
