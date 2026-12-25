@@ -218,6 +218,8 @@ enum TreeUnit {
         keyword: &'static str,
         schema: usize,
         closed: bool,
+        /// The subschema is `true`, which reports no error.
+        open: bool,
         evaluated: usize,
     },
 }
@@ -701,7 +703,6 @@ impl Tree {
             for keyword in ["unevaluatedProperties", "unevaluatedItems"] {
                 let Some(subschema) = keywords
                     .get(keyword)
-                    .filter(|value| **value != Value::Bool(true))
                     .filter(|_| ctx.draft.is_known_keyword(keyword))
                 else {
                     continue;
@@ -709,7 +710,8 @@ impl Tree {
                 let location = format!("{pointer}/{keyword}");
                 let schema = self.add(ctx, subschema, location.clone())?;
                 let closed = *subschema == Value::Bool(false);
-                let errors = if closed {
+                let open = *subschema == Value::Bool(true);
+                let errors = if closed || open {
                     TokenStream::new()
                 } else {
                     let compiled =
@@ -731,6 +733,7 @@ impl Tree {
                     keyword,
                     schema,
                     closed,
+                    open,
                     evaluated,
                 });
             }
@@ -1097,7 +1100,8 @@ pub(super) fn compile<E: ValueEmitter>(
         | TreeUnit::Rest { .. }
         | TreeUnit::Tuple { .. }
         | TreeUnit::Contains { .. } => true,
-        TreeUnit::Dependencies { .. } | TreeUnit::Unevaluated { .. } => false,
+        TreeUnit::Unevaluated { open, .. } => *open,
+        TreeUnit::Dependencies { .. } => false,
     });
     let direct = without_errors_run
         .then(|| direct_checks(ctx, &mut tree.units))
@@ -2409,10 +2413,11 @@ impl Code<'_> {
                 }
             }
             TreeUnit::Unevaluated {
+                keyword,
                 schema: subschema,
                 closed,
+                open,
                 evaluated,
-                ..
             } => {
                 let resource = self.tree.unevaluated_resources[*evaluated];
                 let positions = format_ident!("__unevaluated_{evaluated}");
@@ -2428,6 +2433,8 @@ impl Code<'_> {
                 let evaluate = Self::evaluate_fn(*subschema);
                 let child = if *closed {
                     quote! { __e.rejected::<__J>(#subschema, &instance, __path, __position) }
+                } else if *open {
+                    self.child::<E>(*subschema)
                 } else {
                     self.descending(*subschema, quote! {{
                         #enter
@@ -2445,35 +2452,64 @@ impl Code<'_> {
                         }
                     }})
                 };
-                let members = E::object_iter_entries(quote! { obj });
-                let key = E::key_as_str(quote! { __key });
-                let items = E::array_iter(quote! { arr });
-                let objects = E::if_object(
-                    quote! { instance },
-                    quote! {
-                        for (__offset, (__key, instance)) in #members.enumerate() {
-                            if __positions.next_if_eq(&__offset).is_some() {
-                                let __name: &str = #key;
-                                #below
-                                let __child = #child;
-                                __children = __e.push(__children, __child);
+                let annotated = if *keyword == "unevaluatedProperties" {
+                    let members = E::object_iter_entries(quote! { obj });
+                    let key = E::key_as_str(quote! { __key });
+                    let (names, push_name, annotate) = if *closed {
+                        (None, None, None)
+                    } else {
+                        (
+                            Some(quote! { let mut __names = Vec::new(); }),
+                            Some(quote! {
+                                __names.push(__sj::Value::String(__name.to_owned()));
+                            }),
+                            Some(quote! { __annotations = Some(__eval::values(__names)); }),
+                        )
+                    };
+                    E::if_object(
+                        quote! { instance },
+                        quote! {
+                            #names
+                            for (__offset, (__key, instance)) in #members.enumerate() {
+                                if __positions.next_if_eq(&__offset).is_some() {
+                                    let __name: &str = #key;
+                                    #push_name
+                                    #below
+                                    let __child = #child;
+                                    __children = __e.push(__children, __child);
+                                }
                             }
-                        }
-                    },
-                );
-                let arrays = E::if_array(
-                    quote! { instance },
-                    quote! {
-                        for (__idx, instance) in #items.enumerate() {
-                            if __positions.next_if_eq(&__idx).is_some() {
-                                #below_item
-                                let __child = #child;
-                                __children = __e.push(__children, __child);
+                            #annotate
+                        },
+                    )
+                } else {
+                    let items = E::array_iter(quote! { arr });
+                    E::if_array(
+                        quote! { instance },
+                        quote! {
+                            if __positions.peek().is_some() {
+                                __annotations = Some(__eval::boolean(true));
                             }
-                        }
-                    },
-                );
-                let errors = Self::unit_errors(index);
+                            for (__idx, instance) in #items.enumerate() {
+                                if __positions.next_if_eq(&__idx).is_some() {
+                                    #below_item
+                                    let __child = #child;
+                                    __children = __e.push(__children, __child);
+                                }
+                            }
+                        },
+                    )
+                };
+                let annotations = if *closed && *keyword == "unevaluatedProperties" {
+                    quote! { let __annotations = None; }
+                } else {
+                    quote! { let mut __annotations = None; }
+                };
+                let errors = if *open {
+                    quote! { Vec::new() }
+                } else {
+                    Self::unit_errors(index)
+                };
                 quote! {{
                     let __errors = #errors;
                     #enter
@@ -2481,9 +2517,16 @@ impl Code<'_> {
                     #leave
                     let mut __positions = __positions.into_iter().peekable();
                     let mut __children = __eval::ChildList::default();
-                    #objects
-                    #arrays
-                    __units = __e.unit(__units, #index, __errors, None, __children, __position);
+                    #annotations
+                    #annotated
+                    __units = __e.unit(
+                        __units,
+                        #index,
+                        __errors,
+                        __annotations,
+                        __children,
+                        __position,
+                    );
                 }}
             }
             TreeUnit::Ref {
@@ -2629,6 +2672,7 @@ fn callable(tree: &Tree) -> Vec<bool> {
             TreeUnit::Unevaluated {
                 schema,
                 closed: false,
+                open: false,
                 ..
             } => callable[*schema] = true,
             _ => {}

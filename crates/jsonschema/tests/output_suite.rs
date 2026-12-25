@@ -146,9 +146,6 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
 
 #[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is a number is not listed as a name"; "number as name")]
 #[test_case(Draft::Draft202012, &json!({"if": {"title": "T"}}), &json!(1), "`if` without `then` and `else` has no unit"; "lone if")]
-#[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "unevaluated properties true")]
-#[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]
-#[test_case(Draft::Draft202012, &json!({"unevaluatedItems": {}}), &json!([1]), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated items")]
 #[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "min contains")]
 #[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!(["a", "b"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "max contains")]
 fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason: &str) {
@@ -176,6 +173,8 @@ fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason
 #[test_case(BASE_URI, &json!({"items": true, "prefixItems": [{}], "minItems": 3}), &json!([1, 2]), &[]; "items true")]
 #[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under not")]
 #[test_case(BASE_URI, &json!({"contains": {"pattern": "(?<=ab)c"}}), &json!(["abc"]), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under contains")]
+#[test_case(BASE_URI, &json!({"type": "string", "properties": {"a": {}}, "unevaluatedProperties": true}), &json!({"a": 1, "b": 2}), &[]; "true under unevaluated properties")]
+#[test_case(BASE_URI, &json!({"type": "string", "prefixItems": [{}], "unevaluatedItems": true}), &json!([1, 2]), &[]; "true under unevaluated items")]
 fn location_problems_outside_the_suite(
     base_uri: &str,
     schema: &Value,

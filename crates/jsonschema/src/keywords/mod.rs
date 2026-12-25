@@ -288,6 +288,8 @@ pub(crate) fn accepts_all_when_true(keyword: &Keyword) -> bool {
                 | BuiltinKeyword::PropertyNames
                 | BuiltinKeyword::Items
                 | BuiltinKeyword::AdditionalItems
+                | BuiltinKeyword::UnevaluatedProperties
+                | BuiltinKeyword::UnevaluatedItems
         )
     )
 }

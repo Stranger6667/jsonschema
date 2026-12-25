@@ -66,14 +66,6 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
         (ProblemKind::NoUnit, "if") if !has("then") && !has("else") => {
             Some("`if` without `then` and `else` has no unit")
         }
-        (ProblemKind::NoUnit, keyword @ ("unevaluatedProperties" | "unevaluatedItems"))
-            if problem.schema[keyword] == json!(true) =>
-        {
-            Some("a keyword with the subschema `true` has no unit")
-        }
-        (ProblemKind::NoAnnotation, "unevaluatedProperties" | "unevaluatedItems") => {
-            Some("`unevaluatedProperties` and `unevaluatedItems` have no annotation")
-        }
         (
             ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             "minContains" | "maxContains",
@@ -726,7 +718,7 @@ impl<'r> Checker<'r> {
                     .and_then(|rest| rest.strip_prefix('/'))
                     == Some(keyword)
             });
-            let Some(expected) = self.expected_annotation(
+            let Some(expected) = Self::expected_annotation(
                 keyword,
                 value,
                 schema,
@@ -760,10 +752,9 @@ impl<'r> Checker<'r> {
         }
     }
 
-    /// The annotation of a keyword that applies to `instance` and accepts it. `None` for a keyword
-    /// that does not apply subschemas to it.
+    /// The annotation of a keyword that applies to `instance` and accepts it, so `false` applied to
+    /// nothing. `None` for a keyword that does not apply subschemas to it.
     fn expected_annotation(
-        &self,
         keyword: &str,
         value: &Value,
         schema: &Map<String, Value>,
@@ -793,11 +784,14 @@ impl<'r> Checker<'r> {
                 ))
             }
             ("unevaluatedProperties", Value::Object(object)) if draft >= Draft::Draft201909 => {
+                let Some(beside) = accepting_beside(units, keyword) else {
+                    return Some(Annotation::Any);
+                };
                 let mut evaluated = BTreeSet::new();
-                self.evaluated_names(units, object, &mut evaluated);
-                Some(Annotation::names(
-                    object.keys().filter(|name| !evaluated.contains(*name)),
-                ))
+                evaluated_names(&beside, &mut evaluated);
+                Some(Annotation::names(object.keys().filter(|name| {
+                    *value != json!(false) && !evaluated.contains(*name)
+                })))
             }
             ("prefixItems", Value::Array(items)) if draft >= Draft::Draft202012 => {
                 Some(Annotation::prefix(value, items.len()))
@@ -835,79 +829,79 @@ impl<'r> Checker<'r> {
                 Some(Annotation::Exactly(json!(matched)))
             }
             ("unevaluatedItems", Value::Array(items)) if draft >= Draft::Draft201909 => {
+                let Some(beside) = accepting_beside(units, keyword) else {
+                    return Some(Annotation::Any);
+                };
                 let mut evaluated = BTreeSet::new();
-                self.evaluated_items(units, items.len(), draft, &mut evaluated);
-                Some(Annotation::rest(evaluated.len() < items.len()))
+                evaluated_items(&beside, items.len(), draft, &mut evaluated);
+                Some(Annotation::rest(
+                    *value != json!(false) && evaluated.len() < items.len(),
+                ))
             }
             _ => None,
         }
     }
+}
 
-    /// Whether the schema of a unit has `keyword`, which accepts everything as the unit is valid.
-    fn has(&self, unit: OutputUnit<'_>, keyword: &str) -> bool {
-        self.at(unit.schema_location())
-            .is_ok_and(|place| place.value.get(keyword).is_some())
-    }
+/// The units of the keywords beside `keyword`. `None` if one of them fails, as the schema then drops
+/// its annotations.
+fn accepting_beside<'u>(units: &[OutputUnit<'u>], keyword: &str) -> Option<Vec<OutputUnit<'u>>> {
+    units
+        .iter()
+        .filter(|unit| last_token(unit.evaluation_path().as_str()) != keyword)
+        .map(|unit| unit.valid().then_some(*unit))
+        .collect()
+}
 
-    fn evaluated_names(
-        &self,
-        units: &[OutputUnit<'_>],
-        object: &Map<String, Value>,
-        names: &mut BTreeSet<String>,
-    ) {
-        for unit in units.iter().filter(|unit| unit.valid()) {
-            let keyword = last_token(unit.evaluation_path().as_str());
-            match &*keyword {
-                "properties" | "patternProperties" | "additionalProperties" => names.extend(
-                    unit.annotations()
-                        .and_then(|found| found.value().as_array())
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned),
-                ),
-                "not" | "propertyNames" | "unevaluatedProperties" => {}
-                _ => {
-                    if self.has(*unit, "unevaluatedProperties") {
-                        names.extend(object.keys().cloned());
-                    }
-                    self.evaluated_names(&in_place(*unit), object, names);
-                }
-            }
+/// The names in the annotations of `units` and of the units in place below them.
+fn evaluated_names(units: &[OutputUnit<'_>], names: &mut BTreeSet<String>) {
+    for unit in units.iter().filter(|unit| unit.valid()) {
+        let keyword = last_token(unit.evaluation_path().as_str());
+        match &*keyword {
+            "properties"
+            | "patternProperties"
+            | "additionalProperties"
+            | "unevaluatedProperties" => names.extend(
+                unit.annotations()
+                    .and_then(|found| found.value().as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned),
+            ),
+            "not" | "propertyNames" => {}
+            _ => evaluated_names(&in_place(*unit), names),
         }
     }
+}
 
-    fn evaluated_items(
-        &self,
-        units: &[OutputUnit<'_>],
-        count: usize,
-        draft: Draft,
-        evaluated: &mut BTreeSet<usize>,
-    ) {
-        for unit in units.iter().filter(|unit| unit.valid()) {
-            let keyword = last_token(unit.evaluation_path().as_str());
-            match &*keyword {
-                "contains" if draft < Draft::Draft202012 => {}
-                "prefixItems" | "items" | "additionalItems" | "contains" => {
-                    match unit.annotations().map(Annotations::value) {
-                        Some(Value::Bool(true)) => evaluated.extend(0..count),
-                        Some(Value::Number(last)) => {
-                            let last = last.as_u64().and_then(|last| usize::try_from(last).ok());
-                            evaluated.extend((0..count).filter(|index| Some(*index) <= last));
-                        }
-                        Some(Value::Array(indexes)) => evaluated
-                            .extend((0..count).filter(|index| indexes.contains(&json!(index)))),
-                        _ => {}
+/// The items in the annotations of `units` and of the units in place below them.
+fn evaluated_items(
+    units: &[OutputUnit<'_>],
+    count: usize,
+    draft: Draft,
+    evaluated: &mut BTreeSet<usize>,
+) {
+    for unit in units.iter().filter(|unit| unit.valid()) {
+        let keyword = last_token(unit.evaluation_path().as_str());
+        match &*keyword {
+            "contains" if draft < Draft::Draft202012 => {}
+            "prefixItems" | "items" | "additionalItems" | "contains" | "unevaluatedItems" => {
+                match unit.annotations().map(Annotations::value) {
+                    Some(Value::Bool(true)) => evaluated.extend(0..count),
+                    Some(Value::Number(last)) => {
+                        let last = last.as_u64().and_then(|last| usize::try_from(last).ok());
+                        evaluated.extend((0..count).filter(|index| Some(*index) <= last));
                     }
-                }
-                "not" | "unevaluatedItems" => {}
-                _ => {
-                    if self.has(*unit, "unevaluatedItems") {
-                        evaluated.extend(0..count);
+                    Some(Value::Array(indexes)) => {
+                        evaluated
+                            .extend((0..count).filter(|index| indexes.contains(&json!(index))));
                     }
-                    self.evaluated_items(&in_place(*unit), count, draft, evaluated);
+                    _ => {}
                 }
             }
+            "not" => {}
+            _ => evaluated_items(&in_place(*unit), count, draft, evaluated),
         }
     }
 }
