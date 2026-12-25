@@ -2368,6 +2368,30 @@ mod tests {
         assert_eq!(validator.iter_errors(instance).count() == 0, expected);
     }
 
+    #[test_case("exclusiveMinimum", &json!(0), "/minimum")]
+    #[test_case("exclusiveMaximum", &json!(4), "/maximum")]
+    fn custom_exclusive_bound_keeps_the_location_of_the_limit(
+        keyword: &str,
+        instance: &Value,
+        expected: &str,
+    ) {
+        let schema = serde_json::from_str(EXCLUSIVE_BOUNDS).expect("Invalid JSON");
+        let validator = crate::options()
+            .with_keyword(keyword, |_, _, _| Ok(Box::new(AcceptAny)))
+            .build(&schema)
+            .expect("Invalid schema");
+        let error = validator
+            .validate(instance)
+            .expect_err("the limit rejects it");
+        assert_eq!(error.schema_path().as_str(), expected);
+        let evaluation = validator.evaluate(instance);
+        let locations: Vec<_> = evaluation
+            .iter_errors()
+            .map(|entry| entry.schema_location)
+            .collect();
+        assert_eq!(locations, [expected]);
+    }
+
     #[test]
     fn custom_additional_properties_does_not_duplicate_required() {
         let schema = json!({"properties": {"a": {"type": "integer"}}, "additionalProperties": false, "required": ["a", "b"]});

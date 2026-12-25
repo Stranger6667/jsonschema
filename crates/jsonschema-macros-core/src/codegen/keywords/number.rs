@@ -27,28 +27,19 @@ pub(in super::super) fn compile<E: ValueEmitter>(
             .and_then(Value::as_bool)
             .unwrap_or(false);
 
-        if exclusive_min || exclusive_max {
-            if let Some(value) = schema.get("minimum") {
-                if exclusive_min {
-                    items.push(compile_exclusive_min(ctx, value, "exclusiveMinimum"));
-                } else {
-                    items.push(compile_min(ctx, value));
-                }
-            }
-            if let Some(value) = schema.get("maximum") {
-                if exclusive_max {
-                    items.push(compile_exclusive_max(ctx, value, "exclusiveMaximum"));
-                } else {
-                    items.push(compile_max(ctx, value));
-                }
-            }
-        } else {
-            compile_inclusive_min_max(
-                ctx,
-                schema.get("minimum"),
-                schema.get("maximum"),
-                &mut items,
-            );
+        let minimum = schema.get("minimum");
+        let maximum = schema.get("maximum");
+        compile_inclusive_min_max(
+            ctx,
+            minimum.filter(|_| !exclusive_min),
+            maximum.filter(|_| !exclusive_max),
+            &mut items,
+        );
+        if let Some(value) = minimum.filter(|_| exclusive_min) {
+            items.push(compile_exclusive_min(ctx, value, "exclusiveMinimum"));
+        }
+        if let Some(value) = maximum.filter(|_| exclusive_max) {
+            items.push(compile_exclusive_max(ctx, value, "exclusiveMaximum"));
         }
     } else {
         compile_inclusive_min_max(

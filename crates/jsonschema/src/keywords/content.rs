@@ -4,8 +4,11 @@ use crate::{
     content_encoding::{ContentEncodingCheckType, ContentEncodingConverterType},
     content_media_type::ContentMediaTypeCheckType,
     error::ValidationError,
-    evaluation::Annotations,
-    keywords::{helpers::keyword_type_error, CompilationResult},
+    evaluation::{Annotations, ChildList, ErrorDescription, InstancePosition},
+    keywords::{
+        helpers::{keyword_type_error, unit, SchemaSite},
+        CompilationResult,
+    },
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -134,24 +137,26 @@ pub(crate) struct ContentMediaTypeAndEncodingValidator {
     encoding: String,
     func: ContentMediaTypeCheckType,
     converter: ContentEncodingConverterType,
-    location: Location,
+    encoding_site: SchemaSite,
+    media_type_site: SchemaSite,
 }
 
 impl ContentMediaTypeAndEncodingValidator {
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
+        ctx: &compiler::Context<F>,
         media_type: &'a str,
         encoding: &'a str,
         func: ContentMediaTypeCheckType,
         converter: ContentEncodingConverterType,
-        location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(ContentMediaTypeAndEncodingValidator {
             media_type: media_type.to_string(),
             encoding: encoding.to_string(),
             func,
             converter,
-            location,
+            encoding_site: SchemaSite::new(ctx, ctx.location().join("contentEncoding")),
+            media_type_site: SchemaSite::new(ctx, ctx.location().join("contentMediaType")),
         }))
     }
 }
@@ -179,27 +184,24 @@ impl<F: Json> Validate<F> for ContentMediaTypeAndEncodingValidator {
         if let Some(item) = instance.as_string() {
             match (self.converter)(&item) {
                 Ok(None) => {
-                    let encoding_location = self.location.join("contentEncoding");
-                    let eval_path =
-                        crate::paths::capture_evaluation_path(tracker, &encoding_location);
+                    let site = &self.encoding_site;
                     Err(ValidationError::content_encoding(
-                        encoding_location,
-                        eval_path,
+                        site.location.clone(),
+                        crate::paths::capture_evaluation_path(tracker, &site.location),
                         location.into(),
                         instance.lazy_value(),
                         &self.encoding,
-                    ))
+                    )
+                    .with_absolute_keyword_location(site.absolute_location().cloned()))
                 }
                 Ok(Some(converted)) => {
                     if (self.func)(&converted) {
                         Ok(())
                     } else {
-                        let media_type_location = self.location.join("contentMediaType");
-                        let eval_path =
-                            crate::paths::capture_evaluation_path(tracker, &media_type_location);
+                        let media_type_location = &self.media_type_site.location;
                         Err(ValidationError::content_media_type(
-                            media_type_location,
-                            eval_path,
+                            media_type_location.clone(),
+                            crate::paths::capture_evaluation_path(tracker, media_type_location),
                             location.into(),
                             instance.lazy_value(),
                             &self.media_type,
@@ -207,21 +209,46 @@ impl<F: Json> Validate<F> for ContentMediaTypeAndEncodingValidator {
                     }
                 }
                 Err(e) => {
-                    let encoding_location = self.location.join("contentEncoding");
-                    let eval_path =
-                        crate::paths::capture_evaluation_path(tracker, &encoding_location);
+                    let site = &self.encoding_site;
                     Err(ValidationError::new(
                         instance.lazy_value(),
                         e.into_parts().kind,
                         location.into(),
-                        encoding_location,
-                        eval_path,
-                    ))
+                        site.location.clone(),
+                        crate::paths::capture_evaluation_path(tracker, &site.location),
+                    )
+                    .with_absolute_keyword_location(site.absolute_location().cloned()))
                 }
             }
         } else {
             Ok(())
         }
+    }
+
+    fn reports_units(&self) -> bool {
+        true
+    }
+
+    fn evaluate_units(
+        &self,
+        instance: &F::Node<'_>,
+        location: &LazyLocation,
+        instance_location: InstancePosition,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+        children: &mut ChildList,
+    ) -> bool {
+        let error = Validate::<F>::validate(self, instance, location, tracker, ctx).err();
+        let site = match &error {
+            Some(error) if error.schema_path() == &self.encoding_site.location => {
+                &self.encoding_site
+            }
+            _ => &self.media_type_site,
+        };
+        let description = error.as_ref().map(ErrorDescription::from_validation_error);
+        let node = unit(site, description, instance_location, tracker, ctx);
+        children.push(ctx.arena(), node);
+        error.is_some()
     }
 }
 
@@ -237,11 +264,11 @@ pub(crate) fn compile_media_type<'a, F: Json>(
             if let Value::String(content_encoding) = content_encoding {
                 let converter = ctx.get_content_encoding_convert(content_encoding)?;
                 Some(ContentMediaTypeAndEncodingValidator::compile(
+                    ctx,
                     media_type,
                     content_encoding,
                     func,
                     converter,
-                    ctx.location().clone(),
                 ))
             } else {
                 let location = ctx.location().join("contentEncoding");
@@ -531,6 +558,21 @@ mod tests {
             .map(|error| error.schema_path().as_str().to_owned())
             .collect();
         assert_eq!(locations, [expected]);
+    }
+
+    // One result for both keywords, at the one that fails
+    #[test_case(&json!("e30="), "contentMediaType", None; "valid")]
+    #[test_case(&json!("!!!"), "contentEncoding", Some("\"!!!\" is not compliant with \"base64\" content encoding"); "not base64")]
+    #[test_case(&json!("//4="), "contentEncoding", Some("invalid utf-8 sequence of 1 bytes from index 0"); "not UTF-8")]
+    #[test_case(&json!("ezp9Cg=="), "contentMediaType", Some("\"ezp9Cg==\" is not compliant with \"application/json\" media type"); "not JSON")]
+    #[test_case(&json!(1), "contentMediaType", None; "not a string")]
+    fn encoding_beside_media_type_outputs(instance: &Value, keyword: &str, error: Option<&str>) {
+        crate::tests_util::assert_keyword_outputs(
+            Draft::Draft7,
+            &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}),
+            instance,
+            &[(keyword, error)],
+        );
     }
 
     #[test]

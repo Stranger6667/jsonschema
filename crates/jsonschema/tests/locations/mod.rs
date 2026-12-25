@@ -73,16 +73,6 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
             Some("`unevaluatedProperties` and `unevaluatedItems` have no annotation")
         }
         (
-            ProblemKind::WrongPath | ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
-            keyword @ ("exclusiveMinimum" | "exclusiveMaximum"),
-        ) if problem.schema[keyword] == json!(true) => {
-            Some("a boolean `exclusiveMinimum` or `exclusiveMaximum` is located at the limit")
-        }
-        (
-            ProblemKind::WrongPath | ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
-            "contentEncoding",
-        ) if has("contentMediaType") => Some("`contentEncoding` is located at `contentMediaType`"),
-        (
             ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             "minContains" | "maxContains",
         ) => Some("undecided: `minContains` and `maxContains` have no unit of their own"),
