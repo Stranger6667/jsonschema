@@ -649,8 +649,9 @@ fn prepare<'a, 'r: 'a>(
         validate_schema(draft, value, options.validate_formats, &registry)?;
     }
     let mut base_uri = normalize_base_uri(&registry, &base_uri);
-    if let Some(id) = resource.id() {
-        base_uri = (*registry.resolve_uri(&base_uri.borrow(), id)?).clone();
+    if resource.id().is_some() {
+        let resolver = registry.resolver(base_uri).in_subresource(resource)?;
+        base_uri = (*resolver.base_uri()).clone();
     }
     Ok(PreparedDocument::new(
         value,

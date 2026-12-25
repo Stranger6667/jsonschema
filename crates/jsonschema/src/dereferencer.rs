@@ -171,13 +171,15 @@ impl<'r, 'a> Reference<'r, 'a> {
         Ok(uri.to_string())
     }
 
-    /// Whether the target is a document without an identifier that a `$dynamicRef` or
-    /// `$recursiveRef` may need to name.
+    /// Whether the target is a document whose identifier is also that of a different one, or one
+    /// without an identifier that a `$dynamicRef` or `$recursiveRef` may need to name.
     fn needs_identifier(&self, output: &Resolver<'_>) -> bool {
+        if self.draft.create_resource_ref(self.target).id().is_some() {
+            return self.resolver.has_shared_id();
+        }
         // A JSON Pointer leads into a document
         !self.uri.contains("#/")
             && output.base_uri() != self.resolver.base_uri()
-            && self.draft.create_resource_ref(self.target).id().is_none()
             && has_dynamic_keyword(self.target, self.draft, &self.resolver)
             && self
                 .resolver

@@ -70,6 +70,27 @@ impl<'r> Resolver<'r> {
         let target = self.lookup_target(reference)?;
         Ok(self.enter(&target))
     }
+    /// Enter the resource at `uri`, a base URI of some resolver, as a reference to it does.
+    ///
+    /// The base URI of a document that shares its `$id` with a different one does not tell where
+    /// that `$id` leads as a reference.
+    ///
+    /// # Errors
+    ///
+    /// If there is no resource at `uri`.
+    #[doc(hidden)]
+    pub fn enter_resource(&self, uri: &Arc<Uri<String>>) -> Result<Resolved<'r>, Error> {
+        let target = match uri.as_str().rsplit_once('#') {
+            // A resolver can start at a URI with a fragment
+            Some((_, anchor)) => {
+                let mut document = (**uri).clone();
+                document.set_fragment(None);
+                self.target_in(Arc::new(document), anchor)?
+            }
+            None => self.target_in(Arc::clone(uri), "")?,
+        };
+        Ok(self.enter(&target))
+    }
     /// Resolve a `$dynamicRef` to the resource it points to.
     ///
     /// A fragment naming a `$dynamicAnchor` resolves to the outermost resource with a
@@ -108,7 +129,10 @@ impl<'r> Resolver<'r> {
             let uri = self.registry.resolve_uri(&self.base_uri.borrow(), uri)?;
             (uri, fragment)
         };
-
+        self.target_in(uri, fragment)
+    }
+    /// The target of `fragment` in the resource at `uri`.
+    fn target_in(&self, uri: Arc<Uri<String>>, fragment: &str) -> Result<Target<'r>, Error> {
         let Some(retrieved) = self.registry.resource_by_uri(&uri) else {
             return Err(Error::unretrievable(
                 uri.as_str(),
@@ -272,14 +296,22 @@ impl<'r> Resolver<'r> {
     pub fn lookup_recursive_ref(&self) -> Result<Resolved<'r>, Error> {
         let mut resolved = self.lookup("#")?;
         if self.has_recursive_anchor(resolved.draft, resolved.contents) {
-            for uri in &self.dynamic_scope() {
-                let next = self.lookup(uri.as_str())?;
+            for uri in self.scopes.iter_shared() {
+                let next = self.enter_resource(uri)?;
                 if self.has_recursive_anchor(next.draft, next.contents) {
                     resolved = next;
                 }
             }
         }
         Ok(resolved)
+    }
+
+    /// Whether the base URI is that of a document in place of its `$id`, which is also the URI of a
+    /// different document.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_shared_id(&self) -> bool {
+        self.registry.has_shared_id(&self.base_uri)
     }
 
     /// Whether `contents` is an Open API document of the registry.
@@ -317,7 +349,7 @@ impl<'r> Resolver<'r> {
     #[inline]
     pub fn in_subresource(&self, subresource: ResourceRef<'_>) -> Result<Self, Error> {
         if let Some(id) = subresource.id() {
-            let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), id)?;
+            let base_uri = self.registry.enter_id(&self.base_uri, id)?;
             Ok(Resolver {
                 registry: self.registry,
                 base_uri,
@@ -339,7 +371,7 @@ impl<'r> Resolver<'r> {
         let Some(id) = subresource.id() else {
             return Ok(self.clone());
         };
-        let base_uri = self.registry.resolve_uri(&self.base_uri.borrow(), id)?;
+        let base_uri = self.registry.enter_id(&self.base_uri, id)?;
         // `moved` pushes this resource onto an empty scope for a reference that stays in it.
         let scopes = if base_uri == self.base_uri
             || self.scopes.iter().next() == Some(self.base_uri.as_ref())

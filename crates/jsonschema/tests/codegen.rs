@@ -774,6 +774,77 @@ fn test_openapi_document_resource_matches_runtime(instance: serde_json::Value) {
     );
 }
 
+// The documents have one `$id`, and each reference in them stays in its own document.
+#[jsonschema::validator(
+    schema = r##"{"properties":{"a":{"$ref":"https://example.com/a"},"b":{"$ref":"https://example.com/dir/b"}}}"##,
+    resources = {
+        "https://example.com/a" => { schema = r##"{"$id":"https://example.com/shared","allOf":[{"$ref":"#v"},{"$ref":"limit"}],"properties":{"next":{"$ref":"#"}},"$defs":{"v":{"$anchor":"v","type":["integer","object"]}}}"## },
+        "https://example.com/dir/b" => { schema = r##"{"$id":"https://example.com/shared","allOf":[{"$ref":"shared#v"},{"$ref":"limit"},{"$ref":"own"}],"properties":{"next":{"$ref":"shared"}},"$defs":{"v":{"$anchor":"v","type":["string","object"]},"own":{"$id":"own","maxProperties":1}}}"## },
+        "https://example.com/limit" => { schema = r##"{"minimum":1,"minLength":1}"## },
+    }
+)]
+struct DocumentsWithOneIdentifierValidator;
+
+#[test_case(serde_json::json!({"a": 1, "b": "s"}), true ; "own types")]
+#[test_case(serde_json::json!({"a": {"next": 1}, "b": {"next": "s"}}), true ; "own types below")]
+#[test_case(serde_json::json!({"a": "s"}), false ; "type of the second document")]
+#[test_case(serde_json::json!({"b": 1}), false ; "type of the first document")]
+#[test_case(serde_json::json!({"a": {"next": "s"}}), false ; "type of the second document below")]
+#[test_case(serde_json::json!({"b": {"next": 1}}), false ; "type of the first document below")]
+#[test_case(serde_json::json!({"a": 0, "b": ""}), false ; "limits of the third document")]
+#[test_case(serde_json::json!({"b": {"x": 1, "y": 2}}), false ; "embedded resource")]
+fn test_documents_with_one_identifier_match_runtime(instance: serde_json::Value, expected: bool) {
+    let registry = jsonschema::Registry::new()
+        .extend([
+            ("https://example.com/a", serde_json::json!({"$id":"https://example.com/shared","allOf":[{"$ref":"#v"},{"$ref":"limit"}],"properties":{"next":{"$ref":"#"}},"$defs":{"v":{"$anchor":"v","type":["integer","object"]}}})),
+            ("https://example.com/dir/b", serde_json::json!({"$id":"https://example.com/shared","allOf":[{"$ref":"shared#v"},{"$ref":"limit"},{"$ref":"own"}],"properties":{"next":{"$ref":"shared"}},"$defs":{"v":{"$anchor":"v","type":["string","object"]},"own":{"$id":"own","maxProperties":1}}})),
+            ("https://example.com/limit", serde_json::json!({"minimum":1,"minLength":1})),
+        ])
+        .expect("documents should be accepted")
+        .prepare()
+        .expect("registry builds");
+    let runtime = jsonschema::options()
+        .with_registry(&registry)
+        .build(&serde_json::json!({"properties":{"a":{"$ref":"https://example.com/a"},"b":{"$ref":"https://example.com/dir/b"}}}))
+        .expect("valid schema");
+    assert_eq!(runtime.is_valid(&instance), expected);
+    assert_validate_parity(
+        DocumentsWithOneIdentifierValidator::is_valid(&instance),
+        DocumentsWithOneIdentifierValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        DocumentsWithOneIdentifierValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
+#[jsonschema::validator(
+    schema = r##"{"properties":{"a":{"$ref":"https://example.com/a"},"b":{"$ref":"https://example.com/b"}}}"##,
+    resources = {
+        "https://example.com/a" => { schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/shared","$recursiveAnchor":true,"type":["integer","object"],"properties":{"b":{"$ref":"b"}}}"## },
+        "https://example.com/b" => { schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/shared","$recursiveAnchor":true,"type":["string","object"],"properties":{"v":{"$recursiveRef":"#"}}}"## },
+    }
+)]
+struct RecursiveDocumentsWithOneIdentifierValidator;
+
+#[test_case(serde_json::json!({"a": {"b": {"v": 1}}}), true ; "outermost document")]
+#[test_case(serde_json::json!({"a": {"b": {"v": "s"}}}), false ; "inner document")]
+#[test_case(serde_json::json!({"b": {"v": "s"}}), true ; "only document")]
+#[test_case(serde_json::json!({"b": {"v": 1}}), false ; "document outside the scope")]
+fn test_recursive_documents_with_one_identifier(instance: serde_json::Value, expected: bool) {
+    assert_eq!(
+        RecursiveDocumentsWithOneIdentifierValidator::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        RecursiveDocumentsWithOneIdentifierValidator::validate(&instance).is_ok(),
+        expected
+    );
+}
+
 #[jsonschema::validator(
     schema = r##"{"anyOf":[{"$ref":"https://example.com/openapi.json#/components/schemas/Tree"},{"$ref":"https://example.com/openapi.json#/components/schemas/Name"}]}"##,
     resources = {

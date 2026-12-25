@@ -16,7 +16,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
 
 use crate::{
-    cache::UriCache,
+    cache::{is_same_document, UriCache},
     meta::{bundled_meta_schema_draft, metas_for_draft, META_SCHEMAS_ALL},
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
@@ -31,7 +31,8 @@ use crate::{
 };
 
 use super::{
-    index::{CustomDrafts, Existing, Index, IndexedResource},
+    equivalence::are_equivalent,
+    index::{CustomDrafts, Existing, Index, IndexedResource, NamedBy, NamedUris},
     input::PendingResource,
 };
 
@@ -225,6 +226,7 @@ struct ReferencedResource<'r, 'doc> {
 /// Lifetime-free traversal state passed to external-resource collection helpers.
 struct CrawlState {
     external: AHashSet<(String, Uri<String>, ReferenceKind)>,
+    named_uris: NamedUris,
     /// References into other documents whose targets are already deferred.
     known_targets: AHashSet<Uri<String>>,
     /// Drafts whose bundled meta-schemas a reference names.
@@ -262,9 +264,21 @@ impl CrawlState {
     /// Queue `references` to be resolved as `$ref`s of added resources are.
     fn record_references(&mut self, references: impl IntoIterator<Item = Uri<String>>) {
         for reference in references {
+            self.record_name(&reference, NamedBy::Anywhere);
             self.external
                 .insert((reference.to_string(), reference, ReferenceKind::DollarRef));
         }
+    }
+
+    fn record_name(&mut self, uri: &Uri<String>, named_by: NamedBy) {
+        let uri = uri.strip_fragment();
+        if let Some(existing) = self.named_uris.get_mut(uri.as_str()) {
+            if *existing != named_by {
+                *existing = NamedBy::Anywhere;
+            }
+            return;
+        }
+        self.named_uris.insert(uri.to_owned(), named_by);
     }
 
     /// Whether the target of a reference is crawled in this context for the first time.
@@ -285,6 +299,7 @@ impl CrawlState {
     fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
         Self {
             external: AHashSet::new(),
+            named_uris: NamedUris::new(),
             known_targets: AHashSet::new(),
             referenced_meta_schema_drafts: BTreeSet::new(),
             visited_schemas: AHashSet::new(),
@@ -583,30 +598,35 @@ fn fetch_and_index<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
-    while state.has_pending_work() {
-        let flushed = flush_pending(state, documents, known_resources, resolution_cache);
-        if state.has_unsettled_drafts() {
-            let mut retrieved = Vec::new();
-            settle_drafts(
-                &mut retrieved,
-                documents,
+    loop {
+        while state.has_pending_work() {
+            let flushed = flush_pending(state, documents, known_resources, resolution_cache);
+            if state.has_unsettled_drafts() {
+                let mut retrieved = Vec::new();
+                settle_drafts(
+                    &mut retrieved,
+                    documents,
+                    state,
+                    resolution_cache,
+                    default_draft,
+                    retriever,
+                )?;
+                index_again(retrieved, documents, known_resources, state);
+                continue;
+            }
+            flushed?;
+            fetch_external_resources(
                 state,
+                documents,
+                known_resources,
                 resolution_cache,
                 default_draft,
                 retriever,
             )?;
-            index_again(retrieved, documents, known_resources, state);
-            continue;
         }
-        flushed?;
-        fetch_external_resources(
-            state,
-            documents,
-            known_resources,
-            resolution_cache,
-            default_draft,
-            retriever,
-        )?;
+        if !separate_documents_with_one_uri(state, documents, known_resources, resolution_cache)? {
+            break;
+        }
     }
 
     finalize_index(state, documents, known_resources, resolution_cache)
@@ -622,32 +642,37 @@ async fn fetch_and_index_async<'a>(
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
 ) -> Result<(), Error> {
-    while state.has_pending_work() {
-        let flushed = flush_pending(state, documents, known_resources, resolution_cache);
-        if state.has_unsettled_drafts() {
-            let mut retrieved = Vec::new();
-            settle_drafts_async(
-                &mut retrieved,
-                documents,
+    loop {
+        while state.has_pending_work() {
+            let flushed = flush_pending(state, documents, known_resources, resolution_cache);
+            if state.has_unsettled_drafts() {
+                let mut retrieved = Vec::new();
+                settle_drafts_async(
+                    &mut retrieved,
+                    documents,
+                    state,
+                    resolution_cache,
+                    default_draft,
+                    retriever,
+                )
+                .await?;
+                index_again(retrieved, documents, known_resources, state);
+                continue;
+            }
+            flushed?;
+            fetch_external_resources_async(
                 state,
+                documents,
+                known_resources,
                 resolution_cache,
                 default_draft,
                 retriever,
             )
             .await?;
-            index_again(retrieved, documents, known_resources, state);
-            continue;
         }
-        flushed?;
-        fetch_external_resources_async(
-            state,
-            documents,
-            known_resources,
-            resolution_cache,
-            default_draft,
-            retriever,
-        )
-        .await?;
+        if !separate_documents_with_one_uri(state, documents, known_resources, resolution_cache)? {
+            break;
+        }
     }
 
     finalize_index(state, documents, known_resources, resolution_cache)
@@ -792,9 +817,14 @@ fn collect_resources<'a>(
     if has_self {
         settle_self_uris(&mut added)?;
     }
-    // Two documents may declare one `$id`, so they are indexed in the order of their URIs.
-    added.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+    // Subschemas of two documents may declare one `$id`, so documents are indexed in the order of
+    // their URIs.
+    sort_by_uri(&mut added);
     Ok(added)
+}
+
+fn sort_by_uri(added: &mut [Added<'_>]) {
+    added.sort_unstable_by(|left, right| left.key.cmp(&right.key));
 }
 
 /// Store `added`, register it with the index, and enqueue it for BFS traversal.
@@ -880,7 +910,18 @@ struct Added<'a> {
     base_uri: Option<Arc<Uri<String>>>,
 }
 
-impl Added<'_> {
+impl<'a> Added<'a> {
+    /// A document of the registry being extended.
+    fn prepared(uri: &Arc<Uri<String>>, resource: ResourceRef<'a>) -> Self {
+        let draft = resource.draft();
+        Self {
+            key: Arc::clone(uri),
+            draft,
+            document: Arc::new(StoredResource::borrowed(resource.contents(), draft)),
+            base_uri: None,
+        }
+    }
+
     fn retrieved(uri: Uri<String>, contents: Value, default_draft: Draft) -> Self {
         let draft = default_draft.detect(&contents);
         Self {
@@ -1200,6 +1241,195 @@ fn settle_self_uris(added: &mut [Added<'_>]) -> Result<(), Error> {
     }
 }
 
+/// The documents of a registry that one URI leads to.
+struct SharingDocuments<'s, 'a> {
+    /// The document stored under the URI, whether it is added in this build.
+    stored: Option<(ResourceRef<'s>, bool)>,
+    /// Added documents with the URI as `$id`, by the URIs they are stored under.
+    added: Vec<(&'s Arc<Uri<String>>, ResourceRef<'s>)>,
+    /// Those of the registry being extended.
+    prepared: Vec<(&'s Arc<Uri<String>>, ResourceRef<'a>)>,
+}
+
+impl<'s, 'a: 's> SharingDocuments<'s, 'a> {
+    fn find(
+        id: &Uri<String>,
+        baseline: Option<&'a Registry<'a>>,
+        index: &'s Index<'a>,
+        documents: &'s ResourceStore<'a>,
+    ) -> Self {
+        let resource = |document: &'s StoredResource<'a>| {
+            ResourceRef::new(document.contents(), document.draft())
+        };
+        let stored = match documents.get(id) {
+            Some(document) if document.is_openapi() => None,
+            Some(document) => Some((resource(document), true)),
+            None => baseline
+                .and_then(|baseline| baseline.stored_document(id))
+                .map(|document| (document, false)),
+        };
+        let mut sharing = Self {
+            stored,
+            added: index
+                .documents_by_id
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter_map(|uri| Some((uri, resource(documents.get(uri)?))))
+                .collect(),
+            prepared: baseline
+                .into_iter()
+                .flat_map(|baseline| {
+                    baseline
+                        .documents_with_id(id)
+                        .into_iter()
+                        .filter(|uri| !documents.contains_key(*uri))
+                        .filter_map(|uri| Some((uri, baseline.resource_by_uri(uri)?)))
+                })
+                .collect(),
+        };
+        // An `$id` with an anchor names a schema in the document that has the URI without one
+        let is_whole =
+            |document: &ResourceRef<'_>| !document.draft().has_anchor_in_id(document.contents());
+        if sharing.stored.is_some() || sharing.with_id().any(|document| is_whole(&document)) {
+            sharing.added.retain(|(_, document)| is_whole(document));
+            sharing.prepared.retain(|(_, document)| is_whole(document));
+        }
+        sharing
+    }
+
+    /// Whether the document stored under `uri` has `id` when no other one does.
+    fn may_keep(&self, id: &Uri<String>, uri: &Uri<String>) -> bool {
+        if self.stored.is_some() {
+            return uri == id;
+        }
+        let prepared = self.prepared.iter().map(|(uri, _)| *uri);
+        let mut uris = self.added.iter().map(|(uri, _)| *uri).chain(prepared);
+        uris.any(|other| **other == *uri)
+    }
+
+    fn with_id(&self) -> impl Iterator<Item = ResourceRef<'s>> + '_ {
+        let prepared = self.prepared.iter().map(|(_, document)| *document);
+        self.added
+            .iter()
+            .map(|(_, document)| *document)
+            .chain(prepared)
+    }
+
+    /// Whether it matters which of the documents a reference to `id` leads to.
+    fn are_different(&self, id: &Uri<String>, resolution_cache: &mut UriCache) -> bool {
+        let mut documents = self.with_id();
+        let Some(first) = documents.next() else {
+            return false;
+        };
+        let differs_from_stored = self.stored.is_some_and(|(stored, _)| {
+            !is_based_at(id, stored, resolution_cache) || !are_equivalent(stored, first)
+        });
+        differs_from_stored || documents.any(|document| !are_equivalent(first, document))
+    }
+}
+
+/// Tell apart different documents under one URI, which is the `$id` of a document or the URI it is
+/// stored under: all but one of them get the URI they are stored under as the base URI. Returns
+/// whether some did, so that the documents are indexed again.
+///
+/// An error when a reference in another document names the URI, as it may lead to any of them.
+fn separate_documents_with_one_uri<'a>(
+    state: &mut BuildState<'a>,
+    documents: &mut ResourceStore<'a>,
+    known_resources: &mut KnownResources,
+    resolution_cache: &mut UriCache,
+) -> Result<bool, Error> {
+    let baseline = state.baseline;
+    state.index.named_uris = std::mem::take(&mut state.crawl.named_uris);
+    let index = &state.index;
+    let mut ambiguous: Option<&Uri<String>> = None;
+    let mut shared_ids = resolution_cache.shared_ids().clone();
+    let mut has_separated = false;
+    let mut prepared: Vec<Added<'a>> = Vec::new();
+    // Documents of the registry being extended may share a URI that no document here has as `$id`
+    let prepared_ids = baseline.into_iter().flat_map(|baseline| {
+        let uris = documents.keys().map(AsRef::as_ref);
+        uris.chain(index.named_uris.keys())
+            .filter(|uri| !baseline.documents_with_id(uri).is_empty())
+    });
+    let ids = index.documents_by_id.keys().map(AsRef::as_ref);
+    for id in ids.chain(prepared_ids) {
+        let has_one_document = baseline.is_none()
+            && index.documents_by_id.get(id).map_or(0, Vec::len) == 1
+            && !documents.contains_key(id);
+        if has_one_document {
+            continue;
+        }
+        let sharing = SharingDocuments::find(id, baseline, index, documents);
+        if !sharing.are_different(id, resolution_cache) {
+            continue;
+        }
+        let below = baseline.and_then(|baseline| baseline.named_by(id));
+        let named_by = index.named_uris.get(id).cloned().into_iter().chain(below);
+        let kept = match named_by.reduce(|here, below| here.and(&below)) {
+            // A document added here that is stored under the `$id` leaves it to no other, and
+            // the root of a build is the first one
+            None if matches!(sharing.stored, Some((_, true))) => None,
+            None => {
+                let mut added = sharing.added.iter().map(|(uri, _)| *uri);
+                added.find(|uri| !shared_ids.contains(uri)).cloned()
+            }
+            Some(NamedBy::Document(uri)) if sharing.may_keep(id, &uri) => Some(uri),
+            Some(_) => {
+                if ambiguous.is_none_or(|smallest| id < smallest) {
+                    ambiguous = Some(id);
+                }
+                continue;
+            }
+        };
+        let id = Arc::new(id.clone());
+        let mut separate = |uri: &Arc<Uri<String>>| {
+            let is_separated = kept.as_ref() != Some(uri) && !shared_ids.contains(uri);
+            if is_separated {
+                shared_ids.insert(uri, Arc::clone(&id));
+                has_separated = true;
+            }
+            is_separated
+        };
+        for (uri, _) in sharing.added {
+            separate(uri);
+        }
+        for (uri, document) in sharing.prepared {
+            if separate(uri) {
+                prepared.push(Added::prepared(uri, document));
+            }
+        }
+    }
+    if let Some(uri) = ambiguous {
+        return Err(Error::duplicate_uri(uri.as_str()));
+    }
+    if !has_separated {
+        return Ok(false);
+    }
+    // What is resolved so far is resolved against other base URIs
+    *resolution_cache = UriCache::new(shared_ids);
+    sort_by_uri(&mut prepared);
+    // Schemas in the documents added here replace those with the same `$id`
+    state.added.splice(..0, prepared);
+    index_again(Vec::new(), documents, known_resources, state);
+    Ok(true)
+}
+
+/// Whether `uri`, which `document` is stored under, is the base URI in it too.
+fn is_based_at(
+    uri: &Uri<String>,
+    document: ResourceRef<'_>,
+    resolution_cache: &mut UriCache,
+) -> bool {
+    document.id().is_none_or(|id| {
+        is_same_document(id)
+            || resolution_cache
+                .resolve_against(&uri.borrow(), id)
+                .is_ok_and(|id| *id == *uri)
+    })
+}
+
 /// An error when an `$id` took the URI of an Open API document, which is crawled after every
 /// document is registered.
 fn reject_replaced_openapi_documents(
@@ -1373,7 +1603,7 @@ fn activate_referenced_branches(
     let pending = std::mem::take(&mut state.crawl.targets);
     let registry = Registry {
         baseline: None,
-        resolution_cache: UriCache::new().into_shared(),
+        resolution_cache: UriCache::new(resolution_cache.shared_ids().clone()).into_shared(),
         known_resources: KnownResources::new(),
         has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
@@ -1533,6 +1763,7 @@ fn deferred_document<'r: 'doc, 'doc>(
     let is_openapi = openapi_base.is_some();
     let base = match openapi_base {
         Some(base) => base,
+        None if resolution_cache.shared_ids().contains(uri) => Arc::clone(uri),
         None => enter_id(uri, draft, stored.contents(), resolution_cache)?,
     };
     Ok(Some(ReferencedResource {
@@ -1638,6 +1869,7 @@ fn fetch_external_resources<'a>(
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
     let external = std::mem::take(&mut state.crawl.external);
+    let mut added = Vec::with_capacity(external.len());
     for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
@@ -1654,21 +1886,24 @@ fn fetch_external_resources<'a>(
                     continue;
                 }
             };
-            let mut added = vec![Added::retrieved(fragmentless, retrieved, default_draft)];
-            settle_drafts(
-                &mut added,
-                documents,
-                state,
-                resolution_cache,
-                default_draft,
-                retriever,
-            )?;
-            enqueue_resources(added, documents, known_resources, state);
+            known_resources.insert(fragmentless.clone());
+            added.push(Added::retrieved(fragmentless, retrieved, default_draft));
         }
         if kind == ReferenceKind::DollarRef {
             defer_target(uri, documents, &mut state.crawl);
         }
     }
+    // They come in no particular order
+    sort_by_uri(&mut added);
+    settle_drafts(
+        &mut added,
+        documents,
+        state,
+        resolution_cache,
+        default_draft,
+        retriever,
+    )?;
+    enqueue_resources(added, documents, known_resources, state);
     Ok(())
 }
 
@@ -1760,6 +1995,8 @@ async fn fetch_external_resources_async<'a>(
             }
         }
     }
+    // They come in no particular order
+    sort_by_uri(&mut added);
     settle_drafts_async(
         &mut added,
         documents,
@@ -1872,10 +2109,11 @@ fn crawl_schema<'v: 'd, 'd>(
         let Some(ResolvedId {
             base: new_base,
             uri_changed,
-        }) = resolve_subresource_id(
+        }) = resolve_schema_id(
             &base,
             id,
-            &crawl.state.crawl,
+            is_document_root,
+            crawl.state,
             crawl.known_resources,
             crawl.resolution_cache,
         )?
@@ -2125,7 +2363,14 @@ fn crawl_owned_schema<'r, 'doc>(
         let Some(ResolvedId {
             base: new_base,
             uri_changed,
-        }) = resolve_subresource_id(&base, id, &state.crawl, known_resources, resolution_cache)?
+        }) = resolve_schema_id(
+            &base,
+            id,
+            is_document_root,
+            state,
+            known_resources,
+            resolution_cache,
+        )?
         else {
             return Ok(());
         };
@@ -2336,8 +2581,16 @@ fn record_refs<'doc>(
     doc_key: &Arc<Uri<String>>,
     visited: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
-    let meta_schema =
-        meta_schema.filter(|_| draft == Draft::Unknown || crawl.retrieve_known_draft_meta_schemas);
+    let retrieves_meta_schema = draft == Draft::Unknown || crawl.retrieve_known_draft_meta_schemas;
+    if let Some(declared) = meta_schema.filter(|_| !retrieves_meta_schema) {
+        // Nothing is retrieved for it, but the registry may hold its vocabularies
+        if bundled_meta_schema_draft(declared).is_none() {
+            if let Ok(uri) = resolution_cache.resolve_against(&base.borrow(), declared) {
+                crawl.record_name(&uri, NamedBy::Anywhere);
+            }
+        }
+    }
+    let meta_schema = meta_schema.filter(|_| retrieves_meta_schema);
     for (reference, key) in [
         (dollar_ref, "$ref"),
         (dynamic_ref, "$dynamicRef"),
@@ -2401,6 +2654,12 @@ fn record_refs<'doc>(
         }
         if crawl.skip_ignored_conditionals {
             crawl.targets.push(Arc::clone(&resolved));
+        }
+        if key == "$schema" {
+            // No schema is its own meta-schema
+            crawl.record_name(&resolved, NamedBy::Anywhere);
+        } else if resolved.strip_fragment() != base.strip_fragment() {
+            crawl.record_name(&resolved, NamedBy::Document(Arc::clone(doc_key)));
         }
         let resolved = (*resolved).clone();
 
@@ -3005,20 +3264,39 @@ fn resolve_id(
 
 /// Resolve the `$id` of a schema that a crawl meets, `None` when nothing below the schema can be
 /// reached and that is not an error.
-fn resolve_subresource_id(
+fn resolve_schema_id(
     current_base_uri: &Arc<Uri<String>>,
     id: &str,
-    crawl: &CrawlState,
+    is_document_root: bool,
+    state: &mut BuildState<'_>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<ResolvedId>, Error> {
+    if is_document_root {
+        let shared_ids = resolution_cache.shared_ids();
+        if let Some(shared_id) = shared_ids.get(current_base_uri.as_str()) {
+            known_resources.insert((**shared_id).clone());
+            state
+                .index
+                .add_document_with_id(Arc::clone(shared_id), current_base_uri);
+            return Ok(Some(ResolvedId {
+                base: Arc::clone(current_base_uri),
+                uri_changed: false,
+            }));
+        }
+    }
     let base = match resolve_id(current_base_uri, id, resolution_cache) {
         Ok(base) => base,
-        Err(_) if crawl.in_reference_target && is_urn(current_base_uri) => return Ok(None),
+        Err(_) if state.crawl.in_reference_target && is_urn(current_base_uri) => return Ok(None),
         Err(error) => return Err(error),
     };
     let uri_changed = base != *current_base_uri;
     known_resources.insert((*base).clone());
+    if is_document_root && uri_changed {
+        state
+            .index
+            .add_document_with_id(Arc::clone(&base), current_base_uri);
+    }
     Ok(Some(ResolvedId { base, uri_changed }))
 }
 
@@ -3331,6 +3609,35 @@ mod tests {
         assert!(registry.contains_resource("https://example.com/deep"));
         drop(registry);
         std::mem::forget(schema);
+    }
+
+    #[cfg_attr(miri, ignore)]
+    #[test_case("integer", None; "equal")]
+    #[test_case("string", Some("Two resources are registered under 'https://example.com/deep'"); "different")]
+    fn deeply_nested_documents_with_one_identifier_do_not_overflow(
+        kind: &str,
+        expected: Option<&str>,
+    ) {
+        let document = |kind: &str| {
+            let mut document = nested_all_of(5000, json!({"type": kind}));
+            document["$id"] = json!("https://example.com/deep");
+            document
+        };
+        let documents = [document("integer"), document(kind)];
+        let reference = json!({"$ref": "https://example.com/deep"});
+        let result = Registry::new()
+            .extend([
+                ("https://example.com/a", &documents[0]),
+                ("https://example.com/b", &documents[1]),
+                ("https://example.com/c", &reference),
+            ])
+            .expect("valid resources")
+            .prepare();
+        assert_eq!(
+            result.err().map(|error| error.to_string()).as_deref(),
+            expected
+        );
+        std::mem::forget(documents);
     }
 
     fn reference_to_nested_all_of_outside_subschema_keywords(depth: usize) -> Value {
@@ -4391,6 +4698,29 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "Two resources are registered under 'https://example.com/api/openapi'"
+        );
+    }
+
+    #[test]
+    fn test_openapi_document_root_id_equal_to_the_id_of_documents() {
+        let id = "https://example.com/shared";
+        let registry = Registry::new()
+            .add(
+                OPENAPI_URI,
+                OpenApi::document(openapi_document_with_root_id(id)),
+            )
+            .expect("Invalid resources")
+            .extend([
+                ("https://example.com/a", json!({"$id": id})),
+                ("https://example.com/b", json!({"$id": id})),
+            ])
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(from_str(id).expect("Invalid URI"));
+        assert_eq!(
+            resolver.lookup("").expect("Should resolve").contents(),
+            &json!({"$id": id})
         );
     }
 

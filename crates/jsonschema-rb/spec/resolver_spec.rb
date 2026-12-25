@@ -335,6 +335,29 @@ RSpec.describe JSONSchema::Registry do
     end
   end
 
+  it "raises ArgumentError when a $ref names the $id of two documents" do
+    resources = [
+      ["https://example.com/a", { "$id" => "https://example.com/shared", "type" => "string" }],
+      ["https://example.com/b", { "$id" => "https://example.com/shared", "type" => "integer" }],
+      ["https://example.com/c", { "$ref" => "https://example.com/shared" }]
+    ]
+    expect { described_class.new(resources) }
+      .to raise_error(ArgumentError, "Two resources are registered under 'https://example.com/shared'")
+  end
+
+  it "resolves references between two documents with one $id" do
+    registry = described_class.new([
+                                     ["https://example.com/a",
+                                      { "$id" => "https://example.com/shared", "$defs" => { "v" => { "type" => "string" } } }],
+                                     ["https://example.com/b",
+                                      { "$id" => "https://example.com/shared", "$defs" => { "v" => { "type" => "integer" } } }]
+                                   ])
+    second = registry.resolver("https://example.com/b")
+    first = second.lookup("https://example.com/a").resolver
+    expect(first.lookup("#/$defs/v").contents).to eq({ "type" => "string" })
+    expect(second.lookup("#/$defs/v").contents).to eq({ "type" => "integer" })
+  end
+
   it "raises ArgumentError for a malformed resolver base URI" do
     expect { described_class.new([]).resolver("http://[::1") }
       .to raise_error(ArgumentError, "Invalid URI reference 'http://[::1': unexpected character at index 11")
