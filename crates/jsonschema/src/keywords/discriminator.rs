@@ -506,7 +506,8 @@ mod tests {
     use test_case::test_case;
 
     use crate::{
-        error::ValidationErrorKind, Draft, Keyword, Retrieve, Uri, ValidationError, Validator,
+        error::ValidationErrorKind, tests_util::Documents, Draft, Keyword, ValidationError,
+        Validator,
     };
 
     const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
@@ -1142,16 +1143,5 @@ mod tests {
             .build(&schema)
             .expect("schema builds");
         assert!(validator.is_valid(&json!({"kind": "z"})));
-    }
-
-    struct Documents(Value);
-
-    impl Retrieve for Documents {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            Ok(self.0[uri.as_str()].clone())
-        }
     }
 }

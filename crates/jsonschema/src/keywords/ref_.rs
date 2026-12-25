@@ -615,40 +615,14 @@ pub(crate) fn compile_recursive_ref<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{error::ValidationErrorKind, tests_util, ValidationError};
-    use ahash::HashMap;
-    use referencing::{Registry, Retrieve, Uri};
+    use crate::{
+        error::ValidationErrorKind,
+        tests_util::{self, Documents},
+        ValidationError,
+    };
+    use referencing::{Registry, Uri};
     use serde_json::{json, Value};
     use test_case::test_case;
-
-    struct MyRetrieve;
-
-    impl Retrieve for MyRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.path().as_str() {
-                "/indirection" => Ok(json!({
-                    "$id": "/indirection",
-                    "baz": {
-                        "$ref": "/types#/foo"
-                    }
-                })),
-                "/types" => Ok(json!({
-                    "$id": "/types",
-                    "foo": {
-                        "$id": "#/foo",
-                        "$ref": "#/bar"
-                    },
-                    "bar": {
-                        "type": "integer"
-                    }
-                })),
-                _ => panic!("Not found"),
-            }
-        }
-    }
 
     fn no_validation_meta() -> Value {
         json!({
@@ -798,97 +772,176 @@ mod tests {
         assert!(validator.is_valid(&json!("x")));
     }
 
-    #[test]
-    fn custom_retrieve_can_load_remote() {
-        let retriever = MyRetrieve;
-        let uri = Uri::try_from("https://example.com/types".to_string()).expect("valid uri");
-        let value: Value = retriever
-            .retrieve(&uri)
-            .expect("should load the remote document");
-        let bar = value
-            .get("bar")
-            .and_then(|schema| schema.get("type"))
-            .cloned();
-        assert_eq!(bar, Some(json!("integer")));
-    }
-
-    struct TestRetrieve {
-        storage: HashMap<String, Value>,
-    }
-
-    impl Retrieve for TestRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            self.storage
-                .get(uri.path().as_str())
-                .cloned()
-                .ok_or_else(|| "Document not found".into())
-        }
-    }
-
-    struct NestedRetrieve;
-
-    impl Retrieve for NestedRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.as_str() {
-                "foo://schema_2.json" => Ok(json!({
-                    "$id": "foo://schema_2.json",
-                    "type": "string"
-                })),
-                _ => panic!("Unexpected URI: {}", uri.path()),
-            }
-        }
-    }
-
-    struct FragmentRetrieve;
-
-    impl Retrieve for FragmentRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.path().as_str() {
-                "/tmp/schemas/one.json" => Ok(json!({
-                    "$defs": {
-                        "obj": {
-                            "$ref": "other.json#/$defs/obj"
-                        }
-                    }
-                })),
-                "/tmp/schemas/other.json" => Ok(json!({
-                    "$defs": {
-                        "obj": {
-                            "type": "number"
-                        }
-                    }
-                })),
-                _ => panic!("Unexpected URI: {}", uri.path()),
-            }
-        }
-    }
-
+    // Each error as `(evaluation path, schema path)`: the first one goes through the reference, the
+    // second one leads to the keyword itself.
+    #[test_case(
+        &json!({"properties": {"foo": {"$ref": "#/definitions/foo"}}, "definitions": {"foo": {"type": "string"}}}),
+        &json!({"foo": 42}),
+        &[("/properties/foo/$ref/type", "/definitions/foo/type")];
+        "one reference"
+    )]
+    #[test_case(
+        &repeated_reference(),
+        &json!({"a": "x", "b": 42}),
+        &[("/properties/b/$ref/type", "/definitions/foo/type")];
+        "repeated reference"
+    )]
+    #[test_case(&repeated_reference(), &json!({"a": "x", "b": "y"}), &[]; "repeated reference accepted")]
     #[test_case(
         &json!({
-            "properties": {
-                "foo": {"$ref": "#/definitions/foo"}
-            },
-            "definitions": {
-                "foo": {"type": "string"}
+            "$ref": "#/definitions/node",
+            "definitions": {"node": {"type": "object", "properties": {"child": {"$ref": "#/definitions/node"}}}}
+        }),
+        &json!({"child": {"child": 1}}),
+        &[("/$ref/properties/child/$ref/properties/child/$ref/type", "/definitions/node/type")];
+        "recursive reference"
+    )]
+    #[test_case(
+        &json!({
+            "properties": {"things": {"items": {
+                "properties": {"code": {"type": "string", "$ref": "#/$defs/codes"}}
+            }}},
+            "$defs": {"codes": {"enum": ["AA", "BB"]}}
+        }),
+        &json!({"things": [{"code": "CC"}, {"code": "CC"}]}),
+        &[("/properties/things/items/properties/code/$ref/enum", "/$defs/codes/enum"); 2];
+        "two items"
+    )]
+    #[test_case(
+        &json!({
+            "$ref": "#/$defs/wrapper",
+            "$defs": {
+                "wrapper": {"properties": {"value": {"$ref": "#/$defs/item"}}},
+                "item": {"type": "integer"}
             }
         }),
-        &json!({"foo": 42}),
-        "/properties/foo/$ref/type"
+        &json!({"value": "not an integer"}),
+        &[("/$ref/properties/value/$ref/type", "/$defs/item/type")];
+        "nested references"
     )]
-    #[test_case(&repeated_reference(), &json!({"a": "x", "b": 42}), "/properties/b/$ref/type"; "repeated reference")]
-    #[test_case(&recursive_reference(), &json!({"child": {"child": 1}}), "/$ref/properties/child/$ref/properties/child/$ref/type"; "recursive reference")]
-    fn location(schema: &Value, instance: &Value, expected: &str) {
-        // For $ref tests, check tracker (includes $ref traversals)
-        tests_util::assert_evaluation_path(schema, instance, expected);
+    #[test_case(
+        &json!({
+            "$ref": "#/$defs/level1",
+            "$defs": {
+                "level1": {"$ref": "#/$defs/level2"},
+                "level2": {"$ref": "#/$defs/level3"},
+                "level3": {"type": "boolean"}
+            }
+        }),
+        &json!("not a boolean"),
+        &[("/$ref/$ref/$ref/type", "/$defs/level3/type")];
+        "reference to a reference"
+    )]
+    #[test_case(
+        &json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$recursiveAnchor": true,
+            "properties": {"value": {"type": "integer"}, "child": {"$recursiveRef": "#"}}
+        }),
+        &json!({"value": 1, "child": {"value": 2, "child": {"value": "not an int"}}}),
+        &[(
+            "/properties/child/$recursiveRef/properties/child/$recursiveRef/properties/value/type",
+            "/properties/value/type"
+        )];
+        "$recursiveRef"
+    )]
+    #[test_case(
+        &json!({
+            "$dynamicAnchor": "node",
+            "properties": {"data": {"type": "string"}, "child": {"$dynamicRef": "#node"}}
+        }),
+        &json!({"data": "parent", "child": {"data": 123}}),
+        &[("/properties/child/$dynamicRef/properties/data/type", "/properties/data/type")];
+        "$dynamicRef"
+    )]
+    #[test_case(
+        &json!({"allOf": [{"$ref": "#/$defs/string"}, {"minLength": 5}], "$defs": {"string": {"type": "string"}}}),
+        &json!(42),
+        &[("/allOf/0/$ref/type", "/$defs/string/type")];
+        "under allOf"
+    )]
+    #[test_case(
+        &json!({
+            "anyOf": [{"$ref": "#/$defs/integer"}, {"$ref": "#/$defs/boolean"}],
+            "$defs": {"integer": {"type": "integer"}, "boolean": {"type": "boolean"}}
+        }),
+        &json!("string"),
+        &[("/anyOf", "/anyOf")];
+        "under anyOf"
+    )]
+    #[test_case(
+        &json!({
+            "properties": {"age": {"$ref": "#/$defs/integer"}, "name": {"$ref": "#/$defs/string"}},
+            "$defs": {"integer": {"type": "integer"}, "string": {"type": "string"}}
+        }),
+        &json!({"age": "not an int", "name": 123}),
+        &[
+            ("/properties/age/$ref/type", "/$defs/integer/type"),
+            ("/properties/name/$ref/type", "/$defs/string/type")
+        ];
+        "different references"
+    )]
+    #[test_case(
+        &json!({
+            "properties": {"data": {"$ref": "#name"}},
+            "$defs": {"number": {"$anchor": "name", "type": "number"}}
+        }),
+        &json!({"data": "not a number"}),
+        &[("/properties/data/$ref/type", "/$defs/number/type")];
+        "anchor"
+    )]
+    #[test_case(
+        &json!({"items": {"$ref": "#/$defs/string"}, "$defs": {"string": {"type": "string"}}}),
+        &json!([1, 2, 3]),
+        &[("/items/$ref/type", "/$defs/string/type"); 3];
+        "under items"
+    )]
+    #[test_case(
+        &json!({"additionalProperties": {"$ref": "#/$defs/integer"}, "$defs": {"integer": {"type": "integer"}}}),
+        &json!({"a": "not int", "b": "also not int"}),
+        &[("/additionalProperties/$ref/type", "/$defs/integer/type"); 2];
+        "under additionalProperties"
+    )]
+    #[test_case(
+        &json!({
+            "properties": {"data": {"$ref": "#/$defs/type~1name"}},
+            "$defs": {"type/name": {"type": "string"}}
+        }),
+        &json!({"data": 42}),
+        &[("/properties/data/$ref/type", "/$defs/type~1name/type")];
+        "escaped key"
+    )]
+    // `$ref` is a URI reference and `schema_path` is a JSON Pointer, which holds the space itself
+    #[test_case(
+        &json!({
+            "properties": {"data": {"$ref": "#/$defs/Request%20class"}},
+            "$defs": {"Request class": {"type": "string"}}
+        }),
+        &json!({"data": 42}),
+        &[("/properties/data/$ref/type", "/$defs/Request class/type")];
+        "percent-encoded key"
+    )]
+    fn error_paths_through_references(schema: &Value, instance: &Value, expected: &[(&str, &str)]) {
+        let validator = crate::validator_for(schema).expect("Invalid schema");
+        let paths = |error: ValidationError<'_>| {
+            (
+                error.evaluation_path().to_string(),
+                error.schema_path().to_string(),
+            )
+        };
+        let expected: Vec<(String, String)> = expected
+            .iter()
+            .map(|(evaluation, schema)| ((*evaluation).to_string(), (*schema).to_string()))
+            .collect();
+        let errors: Vec<_> = validator.iter_errors(instance).map(paths).collect();
+        assert_eq!(errors, expected);
+        let first = validator.validate(instance).err().map(paths);
+        assert_eq!(first.as_ref(), expected.first());
+        if expected.is_empty() {
+            tests_util::is_valid_with(&validator, instance);
+        } else {
+            tests_util::is_not_valid_with(&validator, instance);
+        }
     }
 
     // The second `$ref` to a definition reuses the node compiled for the first.
@@ -897,92 +950,6 @@ mod tests {
             "properties": {"a": {"$ref": "#/definitions/foo"}, "b": {"$ref": "#/definitions/foo"}},
             "definitions": {"foo": {"type": "string"}}
         })
-    }
-
-    fn recursive_reference() -> Value {
-        json!({
-            "$ref": "#/definitions/node",
-            "definitions": {"node": {"type": "object", "properties": {"child": {"$ref": "#/definitions/node"}}}}
-        })
-    }
-
-    #[test_case(&repeated_reference(), &json!({"a": "x", "b": 42}), "/definitions/foo/type"; "repeated reference")]
-    #[test_case(&recursive_reference(), &json!({"child": {"child": 1}}), "/definitions/node/type"; "recursive reference")]
-    #[test_case(&repeated_reference(), &json!({"a": "x", "b": "y"}), ""; "repeated reference accepted")]
-    fn reused_target_schema_location(schema: &Value, instance: &Value, expected: &str) {
-        if expected.is_empty() {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-            tests_util::assert_schema_location(schema, instance, expected);
-        }
-    }
-
-    #[test]
-    fn multiple_errors_locations() {
-        let instance = json!({
-            "things": [
-                { "code": "CC" },
-                { "code": "CC" },
-            ]
-        });
-        let schema = json!({
-                "type": "object",
-                "properties": {
-                    "things": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "code": {
-                                    "type": "string",
-                                    "$ref": "#/$defs/codes"
-                                }
-                            },
-                            "required": ["code"]
-                        }
-                    }
-                },
-                "required": ["things"],
-                "$defs": { "codes": { "enum": ["AA", "BB"] } }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let mut iter = validator.iter_errors(&instance);
-        // tracker includes $ref traversals
-        let expected = "/properties/things/items/properties/code/$ref/enum";
-        assert_eq!(
-            iter.next()
-                .expect("Should be present")
-                .evaluation_path()
-                .to_string(),
-            expected
-        );
-        assert_eq!(
-            iter.next()
-                .expect("Should be present")
-                .evaluation_path()
-                .to_string(),
-            expected
-        );
-    }
-
-    #[test]
-    fn test_relative_base_uri() {
-        let schema = json!({
-            "$id": "/root",
-            "$ref": "#/foo",
-            "foo": {
-                "$id": "#/foo",
-                "$ref": "#/bar"
-            },
-            "bar": {
-                "$id": "#/bar",
-                "type": "integer"
-            },
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(2)));
-        assert!(!validator.is_valid(&json!("a")));
     }
 
     #[test_case(
@@ -1639,162 +1606,236 @@ mod tests {
         assert_eq!((name_location(&error), errors), (None, vec![None]));
     }
 
-    #[test]
-    fn test_resolving_finds_references_in_referenced_resources() {
-        let schema = json!({"$ref": "/indirection#/baz"});
-
-        let validator = crate::options()
-            .with_retriever(MyRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator");
-
-        assert!(validator.is_valid(&json!(2)));
-        assert!(!validator.is_valid(&json!("")));
+    fn external_document() -> Value {
+        json!({
+            "file:///ext.yaml": {
+                "responses": {
+                    "200": {"$defs": {"x": {"$anchor": "num", "type": "integer"}}, "$ref": "#num"}
+                },
+                "components": {"schemas": {"c3": {"type": "integer"}}},
+                "paths": {
+                    "/users/{id}": {"schema": {"$ref": "other.yaml"}},
+                    "/\u{e9}": {"schema": {"$ref": "other.yaml"}}
+                }
+            },
+            "file:///other.yaml": {"type": "integer"}
+        })
     }
 
+    fn document_with_another_id() -> Value {
+        json!({
+            "http://a/document.json": {
+                "$id": "http://b/nested/document.json",
+                "$defs": {"integer": {"$ref": "integer.json"}},
+                "components": {
+                    "integer": {"$ref": "integer.json"},
+                    "positive": {"$ref": "positive.json"}
+                }
+            },
+            "http://b/nested/integer.json": {"type": "integer"},
+            "http://b/nested/positive.json": {"minimum": 1}
+        })
+    }
+
+    // Every schema accepts `42` and rejects `"string"`
+    #[test_case(
+        &json!({"$ref": "/indirection#/baz"}),
+        json!({
+            "json-schema:///indirection": {"$id": "/indirection", "baz": {"$ref": "/types#/foo"}},
+            "json-schema:///types": {
+                "$id": "/types",
+                "foo": {"$id": "#/foo", "$ref": "#/bar"},
+                "bar": {"type": "integer"}
+            }
+        });
+        "reference in a referenced document"
+    )]
     #[test_case(
         &json!({"$ref": "/doc#/definitions/foo"}),
-        &json!({
+        json!({"json-schema:///doc": {"$id": "/doc", "definitions": {"foo": {"type": "integer"}}}});
+        "basic fragment"
+    )]
+    #[test_case(
+        &json!({"$ref": "/doc#/definitions/foo"}),
+        json!({"json-schema:///doc": {
             "$id": "/doc",
-            "definitions": {
-                "foo": {"type": "integer"}
-            }
-        }),
-        None
-        ; "basic_fragment"
+            "definitions": {"foo": {"$ref": "#/definitions/bar"}, "bar": {"type": "integer"}}
+        }});
+        "intermediate reference"
     )]
     #[test_case(
-        &json!({"$ref": "/doc1#/definitions/foo"}),
-        &json!({
-            "$id": "/doc1",
-            "definitions": {
-                "foo": {"$ref": "#/definitions/bar"},
-                "bar": {"type": "integer"}
-            }
-        }),
-        None
-        ; "intermediate_reference"
+        &json!({"$ref": "/doc#/refs/first"}),
+        json!({
+            "json-schema:///doc": {"$id": "/doc", "refs": {"first": {"$ref": "/other#/refs/second"}}},
+            "json-schema:///other": {"$id": "/other", "refs": {"second": {"type": "integer"}}}
+        });
+        "several documents"
     )]
     #[test_case(
-        &json!({"$ref": "/doc2#/refs/first"}),
-        &json!({
-            "$id": "/doc2",
-            "refs": {
-                "first": {"$ref": "/doc3#/refs/second"}
-            }
-        }),
-        Some(&json!({
-            "/doc3": {
-                "$id": "/doc3",
-                "refs": {
-                    "second": {"type": "integer"}
-                }
-            }
-        }))
-        ; "multiple_documents"
+        &json!({"$ref": "/doc#/defs/foo"}),
+        json!({"json-schema:///doc": {
+            "$id": "/doc",
+            "defs": {"foo": {"$id": "#/defs/foo", "$ref": "#/defs/bar"}, "bar": {"type": "integer"}}
+        }});
+        "identifier and fragment"
     )]
     #[test_case(
-        &json!({"$ref": "/doc4#/defs/foo"}),
-        &json!({
-            "$id": "/doc4",
-            "defs": {
-                "foo": {
-                    "$id": "#/defs/foo",
-                    "$ref": "#/defs/bar"
-                },
-                "bar": {"type": "integer"}
-            }
-        }),
-        None
-        ; "id_and_fragment"
-    )]
-    #[test_case(
-        &json!({"$ref": "/doc5#/outer"}),
-        &json!({
-            "$id": "/doc5",
-            "outer": {
-                "$ref": "#/middle",
-            },
-            "middle": {
-                "$id": "#/middle",
-                "$ref": "#/inner"
-            },
+        &json!({"$ref": "/doc#/outer"}),
+        json!({"json-schema:///doc": {
+            "$id": "/doc",
+            "outer": {"$ref": "#/middle"},
+            "middle": {"$id": "#/middle", "$ref": "#/inner"},
             "inner": {"type": "integer"}
-        }),
-        None
-        ; "nested_references"
+        }});
+        "nested references"
     )]
-    fn test_fragment_resolution(schema: &Value, root: &Value, extra: Option<&Value>) {
-        let mut storage = HashMap::default();
-
-        let doc_path = schema["$ref"]
-            .as_str()
-            .and_then(|r| r.split('#').next())
-            .expect("Invalid $ref");
-
-        storage.insert(doc_path.to_string(), root.clone());
-
-        if let Some(extra) = extra {
-            for (path, document) in extra.as_object().unwrap() {
-                storage.insert(path.clone(), document.clone());
-            }
-        }
-
-        let retriever = TestRetrieve { storage };
-
-        let validator = crate::options()
-            .with_retriever(retriever)
-            .build(schema)
-            .expect("Invalid schema");
-
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
-    }
-
-    #[test]
-    fn test_infinite_loop() {
-        let validator = crate::validator_for(&json!({"$ref": "#"})).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(42)));
-    }
-
-    #[test]
-    fn test_nested_external_reference() {
-        let schema = json!({
+    #[test_case(
+        &json!({
             "$id": "foo://schema_1.json",
             "$ref": "#/$defs/a/b",
-            "$defs": {
-                "a": {
-                    "b": {
-                        "description": "nested schema with external ref",
-                        "$ref": "foo://schema_2.json"
-                    }
-                }
-            }
+            "$defs": {"a": {"b": {"$ref": "foo://schema_2.json"}}}
+        }),
+        json!({"foo://schema_2.json": {"$id": "foo://schema_2.json", "type": "integer"}});
+        "custom scheme below an unknown keyword"
+    )]
+    #[test_case(
+        &json!({"$id": "file:///tmp/schemas/root.json", "$ref": "one.json#/$defs/obj"}),
+        json!({
+            "file:///tmp/schemas/one.json": {"$defs": {"obj": {"$ref": "other.json#/$defs/obj"}}},
+            "file:///tmp/schemas/other.json": {"$defs": {"obj": {"type": "number"}}}
         });
-
+        "relative reference with a fragment"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "file:///tmp",
+            "$ref": "#/components/schemas/c1",
+            "components": {"schemas": {
+                "c1": {"$ref": "#/components/schemas/c2"},
+                "c2": {"$ref": "ext.yaml#/components/schemas/c3"}
+            }}
+        }),
+        external_document();
+        "local references to an external one"
+    )]
+    // A `$ref` pointer through a numeric object key (an OpenAPI response code) reaches the
+    // references nested under its target
+    #[test_case(&reference_to_a_response("200", "/x"), external_document(); "numeric key")]
+    #[test_case(&reference_to_a_response("0", "/x"), external_document(); "zero key")]
+    #[test_case(&reference_to_a_response("ok", "/x"), external_document(); "string key")]
+    #[test_case(&reference_to_a_response("200", "/x/{id}"), external_document(); "percent-encoded key")]
+    #[test_case(&json!({"$id": "file:///tmp", "$ref": "ext.yaml#/responses/200"}), external_document(); "external numeric key")]
+    #[test_case(&json!({"$id": "file:///tmp", "$ref": "ext.yaml#/paths/~1users~1%7Bid%7D/schema"}), external_document(); "external percent-encoded braces")]
+    #[test_case(&json!({"$id": "file:///tmp", "$ref": "ext.yaml#/paths/~1%C3%A9/schema"}), external_document(); "external percent-encoded non-ASCII")]
+    // References under the target resolve against the `$id` of the retrieved document
+    #[test_case(&json!({"$ref": "http://a/document.json#/components/integer"}), document_with_another_id(); "another id")]
+    #[test_case(&json!({"$ref": "http://a/document.json#/$defs/integer"}), document_with_another_id(); "another id, target among definitions")]
+    #[test_case(
+        &json!({"allOf": [
+            {"$ref": "http://a/document.json#/components/integer"},
+            {"$ref": "http://a/document.json#/components/positive"}
+        ]}),
+        document_with_another_id();
+        "another id, two references"
+    )]
+    fn reference_into_retrieved_documents(schema: &Value, documents: Value) {
         let validator = crate::options()
-            .with_retriever(NestedRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator");
+            .with_retriever(Documents(documents))
+            .build(schema)
+            .expect("Should build validator");
 
-        assert!(validator.is_valid(&json!("test")));
-        assert!(!validator.is_valid(&json!(42)));
+        tests_util::is_valid_with(&validator, &json!(42));
+        tests_util::is_not_valid_with(&validator, &json!("string"));
     }
 
-    #[test]
-    fn test_relative_reference_with_fragment() {
-        let schema = json!({
-            "$id": "file:///tmp/schemas/root.json",
-            "$ref": "one.json#/$defs/obj"
-        });
+    fn reference_to_a_response(status: &str, path: &str) -> Value {
+        let escaped = path
+            .replace('/', "~1")
+            .replace('{', "%7B")
+            .replace('}', "%7D");
+        json!({
+            "$id": "file:///tmp",
+            "$ref": format!("#/paths/{escaped}/responses/{status}"),
+            "paths": {path: {"responses": {status: {"$ref": "ext.yaml#/components/schemas/c3"}}}}
+        })
+    }
 
+    #[test_case(
+        &json!({
+            "$id": "file:///tmp",
+            "$ref": "#/components/schemas/c1",
+            "components": {"schemas": {
+                "c1": {"properties": {"p": {"$ref": "ext.yaml#/components/schemas/c3"}}}
+            }}
+        }),
+        external_document(),
+        &json!({"p": 42}),
+        &json!({"p": "string"});
+        "external reference below the target of a local one"
+    )]
+    // Local references in a retrieved document resolve against its root
+    #[test_case(
+        &json!({"$ref": "file:///tmp/json#/components/schemas/c1"}),
+        json!({
+            "file:///tmp/json": {"components": {"schemas": {
+                "c1": {"type": "array", "items": {"$ref": "#/components/schemas/c2"}},
+                "c2": {"$ref": "ext.json#/components/schemas/c3"}
+            }}},
+            "file:///tmp/ext.json": {"components": {"schemas": {"c3": {"type": "integer"}}}}
+        }),
+        &json!([1, 2, 3]),
+        &json!(["a", "b"]);
+        "local reference in a retrieved document"
+    )]
+    fn reference_below_a_target_into_retrieved_documents(
+        schema: &Value,
+        documents: Value,
+        valid: &Value,
+        invalid: &Value,
+    ) {
         let validator = crate::options()
-            .with_retriever(FragmentRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator");
+            .with_retriever(Documents(documents))
+            .build(schema)
+            .expect("Should build validator");
 
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
+        tests_util::is_valid_with(&validator, valid);
+        tests_util::is_not_valid_with(&validator, invalid);
+    }
+
+    #[test_case(&json!({"$ref": "#"}); "root")]
+    #[test_case(&json!({"$ref": ""}); "empty reference")]
+    #[test_case(
+        &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}});
+        "two definitions"
+    )]
+    #[test_case(
+        &json!({
+            "$ref": "#/$defs/a",
+            "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/c"}, "c": {"$ref": "#/$defs/a"}}
+        });
+        "three definitions"
+    )]
+    // Without `$id` on `target` its `$ref` leads to itself, not to the inner `target`
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/outer",
+            "$ref": "#/$defs/target",
+            "$defs": {"target": {
+                "$ref": "#/$defs/target",
+                "$defs": {"target": {"type": "integer"}}
+            }}
+        });
+        "definition with a definition of the same name"
+    )]
+    fn reference_cycle_accepts_everything(schema: &Value) {
+        for instance in [
+            json!(42),
+            json!("text"),
+            json!(null),
+            json!({"nested": [1, 2, 3]}),
+        ] {
+            tests_util::is_valid(schema, &instance);
+        }
     }
 
     #[test]
@@ -1805,17 +1846,6 @@ mod tests {
             error.to_string(),
             "Resource './virtualNetwork.json' is not present in a registry and retrieving it failed: No base URI is available"
         );
-    }
-
-    #[test]
-    fn test_empty_ref_no_stack_overflow() {
-        // Empty string is a same-document reference per RFC 3986, should behave like $ref: "#"
-        let schema = json!({"$ref": ""});
-        let instance = json!(-1);
-
-        // Should compile without error and validate without stack overflow
-        let validator = crate::validator_for(&schema).expect("Should compile");
-        assert!(validator.is_valid(&instance));
     }
 
     #[test_case("http://json-schema.org/draft-04/schema#", "$ref"; "draft 4")]
@@ -1857,7 +1887,7 @@ mod tests {
         }),
         &json!({"child": {"child": {"name": "a"}}}),
         &json!({"child": {"child": {"name": 1}}});
-        "embedded resource"
+        "empty reference in an embedded resource"
     )]
     #[test_case(
         &json!({
@@ -1866,13 +1896,13 @@ mod tests {
         }),
         &json!({"child": {"name": "a"}}),
         &json!({"child": {"name": 1}});
-        "urn"
+        "empty reference in a URN"
     )]
     #[test_case(
         &json!({"properties": {"child": {"$ref": "", "required": ["name"]}}}),
         &json!({"child": {"name": 1}}),
         &json!({"child": {"name": 1, "child": {}}});
-        "beside other keywords"
+        "empty reference beside other keywords"
     )]
     #[test_case(
         &json!({
@@ -1884,152 +1914,85 @@ mod tests {
         }),
         &json!({"child": {}}),
         &json!({"child": {"name": 1}});
-        "beside ignored keywords"
+        "empty reference beside ignored keywords"
     )]
-    fn empty_reference_validates(schema: &Value, valid: &Value, invalid: &Value) {
-        let validator = crate::validator_for(schema).expect("schema builds");
-        assert!(validator.is_valid(valid));
-        assert!(!validator.is_valid(invalid));
-    }
-
-    struct IndirectExternalRetrieve;
-
-    impl Retrieve for IndirectExternalRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.as_str() {
-                "file:///ext.yaml" => Ok(json!({
-                    "responses": {
-                        "200": {
-                            "$defs": {"x": {"$anchor": "num", "type": "integer"}},
-                            "$ref": "#num"
-                        }
-                    },
-                    "components": {
-                        "schemas": {
-                            "c3": {
-                                "type": "integer"
-                            }
-                        }
-                    },
-                    "paths": {
-                        "/users/{id}": {"schema": {"$ref": "other.yaml"}},
-                        "/café": {"schema": {"$ref": "other.yaml"}}
-                    }
-                })),
-                "file:///other.yaml" => Ok(json!({"type": "integer"})),
-                _ => Err(format!("Unexpected URI: {uri}").into()),
+    #[test_case(
+        &json!({
+            "$ref": "#/$defs/node",
+            "$defs": {"node": {
+                "type": "object",
+                "properties": {"value": {"type": "integer"}, "next": {"$ref": "#/$defs/node"}}
+            }}
+        }),
+        &json!({"value": 1, "next": {"value": 2, "next": {"value": 3}}}),
+        &json!({"value": 1, "next": {"value": "bad"}});
+        "cycle over nested values"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "/root",
+            "$ref": "#/foo",
+            "foo": {"$id": "#/foo", "$ref": "#/bar"},
+            "bar": {"$id": "#/bar", "type": "integer"}
+        }),
+        &json!(2),
+        &json!("a");
+        "relative base URI"
+    )]
+    // A `$ref` in a subschema with `$id` stays in that subschema, where the outer document has a
+    // target of the same name
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/outer",
+            "$ref": "#/$defs/target",
+            "$defs": {"target": {
+                "$id": "https://example.com/inner",
+                "$ref": "https://example.com/inner#/$defs/target",
+                "$defs": {"target": {"type": "integer"}}
+            }}
+        }),
+        &json!(1),
+        &json!("text");
+        "absolute pointer below another id"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/first",
+            "$ref": "#/$defs/target",
+            "$defs": {"target": {
+                "$id": "https://example.com/second",
+                "$ref": "#/$defs/target",
+                "$defs": {"target": {
+                    "$id": "https://example.com/third",
+                    "$ref": "#/$defs/target",
+                    "$defs": {"target": {"type": "integer"}}
+                }}
+            }}
+        }),
+        &json!(1),
+        &json!("text");
+        "pointer below two other ids"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/outer",
+            "$ref": "#/$defs/wrapper",
+            "$defs": {
+                "wrapper": {
+                    "$id": "https://example.com/inner",
+                    "$ref": "#target",
+                    "$defs": {"target": {"$anchor": "target", "type": "integer"}}
+                },
+                "decoy": {"$anchor": "target", "type": "string"}
             }
-        }
-    }
-
-    #[test]
-    fn test_indirect_local_refs_to_external_resource() {
-        // Chained local `$ref`s ending in an external resource retrieve that resource.
-        //
-        // The chain is:
-        //   root $ref -> #/components/schemas/c1
-        //   c1 $ref   -> #/components/schemas/c2
-        //   c2 $ref   -> ext.yaml#/components/schemas/c3  (EXTERNAL)
-        let schema = json!({
-            "$id": "file:///tmp",
-            "$ref": "#/components/schemas/c1",
-            "components": {
-                "schemas": {
-                    "c1": {
-                        "$ref": "#/components/schemas/c2"
-                    },
-                    "c2": {
-                        "$ref": "ext.yaml#/components/schemas/c3"
-                    }
-                }
-            }
-        });
-
-        let validator = crate::options()
-            .with_retriever(IndirectExternalRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator - external resource was not discovered");
-
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
-    }
-
-    #[test]
-    fn test_local_ref_with_nested_external_ref_in_properties() {
-        // A local `$ref` to a schema with an external `$ref` under `properties`, not a direct
-        // chain.
-        //
-        // The structure is:
-        //   root $ref -> #/components/schemas/c1
-        //   c1 is a full schema with type/properties
-        //   c1.properties.p contains an external $ref
-        let schema = json!({
-            "$id": "file:///tmp",
-            "$ref": "#/components/schemas/c1",
-            "components": {
-                "schemas": {
-                    "c1": {
-                        "type": "object",
-                        "properties": {
-                            "p": {
-                                "$ref": "ext.yaml#/components/schemas/c3"
-                            }
-                        }
-                    }
-                }
-            }
-        });
-
-        let validator = crate::options()
-            .with_retriever(IndirectExternalRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator - external resource was not discovered");
-
-        assert!(validator.is_valid(&json!({"p": 42})));
-        assert!(!validator.is_valid(&json!({"p": "string"})));
-    }
-
-    // A `$ref` pointer through a numeric object key (an OpenAPI response code) reaches the
-    // references nested under its target
-    #[test_case("#/paths/~1x/responses/200", json!({"/x": {"responses": {"200": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "numeric key")]
-    #[test_case("#/paths/~1x/responses/0", json!({"/x": {"responses": {"0": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "zero key")]
-    #[test_case("ext.yaml#/responses/200", json!({}); "external numeric key")]
-    #[test_case("#/paths/~1x/responses/ok", json!({"/x": {"responses": {"ok": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "string key")]
-    #[test_case("#/paths/~1x~1%7Bid%7D/responses/200", json!({"/x/{id}": {"responses": {"200": {"$ref": "ext.yaml#/components/schemas/c3"}}}}); "percent-encoded key")]
-    #[allow(clippy::needless_pass_by_value)]
-    fn test_ref_through_numeric_object_key(reference: &str, paths: Value) {
-        let schema = json!({
-            "$id": "file:///tmp",
-            "$ref": reference,
-            "paths": paths
-        });
-
-        let validator = crate::options()
-            .with_retriever(IndirectExternalRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator - external resource was not discovered");
-
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
-    }
-
-    // A `$ref` with a percent-encoded fragment into a retrieved resource reaches the references
-    // nested under its target
-    #[test_case("ext.yaml#/paths/~1users~1%7Bid%7D/schema"; "braces")]
-    #[test_case("ext.yaml#/paths/~1caf%C3%A9/schema"; "non-ASCII")]
-    fn test_ref_with_percent_encoded_fragment_into_retrieved_resource(reference: &str) {
-        let schema = json!({"$id": "file:///tmp", "$ref": reference});
-
-        let validator = crate::options()
-            .with_retriever(IndirectExternalRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator - external resource was not discovered");
-
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
+        }),
+        &json!(1),
+        &json!("text");
+        "anchor below another id"
+    )]
+    fn reference_validates(schema: &Value, valid: &Value, invalid: &Value) {
+        tests_util::is_valid(schema, valid);
+        tests_util::is_not_valid(schema, invalid);
     }
 
     fn document_with_schemas_outside_keywords() -> Value {
@@ -2052,7 +2015,7 @@ mod tests {
 
         let validator = crate::options()
             .with_registry(&registry)
-            .with_retriever(IndirectExternalRetrieve)
+            .with_retriever(Documents(external_document()))
             .build(&json!({"$ref": reference}))
             .expect("Failed to build validator - external resource was not discovered");
 
@@ -2065,7 +2028,7 @@ mod tests {
     #[test_case("doc.yaml#/x-chained/schema"; "local reference to an external one")]
     fn test_ref_between_registry_resources_outside_keywords(reference: &str) {
         let registry = Registry::new()
-            .retriever(IndirectExternalRetrieve)
+            .retriever(Documents(external_document()))
             .add("file:///doc.yaml", document_with_schemas_outside_keywords())
             .expect("Should accept the resource")
             .add("file:///root.yaml", json!({"$ref": reference}))
@@ -2080,371 +2043,6 @@ mod tests {
 
         assert!(validator.is_valid(&json!(42)));
         assert!(!validator.is_valid(&json!("string")));
-    }
-
-    // References under the target resolve against the `$id` of the retrieved document
-    #[test_case(&json!({"$ref": "http://a/document.json#/components/integer"}); "one reference")]
-    #[test_case(&json!({"$ref": "http://a/document.json#/$defs/integer"}); "target among definitions")]
-    #[test_case(&json!({"allOf": [
-        {"$ref": "http://a/document.json#/components/integer"},
-        {"$ref": "http://a/document.json#/components/positive"}
-    ]}); "two references")]
-    fn test_ref_into_retrieved_document_with_another_id(schema: &Value) {
-        let validator = crate::options()
-            .with_retriever(TestRetrieve {
-                storage: HashMap::from_iter([
-                    (
-                        "/document.json".to_string(),
-                        json!({
-                            "$id": "http://b/nested/document.json",
-                            "$defs": {"integer": {"$ref": "integer.json"}},
-                            "components": {
-                                "integer": {"$ref": "integer.json"},
-                                "positive": {"$ref": "positive.json"}
-                            }
-                        }),
-                    ),
-                    (
-                        "/nested/integer.json".to_string(),
-                        json!({"type": "integer"}),
-                    ),
-                    ("/nested/positive.json".to_string(), json!({"minimum": 1})),
-                ]),
-            })
-            .build(schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("string")));
-    }
-
-    struct CrossFileRetrieve;
-
-    impl Retrieve for CrossFileRetrieve {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.as_str() {
-                "file:///tmp/json" => Ok(json!({
-                    "components": {
-                        "schemas": {
-                            "c1": {
-                                "type": "array",
-                                "items": {
-                                    "$ref": "#/components/schemas/c2"
-                                }
-                            },
-                            "c2": {
-                                "$ref": "ext.json#/components/schemas/c3"
-                            }
-                        }
-                    }
-                })),
-                "file:///tmp/ext.json" => Ok(json!({
-                    "components": {
-                        "schemas": {
-                            "c3": {
-                                "type": "integer"
-                            }
-                        }
-                    }
-                })),
-                _ => Err(format!("Unexpected URI: {uri}").into()),
-            }
-        }
-    }
-
-    #[test]
-    fn test_cross_file_local_ref_resolution() {
-        // An external `$ref` whose target holds local `$ref`s resolves them against that file's
-        // document root, not the original schema's root.
-        //
-        // Structure:
-        //   root $ref -> file:///tmp/json#/components/schemas/c1
-        //   /tmp/json has:
-        //     c1.items.$ref -> #/components/schemas/c2 (local ref within /tmp/json)
-        //     c2.$ref -> ext.json#/components/schemas/c3 (external ref)
-        let schema = json!({
-            "$ref": "file:///tmp/json#/components/schemas/c1"
-        });
-
-        let validator = crate::options()
-            .with_retriever(CrossFileRetrieve)
-            .build(&schema)
-            .expect("Failed to build validator - external resource was not discovered");
-
-        assert!(validator.is_valid(&json!([1, 2, 3])));
-        assert!(!validator.is_valid(&json!(["a", "b"])));
-    }
-
-    #[test]
-    fn test_circular_local_refs_compile() {
-        let schema = json!({
-            "$defs": {
-                "a": {"$ref": "#/$defs/b"},
-                "b": {"$ref": "#/$defs/a"}
-            },
-            "$ref": "#/$defs/a"
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        // A pure $ref cycle is equivalent to `true` schema
-        for instance in [
-            json!(42),
-            json!("string"),
-            json!(null),
-            json!({"nested": [1, 2, 3]}),
-        ] {
-            assert!(validator.is_valid(&instance));
-            assert!(validator.validate(&instance).is_ok());
-            assert_eq!(validator.iter_errors(&instance).count(), 0);
-            assert!(validator.evaluate(&instance).flag().valid);
-        }
-    }
-
-    #[test]
-    fn test_circular_refs_with_constraints() {
-        let schema = json!({
-            "$defs": {
-                "node": {
-                    "type": "object",
-                    "properties": {
-                        "value": {"type": "integer"},
-                        "next": {"$ref": "#/$defs/node"}
-                    }
-                }
-            },
-            "$ref": "#/$defs/node"
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        let valid = json!({"value": 1, "next": {"value": 2, "next": {"value": 3}}});
-        assert!(validator.is_valid(&valid));
-        assert!(validator.validate(&valid).is_ok());
-        assert_eq!(validator.iter_errors(&valid).count(), 0);
-
-        let invalid = json!({"value": "not an int"});
-        assert!(!validator.is_valid(&invalid));
-        assert!(validator.validate(&invalid).is_err());
-        assert!(validator.iter_errors(&invalid).count() > 0);
-
-        let invalid_nested = json!({"value": 1, "next": {"value": "bad"}});
-        assert!(!validator.is_valid(&invalid_nested));
-        assert!(validator.validate(&invalid_nested).is_err());
-        assert!(validator.iter_errors(&invalid_nested).count() > 0);
-    }
-
-    #[test]
-    fn test_longer_circular_chain() {
-        let schema = json!({
-            "$defs": {
-                "a": {"$ref": "#/$defs/b"},
-                "b": {"$ref": "#/$defs/c"},
-                "c": {"$ref": "#/$defs/a"}
-            },
-            "$ref": "#/$defs/a"
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        let instance = json!({"any": "value"});
-        assert!(validator.is_valid(&instance));
-        assert!(validator.validate(&instance).is_ok());
-        assert_eq!(validator.iter_errors(&instance).count(), 0);
-        assert!(validator.evaluate(&instance).flag().valid);
-    }
-
-    #[test]
-    fn test_dependencies_with_array_form() {
-        let schema = json!({
-            "dependencies": {
-                "foo": ["bar", "baz"]
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        let valid = json!({"foo": 1, "bar": 2, "baz": 3});
-        assert!(validator.is_valid(&valid));
-        assert!(validator.validate(&valid).is_ok());
-        assert_eq!(validator.iter_errors(&valid).count(), 0);
-        assert!(validator.evaluate(&valid).flag().valid);
-
-        let invalid = json!({"foo": 1});
-        assert!(!validator.is_valid(&invalid));
-        assert!(validator.validate(&invalid).is_err());
-        assert!(validator.iter_errors(&invalid).count() > 0);
-        assert!(!validator.evaluate(&invalid).flag().valid);
-    }
-
-    #[test]
-    fn test_dependent_required_array_form() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2019-09/schema",
-            "dependentRequired": {
-                "foo": ["bar"]
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Should compile");
-
-        let valid = json!({"foo": 1, "bar": 2});
-        assert!(validator.is_valid(&valid));
-        assert!(validator.validate(&valid).is_ok());
-        assert_eq!(validator.iter_errors(&valid).count(), 0);
-        assert!(validator.evaluate(&valid).flag().valid);
-
-        let invalid = json!({"foo": 1});
-        assert!(!validator.is_valid(&invalid));
-        assert!(validator.validate(&invalid).is_err());
-        assert!(validator.iter_errors(&invalid).count() > 0);
-    }
-
-    #[test]
-    fn evaluation_path_through_ref() {
-        // Test that tracker correctly includes $ref traversals
-        let schema = json!({
-            "properties": {
-                "foo": {"$ref": "#/$defs/item"}
-            },
-            "$defs": {
-                "item": {"type": "string"}
-            }
-        });
-        let instance = json!({"foo": 42});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path is the canonical location (where the keyword actually is)
-        assert_eq!(error.schema_path().as_str(), "/$defs/item/type");
-
-        // tracker includes the $ref traversal
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/properties/foo/$ref/type"
-        );
-    }
-
-    #[test]
-    fn evaluation_path_nested_refs() {
-        // Test nested $ref traversals
-        let schema = json!({
-            "$ref": "#/$defs/wrapper",
-            "$defs": {
-                "wrapper": {
-                    "properties": {
-                        "value": {"$ref": "#/$defs/item"}
-                    }
-                },
-                "item": {"type": "integer"}
-            }
-        });
-        let instance = json!({"value": "not an integer"});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path is canonical
-        assert_eq!(error.schema_path().as_str(), "/$defs/item/type");
-
-        // tracker shows full traversal through both $refs
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/$ref/properties/value/$ref/type"
-        );
-    }
-
-    #[test]
-    fn evaluation_path_recursive_ref() {
-        // $recursiveRef should appear in evaluation path
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2019-09/schema",
-            "$recursiveAnchor": true,
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "child": {"$recursiveRef": "#"}
-            }
-        });
-        let instance = json!({
-            "name": "parent",
-            "child": {
-                "name": 42
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path is canonical (at root, since $recursiveRef resolves to root)
-        assert_eq!(error.schema_path().as_str(), "/properties/name/type");
-
-        // tracker includes the $recursiveRef traversal
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/properties/child/$recursiveRef/properties/name/type"
-        );
-    }
-
-    #[test]
-    fn evaluation_path_recursive_ref_deep() {
-        // Multiple levels of $recursiveRef
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2019-09/schema",
-            "$recursiveAnchor": true,
-            "type": "object",
-            "properties": {
-                "value": {"type": "integer"},
-                "child": {"$recursiveRef": "#"}
-            }
-        });
-        let instance = json!({
-            "value": 1,
-            "child": {
-                "value": 2,
-                "child": {
-                    "value": "not an int"
-                }
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path is canonical (at root, since $recursiveRef resolves to root)
-        assert_eq!(error.schema_path().as_str(), "/properties/value/type");
-
-        // tracker shows the full traversal through both $recursiveRef
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/properties/child/$recursiveRef/properties/child/$recursiveRef/properties/value/type"
-        );
-    }
-
-    #[test]
-    fn evaluation_path_dynamic_ref() {
-        // $dynamicRef should appear in evaluation path but NOT in schema_path
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$dynamicAnchor": "node",
-            "type": "object",
-            "properties": {
-                "data": {"type": "string"},
-                "child": {"$dynamicRef": "#node"}
-            }
-        });
-        let instance = json!({
-            "data": "parent",
-            "child": {
-                "data": 123
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path is the canonical location (at root, since #node anchor is at root)
-        assert_eq!(error.schema_path().as_str(), "/properties/data/type");
-
-        // tracker includes the $dynamicRef traversal
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/properties/child/$dynamicRef/properties/data/type"
-        );
     }
 
     #[test_case(
@@ -2540,72 +2138,6 @@ mod tests {
         assert!(!validator.is_valid(&json!({"name": 1})));
     }
 
-    #[test]
-    fn evaluation_path_triple_nested_ref() {
-        // Three levels of $ref
-        let schema = json!({
-            "$ref": "#/$defs/level1",
-            "$defs": {
-                "level1": {
-                    "$ref": "#/$defs/level2"
-                },
-                "level2": {
-                    "$ref": "#/$defs/level3"
-                },
-                "level3": {
-                    "type": "boolean"
-                }
-            }
-        });
-        let instance = json!("not a boolean");
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        assert_eq!(error.schema_path().as_str(), "/$defs/level3/type");
-        assert_eq!(error.evaluation_path().as_str(), "/$ref/$ref/$ref/type");
-    }
-
-    #[test]
-    fn evaluation_path_ref_in_allof() {
-        // $ref inside allOf
-        let schema = json!({
-            "allOf": [
-                {"$ref": "#/$defs/stringType"},
-                {"minLength": 5}
-            ],
-            "$defs": {
-                "stringType": {"type": "string"}
-            }
-        });
-        let instance = json!(42);
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        assert_eq!(error.evaluation_path().as_str(), "/allOf/0/$ref/type");
-    }
-
-    #[test]
-    fn evaluation_path_ref_in_anyof() {
-        // $ref inside anyOf - all branches fail
-        let schema = json!({
-            "anyOf": [
-                {"$ref": "#/$defs/intType"},
-                {"$ref": "#/$defs/boolType"}
-            ],
-            "$defs": {
-                "intType": {"type": "integer"},
-                "boolType": {"type": "boolean"}
-            }
-        });
-        let instance = json!("string");
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
-
-        // anyOf produces a single error containing nested errors
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].evaluation_path().as_str(), "/anyOf");
-    }
-
     #[test_case(
         "age", "positiveInt",
         json!({"type": "integer", "minimum": 0}),
@@ -2679,34 +2211,6 @@ mod tests {
             error.evaluation_path().as_str(),
             format!("/properties/{prop}/$ref/{expected_keyword}")
         );
-    }
-
-    #[test]
-    fn evaluation_path_multiple_errors_different_refs() {
-        // Multiple errors through different $refs
-        let schema = json!({
-            "properties": {
-                "name": {"$ref": "#/$defs/stringType"},
-                "age": {"$ref": "#/$defs/intType"}
-            },
-            "$defs": {
-                "stringType": {"type": "string"},
-                "intType": {"type": "integer"}
-            }
-        });
-        let instance = json!({"name": 123, "age": "not an int"});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
-
-        assert_eq!(errors.len(), 2);
-
-        let paths: Vec<_> = errors
-            .iter()
-            .map(|e| e.evaluation_path().to_string())
-            .collect();
-
-        assert!(paths.contains(&"/properties/name/$ref/type".to_string()));
-        assert!(paths.contains(&"/properties/age/$ref/type".to_string()));
     }
 
     // A named target reports the same `schema_path` as a JSON Pointer to it
@@ -2784,116 +2288,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn evaluation_path_ref_with_anchor() {
-        // $ref using $anchor
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "properties": {
-                "data": {"$ref": "#myAnchor"}
-            },
-            "$defs": {
-                "myDef": {
-                    "$anchor": "myAnchor",
-                    "type": "number"
-                }
-            }
-        });
-        let instance = json!({"data": "not a number"});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        assert_eq!(
-            error.evaluation_path().as_str(),
-            "/properties/data/$ref/type"
-        );
-    }
-
-    #[test]
-    fn evaluation_path_items_with_ref() {
-        // $ref inside items
-        let schema = json!({
-            "type": "array",
-            "items": {"$ref": "#/$defs/itemType"},
-            "$defs": {
-                "itemType": {"type": "string"}
-            }
-        });
-        let instance = json!([1, 2, 3]);
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
-
-        assert_eq!(errors.len(), 3);
-        for error in &errors {
-            assert_eq!(error.evaluation_path().as_str(), "/items/$ref/type");
-        }
-    }
-
-    #[test]
-    fn evaluation_path_additional_properties_with_ref() {
-        // additionalProperties with $ref
-        let schema = json!({
-            "type": "object",
-            "additionalProperties": {"$ref": "#/$defs/valueType"},
-            "$defs": {
-                "valueType": {"type": "integer"}
-            }
-        });
-        let instance = json!({"a": "not int", "b": "also not int"});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
-
-        assert_eq!(errors.len(), 2);
-        for error in &errors {
-            assert_eq!(
-                error.evaluation_path().as_str(),
-                "/additionalProperties/$ref/type"
-            );
-        }
-    }
-
-    #[test]
-    fn schema_path_with_json_pointer_escaped_key() {
-        // $defs key contains special chars that need JSON Pointer escaping
-        let schema = json!({
-            "properties": {
-                "data": {"$ref": "#/$defs/type~1name"}
-            },
-            "$defs": {
-                "type/name": {"type": "string"}
-            }
-        });
-        let instance = json!({"data": 42});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // schema_path should have the unescaped key (type/name), re-escaped properly
-        assert_eq!(error.schema_path().as_str(), "/$defs/type~1name/type");
-    }
-
-    #[test]
-    fn schema_path_with_url_encoded_key() {
-        // $defs key contains characters that get percent-encoded in the URI fragment
-        // (here: a literal space). The $ref value uses URL-encoded form ("%20")
-        // because JSON Schema $ref values are URI-Reference per RFC 3986.
-        // schema_path is JSON-Pointer-encoded (RFC 6901), so the space must be
-        // percent-decoded before being stored as a Location segment.
-        let schema = json!({
-            "properties": {
-                "data": {"$ref": "#/$defs/Request%20class"}
-            },
-            "$defs": {
-                "Request class": {"type": "string"}
-            }
-        });
-        let instance = json!({"data": 42});
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        let error = validator.validate(&instance).expect_err("Should fail");
-
-        // JSON Pointer form holds the literal space ' ', not the URI-encoded "%20".
-        assert_eq!(error.schema_path().as_str(), "/$defs/Request class/type",);
-    }
-
     /// A fragment-only JSON Pointer `$ref` written inside an `$id`-bearing subresource must
     /// resolve within that subresource, even when its pointer coincides with the pointer that
     /// reached the subresource from the enclosing document.
@@ -2945,69 +2339,6 @@ mod tests {
         assert!(validator.is_valid(&json!(1)));
         assert!(!validator.is_valid(&json!("text")));
         assert!(!validator.is_valid(&json!({})));
-    }
-
-    /// Writing the same reference absolutely must not change the outcome.
-    #[test]
-    fn absolute_form_of_shadowed_pointer_ref_agrees() {
-        let schema = json!({
-            "$id": "https://example.com/outer",
-            "$ref": "#/$defs/target",
-            "$defs": {
-                "target": {
-                    "$id": "https://example.com/inner",
-                    "$ref": "https://example.com/inner#/$defs/target",
-                    "$defs": {"target": {"type": "integer"}}
-                }
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("text")));
-    }
-
-    /// Three nested resources, to exercise the resolution stack rather than a single hop.
-    #[test]
-    fn shadowed_pointer_ref_through_three_nested_resources() {
-        let schema = json!({
-            "$id": "https://example.com/first",
-            "$ref": "#/$defs/target",
-            "$defs": {
-                "target": {
-                    "$id": "https://example.com/second",
-                    "$ref": "#/$defs/target",
-                    "$defs": {
-                        "target": {
-                            "$id": "https://example.com/third",
-                            "$ref": "#/$defs/target",
-                            "$defs": {"target": {"type": "integer"}}
-                        }
-                    }
-                }
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("text")));
-    }
-
-    /// Without the nested `$id` the inner `$ref` really does target its own enclosing schema,
-    /// which stays an unconstrained self-loop.
-    #[test]
-    fn pointer_ref_without_nested_id_remains_a_self_reference() {
-        let schema = json!({
-            "$id": "https://example.com/outer",
-            "$ref": "#/$defs/target",
-            "$defs": {
-                "target": {
-                    "$ref": "#/$defs/target",
-                    "$defs": {"target": {"type": "integer"}}
-                }
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(1)));
-        assert!(validator.is_valid(&json!("text")));
     }
 
     /// The same shape reached through a `Registry` rather than inline, which enters resolution
@@ -3076,27 +2407,6 @@ mod tests {
             .expect("Validator should build");
         assert!(validator.is_valid(&json!(1)));
         assert!(!validator.is_valid(&json!("a")));
-    }
-
-    /// An `$anchor` declared inside a nested `$id` resource uses the same base URI machinery
-    /// through a different lookup path, and must not be shadowed by a same-named outer anchor.
-    #[test]
-    fn anchor_ref_inside_nested_id_resolves_in_that_resource() {
-        let schema = json!({
-            "$id": "https://example.com/outer",
-            "$ref": "#/$defs/wrapper",
-            "$defs": {
-                "wrapper": {
-                    "$id": "https://example.com/inner",
-                    "$ref": "#target",
-                    "$defs": {"target": {"$anchor": "target", "type": "integer"}}
-                },
-                "decoy": {"$anchor": "target", "type": "string"}
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Invalid schema");
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("text")));
     }
 
     #[test_case(crate::Draft::Draft4, "id"; "draft4")]
