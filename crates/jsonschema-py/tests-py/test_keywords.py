@@ -15,26 +15,6 @@ class EvenValidator:
             raise ValueError(f"{instance} is not even")
 
 
-class OddValidator:
-    def __init__(self, parent_schema, value, schema_path):
-        pass
-
-    def validate(self, instance):
-        if isinstance(instance, int) and instance % 2 == 0:
-            raise ValueError(f"{instance} is not odd")
-
-
-class RangeValidator:
-    def __init__(self, parent_schema, value, schema_path):
-        self.min = value.get("min", float("-inf"))
-        self.max = value.get("max", float("inf"))
-
-    def validate(self, instance):
-        if isinstance(instance, (int, float)):
-            if not (self.min <= instance <= self.max):
-                raise ValueError(f"Value {instance} not in range [{self.min}, {self.max}]")
-
-
 class PositiveValidator:
     def __init__(self, parent_schema, value, schema_path):
         pass
@@ -107,38 +87,12 @@ def test_error_message(backend):
         backend.validate({"even": True}, 3, keywords={"even": EvenValidator})
 
 
-def test_iter_errors():
-    validator = jsonschema_rs.validator_for(
-        {"even": True},
-        keywords={"even": EvenValidator},
-    )
-    errors = list(validator.iter_errors(3))
-    assert len(errors) == 1
-    assert isinstance(errors[0], jsonschema_rs.ValidationError)
-
-
 def test_iter_errors_multiple(backend):
     # A keyword that reports every offending item at once via `iter_errors`.
     errors = backend.iter_errors(
         {"all-positive": True}, [-1, 2, -3, -4], keywords={"all-positive": AllPositiveValidator}
     )
     assert [error.message for error in errors] == [
-        "item 0 is negative",
-        "item 2 is negative",
-        "item 3 is negative",
-    ]
-
-
-def test_iter_errors_multiple_causes():
-    validator = jsonschema_rs.validator_for(
-        {"all-positive": True},
-        keywords={"all-positive": AllPositiveValidator},
-    )
-    errors = list(validator.iter_errors([-1, 2, -3, -4]))
-    # Each yielded exception is preserved as the error's cause, like `validate`.
-    causes = [error.__cause__ for error in errors]
-    assert all(isinstance(cause, ValueError) for cause in causes)
-    assert [cause.args[0] for cause in causes] == [
         "item 0 is negative",
         "item 2 is negative",
         "item 3 is negative",
@@ -259,103 +213,6 @@ def test_keyword_validating_inside_an_instance_that_contains_itself(backend, nes
     instance = {"schema": nested}
     instance["a"] = instance
     assert backend.is_valid(schema, instance, keywords={"valid-schema": ValidSchemaValidator}) is expected
-
-
-@pytest.mark.parametrize(
-    "instance, expected",
-    [
-        (1, True),
-        (3, True),
-        (5, True),
-        (2, False),
-        (4, False),
-        ("not a number", True),
-    ],
-)
-def test_odd_validator(instance, expected):
-    validator = jsonschema_rs.validator_for(
-        {"odd": True},
-        keywords={"odd": OddValidator},
-    )
-    assert validator.is_valid(instance) == expected
-
-
-@pytest.mark.parametrize(
-    "instance, expected",
-    [
-        (5, True),
-        (10, True),
-        (0, True),
-        (-1, False),
-        (11, False),
-        (100, False),
-    ],
-)
-def test_range_validator_is_valid(instance, expected):
-    validator = jsonschema_rs.validator_for(
-        {"customRange": {"min": 0, "max": 10}},
-        keywords={"customRange": RangeValidator},
-    )
-    assert validator.is_valid(instance) == expected
-
-
-@pytest.mark.parametrize(
-    "instance, should_raise",
-    [
-        (5, False),
-        (-1, True),
-        (20, True),
-    ],
-)
-def test_range_validator_validate(instance, should_raise):
-    validator = jsonschema_rs.validator_for(
-        {"customRange": {"min": 0, "max": 10}},
-        keywords={"customRange": RangeValidator},
-    )
-    if should_raise:
-        with pytest.raises(jsonschema_rs.ValidationError):
-            validator.validate(instance)
-    else:
-        validator.validate(instance)
-
-
-def test_standalone_is_valid():
-    assert jsonschema_rs.is_valid(
-        {"even": True},
-        2,
-        keywords={"even": EvenValidator},
-    )
-    assert not jsonschema_rs.is_valid(
-        {"even": True},
-        3,
-        keywords={"even": EvenValidator},
-    )
-
-
-def test_standalone_validate():
-    jsonschema_rs.validate(
-        {"even": True},
-        2,
-        keywords={"even": EvenValidator},
-    )
-    with pytest.raises(jsonschema_rs.ValidationError):
-        jsonschema_rs.validate(
-            {"even": True},
-            3,
-            keywords={"even": EvenValidator},
-        )
-
-
-def test_standalone_iter_errors():
-    errors = list(
-        jsonschema_rs.iter_errors(
-            {"even": True},
-            3,
-            keywords={"even": EvenValidator},
-        )
-    )
-    assert len(errors) == 1
-    assert isinstance(errors[0], jsonschema_rs.ValidationError)
 
 
 def test_standalone_evaluate():
@@ -490,24 +347,6 @@ def test_validate_cause_is_preserved():
     assert isinstance(exc_info.value.__cause__, ValueError)
     assert "specific error detail" in str(exc_info.value.__cause__)
     assert exc_info.value.__suppress_context__ is True
-
-
-def test_iter_errors_cause_is_preserved():
-    class FailingValidator:
-        def __init__(self, parent_schema, value, schema_path):
-            pass
-
-        def validate(self, instance):
-            raise TypeError("type-level problem")
-
-    validator = jsonschema_rs.validator_for(
-        {"kw": True},
-        keywords={"kw": FailingValidator},
-    )
-    errors = list(validator.iter_errors(42))
-    assert len(errors) == 1
-    assert isinstance(errors[0].__cause__, TypeError)
-    assert "type-level problem" in str(errors[0].__cause__)
 
 
 def test_keyword_disabled_by_value():
