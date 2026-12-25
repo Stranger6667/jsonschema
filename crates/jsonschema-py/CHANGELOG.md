@@ -38,6 +38,7 @@
 
 - Schemas, subschemas and referenced documents with a custom meta-schema being read as Draft 2020-12 instead of the draft the meta-schema builds on.
 - Schemas failing to build when the retriever has their custom meta-schema and the registry does not.
+- Schemas with an Open API 3.1 or 3.2 dialect as their `$schema`, such as `https://spec.openapis.org/oas/3.1/dialect/base`, failing to build when the dialect cannot be retrieved.
 - Relative `$ref` failing to resolve in a custom meta-schema loaded from a file or URL.
 - Circular custom meta-schemas from a retriever accepted, with keywords ignored, instead of raising an error.
 - Keywords ignored in a subschema with its own `$schema` when the schema around it has a custom meta-schema of the same draft that turns their vocabulary off.

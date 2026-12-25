@@ -44,8 +44,8 @@ impl Draft {
     }
     /// Detect a draft from a `$schema` URI string.
     ///
-    /// Accepts the URI with or without a trailing `#`. Returns `Draft::Unknown`
-    /// for custom/unknown meta-schema URIs.
+    /// Accepts the URI with or without a trailing `#`. An Open API dialect builds on Draft 2020-12.
+    /// Returns `Draft::Unknown` for custom/unknown meta-schema URIs.
     #[must_use]
     pub fn from_schema_uri(uri: &str) -> Draft {
         match uri.trim_end_matches('#') {
@@ -62,6 +62,7 @@ impl Draft {
             | "http://json-schema.org/draft-04/schema" => Draft::Draft4,
             // The version-less URI names whichever draft is current rather than a custom meta-schema.
             "https://json-schema.org/schema" | "http://json-schema.org/schema" => Draft::default(),
+            uri if spec::openapi::is_dialect(uri) => Draft::Draft202012,
             // Registry building rejects a custom `$schema` absent from the registry
             _ => Draft::Unknown,
         }
@@ -410,6 +411,12 @@ mod tests {
     #[test_case(&json!({"$schema": "http://json-schema.org/schema"}), Draft::Draft202012; "detect the version-less URI")]
     #[test_case(&json!({"$schema": "http://json-schema.org/schema#"}), Draft::Draft202012; "detect the version-less URI with fragment")]
     #[test_case(&json!({"$schema": "https://json-schema.org/schema"}), Draft::Draft202012; "detect the version-less URI https")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.1/dialect/base"}), Draft::Draft202012; "detect the Open API 3.1 base dialect")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.1/dialect/base#"}), Draft::Draft202012; "detect the Open API 3.1 base dialect with fragment")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.1/dialect/2024-11-10"}), Draft::Draft202012; "detect a dated Open API 3.1 dialect")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.2/dialect/2025-09-17"}), Draft::Draft202012; "detect a dated Open API 3.2 dialect")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.1/schema/2022-10-07"}), Draft::Unknown; "Open API document schema is no dialect")]
+    #[test_case(&json!({"$schema": "https://spec.openapis.org/oas/3.0/dialect/base"}), Draft::Unknown; "Open API 3.0 has no dialect")]
     #[test_case(&json!({}), Draft::Draft7; "default to Draft 7 when no $schema")]
     fn test_detect(contents: &serde_json::Value, expected: Draft) {
         let result = Draft::Draft7.detect(contents);

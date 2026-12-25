@@ -6057,7 +6057,7 @@ mod tests {
     use super::Draft;
     use referencing::uri::from_str;
     use serde_json::{json, Value};
-    use test_case::test_case;
+    use test_case::{test_case, test_matrix};
 
     // A build error judges the schema itself, so its instance path is the location that failed
     // to compile.
@@ -8988,6 +8988,63 @@ mod tests {
                 _ => Err(format!("No resource at {uri}").into()),
             }
         }
+    }
+
+    #[test_matrix(
+        ["https://spec.openapis.org/oas/3.1/dialect/base", "https://spec.openapis.org/oas/3.2/dialect/2025-09-17"],
+        [DRAFT202012, DRAFT7]
+    )]
+    fn openapi_dialect_reads_as_draft_2020_12_without_retrieval(dialect: &str, outer: &str) {
+        let pair = json!({"$schema": dialect, "prefixItems": [{"type": "string"}], "items": false});
+        let holder = json!({"$schema": outer, "allOf": [pair]});
+        let referencing = json!({"$schema": outer, "$ref": "https://example.com/pair"});
+        let registry = Registry::new()
+            .add("https://example.com/pair", &pair)
+            .expect("Should accept the schema")
+            .prepare()
+            .expect("Should create registry");
+        let options = || crate::options().with_registry(&registry).offline();
+
+        for schema in [&pair, &holder, &referencing] {
+            assert!(crate::meta::is_valid(schema));
+            let bundled = options().bundle(schema).expect("Should bundle");
+            let dereferenced = options().dereference(schema).expect("Should dereference");
+            for schema in [schema, &bundled, &dereferenced] {
+                let validator = options().build(schema).expect("Should build validator");
+                assert!(validator.is_valid(&json!(["a"])));
+                assert!(!validator.is_valid(&json!([1])));
+                assert!(!validator.is_valid(&json!(["a", "b"])));
+            }
+            let canonical = crate::canonical::options()
+                .with_registry(&registry)
+                .offline()
+                .canonicalize(schema)
+                .expect("Should canonicalize");
+            let expected =
+                crate::canonicalize(&json!({"prefixItems": [{"type": "string"}], "items": false}))
+                    .expect("Should canonicalize");
+            assert!(matches!(
+                canonical.covers(&expected),
+                Ok(crate::canonical::Containment::Yes)
+            ));
+            assert!(matches!(
+                expected.covers(&canonical),
+                Ok(crate::canonical::Containment::Yes)
+            ));
+        }
+    }
+
+    // The dialect builds on Draft 2020-12, so its meta-schema rejects what that draft's does.
+    #[test]
+    fn openapi_dialect_rejects_an_invalid_schema() {
+        let schema =
+            json!({"$schema": "https://spec.openapis.org/oas/3.1/dialect/base", "minLength": -1});
+        assert!(!crate::meta::is_valid(&schema));
+        let error = crate::options()
+            .offline()
+            .build(&schema)
+            .expect_err("Should reject");
+        assert_eq!(error.to_string(), "-1 is less than the minimum of 0");
     }
 
     #[test_case("https://example.com/number.json", &json!(1), true; "keyword beside ref in draft 7")]

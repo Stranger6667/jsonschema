@@ -298,6 +298,13 @@ fn child_pointer(parent: &str, token_length: usize) -> String {
     pointer
 }
 
+/// Whether `uri` names a Schema Object dialect that Open API publishes. New dates are added to a
+/// released version, so only the version is compared.
+pub(crate) fn is_dialect(uri: &str) -> bool {
+    uri.strip_prefix("https://spec.openapis.org/oas/")
+        .is_some_and(|rest| rest.starts_with("3.1/dialect/") || rest.starts_with("3.2/dialect/"))
+}
+
 /// The draft of Schema Objects that declare none, from the document's `jsonSchemaDialect`.
 pub(crate) fn default_draft(document: &Value) -> Draft {
     dialect_draft(Draft::default(), document.get("jsonSchemaDialect"))
