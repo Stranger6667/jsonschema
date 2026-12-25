@@ -202,13 +202,8 @@ fn compile_single_type<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
-    use serde_json::Value;
+    use crate::tests_util::{self, parse_json};
     use test_case::test_case;
-
-    fn parse_json(s: &str) -> Value {
-        serde_json::from_str(s).unwrap()
-    }
 
     // Draft 4 is strict: floats like 1.0 are NOT integers
     #[test_case(r#"{"type": "integer"}"#, "42", true; "plain integer")]
@@ -237,11 +232,7 @@ mod tests {
     fn integer_type_validation_draft4(schema_json: &str, instance_json: &str, expected: bool) {
         let schema = parse_json(schema_json);
         let instance = parse_json(instance_json);
-        if expected {
-            tests_util::is_valid_with_draft4(&schema, &instance);
-        } else {
-            tests_util::is_not_valid_with_draft4(&schema, &instance);
-        }
+        tests_util::assert_validity_with_draft4(&schema, &instance, expected);
     }
 
     #[test_case(r#"{"type": 5}"#, "5 is not of types \"string\", \"array\""; "not string or array")]
@@ -261,13 +252,8 @@ mod tests {
 
     #[cfg(feature = "arbitrary-precision")]
     mod arbitrary_precision {
-        use crate::tests_util;
-        use serde_json::Value;
+        use crate::tests_util::{self, parse_json};
         use test_case::test_case;
-
-        fn parse_json(s: &str) -> Value {
-            serde_json::from_str(s).unwrap()
-        }
 
         // Integers past `i64`/`u64`, parsed from text so the literal survives
         #[test_case(r#"{"type": "integer"}"#, "18446744073709551616", true; "u64_max_plus_1_plain")]
@@ -311,11 +297,7 @@ mod tests {
         ) {
             let schema = parse_json(schema_json);
             let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid_with_draft4(&schema, &instance);
-            } else {
-                tests_util::is_not_valid_with_draft4(&schema, &instance);
-            }
+            tests_util::assert_validity_with_draft4(&schema, &instance, expected);
         }
     }
 }

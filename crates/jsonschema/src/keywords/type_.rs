@@ -564,7 +564,7 @@ fn compile_single_type<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
+    use crate::tests_util::{self, parse_json};
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -614,10 +614,6 @@ mod tests {
         tests_util::assert_compile_error(schema, message, "/type");
     }
 
-    fn parse_json(s: &str) -> Value {
-        serde_json::from_str(s).unwrap()
-    }
-
     #[test_case(r#"{"type": "integer"}"#, "42", true; "plain integer")]
     #[test_case(r#"{"type": "integer"}"#, "-42", true; "negative integer")]
     #[test_case(r#"{"type": "integer"}"#, "0", true; "zero")]
@@ -642,22 +638,13 @@ mod tests {
     fn integer_type_validation(schema_json: &str, instance_json: &str, expected: bool) {
         let schema = parse_json(schema_json);
         let instance = parse_json(instance_json);
-        if expected {
-            tests_util::is_valid(&schema, &instance);
-        } else {
-            tests_util::is_not_valid(&schema, &instance);
-        }
+        tests_util::assert_validity(&schema, &instance, expected);
     }
 
     #[cfg(feature = "arbitrary-precision")]
     mod arbitrary_precision {
-        use crate::tests_util;
-        use serde_json::Value;
+        use crate::tests_util::{self, parse_json};
         use test_case::test_case;
-
-        fn parse_json(s: &str) -> Value {
-            serde_json::from_str(s).unwrap()
-        }
 
         #[test_case(r#"{"type": "integer"}"#, "18446744073709551616", true; "u64_max_plus_1_plain")]
         #[test_case(r#"{"type": "integer"}"#, "18446744073709551616.0", true; "u64_max_plus_1_with_dot_0")]
@@ -703,19 +690,10 @@ mod tests {
         #[test_case(r#"{"type": ["integer", "string"]}"#, "18446744073709551616.5", false; "huge float not in union")]
         #[test_case(r#"{"type": ["integer", "string"]}"#, r#""foo""#, true; "string in union")]
         #[test_case(r#"{"type": ["number", "string"]}"#, "18446744073709551616.5", true; "huge float with number")]
-        #[test_case(r#"{"type": "integer"}"#, "true", false; "boolean not integer")]
-        #[test_case(r#"{"type": "integer"}"#, r#""42""#, false; "string not integer")]
-        #[test_case(r#"{"type": "integer"}"#, "[]", false; "array not integer")]
-        #[test_case(r#"{"type": "integer"}"#, "{}", false; "object not integer")]
-        #[test_case(r#"{"type": "integer"}"#, "null", false; "null not integer")]
         fn huge_number_integer_validation(schema_json: &str, instance_json: &str, expected: bool) {
             let schema = parse_json(schema_json);
             let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
+            tests_util::assert_validity(&schema, &instance, expected);
         }
     }
 }

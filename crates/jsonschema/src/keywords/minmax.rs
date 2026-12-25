@@ -571,13 +571,10 @@ pub(crate) fn compile_exclusive_maximum<'a, F: Json>(
 #[cfg(test)]
 mod tests {
     use crate::tests_util;
+    #[cfg(feature = "arbitrary-precision")]
+    use crate::tests_util::parse_json;
     use serde_json::{json, Value};
     use test_case::test_case;
-
-    #[cfg(feature = "arbitrary-precision")]
-    fn parse_json(json: &str) -> Value {
-        serde_json::from_str(json).unwrap()
-    }
 
     #[test_case(&json!({"minimum": 1_u64 << 54}), &json!((1_u64 << 54) - 1))]
     #[test_case(&json!({"minimum": 1_i64 << 54}), &json!((1_i64 << 54) - 1))]
@@ -763,11 +760,7 @@ mod tests {
     ) {
         let schema = parse_json(schema_json);
         let instance = parse_json(instance_json);
-        if expected_valid {
-            tests_util::is_valid(&schema, &instance);
-        } else {
-            tests_util::is_not_valid(&schema, &instance);
-        }
+        tests_util::assert_validity(&schema, &instance, expected_valid);
     }
 
     #[test_case("minimum")]

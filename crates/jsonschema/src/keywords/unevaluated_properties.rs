@@ -1835,11 +1835,7 @@ mod tests {
     #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"b": 1}), true; "self recursive definition beside anyOf, declared")]
     #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"c": 1}), false; "self recursive definition beside anyOf, undeclared")]
     fn names_evaluated_by_properties(schema: &Value, instance: &Value, valid: bool) {
-        if valid {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
+        tests_util::assert_validity(schema, instance, valid);
     }
 
     // Declared properties stay checked where something else evaluates every name

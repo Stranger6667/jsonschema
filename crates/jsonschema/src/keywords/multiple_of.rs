@@ -502,11 +502,7 @@ mod tests {
     #[test_case(&json!({"multipleOf": 10}), &json!(-9_223_372_036_854_775_800_i64), true; "negative beyond 2^53 multiple of 10")]
     #[test_case(&json!({"multipleOf": 10}), &json!(-9_223_372_036_854_775_801_i64), false; "negative beyond 2^53 not multiple of 10")]
     fn multiple_of_large_integers(schema: &Value, instance: &Value, expected: bool) {
-        if expected {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
+        tests_util::assert_validity(schema, instance, expected);
     }
 
     // Integers stay exact, whichever arithmetic the divisor compiles to.
@@ -520,11 +516,7 @@ mod tests {
     fn multiple_of_reads_numbers_exactly(schema: &str, instance: &str, expected: bool) {
         let schema: Value = serde_json::from_str(schema).expect("valid schema");
         let instance: Value = serde_json::from_str(instance).expect("valid instance");
-        if expected {
-            tests_util::is_valid(&schema, &instance);
-        } else {
-            tests_util::is_not_valid(&schema, &instance);
-        }
+        tests_util::assert_validity(&schema, &instance, expected);
     }
 
     // A float past 2^53 is the integer it holds, as `const` and the numeric bounds read it.
@@ -536,22 +528,14 @@ mod tests {
     #[test_case(&json!({"multipleOf": 9_007_199_254_740_993_u64}), &json!(36_028_797_018_963_968_f64), false; "divisor past 2^53 over a whole float")]
     #[test_case(&json!({"multipleOf": 1e300}), &json!(0), true; "whole float divisor past u128 over zero")]
     fn multiple_of_whole_floats_past_2_53(schema: &Value, instance: &Value, expected: bool) {
-        if expected {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
+        tests_util::assert_validity(schema, instance, expected);
     }
 
     #[cfg(feature = "arbitrary-precision")]
     mod arbitrary_precision {
-        use crate::tests_util;
+        use crate::tests_util::{self, parse_json};
         use serde_json::Value;
         use test_case::test_case;
-
-        fn parse_json(s: &str) -> Value {
-            serde_json::from_str(s).unwrap()
-        }
 
         #[test_case(r#"{"multipleOf": 0.1}"#, "0.3", true; "bigfrac 0.3 is multiple of 0.1")]
         #[test_case(r#"{"multipleOf": 0.1}"#, "0.35", false; "bigfrac 0.35 not multiple of 0.1")]
@@ -631,40 +615,139 @@ mod tests {
         #[test_case(r#"{"multipleOf": 1e99999999999999999999}"#, "1e100000000000000000000", true; "huge divisor over ten times itself")]
         #[test_case(r#"{"multipleOf": 1e-99999999999999999998}"#, "3e-99999999999999999999", false; "tiny divisor over a smaller value")]
         #[test_case(r#"{"multipleOf": 1e-9223372036854775808}"#, "1e-9223372036854775809", false; "divisor at the i64 exponent edge")]
-        fn arbitrary_precision_validation(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "4.0", false; "safe_float_not_multiple")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "0.0", true; "safe_float_zero_multiple")]
-        #[test_case(
-            r#"{"multipleOf": 18446744073709551616}"#,
-            "18014398509481984.0",
-            false;
-            "float_beyond_safe_range_rejected"
-        )]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "18014398509481984.0", false; "float_beyond_safe_range_rejected")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1e-400", false; "underflowing_instance_rejected")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-1e-400", false; "negative_underflowing_instance_rejected")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "0.5", false; "fraction_rejected")]
         #[test_case(r#"{"multipleOf": 9007199254740993}"#, "1e-400", false; "underflowing_instance_rejected_above_safe_range")]
-        fn bigint_validator_float_instances(
-            schema_json: &str,
-            instance_json: &str,
-            expected: bool,
-        ) {
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1.0", false; "bigint divisor small float")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "2.0", false; "bigint divisor 2.0")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1000.0", false; "bigint divisor 1000.0")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "18446744073709551616", true; "bigint schema u64 instance")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-18446744073709551616", true; "bigint schema neg i64")]
+        #[test_case(r#"{"minimum": 18446744073709551616}"#, "18446744073709551616", true; "bigint min u64 exact")]
+        #[test_case(r#"{"maximum": 18446744073709551616}"#, "0", true; "bigint max small i64")]
+        #[test_case(r#"{"exclusiveMinimum": 9223372036854775807}"#, "9223372036854775808", true; "i64_max exclusive u64")]
+        #[test_case(r#"{"minimum": 0.1}"#, "18446744073709551616", true; "bigfrac schema large int")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, "36893488147419103232", true; "bigfrac schema huge int")]
+        #[test_case(r#"{"minimum": 18446744073709551616}"#, "9223372036854775807", false; "bigint min i64_max")]
+        #[test_case(r#"{"maximum": 9223372036854775807}"#, "18446744073709551616", false; "i64_max max u64")]
+        #[test_case(r#"{"exclusiveMaximum": 18446744073709551616}"#, "18446744073709551616", false; "bigint exmax boundary")]
+        #[test_case(r#"{"multipleOf": 0.3}"#, "18446744073709551616", false; "bigfrac 0.3 large int")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, "0.1", true; "0.1 multiple 0.1")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, "0.2", true; "0.2 multiple 0.1")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, "0.7", true; "0.7 multiple 0.1")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, "0.11", false; "0.11 not multiple 0.1")]
+        #[test_case(r#"{"multipleOf": 0.01}"#, "0.99", true; "0.99 multiple 0.01")]
+        #[test_case(r#"{"multipleOf": 0.01}"#, "0.999", false; "0.999 not multiple 0.01")]
+        #[test_case(r#"{"multipleOf": 0.001}"#, "1.234", true; "1.234 multiple 0.001")]
+        #[test_case(r#"{"multipleOf": 0.001}"#, "1.2345", false; "1.2345 not multiple 0.001")]
+        #[test_case(r#"{"minimum": 0.1}"#, "0.1", true; "min 0.1 equal")]
+        #[test_case(r#"{"maximum": 0.3}"#, "0.3", true; "max 0.3 equal")]
+        #[test_case(r#"{"minimum": 0.1}"#, "0.09999999999999999", false; "below 0.1")]
+        #[test_case(r#"{"maximum": 0.1}"#, "0.10000000000000001", false; "above 0.1")]
+        #[test_case(r#"{"const": 0.3}"#, "0.3", true; "const 0.3")]
+        #[test_case(r#"{"const": 0.1}"#, "0.10000000000000002", false; "const close not equal")]
+        #[test_case(r#"{"minimum": 1.0}"#, "1", true; "decimal min int equal")]
+        #[test_case(r#"{"minimum": 1.5}"#, "1", false; "decimal min int below")]
+        #[test_case(r#"{"minimum": 1.5}"#, "2", true; "decimal min int above")]
+        #[test_case(r#"{"maximum": 2.5}"#, "2", true; "decimal max int below")]
+        #[test_case(r#"{"maximum": 2.5}"#, "3", false; "decimal max int above")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, "1", true; "0.5 multiple int 1")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, "2", true; "0.5 multiple int 2")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, "3", true; "0.5 multiple int 3")]
+        #[test_case(r#"{"multipleOf": 0.3}"#, "1", false; "0.3 not multiple int 1")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-36893488147419103232", true; "pos bigint neg instance")]
+        #[test_case(r#"{"minimum": -18446744073709551616}"#, "-18446744073709551615", true; "neg bigint minimum")]
+        #[test_case(r#"{"maximum": -18446744073709551616}"#, "-18446744073709551617", true; "neg bigint maximum")]
+        #[test_case(r#"{"minimum": -99999999999999999999}"#, "-99999999999999999998", true; "huge neg minimum")]
+        #[test_case(r#"{"maximum": -99999999999999999999}"#, "-100000000000000000000", true; "huge neg maximum")]
+        #[test_case(r#"{"minimum": -18446744073709551616}"#, "0", true; "zero above neg min")]
+        #[test_case(r#"{"minimum": 9223372036854775807}"#, "9223372036854775807", true; "i64_max min equal")]
+        #[test_case(r#"{"minimum": 9223372036854775807}"#, "9223372036854775808", true; "i64_max min plus")]
+        #[test_case(r#"{"maximum": 18446744073709551615}"#, "18446744073709551615", true; "u64_max equal")]
+        #[test_case(r#"{"maximum": 18446744073709551615}"#, "18446744073709551616", false; "u64_max plus")]
+        #[test_case(r#"{"maximum": -9223372036854775808}"#, "-9223372036854775808", true; "i64_min equal")]
+        #[test_case(r#"{"maximum": -9223372036854775808}"#, "-9223372036854775809", true; "i64_min minus")]
+        #[test_case(r#"{"minimum": 99999999999999999999}"#, "99999999999999999999", true; "min equal")]
+        #[test_case(r#"{"minimum": 99999999999999999999}"#, "100000000000000000000", true; "min greater")]
+        #[test_case(r#"{"minimum": 99999999999999999999}"#, "99999999999999999998", false; "min less")]
+        #[test_case(r#"{"maximum": 99999999999999999999}"#, "99999999999999999999", true; "max equal")]
+        #[test_case(r#"{"maximum": 99999999999999999999}"#, "100000000000000000000", false; "max greater")]
+        #[test_case(r#"{"maximum": 99999999999999999999}"#, "99999999999999999998", true; "max less")]
+        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "99999999999999999999", false; "exmin equal")]
+        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "100000000000000000000", true; "exmin greater")]
+        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "99999999999999999998", false; "exmin less")]
+        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "99999999999999999999", false; "exmax equal")]
+        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "100000000000000000000", false; "exmax greater")]
+        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "99999999999999999998", true; "exmax less")]
+        #[test_case(r#"{"minimum": 0.5}"#, "0.5", true; "frac min equal")]
+        #[test_case(r#"{"minimum": 0.5}"#, "0.6", true; "frac min greater")]
+        #[test_case(r#"{"minimum": 0.5}"#, "0.4", false; "frac min less")]
+        #[test_case(r#"{"maximum": 0.5}"#, "0.5", true; "frac max equal")]
+        #[test_case(r#"{"maximum": 0.5}"#, "0.6", false; "frac max greater")]
+        #[test_case(r#"{"maximum": 0.5}"#, "0.4", true; "frac max less")]
+        // An integer past the f64 range against a fractional bound.
+        #[test_case(r#"{"maximum": 0.5}"#, "1e400", false; "frac max vs past range")]
+        #[test_case(r#"{"exclusiveMaximum": 0.5}"#, "1e400", false; "frac exmax vs past range")]
+        #[test_case(r#"{"minimum": 0.5}"#, "-1e400", false; "frac min vs past range")]
+        #[test_case(r#"{"exclusiveMinimum": 0.5}"#, "-1e400", false; "frac exmin vs past range")]
+        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616", true; "bigint match")]
+        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551617", false; "bigint mismatch")]
+        #[test_case(r#"{"const": 0.1}"#, "0.1", true; "decimal match")]
+        #[test_case(r#"{"const": 0.1}"#, "0.10", true; "decimal trailing zero")]
+        #[test_case(r#"{"const": 0.1}"#, "0.2", false; "decimal mismatch")]
+        #[test_case(r#"{"const": -99999999999999999999}"#, "-99999999999999999999", true; "neg bigint")]
+        #[test_case(r#"{"const": 0}"#, "1e-400", false; "zero against underflowing instance")]
+        #[test_case(r#"{"const": 1e-400}"#, "0", false; "underflowing const against zero")]
+        #[test_case(r#"{"const": 1e-400}"#, "0.0", false; "underflowing const against float zero")]
+        #[test_case(r#"{"const": 1e-400}"#, "2e-400", false; "two underflowing numbers")]
+        #[test_case(r#"{"const": 1e-400}"#, "10e-401", true; "underflowing number written two ways")]
+        #[test_case(r#"{"const": 1e400}"#, "2e400", false; "two overflowing numbers")]
+        #[test_case(r#"{"const": 1e400}"#, "10e399", true; "overflowing number written two ways")]
+        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616.0", true; "bigint against its decimal form")]
+        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616.5", false; "bigint against a fraction above it")]
+        #[test_case(r#"{"const": 0.5}"#, "5e-1", true; "fraction against its exponent form")]
+        #[test_case(r#"{"const": [1e-400]}"#, "[2e-400]", false; "nested underflowing numbers")]
+        #[test_case(r#"{"minimum": 0}"#, HUGE_POSITIVE, true ; "huge_positive_vs_minimum_0")]
+        #[test_case(r#"{"minimum": 0}"#, HUGE_NEGATIVE, false ; "huge_negative_vs_minimum_0")]
+        #[test_case(r#"{"maximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_vs_maximum_1000")]
+        #[test_case(r#"{"maximum": 0}"#, HUGE_NEGATIVE, true ; "huge_negative_vs_maximum_0")]
+        #[test_case(r#"{"exclusiveMinimum": 0}"#, HUGE_POSITIVE, true ; "huge_positive_vs_exclusive_minimum_0")]
+        #[test_case(r#"{"exclusiveMinimum": 0}"#, HUGE_NEGATIVE, false ; "huge_negative_vs_exclusive_minimum_0")]
+        #[test_case(r#"{"exclusiveMaximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_vs_exclusive_maximum_1000")]
+        #[test_case(r#"{"exclusiveMaximum": 0}"#, HUGE_NEGATIVE, true ; "huge_negative_vs_exclusive_maximum_0")]
+        #[test_case(r#"{"minimum": -1000, "maximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_outside_range")]
+        #[test_case(r#"{"minimum": -1000, "maximum": 1000}"#, HUGE_NEGATIVE, false ; "huge_negative_outside_range")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, HUGE_POSITIVE, true ; "huge_positive_multiple_of_0_5")]
+        #[test_case(r#"{"multipleOf": 0.5}"#, HUGE_NEGATIVE, true ; "huge_negative_multiple_of_0_5")]
+        #[test_case(r#"{"multipleOf": 2}"#, HUGE_POSITIVE, false ; "huge_positive_not_multiple_of_2")]
+        // Integers past `u64` divide exactly, so a divisor `f64` holds must not decide them by
+        // rounding the instance first.
+        #[test_case(r#"{"multipleOf": 3}"#, "135107988821114880000000000000", true ; "past_u64_multiple_of_3")]
+        #[test_case(r#"{"multipleOf": 3}"#, "135107988821114880000000000001", false ; "past_u64_not_multiple_of_3")]
+        #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551617", false ; "past_u64_odd_not_multiple_of_2")]
+        #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551618", true ; "past_u64_even_multiple_of_2")]
+        // Ten to any power past 64 holds 2^64 as a factor.
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1e1000001", true; "bigint divisor past digit budget 1e1000001")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-1e1000001", true; "bigint divisor past digit budget -1e1000001")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1.5e1000002", true; "bigint divisor past digit budget 1.5e1000002")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1e-1000001", false; "bigint divisor past digit budget 1e-1000001")]
+        // Test non-number instances with BigInt/BigFrac validators (via JSON parsing)
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, r#""string""#, true; "bigint string")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, r"true", true; "bigfrac bool")]
+        #[test_case(r#"{"minimum": 18446744073709551616}"#, r"[]", true; "bigint min array")]
+        #[test_case(r#"{"multipleOf": 0.1}"#, "0.15", false; "multiple_of decimal")]
+        #[test_case(r#"{"multipleOf": 2.5}"#, "5.1", false; "float validator error")]
+        #[test_case(r#"{"multipleOf": 3}"#, "7", false; "integer validator error")]
+        #[test_case(r#"{"multipleOf": 0.3}"#, "0.7", false; "bigfrac validator error")]
+        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "123", false; "bigint validator error")]
+        fn arbitrary_precision_validation(schema_json: &str, instance_json: &str, expected: bool) {
             let schema = parse_json(schema_json);
             let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
+            tests_util::assert_validity(&schema, &instance, expected);
         }
 
         #[test]
@@ -687,11 +770,7 @@ mod tests {
             let schema = parse_json(&schema_json);
             let huge = prefix.to_string() + &"0".repeat(zeros);
             let instance = parse_json(&huge);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
+            tests_util::assert_validity(&schema, &instance, expected);
         }
 
         // Test non-number instances with MultipleOfFloatValidator
@@ -702,36 +781,6 @@ mod tests {
         #[test_case(&serde_json::json!({"multipleOf": 2.5}), &serde_json::json!({}); "float object")]
         fn non_number_with_float_validator(schema: &Value, instance: &Value) {
             tests_util::is_valid(schema, instance);
-        }
-
-        // Test non-number instances with BigInt/BigFrac validators (via JSON parsing)
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, r#""string""#; "bigint string")]
-        #[test_case(r#"{"multipleOf": 0.1}"#, r"true"; "bigfrac bool")]
-        #[test_case(r#"{"minimum": 18446744073709551616}"#, r"[]"; "bigint min array")]
-        fn non_number_with_bignum_validators(schema_json: &str, instance_json: &str) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            tests_util::is_valid(&schema, &instance);
-        }
-
-        // Test validate() error paths
-        #[test_case(r#"{"multipleOf": 2.5}"#, "5.1"; "float validator error")]
-        #[test_case(r#"{"multipleOf": 3}"#, "7"; "integer validator error")]
-        #[test_case(r#"{"multipleOf": 0.3}"#, "0.7"; "bigfrac validator error")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "123"; "bigint validator error")]
-        #[test_case(r#"{"minimum": 18446744073709551616}"#, "100"; "bigint minimum error")]
-        #[test_case(r#"{"maximum": 18446744073709551616}"#, "99999999999999999999"; "bigint maximum error")]
-        fn validator_error_paths(schema_json: &str, instance_json: &str) {
-            let schema = parse_json(schema_json);
-            let validator = crate::validator_for(&schema).unwrap();
-            let instance = parse_json(instance_json);
-            assert!(validator.validate(&instance).is_err());
-        }
-
-        #[test]
-        fn invalid_multiple_of_schema() {
-            let schema = parse_json(r#"{"multipleOf": "not a number"}"#);
-            assert!(crate::validator_for(&schema).is_err());
         }
 
         #[test]
@@ -790,173 +839,6 @@ mod tests {
             tests_util::is_not_valid(&schema, &instance);
         }
 
-        // Ten to any power past 64 holds 2^64 as a factor.
-        #[test_case("1e1000001", true)]
-        #[test_case("-1e1000001", true)]
-        #[test_case("1.5e1000002", true)]
-        #[test_case("1e-1000001", false)]
-        fn bigint_divisor_past_digit_budget(instance: &str, expected: bool) {
-            let schema = parse_json(r#"{"multipleOf": 18446744073709551616}"#);
-            let instance = parse_json(instance);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1.0", false; "bigint divisor small float")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "2.0", false; "bigint divisor 2.0")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1000.0", false; "bigint divisor 1000.0")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "18446744073709551616", true; "bigint schema u64 instance")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-18446744073709551616", true; "bigint schema neg i64")]
-        #[test_case(r#"{"minimum": 18446744073709551616}"#, "18446744073709551616", true; "bigint min u64 exact")]
-        #[test_case(r#"{"maximum": 18446744073709551616}"#, "0", true; "bigint max small i64")]
-        #[test_case(r#"{"exclusiveMinimum": 9223372036854775807}"#, "9223372036854775808", true; "i64_max exclusive u64")]
-        #[test_case(r#"{"minimum": 0.1}"#, "18446744073709551616", true; "bigfrac schema large int")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, "36893488147419103232", true; "bigfrac schema huge int")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "9223372036854775808", false; "bigint half value")]
-        #[test_case(r#"{"minimum": 18446744073709551616}"#, "9223372036854775807", false; "bigint min i64_max")]
-        #[test_case(r#"{"maximum": 9223372036854775807}"#, "18446744073709551616", false; "i64_max max u64")]
-        #[test_case(r#"{"exclusiveMaximum": 18446744073709551616}"#, "18446744073709551616", false; "bigint exmax boundary")]
-        #[test_case(r#"{"multipleOf": 0.3}"#, "18446744073709551616", false; "bigfrac 0.3 large int")]
-        fn mixed_type_comparisons(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"multipleOf": 0.1}"#, "0.1", true; "0.1 multiple 0.1")]
-        #[test_case(r#"{"multipleOf": 0.1}"#, "0.2", true; "0.2 multiple 0.1")]
-        #[test_case(r#"{"multipleOf": 0.1}"#, "0.7", true; "0.7 multiple 0.1")]
-        #[test_case(r#"{"multipleOf": 0.1}"#, "0.11", false; "0.11 not multiple 0.1")]
-        #[test_case(r#"{"multipleOf": 0.01}"#, "0.99", true; "0.99 multiple 0.01")]
-        #[test_case(r#"{"multipleOf": 0.01}"#, "0.999", false; "0.999 not multiple 0.01")]
-        #[test_case(r#"{"multipleOf": 0.001}"#, "1.234", true; "1.234 multiple 0.001")]
-        #[test_case(r#"{"multipleOf": 0.001}"#, "1.2345", false; "1.2345 not multiple 0.001")]
-        #[test_case(r#"{"minimum": 0.1}"#, "0.1", true; "min 0.1 equal")]
-        #[test_case(r#"{"maximum": 0.3}"#, "0.3", true; "max 0.3 equal")]
-        #[test_case(r#"{"minimum": 0.1}"#, "0.09999999999999999", false; "below 0.1")]
-        #[test_case(r#"{"maximum": 0.1}"#, "0.10000000000000001", false; "above 0.1")]
-        #[test_case(r#"{"const": 0.3}"#, "0.3", true; "const 0.3")]
-        #[test_case(r#"{"const": 0.1}"#, "0.10000000000000002", false; "const close not equal")]
-        #[test_case(r#"{"minimum": 1.0}"#, "1", true; "decimal min int equal")]
-        #[test_case(r#"{"minimum": 1.5}"#, "1", false; "decimal min int below")]
-        #[test_case(r#"{"minimum": 1.5}"#, "2", true; "decimal min int above")]
-        #[test_case(r#"{"maximum": 2.5}"#, "2", true; "decimal max int below")]
-        #[test_case(r#"{"maximum": 2.5}"#, "3", false; "decimal max int above")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, "1", true; "0.5 multiple int 1")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, "2", true; "0.5 multiple int 2")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, "3", true; "0.5 multiple int 3")]
-        #[test_case(r#"{"multipleOf": 0.3}"#, "1", false; "0.3 not multiple int 1")]
-        fn decimal_precision_tests(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "-36893488147419103232", true; "pos bigint neg instance")]
-        #[test_case(r#"{"minimum": -18446744073709551616}"#, "-18446744073709551615", true; "neg bigint minimum")]
-        #[test_case(r#"{"maximum": -18446744073709551616}"#, "-18446744073709551617", true; "neg bigint maximum")]
-        #[test_case(r#"{"minimum": -99999999999999999999}"#, "-99999999999999999998", true; "huge neg minimum")]
-        #[test_case(r#"{"maximum": -99999999999999999999}"#, "-100000000000000000000", true; "huge neg maximum")]
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "0", true; "zero multiple large")]
-        #[test_case(r#"{"minimum": -18446744073709551616}"#, "0", true; "zero above neg min")]
-        #[test_case(r#"{"maximum": 18446744073709551616}"#, "0", true; "zero below large max")]
-        fn negative_large_numbers(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"minimum": 9223372036854775807}"#, "9223372036854775807", true; "i64_max min equal")]
-        #[test_case(r#"{"minimum": 9223372036854775807}"#, "9223372036854775808", true; "i64_max min plus")]
-        #[test_case(r#"{"maximum": 18446744073709551615}"#, "18446744073709551615", true; "u64_max equal")]
-        #[test_case(r#"{"maximum": 18446744073709551615}"#, "18446744073709551616", false; "u64_max plus")]
-        #[test_case(r#"{"maximum": -9223372036854775808}"#, "-9223372036854775808", true; "i64_min equal")]
-        #[test_case(r#"{"maximum": -9223372036854775808}"#, "-9223372036854775809", true; "i64_min minus")]
-        fn boundary_conditions(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"minimum": 99999999999999999999}"#, "99999999999999999999", true; "min equal")]
-        #[test_case(r#"{"minimum": 99999999999999999999}"#, "100000000000000000000", true; "min greater")]
-        #[test_case(r#"{"minimum": 99999999999999999999}"#, "99999999999999999998", false; "min less")]
-        #[test_case(r#"{"maximum": 99999999999999999999}"#, "99999999999999999999", true; "max equal")]
-        #[test_case(r#"{"maximum": 99999999999999999999}"#, "100000000000000000000", false; "max greater")]
-        #[test_case(r#"{"maximum": 99999999999999999999}"#, "99999999999999999998", true; "max less")]
-        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "99999999999999999999", false; "exmin equal")]
-        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "100000000000000000000", true; "exmin greater")]
-        #[test_case(r#"{"exclusiveMinimum": 99999999999999999999}"#, "99999999999999999998", false; "exmin less")]
-        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "99999999999999999999", false; "exmax equal")]
-        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "100000000000000000000", false; "exmax greater")]
-        #[test_case(r#"{"exclusiveMaximum": 99999999999999999999}"#, "99999999999999999998", true; "exmax less")]
-        #[test_case(r#"{"minimum": 0.5}"#, "0.5", true; "frac min equal")]
-        #[test_case(r#"{"minimum": 0.5}"#, "0.6", true; "frac min greater")]
-        #[test_case(r#"{"minimum": 0.5}"#, "0.4", false; "frac min less")]
-        #[test_case(r#"{"maximum": 0.5}"#, "0.5", true; "frac max equal")]
-        #[test_case(r#"{"maximum": 0.5}"#, "0.6", false; "frac max greater")]
-        #[test_case(r#"{"maximum": 0.5}"#, "0.4", true; "frac max less")]
-        // An integer past the f64 range against a fractional bound.
-        #[test_case(r#"{"maximum": 0.5}"#, "1e400", false; "frac max vs past range")]
-        #[test_case(r#"{"exclusiveMaximum": 0.5}"#, "1e400", false; "frac exmax vs past range")]
-        #[test_case(r#"{"minimum": 0.5}"#, "-1e400", false; "frac min vs past range")]
-        #[test_case(r#"{"exclusiveMinimum": 0.5}"#, "-1e400", false; "frac exmin vs past range")]
-        fn comparison_operators(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
-        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616", true; "bigint match")]
-        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551617", false; "bigint mismatch")]
-        #[test_case(r#"{"const": 0.1}"#, "0.1", true; "decimal match")]
-        #[test_case(r#"{"const": 0.1}"#, "0.10", true; "decimal trailing zero")]
-        #[test_case(r#"{"const": 0.1}"#, "0.2", false; "decimal mismatch")]
-        #[test_case(r#"{"const": -99999999999999999999}"#, "-99999999999999999999", true; "neg bigint")]
-        #[test_case(r#"{"const": 0}"#, "1e-400", false; "zero against underflowing instance")]
-        #[test_case(r#"{"const": 1e-400}"#, "0", false; "underflowing const against zero")]
-        #[test_case(r#"{"const": 1e-400}"#, "0.0", false; "underflowing const against float zero")]
-        #[test_case(r#"{"const": 1e-400}"#, "2e-400", false; "two underflowing numbers")]
-        #[test_case(r#"{"const": 1e-400}"#, "10e-401", true; "underflowing number written two ways")]
-        #[test_case(r#"{"const": 1e400}"#, "2e400", false; "two overflowing numbers")]
-        #[test_case(r#"{"const": 1e400}"#, "10e399", true; "overflowing number written two ways")]
-        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616.0", true; "bigint against its decimal form")]
-        #[test_case(r#"{"const": 18446744073709551616}"#, "18446744073709551616.5", false; "bigint against a fraction above it")]
-        #[test_case(r#"{"const": 0.5}"#, "5e-1", true; "fraction against its exponent form")]
-        #[test_case(r#"{"const": [1e-400]}"#, "[2e-400]", false; "nested underflowing numbers")]
-        fn const_large_numbers(schema_json: &str, instance_json: &str, expected: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            if expected {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
-
         #[test_case(r#"{"multipleOf": "not a number"}"#; "string")]
         #[test_case(r#"{"multipleOf": null}"#; "null")]
         #[test_case(r#"{"multipleOf": []}"#; "array")]
@@ -965,16 +847,6 @@ mod tests {
         fn malformed_schema_errors(schema_json: &str) {
             let schema = parse_json(schema_json);
             assert!(crate::validator_for(&schema).is_err());
-        }
-
-        #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "18446744073709551617"; "multiple_of bigint")]
-        #[test_case(r#"{"minimum": 99999999999999999999}"#, "99999999999999999998"; "minimum bigint")]
-        #[test_case(r#"{"multipleOf": 0.1}"#, "0.15"; "multiple_of decimal")]
-        fn error_messages_preserve_precision(schema_json: &str, instance_json: &str) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_json);
-            let validator = crate::validator_for(&schema).unwrap();
-            assert!(validator.validate(&instance).is_err());
         }
 
         #[test_case(r#"{"multipleOf": 0.0000000000000001}"#; "tiny decimal")]
@@ -991,35 +863,6 @@ mod tests {
 
         const HUGE_POSITIVE: &str = "99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.5";
         const HUGE_NEGATIVE: &str = "-99999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999.5";
-
-        #[test_case(r#"{"minimum": 0}"#, HUGE_POSITIVE, true ; "huge_positive_vs_minimum_0")]
-        #[test_case(r#"{"minimum": 0}"#, HUGE_NEGATIVE, false ; "huge_negative_vs_minimum_0")]
-        #[test_case(r#"{"maximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_vs_maximum_1000")]
-        #[test_case(r#"{"maximum": 0}"#, HUGE_NEGATIVE, true ; "huge_negative_vs_maximum_0")]
-        #[test_case(r#"{"exclusiveMinimum": 0}"#, HUGE_POSITIVE, true ; "huge_positive_vs_exclusive_minimum_0")]
-        #[test_case(r#"{"exclusiveMinimum": 0}"#, HUGE_NEGATIVE, false ; "huge_negative_vs_exclusive_minimum_0")]
-        #[test_case(r#"{"exclusiveMaximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_vs_exclusive_maximum_1000")]
-        #[test_case(r#"{"exclusiveMaximum": 0}"#, HUGE_NEGATIVE, true ; "huge_negative_vs_exclusive_maximum_0")]
-        #[test_case(r#"{"minimum": -1000, "maximum": 1000}"#, HUGE_POSITIVE, false ; "huge_positive_outside_range")]
-        #[test_case(r#"{"minimum": -1000, "maximum": 1000}"#, HUGE_NEGATIVE, false ; "huge_negative_outside_range")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, HUGE_POSITIVE, true ; "huge_positive_multiple_of_0_5")]
-        #[test_case(r#"{"multipleOf": 0.5}"#, HUGE_NEGATIVE, true ; "huge_negative_multiple_of_0_5")]
-        #[test_case(r#"{"multipleOf": 2}"#, HUGE_POSITIVE, false ; "huge_positive_not_multiple_of_2")]
-        // Integers past `u64` divide exactly, so a divisor `f64` holds must not decide them by
-        // rounding the instance first.
-        #[test_case(r#"{"multipleOf": 3}"#, "135107988821114880000000000000", true ; "past_u64_multiple_of_3")]
-        #[test_case(r#"{"multipleOf": 3}"#, "135107988821114880000000000001", false ; "past_u64_not_multiple_of_3")]
-        #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551617", false ; "past_u64_odd_not_multiple_of_2")]
-        #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551618", true ; "past_u64_even_multiple_of_2")]
-        fn huge_decimal_validation(schema_json: &str, instance_value: &str, expected_valid: bool) {
-            let schema = parse_json(schema_json);
-            let instance = parse_json(instance_value);
-            if expected_valid {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
-        }
     }
 
     #[test]

@@ -356,11 +356,7 @@ mod tests {
     #[test_case(&json!({"p15": "x", "q": "x"}), false; "invalid member past the threshold")]
     #[test_case(&json!({"q": "x"}), false; "missing required name past the threshold")]
     fn merged_branches_past_the_threshold(instance: &Value, valid: bool) {
-        if valid {
-            tests_util::is_valid(&many_names(), instance);
-        } else {
-            tests_util::is_not_valid(&many_names(), instance);
-        }
+        tests_util::assert_validity(&many_names(), instance, valid);
     }
 
     // The branch holding `$recursiveRef` applies beside the two checking object members.
@@ -380,11 +376,7 @@ mod tests {
                 ]}}
             }
         });
-        if valid {
-            tests_util::is_valid(&schema, instance);
-        } else {
-            tests_util::is_not_valid(&schema, instance);
-        }
+        tests_util::assert_validity(&schema, instance, valid);
     }
 
     #[test]
