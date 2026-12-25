@@ -66,7 +66,9 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
         (ProblemKind::NoUnit, "if") if !has("then") && !has("else") => {
             Some("`if` without `then` and `else` has no unit")
         }
-        (ProblemKind::NoUnit, keyword) if problem.schema[keyword] == json!(true) => {
+        (ProblemKind::NoUnit, keyword @ ("unevaluatedProperties" | "unevaluatedItems"))
+            if problem.schema[keyword] == json!(true) =>
+        {
             Some("a keyword with the subschema `true` has no unit")
         }
         (ProblemKind::NoAnnotation, "unevaluatedProperties" | "unevaluatedItems") => {

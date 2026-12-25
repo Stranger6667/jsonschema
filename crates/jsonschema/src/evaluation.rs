@@ -5308,8 +5308,13 @@ mod tests {
         json!([1,"a"]),
         &[
             r#"[true,"","",""]"#,
+            r#"  [true,"/items","/items","",{"annotations":true}]"#,
+            r#"    [true,"/items","/items","/0"]"#,
+            r#"    [true,"/items","/items","/1"]"#,
         ],
-        &[],
+        &[
+            r#"["/items",null,"",true]"#,
+        ],
         &[];
         "true subschema"
     )]

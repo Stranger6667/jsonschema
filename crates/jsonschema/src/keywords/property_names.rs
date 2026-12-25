@@ -128,10 +128,7 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    match schema {
-        Value::Bool(true) => None,
-        _ => Some(PropertyNamesValidator::compile(ctx, schema)),
-    }
+    Some(PropertyNamesValidator::compile(ctx, schema))
 }
 
 #[cfg(test)]
@@ -251,6 +248,11 @@ mod tests {
         ] ; "false below the root"
     )]
     #[test_case(&json!({"propertyNames": false}), &json!({}), &[" @ ok", "  /propertyNames @ ok"] ; "false on an empty object")]
+    #[test_case(
+        &json!({"propertyNames": true}),
+        &json!({"a": 1, "b": 2}),
+        &[" @ ok", "  /propertyNames @ ok", "    /propertyNames @ ok", "    /propertyNames @ ok"] ; "true"
+    )]
     fn evaluate_reports_each_name(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }

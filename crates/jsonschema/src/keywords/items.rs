@@ -1034,7 +1034,7 @@ pub(crate) fn compile<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
         Value::Array(items) => Some(ItemsArrayValidator::compile(ctx, items)),
-        Value::Object(_) | Value::Bool(false) => {
+        Value::Object(_) | Value::Bool(_) => {
             // `prefixItems` arrived in 2020-12; an earlier draft reads it as an unknown keyword,
             // leaving no prefix for schema-form `items` to skip.
             if ctx.draft().is_known_keyword("prefixItems") {

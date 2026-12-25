@@ -479,9 +479,7 @@ impl Tree {
                 }
                 units.push(TreeUnit::Leaf(leaf));
             }
-            let additional = keywords
-                .get("additionalProperties")
-                .filter(|value| **value != Value::Bool(true));
+            let additional = keywords.get("additionalProperties");
             let mut declared = None;
             if let Some(Value::Object(properties)) = keywords.get("properties") {
                 let mut entries = Vec::with_capacity(properties.len());
@@ -493,10 +491,12 @@ impl Tree {
                 let range = (self.properties.len(), entries.len());
                 self.properties.extend(entries);
                 declared = Some(range);
-                // Beside `additionalProperties`, the runtime checks both in one pass.
+                // Beside `additionalProperties` other than `true`, the runtime checks both in one
+                // pass.
                 units.push(TreeUnit::Properties {
                     declared: range,
-                    in_member_order: additional.is_some(),
+                    in_member_order: additional
+                        .is_some_and(|subschema| *subschema != Value::Bool(true)),
                 });
             }
             let mut patterns = None;
@@ -533,7 +533,6 @@ impl Tree {
             }
             if let Some(subschema) = keywords
                 .get("propertyNames")
-                .filter(|value| **value != Value::Bool(true))
                 .filter(|_| ctx.draft.is_known_keyword("propertyNames"))
             {
                 let schema = self.add(ctx, subschema, format!("{pointer}/propertyNames"))?;
@@ -554,7 +553,7 @@ impl Tree {
                         schemas,
                     });
                 }
-                Some(subschema @ (Value::Object(_) | Value::Bool(false))) => {
+                Some(subschema @ (Value::Object(_) | Value::Bool(_))) => {
                     let schema = self.add(ctx, subschema, format!("{pointer}/items"))?;
                     units.push(TreeUnit::Rest {
                         keyword: "items",
@@ -575,7 +574,7 @@ impl Tree {
             // `additionalItems` applies past an array-form `items` only.
             if let (
                 Some(Value::Array(tuple)),
-                Some(subschema @ (Value::Object(_) | Value::Bool(false))),
+                Some(subschema @ (Value::Object(_) | Value::Bool(_))),
             ) = (keywords.get("items"), keywords.get("additionalItems"))
             {
                 let schema = self.add(ctx, subschema, format!("{pointer}/additionalItems"))?;

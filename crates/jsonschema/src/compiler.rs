@@ -2554,7 +2554,13 @@ fn compile_without_cache<'a, F: Json>(
                         keywords::ref_::compile_ref(ctx, schema, reference)
                     {
                         let validators = [(BuiltinKeyword::Ref.into(), validator?)];
-                        Ok(SchemaNode::from_keywords(ctx, validators, None, None))
+                        Ok(SchemaNode::from_keywords(
+                            ctx,
+                            validators,
+                            None,
+                            Vec::new(),
+                            None,
+                        ))
                     } else {
                         // `$ref: ""` names the enclosing resource and compiles to `true` to stop
                         // the recursion
@@ -2564,6 +2570,7 @@ fn compile_without_cache<'a, F: Json>(
             }
 
             let mut validators = Vec::with_capacity(schema.len());
+            let mut evaluate_only = Vec::new();
             let mut annotations = Map::new();
             let array_shape = keywords::items::array_shape_fusion(ctx, schema);
             let mut absorbed = None;
@@ -2596,7 +2603,14 @@ fn compile_without_cache<'a, F: Json>(
                     keywords::get_for_draft(ctx, schema, keyword)
                         .and_then(|(keyword, f)| f(ctx, schema, value).map(|v| (keyword, v)))
                 {
-                    validators.push((keyword, validator.map_err(ValidationError::to_owned)?));
+                    let entry = (keyword, validator.map_err(ValidationError::to_owned)?);
+                    if matches!(value, Value::Bool(true))
+                        && keywords::accepts_all_when_true(&entry.0)
+                    {
+                        evaluate_only.push(entry);
+                    } else {
+                        validators.push(entry);
+                    }
                 } else if !ctx.is_known_keyword(keyword) {
                     // Keywords the draft does not define are kept as annotations
                     annotations.insert(keyword.clone(), value.clone());
@@ -2611,6 +2625,7 @@ fn compile_without_cache<'a, F: Json>(
                 ctx,
                 validators,
                 absorbed,
+                evaluate_only,
                 annotations,
             ))
         }

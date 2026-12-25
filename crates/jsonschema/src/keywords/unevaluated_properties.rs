@@ -303,7 +303,7 @@ const MAX_COLLECTED_PARTS: usize = MAX_PARTS * 4;
 /// `patternProperties` regexes built with the configured engine, as `patternProperties` builds them.
 /// One list per engine keeps the engine choice out of the per-pattern loop.
 #[derive(Clone, Default)]
-struct Patterns {
+pub(crate) struct Patterns {
     literal: Vec<Pattern<LiteralMatcher>>,
     sequence: Vec<Pattern<SequenceMatcher<LazyRegex>>>,
     fancy: Vec<Pattern<Compiled<fancy_regex::Regex>>>,
@@ -329,7 +329,11 @@ impl<R> Clone for Pattern<R> {
 }
 
 impl Patterns {
-    fn push<F: Json>(&mut self, ctx: &compiler::Context<'_, F>, pattern: &str) -> Result<(), ()> {
+    pub(crate) fn push<F: Json>(
+        &mut self,
+        ctx: &compiler::Context<'_, F>,
+        pattern: &str,
+    ) -> Result<(), ()> {
         if let Some(optimization) = ctx.analyze_pattern(pattern) {
             self.literal.push(Pattern {
                 regex: Arc::new(LiteralMatcher::from(optimization)),
@@ -389,7 +393,7 @@ impl Patterns {
     }
 
     #[inline]
-    fn is_match(
+    pub(crate) fn is_match(
         &self,
         property: &str,
         ctx: &mut ValidationContext,
