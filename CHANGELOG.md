@@ -21,6 +21,7 @@
 - `contains` errors located at `maxContains` when no item of the array matches.
 - `unevaluatedProperties` and `unevaluatedItems` treating members as evaluated by keywords that the draft of a subschema ignores, such as `properties` beside `$ref` in Draft 7.
 - `pattern` and `patternProperties` treating non-ASCII letters as word characters at `\b` and `\B` with the `regex` engine.
+- `patternProperties` annotation repeating a name that several patterns match.
 - `multipleOf` with a divisor above 2^53 giving wrong results for large `Jsonb` numbers, such as `1e30`, without the `arbitrary-precision` feature.
 - Schemas with a value of the wrong type for `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` and `exclusiveMaximum` building without an error when only a `$ref` reaches them.
 

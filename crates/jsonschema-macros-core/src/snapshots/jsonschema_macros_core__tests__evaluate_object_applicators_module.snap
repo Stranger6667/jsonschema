@@ -371,11 +371,17 @@ mod __validator_impl {
             match instance {
                 __Value::Object(obj) => {
                     let mut __names = Vec::new();
+                    let mut __is_annotated = vec![false; obj.len()];
                     let mut __children = __eval::ChildList::default();
-                    for (__key, instance) in obj.iter() {
+                    for ((__key, instance), __is_annotated) in obj
+                        .iter()
+                        .zip(&mut __is_annotated)
+                    {
                         let __name: &str = __key.as_str();
                         if __matches_0(__name) {
-                            __names.push(__sj::Value::String(__name.to_owned()));
+                            if !::core::mem::replace(__is_annotated, true) {
+                                __names.push(__sj::Value::String(__name.to_owned()));
+                            }
                             let __member = __path.push(__name);
                             let __path = &__member;
                             let __position = __e.position_below(__position, __path);
@@ -397,10 +403,15 @@ mod __validator_impl {
                             __children = __e.push(__children, __child);
                         }
                     }
-                    for (__key, instance) in obj.iter() {
+                    for ((__key, instance), __is_annotated) in obj
+                        .iter()
+                        .zip(&mut __is_annotated)
+                    {
                         let __name: &str = __key.as_str();
                         if __matches_1(__name) {
-                            __names.push(__sj::Value::String(__name.to_owned()));
+                            if !::core::mem::replace(__is_annotated, true) {
+                                __names.push(__sj::Value::String(__name.to_owned()));
+                            }
                             let __member = __path.push(__name);
                             let __path = &__member;
                             let __position = __e.position_below(__position, __path);

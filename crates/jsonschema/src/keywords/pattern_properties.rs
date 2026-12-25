@@ -1,5 +1,5 @@
 use crate::LazyInstance;
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, mem, sync::Arc};
 
 use crate::{
     compiler,
@@ -92,13 +92,17 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
     ) -> EvaluationResult {
         if let Some(object) = instance.as_object() {
             let mut matched_propnames = Vec::with_capacity(object.len());
+            // Several patterns can match a name; the annotation has it once.
+            let mut is_annotated = vec![false; object.len()];
             let mut children = ChildList::default();
             for (pattern, node) in &self.patterns {
-                for (key, value) in object.members() {
+                for ((key, value), is_annotated) in object.members().zip(&mut is_annotated) {
                     if ctx.is_match(&**pattern, key.as_ref(), || {
                         MatchSite::located(node.location(), tracker, location)
                     }) {
-                        matched_propnames.push(key.as_ref().to_owned());
+                        if !mem::replace(is_annotated, true) {
+                            matched_propnames.push(key.as_ref().to_owned());
+                        }
                         let child = node.evaluate_instance_below(
                             &value,
                             &location.push(key.as_ref()),
@@ -397,6 +401,23 @@ mod tests {
     #[test_case(&json!({"patternProperties": {"^f": {"type": "integer"}, "^x": {"type": "integer"}}}); "two patterns")]
     fn non_objects_are_accepted(schema: &Value) {
         tests_util::is_valid(schema, &json!(["f"]));
+    }
+
+    // A name that several patterns match is annotated once.
+    #[test_case(&json!({}); "patterns alone")]
+    #[test_case(&json!({"additionalProperties": false}); "closed")]
+    #[test_case(&json!({"additionalProperties": {"type": "integer"}}); "additional schema")]
+    #[test_case(&json!({"properties": {"ab": {}}, "additionalProperties": false}); "properties and closed")]
+    #[test_case(&json!({"properties": {"ab": {}}, "additionalProperties": {"type": "integer"}}); "properties and additional schema")]
+    fn names_are_annotated_once(beside: &Value) {
+        let mut schema = beside.clone();
+        schema["patternProperties"] = json!({"a": {}, "b": {}});
+        let outline = tests_util::evaluation_outline(&schema, &json!({"a": 1, "ab": 1, "b": 1}));
+        let units: Vec<_> = outline
+            .iter()
+            .filter(|line| line.starts_with("  /patternProperties @"))
+            .collect();
+        assert_eq!(units, [r#"  /patternProperties @ ok ann=["a","ab","b"]"#]);
     }
 
     #[derive(Clone, Copy)]

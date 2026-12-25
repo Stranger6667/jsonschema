@@ -1905,14 +1905,36 @@ impl Code<'_> {
             TreeUnit::Patterns((first, count)) => {
                 let members = E::object_iter_entries(quote! { obj });
                 let key = E::key_as_str(quote! { __key });
+                // Several patterns can match a name; the annotation has it once.
+                let overlap = *count > 1;
+                let is_annotated = overlap.then(|| {
+                    let len = E::object_len(quote! { obj });
+                    quote! { let mut __is_annotated = vec![false; #len]; }
+                });
                 let loops = (*first..first + count).map(|pattern| {
                     let matcher = format_ident!("__matches_{pattern}");
                     let child = self.child::<E>(self.tree.patterns[pattern].0);
+                    let annotate = quote! {
+                        __names.push(__sj::Value::String(__name.to_owned()));
+                    };
+                    let (entry, entries, annotate) = if overlap {
+                        (
+                            quote! { ((__key, instance), __is_annotated) },
+                            quote! { #members.zip(&mut __is_annotated) },
+                            quote! {
+                                if !::core::mem::replace(__is_annotated, true) {
+                                    #annotate
+                                }
+                            },
+                        )
+                    } else {
+                        (quote! { (__key, instance) }, members.clone(), annotate)
+                    };
                     quote! {
-                        for (__key, instance) in #members {
+                        for #entry in #entries {
                             let __name: &str = #key;
                             if #matcher(__name) {
-                                __names.push(__sj::Value::String(__name.to_owned()));
+                                #annotate
                                 #below
                                 let __child = #child;
                                 __children = __e.push(__children, __child);
@@ -1922,6 +1944,7 @@ impl Code<'_> {
                 });
                 let body = quote! {
                     let mut __names = Vec::new();
+                    #is_annotated
                     let mut __children = __eval::ChildList::default();
                     #(#loops)*
                     __units = __e.unit(

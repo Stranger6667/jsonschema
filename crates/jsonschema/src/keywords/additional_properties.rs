@@ -114,9 +114,16 @@ impl ObjectUnits {
             self.patterns
                 .resize_with(index + 1, || (ChildList::default(), Vec::new()));
         }
+        // Members come one at a time, so a name that another pattern matched is the last one there.
+        let is_annotated = self
+            .patterns
+            .iter()
+            .any(|(_, names)| names.last().is_some_and(|last| last.as_str() == Some(name)));
         let (children, names) = &mut self.patterns[index];
         children.push(ctx.arena(), child);
-        names.push(Value::String(name.to_owned()));
+        if !is_annotated {
+            names.push(Value::String(name.to_owned()));
+        }
     }
 
     fn additional(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
