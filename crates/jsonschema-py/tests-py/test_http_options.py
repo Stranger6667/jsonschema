@@ -17,6 +17,7 @@ from jsonschema_rs import (
     HttpOptions,
     ValidationError,
     is_valid,
+    meta,
     validator_for,
 )
 
@@ -290,3 +291,16 @@ def test_retrieval_from_same_process_server(in_process_schema_url, http_options,
     started = time.monotonic()
     assert check({"$ref": in_process_schema_url}, http_options) is False
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    "keywords",
+    [{}, {"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#"}}}],
+    ids=["one_draft", "subschema_of_another_draft"],
+)
+def test_meta_schema_from_same_process_server(in_process_schema_url, keywords):
+    schema = {"$schema": in_process_schema_url, **keywords}
+    assert meta.is_valid(schema) is False
+    with pytest.raises(ValidationError) as exc:
+        meta.validate(schema)
+    assert exc.value.kind.name == "type"

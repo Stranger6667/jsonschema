@@ -29,6 +29,7 @@
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
 - `dereference` making a circular reference to an `allOf` branch name another branch when a `$ref` is beside the `allOf`.
 - `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
+- Other Python threads stopping while `meta.is_valid` and `meta.validate` fetch a custom meta-schema.
 - `dereference` inlining a schema from another draft without its `$schema`.
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
 - Meta-schema validation with a registry checking a subschema with a custom meta-schema by the rules of the schema around it instead of the draft the meta-schema builds on.

@@ -1826,8 +1826,8 @@ pub fn async_options<'i>() -> ValidationOptions<'i, std::sync::Arc<dyn AsyncRetr
 /// Validating schema documents against their meta-schemas.
 pub mod meta {
     use crate::{
-        error::ValidationError, options::ValidationOptions, Draft, Json, Node, Object, Registry,
-        SerdeJson, Validator,
+        error::ValidationError, options::ValidationOptions, retriever::DefaultRetriever, Draft,
+        Json, Node, Object, Registry, SerdeJson, Validator,
     };
     use ahash::AHashSet;
     use referencing::Retrieve;
@@ -2595,20 +2595,33 @@ pub mod meta {
     ///
     /// Panics if a bundled meta-schema fails to build.
     pub fn validate_for<F: Json>(schema: F::Node<'_>) -> Result<(), ValidationError<'_>> {
+        validate_for_with_retriever::<F>(schema, DefaultRetriever)
+    }
+
+    /// [`validate_for`] with a retriever for the meta-schemas outside the bundled drafts.
+    #[doc(hidden)]
+    pub fn validate_for_with_retriever<F: Json>(
+        schema: F::Node<'_>,
+        retriever: impl Retrieve + 'static,
+    ) -> Result<(), ValidationError<'_>> {
         let cache = meta_cache::<F>();
         let draft = cache.draft_of(&schema);
         if draft == Draft::Unknown {
-            let validator = custom_meta_validator(cache, &schema)?;
+            let uri = cache.custom_meta_schema_uri(&schema);
+            let retriever: Arc<dyn Retrieve> = Arc::new(retriever);
+            let validator = fetched_meta_validator::<F>(&uri, &retriever)?;
             if !nested_drafts::present::<F>(&schema, validator.draft()) {
                 return validator.validate(schema);
             }
-        } else {
-            if cache.single_draft_validator(draft).is_valid(schema.clone()) {
-                return Ok(());
-            }
-            if !nested_drafts::present::<F>(&schema, draft) {
-                return cache.validator(draft).validate(schema);
-            }
+            return MetaValidator::owned(fetched_meta_validator(&uri, &retriever)?)
+                .validate(&schema.to_value())
+                .map_err(ValidationError::to_owned);
+        }
+        if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+            return Ok(());
+        }
+        if !nested_drafts::present::<F>(&schema, draft) {
+            return cache.validator(draft).validate(schema);
         }
         validate(&schema.to_value()).map_err(ValidationError::to_owned)
     }
@@ -2624,36 +2637,48 @@ pub mod meta {
     ///
     /// Panics if a bundled meta-schema fails to build.
     pub fn is_valid_for<F: Json>(schema: F::Node<'_>) -> Result<bool, ValidationError<'static>> {
+        is_valid_for_with_retriever::<F>(schema, DefaultRetriever)
+    }
+
+    /// [`is_valid_for`] with a retriever for the meta-schemas outside the bundled drafts.
+    #[doc(hidden)]
+    pub fn is_valid_for_with_retriever<F: Json>(
+        schema: F::Node<'_>,
+        retriever: impl Retrieve + 'static,
+    ) -> Result<bool, ValidationError<'static>> {
         let cache = meta_cache::<F>();
         let draft = cache.draft_of(&schema);
         if draft == Draft::Unknown {
-            let validator = custom_meta_validator(cache, &schema)?;
+            let uri = cache.custom_meta_schema_uri(&schema);
+            let retriever: Arc<dyn Retrieve> = Arc::new(retriever);
+            let validator = fetched_meta_validator::<F>(&uri, &retriever)?;
             if !nested_drafts::present::<F>(&schema, validator.draft()) {
                 return Ok(validator.is_valid(schema));
             }
-        } else {
-            if cache.single_draft_validator(draft).is_valid(schema.clone()) {
-                return Ok(true);
-            }
-            if !nested_drafts::present::<F>(&schema, draft) {
-                return Ok(cache.validator(draft).is_valid(schema));
-            }
+            return Ok(
+                MetaValidator::owned(fetched_meta_validator(&uri, &retriever)?)
+                    .is_valid(&schema.to_value()),
+            );
+        }
+        if cache.single_draft_validator(draft).is_valid(schema.clone()) {
+            return Ok(true);
+        }
+        if !nested_drafts::present::<F>(&schema, draft) {
+            return Ok(cache.validator(draft).is_valid(schema));
         }
         let schema = schema.to_value();
         Ok(validator_for(&schema)?.is_valid(&schema))
     }
 
     /// Meta-schemas outside the bundled drafts are resolved through the `$schema` chain.
-    fn custom_meta_validator<F: Json>(
-        cache: &MetaCache<F>,
-        schema: &F::Node<'_>,
+    fn fetched_meta_validator<F: Json>(
+        uri: &str,
+        retriever: &Arc<dyn Retrieve>,
     ) -> Result<Validator<F>, ValidationError<'static>> {
-        let uri = cache
-            .meta_schema_uri(schema)
-            .expect("`$schema` must exist when draft is Unknown")
-            .into_owned();
-        let (custom_meta_schema, resolved_draft) = resolve_meta_schema_chain(&uri)?;
-        custom_meta_schema_options::<F>(&uri, resolved_draft).build(&custom_meta_schema)
+        let (custom_meta_schema, resolved_draft) = resolve_meta_schema_chain(uri, &**retriever)?;
+        let mut options = custom_meta_schema_options::<F>(uri, resolved_draft);
+        options.retriever = Arc::clone(retriever);
+        options.build(&custom_meta_schema)
     }
 
     /// Options for the meta-schema at `uri`, which its relative references resolve against.
@@ -2680,6 +2705,13 @@ pub mod meta {
     impl<F: Json> MetaCache<F> {
         fn meta_schema_uri<'a>(&self, schema: &F::Node<'a>) -> Option<Cow<'a, str>> {
             schema.as_object()?.get(&self.schema_key)?.as_string()
+        }
+
+        /// The `$schema` of a schema whose draft is unknown.
+        fn custom_meta_schema_uri(&self, schema: &F::Node<'_>) -> String {
+            self.meta_schema_uri(schema)
+                .expect("`$schema` must exist when draft is Unknown")
+                .into_owned()
         }
 
         fn draft_of(&self, schema: &F::Node<'_>) -> Draft {
@@ -2884,13 +2916,9 @@ pub mod meta {
                     return Ok(MetaValidator::owned(validator).with_registry(Some(registry)));
                 }
 
-                // Use default retriever
-                let (custom_meta_schema, resolved_draft) =
-                    resolve_meta_schema_chain(meta_schema_uri)?;
-                let validator =
-                    custom_meta_schema_options::<SerdeJson>(meta_schema_uri, resolved_draft)
-                        .build(&custom_meta_schema)?;
-                return Ok(MetaValidator::owned(validator));
+                let retriever: Arc<dyn Retrieve> = Arc::new(DefaultRetriever);
+                return fetched_meta_validator(meta_schema_uri, &retriever)
+                    .map(MetaValidator::owned);
             }
         }
 
@@ -2931,8 +2959,10 @@ pub mod meta {
         Ok((first_meta_schema, draft))
     }
 
-    fn resolve_meta_schema_chain(uri: &str) -> Result<(Value, Draft), ValidationError<'static>> {
-        let retriever = crate::retriever::DefaultRetriever;
+    fn resolve_meta_schema_chain(
+        uri: &str,
+        retriever: &dyn Retrieve,
+    ) -> Result<(Value, Draft), ValidationError<'static>> {
         let first_meta_uri = referencing::uri::from_str(uri)?;
         let first_meta_schema = retriever
             .retrieve(&first_meta_uri)

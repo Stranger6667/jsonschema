@@ -61,6 +61,21 @@ RSpec.describe "retrieval from a server in the same process" do
     end
   end
 
+  it "resolves the meta-schema of a Hash that has no JSON form" do
+    schema = { "$schema" => "http://127.0.0.1:#{server.addr[1]}/meta", "x-vendor" => Object.new }
+    expect(JSONSchema::Meta.valid?(schema)).to be false
+    expect { JSONSchema::Meta.validate!(schema) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+  end
+
+  it "resolves the meta-schema of a Hash that has no JSON form and a subschema of another draft" do
+    schema = {
+      "$schema" => "http://127.0.0.1:#{server.addr[1]}/meta",
+      "$defs" => { "a" => { "$schema" => "http://json-schema.org/draft-04/schema#", "x-vendor" => Object.new } }
+    }
+    expect { JSONSchema::Meta.valid?(schema) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+    expect { JSONSchema::Meta.validate!(schema) }.to raise_error(TypeError, "Unsupported type: 'Object'")
+  end
+
   it "resolves two references when the server closes a connection it did not announce as closed" do
     closing_server = TCPServer.new("127.0.0.1", 0)
     thread = Thread.new do
@@ -131,7 +146,11 @@ RSpec.describe "an exception that reaches a thread while it retrieves a document
     },
     "Meta.valid? of a Hash" => ->(uri) { JSONSchema::Meta.valid?({ "$schema" => uri }) },
     "Meta.valid? of JSON text" => ->(uri) { JSONSchema::Meta.valid?(JSON.generate("$schema" => uri)) },
+    "Meta.valid? of a Hash without a JSON form" =>
+      ->(uri) { JSONSchema::Meta.valid?({ "$schema" => uri, "x-vendor" => Object.new }) },
     "Meta.validate! of a Hash" => ->(uri) { JSONSchema::Meta.validate!({ "$schema" => uri }) },
+    "Meta.validate! of a Hash without a JSON form" =>
+      ->(uri) { JSONSchema::Meta.validate!({ "$schema" => uri, "x-vendor" => Object.new }) },
     "Meta.validate! of JSON text" => ->(uri) { JSONSchema::Meta.validate!(JSON.generate("$schema" => uri)) }
   }.each do |target_name, call|
     it "passes through #{target_name}" do
