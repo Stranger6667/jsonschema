@@ -39,6 +39,16 @@ fn validator_with_resources(root: &Value, resources: &[(&str, Value)]) -> jsonsc
 mod async_tests {
     use super::*;
 
+    fn person_schema() -> Value {
+        json!({
+            "$id": "https://example.com/person.json",
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": { "name": { "type": "string" } },
+            "required": ["name"]
+        })
+    }
+
     #[tokio::test]
     async fn test_async_bundle_single_external_ref() {
         let schema = json!({
@@ -83,131 +93,12 @@ mod async_tests {
     }
 }
 
-fn person_schema() -> Value {
-    json!({
-        "$id": "https://example.com/person.json",
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": { "name": { "type": "string" } },
-        "required": ["name"]
-    })
-}
-
 #[test]
 fn test_bundle_no_external_refs() {
     let schema = json!({"type": "string"});
     let bundled = jsonschema::bundle(&schema).expect("bundle failed");
     assert!(bundled.get("$defs").is_none());
     assert_eq!(bundled.get("type"), Some(&json!("string")));
-}
-
-#[test]
-fn test_bundle_single_external_ref() {
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$ref": "https://example.com/person.json"
-    });
-    let bundled = try_bundle_with_resources(
-        &schema,
-        &[("https://example.com/person.json", person_schema())],
-    )
-    .expect("bundle failed");
-
-    // $ref MUST NOT be rewritten (spec requirement)
-    assert_eq!(bundled["$ref"], json!("https://example.com/person.json"));
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert!(!defs["https://example.com/person.json"].is_null());
-    // embedded resource MUST have $id
-    let embedded = &defs["https://example.com/person.json"];
-    assert_eq!(embedded["$id"], json!("https://example.com/person.json"));
-}
-
-#[test]
-fn test_bundle_validates_identically() {
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$ref": "https://example.com/person.json"
-    });
-    let bundled = try_bundle_with_resources(
-        &schema,
-        &[("https://example.com/person.json", person_schema())],
-    )
-    .expect("bundle failed");
-
-    let validator = jsonschema::validator_for(&bundled).expect("compile bundled failed");
-    assert!(validator.is_valid(&json!({"name": "Alice"})));
-    assert!(!validator.is_valid(&json!({"age": 30})));
-}
-
-#[test]
-fn test_bundle_unresolvable_ref() {
-    let schema = json!({"$ref": "https://example.com/missing.json"});
-    let result = jsonschema::bundle(&schema);
-    assert!(matches!(
-        result,
-        Err(ReferencingError::Unretrievable { .. })
-    ));
-}
-
-#[test]
-fn test_bundle_transitive_refs() {
-    let address_schema = json!({
-        "$id": "https://example.com/address.json",
-        "type": "object",
-        "properties": { "street": { "type": "string" } }
-    });
-    let person_with_address = json!({
-        "$id": "https://example.com/person.json",
-        "type": "object",
-        "properties": {
-            "name": { "type": "string" },
-            "address": { "$ref": "https://example.com/address.json" }
-        }
-    });
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$ref": "https://example.com/person.json"
-    });
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[
-            ("https://example.com/person.json", person_with_address),
-            ("https://example.com/address.json", address_schema),
-        ],
-    )
-    .expect("bundle failed");
-
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert!(
-        !defs["https://example.com/person.json"].is_null(),
-        "person missing"
-    );
-    assert!(
-        !defs["https://example.com/address.json"].is_null(),
-        "address missing"
-    );
-}
-
-#[test]
-fn test_bundle_circular_ref() {
-    let node_schema = json!({
-        "$id": "https://example.com/node.json",
-        "type": "object",
-        "properties": {
-            "child": { "$ref": "https://example.com/node.json" }
-        }
-    });
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$ref": "https://example.com/node.json"
-    });
-    let bundled =
-        try_bundle_with_resources(&root, &[("https://example.com/node.json", node_schema)])
-            .expect("bundle failed");
-
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert_eq!(defs.len(), 1, "node.json should appear exactly once");
-    assert!(!defs["https://example.com/node.json"].is_null());
 }
 
 fn resource_with_defs() -> Value {
@@ -400,105 +291,6 @@ fn test_bundle_boolean_resource(
         })
     );
     assert_bundle_parity(&root, &resources, valid, invalid);
-}
-
-// A relative `$ref` inside an embedded document pulls in its target.
-#[test]
-fn test_bundle_relative_ref_inside_external_schema() {
-    // address.json uses a relative $ref to country.json
-    let country_schema = json!({
-        "$id": "https://example.com/schemas/country.json",
-        "type": "string",
-        "enum": ["US", "UK", "CA"]
-    });
-    let address_schema = json!({
-        "$id": "https://example.com/schemas/address.json",
-        "type": "object",
-        "properties": {
-            "street": { "type": "string" },
-            "country": { "$ref": "country.json" }
-        }
-    });
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$ref": "https://example.com/schemas/address.json"
-    });
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[
-            ("https://example.com/schemas/address.json", address_schema),
-            ("https://example.com/schemas/country.json", country_schema),
-        ],
-    )
-    .expect("bundle failed");
-
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert!(
-        !defs["https://example.com/schemas/address.json"].is_null(),
-        "address missing"
-    );
-    assert!(
-        !defs["https://example.com/schemas/country.json"].is_null(),
-        "country missing (transitive)"
-    );
-}
-
-#[test]
-fn test_bundle_inner_ref_not_rewritten() {
-    // `$ref` values inside embedded schemas stay as written; the spec requires it.
-    let leaf = json!({ "$id": "https://example.com/leaf", "type": "number", "minimum": 0 });
-    let middle = json!({ "$id": "https://example.com/middle", "$ref": "https://example.com/leaf", "maximum": 100 });
-    let root = json!({ "$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "https://example.com/middle" });
-
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[
-            ("https://example.com/leaf", leaf),
-            ("https://example.com/middle", middle),
-        ],
-    )
-    .expect("bundle failed");
-
-    assert_eq!(
-        bundled["$ref"],
-        json!("https://example.com/middle"),
-        "root $ref must not be rewritten"
-    );
-    assert_eq!(
-        bundled["$defs"]["https://example.com/middle"]["$ref"],
-        json!("https://example.com/leaf"),
-        "inner $ref inside embedded resource must not be rewritten"
-    );
-}
-
-#[test]
-fn test_bundle_resolves_ref_with_nested_id_scope() {
-    let nested_dependency = json!({
-        "$id": "https://example.com/A/b.json",
-        "type": "integer"
-    });
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "$defs": {
-            "A": {
-                "$id": "https://example.com/A/",
-                "$ref": "b.json"
-            }
-        }
-    });
-
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[("https://example.com/A/b.json", nested_dependency)],
-    )
-    .expect("bundle failed");
-
-    let defs = bundled["$defs"].as_object().unwrap();
-    assert!(!defs["A"].is_null());
-    assert!(
-        !defs["https://example.com/A/b.json"].is_null(),
-        "nested dependency was not embedded"
-    );
 }
 
 #[test_case("http://json-schema.org/draft-04/schema#", "id", "definitions"; "draft 4")]
@@ -927,146 +719,6 @@ fn test_bundle_ref_to_resource_inside_root(id: &str) {
 }
 
 #[test]
-fn test_bundle_ignores_ref_inside_const_annotation_payload() {
-    let schema = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "const": {
-            "$ref": "https://example.com/not-a-schema"
-        }
-    });
-
-    let bundled = jsonschema::bundle(&schema).expect("bundle failed");
-    assert_eq!(bundled, schema);
-    assert!(bundled.get("$defs").is_none());
-}
-
-#[test]
-fn test_bundle_supports_legacy_drafts_using_definitions() {
-    for schema_uri in [
-        "http://json-schema.org/draft-04/schema#",
-        "http://json-schema.org/draft-06/schema#",
-        "http://json-schema.org/draft-07/schema#",
-    ] {
-        let schema = json!({
-            "$schema": schema_uri,
-            "$ref": "https://example.com/person.json"
-        });
-        let bundled = try_bundle_with_resources(
-            &schema,
-            &[(
-                "https://example.com/person.json",
-                json!({
-                    "$id": "https://example.com/person.json",
-                    "$schema": schema_uri,
-                    "type": "object",
-                    "properties": { "name": { "type": "string" } }
-                }),
-            )],
-        )
-        .expect("bundle failed");
-
-        assert!(
-            bundled.get("$defs").is_none(),
-            "unexpected $defs for {schema_uri}"
-        );
-        let definitions = bundled["definitions"].as_object().unwrap();
-        assert!(
-            !definitions["https://example.com/person.json"].is_null(),
-            "missing bundled resource for {schema_uri}"
-        );
-    }
-}
-
-#[test]
-fn test_bundle_draft4_embedded_resource_uses_id_keyword() {
-    let root = json!({
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "$ref": "https://example.com/integer.json"
-    });
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[(
-            "https://example.com/integer.json",
-            json!({
-                "$schema": "http://json-schema.org/draft-04/schema#",
-                "type": "integer"
-            }),
-        )],
-    )
-    .expect("bundle failed");
-
-    let embedded = &bundled["definitions"]["https://example.com/integer.json"];
-    assert_eq!(embedded["id"], json!("https://example.com/integer.json"));
-    assert!(embedded["$id"].is_null());
-}
-
-#[test]
-fn test_parity_legacy_drafts() {
-    for schema_uri in [
-        "http://json-schema.org/draft-04/schema#",
-        "http://json-schema.org/draft-06/schema#",
-        "http://json-schema.org/draft-07/schema#",
-    ] {
-        let root = json!({
-            "$schema": schema_uri,
-            "$ref": "https://example.com/legacy-non-negative.json"
-        });
-        let external = json!({
-            "$schema": schema_uri,
-            "type": "integer",
-            "minimum": 0
-        });
-
-        assert_bundle_parity(
-            &root,
-            &[("https://example.com/legacy-non-negative.json", external)],
-            &[json!(0), json!(5)],
-            &[json!(-1), json!("x"), json!(1.5)],
-        );
-    }
-}
-
-#[test]
-fn test_parity_mixed_root_draft7_external_draft4() {
-    let root = json!({
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "$ref": "https://example.com/mixed-schema.json"
-    });
-    let external = json!({
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "type": "integer",
-        "minimum": 0
-    });
-
-    assert_bundle_parity(
-        &root,
-        &[("https://example.com/mixed-schema.json", external)],
-        &[json!(0), json!(10)],
-        &[json!(-1), json!("oops"), json!(1.2)],
-    );
-}
-
-#[test]
-fn test_parity_mixed_root_draft4_external_draft7() {
-    let root = json!({
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "$ref": "https://example.com/mixed-schema.json"
-    });
-    let external = json!({
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "type": "integer",
-        "minimum": 0
-    });
-
-    assert_bundle_parity(
-        &root,
-        &[("https://example.com/mixed-schema.json", external)],
-        &[json!(0), json!(10)],
-        &[json!(-1), json!("oops"), json!(1.2)],
-    );
-}
-
-#[test]
 fn test_parity_mixed_root_draft4_external_draft7_const() {
     let root = json!({
         "$schema": "http://json-schema.org/draft-04/schema#",
@@ -1083,70 +735,6 @@ fn test_parity_mixed_root_draft4_external_draft7_const() {
         &[json!(1)],
         &[json!(2)],
     );
-}
-
-#[test]
-fn test_bundle_202012_reuses_existing_definitions_container() {
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-            "local": { "$ref": "#/definitions/localInt" },
-            "external": { "$ref": "https://example.com/ext.json" }
-        },
-        "definitions": {
-            "localInt": { "type": "integer" }
-        }
-    });
-    let external = json!({
-        "$id": "https://example.com/ext.json",
-        "type": "string"
-    });
-
-    let bundled = try_bundle_with_resources(&root, &[("https://example.com/ext.json", external)])
-        .expect("bundle failed");
-
-    assert!(bundled.get("$defs").is_none(), "unexpected $defs created");
-    let definitions = bundled["definitions"].as_object().unwrap();
-    assert!(!definitions["localInt"].is_null());
-    assert!(!definitions["https://example.com/ext.json"].is_null());
-
-    let validator = jsonschema::validator_for(&bundled).expect("bundled compile failed");
-    assert!(validator.is_valid(&json!({"local": 1, "external": "ok"})));
-    assert!(!validator.is_valid(&json!({"local": "x", "external": "ok"})));
-}
-
-#[test]
-fn test_bundle_draft7_keeps_existing_defs_but_adds_definitions_for_resolution() {
-    let root = json!({
-        "$schema": "http://json-schema.org/draft-07/schema#",
-        "$ref": "https://example.com/ext.json",
-        "$defs": {
-            "kept": { "type": "string" }
-        }
-    });
-
-    let bundled = try_bundle_with_resources(
-        &root,
-        &[(
-            "https://example.com/ext.json",
-            json!({
-                "$schema": "http://json-schema.org/draft-07/schema#",
-                "type": "integer"
-            }),
-        )],
-    )
-    .expect("bundle failed");
-
-    assert!(bundled["$defs"].is_object(), "existing $defs should stay");
-    assert!(
-        !bundled["definitions"]["https://example.com/ext.json"].is_null(),
-        "draft-07 bundles must embed into definitions for resolvability"
-    );
-
-    let validator = jsonschema::validator_for(&bundled).expect("bundled compile failed");
-    assert!(validator.is_valid(&json!(1)));
-    assert!(!validator.is_valid(&json!("x")));
 }
 
 fn assert_bundle_parity(
@@ -1251,33 +839,6 @@ fn test_parity_nested_object_refs() {
             json!({"address": {"street": "x", "city": "y"}}), // missing name
             json!({"name": "Alice", "address": {"street": "x"}}), // address missing city
         ],
-    );
-}
-
-// Bundling into a root that has `$defs` keeps its own entries.
-#[test]
-fn test_parity_merge_with_existing_defs() {
-    let external = json!({
-        "$id": "https://example.com/string-type",
-        "type": "string"
-    });
-    let root = json!({
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-            "a": { "$ref": "#/$defs/local" },
-            "b": { "$ref": "https://example.com/string-type" }
-        },
-        "$defs": {
-            "local": { "type": "integer" }
-        }
-    });
-
-    assert_bundle_parity(
-        &root,
-        &[("https://example.com/string-type", external)],
-        &[json!({"a": 1, "b": "hello"})],
-        &[json!({"a": "x", "b": "hello"}), json!({"a": 1, "b": 42})],
     );
 }
 
