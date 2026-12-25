@@ -254,13 +254,14 @@ def test_receives_correct_arguments():
             pass
 
     jsonschema_rs.validator_for(
-        {"type": "string", "myKeyword": {"foo": "bar"}},
+        {"properties": {"200": {"type": "string", "myKeyword": {"foo": "bar"}}}},
         keywords={"myKeyword": CaptureArgs},
     )
 
     assert "type" in received_args["parent_schema"]
     assert received_args["parent_schema"]["type"] == "string"
     assert received_args["value"] == {"foo": "bar"}
+    assert received_args["schema_path"] == ["properties", "200", "myKeyword"]
 
 
 def test_non_callable_raises_error():

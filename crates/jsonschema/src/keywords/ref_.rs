@@ -104,16 +104,25 @@ impl<F: Json, T: ReferenceTarget<F>> Validate<F> for RefValidator<T> {
 ///
 /// JSON Pointer fragments (starting with `/`) become the location path.
 /// Anchor fragments (plain names like `#node`) resolve to root.
-fn extract_ref_target_base(alias: &referencing::Uri<String>) -> Location {
+fn extract_ref_target_base<F: Json>(ctx: &compiler::Context<F>, alias: &Uri<String>) -> Location {
     if let Some(fragment) = alias.fragment() {
         let fragment = fragment.as_str();
         if fragment.starts_with('/') {
             // Fragment is URI percent-encoded (RFC 3986); Location stores JSON Pointers (RFC 6901).
             let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
-            return Location::from_escaped(&decoded);
+            return Location::within(&decoded, || Some(document_of(ctx, alias).ok()?.contents()));
         }
     }
     Location::new()
+}
+
+/// The document `alias` names, which its fragment counts from.
+fn document_of<'a, F: Json>(
+    ctx: &compiler::Context<'a, F>,
+    alias: &Uri<String>,
+) -> Result<Resolved<'a>, referencing::Error> {
+    let alias = alias.as_str();
+    ctx.lookup(alias.split_once('#').map_or(alias, |(base, _)| base))
 }
 
 /// Absolute URI of the target at `location` within the resource `base` names.
@@ -170,12 +179,8 @@ fn embedded_resource_start<F: Json>(
     {
         return Ok(0);
     }
-    let alias_base = alias
-        .as_str()
-        .split_once('#')
-        .map_or(alias.as_str(), |(base, _)| base);
     let resource = resolved.resolver().lookup("")?.contents();
-    let document = ctx.lookup(alias_base)?;
+    let document = document_of(ctx, alias)?;
     let mut node = document.contents();
     let mut offset = 0;
     let mut start = 0;
@@ -244,7 +249,8 @@ pub(crate) fn locate_reference_target<F: Json>(
     reference: &str,
     resolved: &Resolved<'_>,
 ) -> Result<LocatedTarget, referencing::Error> {
-    let (alias, pointer) = ctx.ref_target(reference, extract_ref_target_base)?;
+    let (alias, pointer) =
+        ctx.ref_target(reference, |alias| extract_ref_target_base(ctx, alias))?;
     // The target depends on the dynamic scope, not on the string, as for the `$recursiveRef` node
     if keyword == "$recursiveRef" {
         return Ok(LocatedTarget {
@@ -325,7 +331,9 @@ fn compile_reference_validator<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     let dynamic = keyword == "$dynamicRef";
     let ((alias, ref_target_base), resolved) =
-        match ctx.resolve_ref_target(reference, dynamic, extract_ref_target_base) {
+        match ctx.resolve_ref_target(reference, dynamic, |alias| {
+            extract_ref_target_base(ctx, alias)
+        }) {
             Ok(target) => target,
             Err(error) => return Some(Err(ValidationError::from(error))),
         };
@@ -402,16 +410,18 @@ fn compile_reference_validator<'a, F: Json>(
     )
 }
 
-/// Compile the subschema at the escaped JSON Pointer `pointer` as a `$ref` to it from the document
-/// root `ctx` is at compiles it, so the `$ref`s in it that name it share its node. Returns the draft
-/// it is written in too.
+/// Compile the subschema at the escaped JSON Pointer `pointer` in `document` as a `$ref` to it from
+/// the root `ctx` is at compiles it, so the `$ref`s in it that name it share its node. Returns the
+/// draft it is written in too.
 pub(crate) fn compile_pointer_target<F: Json>(
     ctx: &compiler::Context<F>,
+    document: &Value,
     pointer: &str,
 ) -> Result<(SchemaNode<F>, Draft), ValidationError<'static>> {
     let reference = uri::pointer_reference(pointer);
-    let ((alias, target_base), resolved) =
-        ctx.resolve_ref_target(&reference, false, extract_ref_target_base)?;
+    let ((alias, target_base), resolved) = ctx.resolve_ref_target(&reference, false, |_| {
+        Location::within(pointer, || Some(document))
+    })?;
     let resource_start = embedded_resource_start(ctx, &alias, &target_base, &resolved)?;
     let identity = TargetIdentity::new(resolved.contents(), target_base.clone());
     ctx.mark_seen(&identity);
@@ -432,10 +442,11 @@ fn compile_recursive_validator<'a, F: Json>(
     reference: &str,
 ) -> Option<CompilationResult<'a, F>> {
     let ref_location = ctx.location().join("$recursiveRef");
-    let ref_target_base = match ctx.ref_target(reference, extract_ref_target_base) {
-        Ok((_, base)) => base,
-        Err(error) => return Some(Err(ValidationError::from(error))),
-    };
+    let ref_target_base =
+        match ctx.ref_target(reference, |alias| extract_ref_target_base(ctx, alias)) {
+            Ok((_, base)) => base,
+            Err(error) => return Some(Err(ValidationError::from(error))),
+        };
     let resolved = match ctx.lookup_recursive_reference() {
         Ok(resolved) => resolved,
         Err(error) => return Some(Err(ValidationError::from(error))),

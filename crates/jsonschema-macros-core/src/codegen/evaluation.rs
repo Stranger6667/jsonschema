@@ -1,6 +1,6 @@
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use referencing::{uri::pointer_reference, write_escaped_str, Draft, Uri, VocabularySet};
+use referencing::{uri::pointer_reference, Draft, Uri, VocabularySet};
 use serde_json::{json, Map, Value};
 use std::{
     borrow::Cow,
@@ -34,7 +34,7 @@ use super::{
         push_recursive_key_eval, IS_VALID_FAMILY, ITEM_EVAL_FAMILY, KEY_EVAL_FAMILY,
     },
 };
-use crate::context::{CompileContext, Dialect};
+use crate::context::{json_pointer, write_name, CompileContext, Dialect};
 
 /// Keywords whose units `evaluate` reports, in the runtime's priority order.
 const LEAF_KEYWORDS: [&str; 22] = [
@@ -225,6 +225,7 @@ enum TreeUnit {
 struct TreeSchema {
     /// The address of its JSON value.
     address: usize,
+    /// Its schema path, as `write_name` writes it.
     pointer: String,
     /// Its index in `Tree::resources`.
     resource: usize,
@@ -233,7 +234,7 @@ struct TreeSchema {
     /// It sits in another resource than the root's, under the default base: its keywords have no
     /// absolute location.
     default_base: bool,
-    /// Its pointer within that resource, where that is not `pointer`.
+    /// Its JSON Pointer within that resource, where that is not the one of `pointer`.
     at: Option<String>,
     /// The draft's unknown keywords.
     annotations: Option<Value>,
@@ -484,8 +485,8 @@ impl Tree {
             if let Some(Value::Object(properties)) = keywords.get("properties") {
                 let mut entries = Vec::with_capacity(properties.len());
                 for (name, subschema) in properties {
-                    let mut child = format!("{pointer}/properties/");
-                    write_escaped_str(&mut child, name);
+                    let mut child = format!("{pointer}/properties");
+                    write_name(&mut child, name);
                     entries.push((name.clone(), self.add(ctx, subschema, child)?));
                 }
                 let range = (self.properties.len(), entries.len());
@@ -503,8 +504,8 @@ impl Tree {
             if let Some(Value::Object(subschemas)) = keywords.get("patternProperties") {
                 let mut entries = Vec::with_capacity(subschemas.len());
                 for (pattern, subschema) in subschemas {
-                    let mut child = format!("{pointer}/patternProperties/");
-                    write_escaped_str(&mut child, pattern);
+                    let mut child = format!("{pointer}/patternProperties");
+                    write_name(&mut child, pattern);
                     let schema = self.add(ctx, subschema, child)?;
                     // An invalid pattern's matcher fails the build as the validation code does.
                     let matches = ctx
@@ -627,8 +628,8 @@ impl Tree {
                     if dependency.is_array() {
                         continue;
                     }
-                    let mut child = format!("{pointer}/{keyword}/");
-                    write_escaped_str(&mut child, name);
+                    let mut child = format!("{pointer}/{keyword}");
+                    write_name(&mut child, name);
                     entries.push((name.clone(), self.add(ctx, dependency, child)?));
                 }
                 let schemas = (self.dependencies.len(), entries.len());
@@ -788,7 +789,7 @@ impl Tree {
         let at = pointer
             .strip_prefix(self.resource_root.as_str())
             .filter(|at| at.len() != pointer.len())
-            .map(str::to_string);
+            .map(json_pointer);
         self.schemas[index] = TreeSchema {
             address: self.schemas[index].address,
             pointer,

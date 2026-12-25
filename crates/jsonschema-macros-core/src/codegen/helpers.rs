@@ -1,14 +1,14 @@
 use crate::codegen::emit::ValueEmitter;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use referencing::{write_escaped_str, Uri};
+use referencing::{parse_index, unescape_segment, uri, write_escaped_str, Uri};
 use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,
 };
 
-use crate::context::{CompileContext, Dialect, ErrorsFn};
+use crate::context::{json_pointer, CompileContext, Dialect, ErrorsFn};
 
 use super::{
     compile_schema,
@@ -226,7 +226,7 @@ pub(crate) fn get_or_create_item_eval_fn<E: ValueEmitter>(
     func_name
 }
 
-/// JSON Pointer of the schema at a resolved `location` within its resource: the percent-decoded
+/// Schema path of the schema at a resolved `location` within its resource: the percent-decoded
 /// fragment ("/$defs/foo" from "base.json#/$defs/foo"), or where an anchor fragment ("#foo") sits.
 pub(crate) fn location_pointer<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
@@ -238,9 +238,8 @@ pub(crate) fn location_pointer<E: ValueEmitter>(
         let reference = &location[hash..];
         let frag = &reference[1..];
         if frag.starts_with('/') {
-            percent_encoding::percent_decode_str(frag)
-                .decode_utf8_lossy()
-                .into_owned()
+            let pointer = percent_encoding::percent_decode_str(frag).decode_utf8_lossy();
+            schema_path(ctx, &location[..hash], &pointer)
         } else if frag.is_empty() {
             String::new()
         } else {
@@ -249,7 +248,49 @@ pub(crate) fn location_pointer<E: ValueEmitter>(
     })
 }
 
-/// JSON Pointer of the schema `reference` (`#foo`) names within the resource at `base_uri`.
+/// The schema path of `pointer` in the document at `document`.
+fn schema_path<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    document: &str,
+    pointer: &str,
+) -> String {
+    // Only the document tells a numeric name from an index.
+    let document = pointer
+        .split('/')
+        .any(|segment| parse_index(segment).is_some())
+        .then(|| {
+            let document = uri::from_str(document).ok()?;
+            ctx.config.registry.resolver(document).lookup("").ok()
+        })
+        .flatten();
+    document.map_or_else(
+        || pointer.to_owned(),
+        |document| path_within(document.contents(), pointer),
+    )
+}
+
+/// The schema path of `pointer` in `document`.
+fn path_within(document: &Value, pointer: &str) -> String {
+    let mut path = String::with_capacity(pointer.len());
+    let mut node = document;
+    for segment in pointer.split('/').skip(1) {
+        path.push('/');
+        path.push_str(segment);
+        let index = parse_index(segment);
+        let next = if let Value::Array(items) = node {
+            index.and_then(|index| items.get(index))
+        } else {
+            if index.is_some() {
+                path.push('~');
+            }
+            node.get(unescape_segment(segment).as_ref())
+        };
+        node = next.unwrap_or(&Value::Null);
+    }
+    path
+}
+
+/// Schema path of the schema `reference` (`#foo`) names within the resource at `base_uri`.
 fn named_target_pointer<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     base_uri: &Uri<String>,
@@ -260,7 +301,8 @@ fn named_target_pointer<E: ValueEmitter>(
         // A guard helper's location is a serialized subschema, which names no anchor.
         return String::new();
     };
-    anchor_pointer(ctx, resource.contents(), target.contents())
+    let pointer = anchor_pointer(ctx, resource.contents(), target.contents());
+    path_within(resource.contents(), &pointer)
 }
 
 /// JSON Pointer of `target`, a schema an anchor names, within the resource rooted at `root`.
@@ -354,6 +396,8 @@ fn errors_fn(
 ) -> ErrorsFn {
     let body_ident = format_ident!("{}_errors_body", func_name);
     let base = base.map_or_else(|| quote! { None }, |base| quote! { Some(#base) });
+    let resource_start = json_pointer(&pointer[..resource_start]).len();
+    let pointer = json_pointer(pointer);
     ErrorsFn {
         entry: quote! {
             let __start = __errors.mark();

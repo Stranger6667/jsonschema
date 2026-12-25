@@ -16,9 +16,8 @@ pub(crate) fn compile<E: ValueEmitter>(
         .iter()
         .enumerate()
         .map(|(idx, schema)| {
-            let idx_str = idx.to_string();
             let validation = ctx.with_schema_path_segment("prefixItems", |ctx| {
-                ctx.with_schema_path_segment(&idx_str, |ctx| compile_schema(ctx, schema))
+                ctx.with_schema_path_index(idx, |ctx| compile_schema(ctx, schema))
             });
             if validation.is_trivially_true() {
                 return CompiledExpr::always_true();

@@ -1,7 +1,11 @@
 #![allow(clippy::needless_pass_by_value)]
-use std::error::Error;
+use std::{cell::RefCell, error::Error, sync::mpsc, thread};
 
-use jsonschema::{error::ValidationErrorKind, Draft};
+use jsonschema::{
+    error::ValidationErrorKind,
+    paths::{Location, LocationSegment},
+    Draft,
+};
 use test_case::test_case;
 
 fn is_currency_format(value: &str) -> bool {
@@ -121,6 +125,33 @@ fn multi_error_factory<'a>(
     Ok(Box::new(MultiErrorKeyword))
 }
 
+// Rejects every value and names the path its factory got.
+struct LocatedKeyword(Location);
+
+impl<'i> jsonschema::Keyword<'i> for LocatedKeyword {
+    fn validate(
+        &self,
+        _instance: &'i serde_json::Value,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        let segments = segments(&self.0);
+        Err(jsonschema::ValidationError::custom(format!("{segments:?}")))
+    }
+
+    fn is_valid(&self, _instance: &'i serde_json::Value) -> bool {
+        false
+    }
+}
+
+// The Result wrapping is required by the keyword factory signature.
+#[allow(clippy::unnecessary_wraps)]
+fn located_factory<'a>(
+    _parent: &'a serde_json::Map<String, serde_json::Value>,
+    _value: &'a serde_json::Value,
+    path: Location,
+) -> Result<Box<dyn for<'i> jsonschema::Keyword<'i>>, jsonschema::ValidationError<'a>> {
+    Ok(Box::new(LocatedKeyword(path)))
+}
+
 fn is_hex_content(value: &str) -> bool {
     !value.is_empty() && value.chars().all(|ch| ch.is_ascii_hexdigit())
 }
@@ -135,6 +166,25 @@ fn convert_prefixed(value: &str) -> Result<Option<String>, jsonschema::Validatio
     Ok(value.strip_prefix("p:").map(str::to_string))
 }
 
+// Equal locations may still differ in which segments are names.
+fn assert_same_paths(
+    generated: &jsonschema::ValidationError<'_>,
+    expected: &jsonschema::ValidationError<'_>,
+) {
+    for (generated, expected) in [
+        (generated.schema_path(), expected.schema_path()),
+        (generated.evaluation_path(), expected.evaluation_path()),
+        (generated.instance_path(), expected.instance_path()),
+    ] {
+        assert_eq!(generated, expected);
+        assert_eq!(segments(generated), segments(expected));
+    }
+}
+
+fn segments(location: &Location) -> Vec<LocationSegment<'_>> {
+    location.segments().collect()
+}
+
 fn assert_validate_parity(
     generated_is_valid: bool,
     generated: Result<(), jsonschema::ValidationError<'_>>,
@@ -146,13 +196,11 @@ fn assert_validate_parity(
         (Ok(()), Ok(())) => {}
         (Err(generated), Err(expected)) => {
             assert_eq!(generated.to_string(), expected.to_string());
-            assert_eq!(generated.schema_path(), expected.schema_path());
-            assert_eq!(generated.evaluation_path(), expected.evaluation_path());
+            assert_same_paths(&generated, &expected);
             assert_eq!(
                 generated.absolute_keyword_location(),
                 expected.absolute_keyword_location()
             );
-            assert_eq!(generated.instance_path(), expected.instance_path());
         }
         (generated, expected) => {
             panic!("validate() parity mismatch: generated={generated:?}, runtime={expected:?}")
@@ -219,13 +267,11 @@ fn assert_error_parity(
     expected: &jsonschema::ValidationError<'_>,
 ) {
     assert_eq!(generated.to_string(), expected.to_string());
-    assert_eq!(generated.schema_path(), expected.schema_path());
-    assert_eq!(generated.evaluation_path(), expected.evaluation_path());
+    assert_same_paths(generated, expected);
     assert_eq!(
         generated.absolute_keyword_location(),
         expected.absolute_keyword_location()
     );
-    assert_eq!(generated.instance_path(), expected.instance_path());
     assert_eq!(
         std::mem::discriminant(generated.kind()),
         std::mem::discriminant(expected.kind())
@@ -5985,6 +6031,12 @@ struct PointerFromEmbeddedResource;
 )]
 struct EscapedPointerIntoResource;
 #[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","$ref":"#/$defs/200/$defs/1","$defs":{"200":{"$id":"inner","$defs":{"1":{"minProperties":1,"properties":{"0":{"items":{"type":"string"}}}}}}}}"##,
+    draft = Draft202012,
+    methods = { evaluate = true }
+)]
+struct NumericNamesInResource;
+#[jsonschema::validator(
     schema = r##"{"$ref":"#/$defs/inner/$defs/leaf","$defs":{"inner":{"$id":"https://example.com/inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}"##,
     draft = Draft202012,
     methods = { evaluate = true }
@@ -6055,6 +6107,7 @@ struct PointerIntoResourceDraft4;
 #[test_case(PointerThroughNestedResources::is_valid, PointerThroughNestedResources::validate, PointerThroughNestedResources::iter_errors, PointerThroughNestedResources::evaluate, r##"{"$id":"https://example.com/root","$ref":"#/$defs/outer/$defs/inner/$defs/leaf","$defs":{"outer":{"$id":"outer/","$defs":{"inner":{"$id":"inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}}}"##, Draft::Draft202012, "https://example.com/outer/inner#/$defs/leaf/minProperties" ; "pointer_through_nested_resources")]
 #[test_case(PointerFromEmbeddedResource::is_valid, PointerFromEmbeddedResource::validate, PointerFromEmbeddedResource::iter_errors, PointerFromEmbeddedResource::evaluate, r##"{"$id":"https://example.com/root","$ref":"#/$defs/outer","$defs":{"outer":{"$id":"outer/","$ref":"#/$defs/inner/$defs/leaf","$defs":{"inner":{"$id":"inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}}}"##, Draft::Draft202012, "https://example.com/outer/inner#/$defs/leaf/minProperties" ; "pointer_from_embedded_resource")]
 #[test_case(EscapedPointerIntoResource::is_valid, EscapedPointerIntoResource::validate, EscapedPointerIntoResource::iter_errors, EscapedPointerIntoResource::evaluate, r##"{"$id":"https://example.com/root","$ref":"#/$defs/a~1b%25/$defs/leaf","$defs":{"a/b%":{"$id":"inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}"##, Draft::Draft202012, "https://example.com/inner#/$defs/leaf/minProperties" ; "escaped_pointer_into_resource")]
+#[test_case(NumericNamesInResource::is_valid, NumericNamesInResource::validate, NumericNamesInResource::iter_errors, NumericNamesInResource::evaluate, r##"{"$id":"https://example.com/root","$ref":"#/$defs/200/$defs/1","$defs":{"200":{"$id":"inner","$defs":{"1":{"minProperties":1,"properties":{"0":{"items":{"type":"string"}}}}}}}}"##, Draft::Draft202012, "https://example.com/inner#/$defs/1/minProperties" ; "numeric_names_in_resource")]
 #[test_case(PointerIntoResourceUnderDefaultBase::is_valid, PointerIntoResourceUnderDefaultBase::validate, PointerIntoResourceUnderDefaultBase::iter_errors, PointerIntoResourceUnderDefaultBase::evaluate, r##"{"$ref":"#/$defs/inner/$defs/leaf","$defs":{"inner":{"$id":"https://example.com/inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}"##, Draft::Draft202012, "https://example.com/inner#/$defs/leaf/minProperties" ; "pointer_into_resource_under_default_base")]
 #[test_case(DynamicRefPointerIntoResource::is_valid, DynamicRefPointerIntoResource::validate, DynamicRefPointerIntoResource::iter_errors, DynamicRefPointerIntoResource::evaluate, r##"{"$id":"https://example.com/root","$dynamicRef":"#/$defs/inner/$defs/leaf","$defs":{"inner":{"$id":"inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}}}}}}}"##, Draft::Draft202012, "https://example.com/inner#/$defs/leaf/minProperties" ; "dynamic_ref_pointer_into_resource")]
 #[test_case(UnevaluatedInResourceReachedByPointer::is_valid, UnevaluatedInResourceReachedByPointer::validate, UnevaluatedInResourceReachedByPointer::iter_errors, UnevaluatedInResourceReachedByPointer::evaluate, r##"{"$id":"https://example.com/root","$ref":"#/$defs/inner/$defs/leaf","$defs":{"inner":{"$id":"inner","$defs":{"leaf":{"minProperties":1,"properties":{"p":{"type":"string"}},"unevaluatedProperties":false}}}}}"##, Draft::Draft202012, "https://example.com/inner#/$defs/leaf/minProperties" ; "unevaluated_in_resource_reached_by_pointer")]
@@ -6094,6 +6147,7 @@ fn test_keywords_in_embedded_resource_are_located_in_it(
         serde_json::json!({"q": 1}),
         serde_json::json!({"a": {}}),
         serde_json::json!({"a": {"p": 1}}),
+        serde_json::json!({"0": [1]}),
         serde_json::json!(1),
     ] {
         assert_validate_parity(
@@ -6108,6 +6162,69 @@ fn test_keywords_in_embedded_resource_are_located_in_it(
             evaluation_outputs(&runtime.evaluate(&instance)),
         );
     }
+}
+
+#[jsonschema::validator(
+    schema = r##"{"properties":{"200":{"anyOf":[{"type":"string"},{"properties":{"6":{"minimum":3}}}]},"0":{"prefixItems":[{"$ref":"#/$defs/1"}]},"2":false,"9":{"$id":"https://example.com/nine","type":"string"},"10":{"$ref":"#leaf"}},"patternProperties":{"33":{"maxLength":1}},"dependentSchemas":{"4":{"located":true}},"additionalProperties":{"allOf":[{"properties":{"5":{"located":true}}}]},"$defs":{"1":{"$anchor":"leaf","properties":{"7":{"type":"string"}},"required":["8"]}}}"##,
+    keywords = { "located" => crate::located_factory },
+    methods = { evaluate = true }
+)]
+struct NumericNames;
+
+#[test]
+fn test_numeric_names_match_runtime() {
+    let schema = serde_json::from_str(r##"{"properties":{"200":{"anyOf":[{"type":"string"},{"properties":{"6":{"minimum":3}}}]},"0":{"prefixItems":[{"$ref":"#/$defs/1"}]},"2":false,"9":{"$id":"https://example.com/nine","type":"string"},"10":{"$ref":"#leaf"}},"patternProperties":{"33":{"maxLength":1}},"dependentSchemas":{"4":{"located":true}},"additionalProperties":{"allOf":[{"properties":{"5":{"located":true}}}]},"$defs":{"1":{"$anchor":"leaf","properties":{"7":{"type":"string"}},"required":["8"]}}}"##)
+    .expect("valid JSON");
+    let runtime = jsonschema::options()
+        .with_keyword("located", located_factory)
+        .build(&schema)
+        .expect("valid schema");
+    let instance = serde_json::json!({"200": {"6": 1}, "0": [{"7": 1}], "2": 1, "9": 1, "10": {"7": 1}, "33": "ab", "4": 1, "x": {"5": 1}});
+    assert_validate_parity(
+        NumericNames::is_valid(&instance),
+        NumericNames::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(NumericNames::iter_errors(&instance), &runtime, &instance);
+    assert_eq!(
+        evaluation_outputs(&NumericNames::evaluate(&instance)),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
+#[jsonschema::validator(schema = r#"{"type":"string"}"#)]
+struct StringOnly;
+
+struct ValidateOnDrop(mpsc::Sender<Location>);
+
+impl Drop for ValidateOnDrop {
+    fn drop(&mut self) {
+        let instance = serde_json::json!(1);
+        let error = StringOnly::validate(&instance).expect_err("a number is rejected");
+        self.0
+            .send(error.schema_path().clone())
+            .expect("the test receives it");
+    }
+}
+
+thread_local! {
+    static VALIDATE_ON_EXIT: RefCell<Option<ValidateOnDrop>> = const { RefCell::new(None) };
+}
+
+#[test]
+#[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+fn test_validate_while_the_thread_exits() {
+    let (sender, receiver) = mpsc::channel();
+    thread::spawn(move || {
+        VALIDATE_ON_EXIT.set(Some(ValidateOnDrop(sender)));
+        // What validation keeps for the thread is created last, so it is dropped first
+        assert!(StringOnly::validate(&serde_json::json!(1)).is_err());
+    })
+    .join()
+    .expect("the thread exits");
+    let location = receiver.recv().expect("validation finished");
+    assert_eq!(location.as_str(), "/type");
 }
 
 // A subschema applied inline and as a `$ref` target, with a reference below it.
@@ -10787,6 +10904,7 @@ fn evaluation_outputs(evaluation: &jsonschema::Evaluation) -> [serde_json::Value
                 entry.schema_location,
                 entry.absolute_keyword_location.map(jsonschema::Uri::as_str),
                 entry.instance_location.as_str(),
+                format!("{:?}", segments(entry.instance_location)),
                 entry.annotations.value()
             ])
         })
@@ -10798,6 +10916,7 @@ fn evaluation_outputs(evaluation: &jsonschema::Evaluation) -> [serde_json::Value
                 entry.schema_location,
                 entry.absolute_keyword_location.map(jsonschema::Uri::as_str),
                 entry.instance_location.as_str(),
+                format!("{:?}", segments(entry.instance_location)),
                 entry.error.to_string()
             ])
         })

@@ -23,7 +23,7 @@ pub(crate) fn compile<E: ValueEmitter>(
             .iter()
             .enumerate()
             .map(|(idx, schema)| {
-                ctx.with_schema_path_segment(&idx.to_string(), |ctx| {
+                ctx.with_schema_path_index(idx, |ctx| {
                     ctx.in_own_function(|ctx| compile_schema(ctx, schema))
                 })
             })

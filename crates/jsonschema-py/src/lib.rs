@@ -840,7 +840,7 @@ fn plain_instance_at<'py>(
     location: &Location,
 ) -> Option<Bound<'py, PyAny>> {
     let mut current = root.clone();
-    // The container decides how to read a segment: `segments()` would read the key "200" as an index.
+    // The container decides how to read a segment.
     for segment in location.as_str().split('/').skip(1) {
         current = if let Ok(dict) = current.cast_exact::<PyDict>() {
             dict.get_item(unescape_segment(segment).as_ref()).ok()??
@@ -893,8 +893,12 @@ fn schema_location_to_list(
     let Some(lists) = lists else {
         return location_to_list(py, location);
     };
-    if let Some(list) = lists.get(location) {
-        return Ok(copy_list(py, list));
+    if let Some((known, list)) = lists.get_key_value(location) {
+        // Equal locations may differ in which segments are names.
+        if known.has_same_segments(location) {
+            return Ok(copy_list(py, list));
+        }
+        return location_to_list(py, location);
     }
     let list = location_to_list(py, location)?;
     lists.insert(location.clone(), list.clone_ref(py));
@@ -928,7 +932,7 @@ fn into_validation_error_args(
     let instance_path = location_to_list(py, &parts.instance_path)?;
     // Without a `$ref` on the way the two locations are the same, and copying the list beats
     // parsing the location and building its segments again.
-    let evaluation_path = if parts.evaluation_path.as_str() == parts.schema_path.as_str() {
+    let evaluation_path = if parts.evaluation_path.has_same_segments(&parts.schema_path) {
         copy_list(py, &schema_path)
     } else {
         schema_location_to_list(py, &parts.evaluation_path, lists)?

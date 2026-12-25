@@ -570,9 +570,10 @@ impl<'a> ValidationError<'a> {
     /// Replaces the evaluation path: `prefix`, then the path past `strip`.
     #[cfg(feature = "macros")]
     pub(crate) fn move_evaluation_path(&mut self, strip: &str, prefix: &str) {
-        let path = self.evaluation_path().as_str();
-        let rest = path.strip_prefix(strip).unwrap_or(path);
-        self.repr.tracker = LazyEvaluationPath::Computed(Location::concat(prefix, rest));
+        let path = self.evaluation_path();
+        let rest = path.as_str().strip_prefix(strip).unwrap_or(path.as_str());
+        let moved = Location::below_generated(prefix, path, rest);
+        self.repr.tracker = LazyEvaluationPath::Computed(moved);
     }
 
     /// Places the error below `site`. Its schema path moves too unless a reference moved its
@@ -581,7 +582,8 @@ impl<'a> ValidationError<'a> {
     #[cfg(feature = "macros")]
     pub(crate) fn nest_under(&mut self, site: &str) {
         if matches!(self.repr.tracker, LazyEvaluationPath::SameAsSchemaPath) {
-            self.repr.schema_path = Location::concat(site, self.repr.schema_path.as_str());
+            let path = &self.repr.schema_path;
+            self.repr.schema_path = Location::below_generated(site, path, path.as_str());
         } else {
             self.move_evaluation_path("", site);
         }
@@ -619,7 +621,7 @@ impl<'a> ValidationError<'a> {
 
     /// Place the instance location under `prefix`, for an error raised on a part of a document.
     pub(crate) fn with_instance_path_prefix(mut self, prefix: &Location) -> Self {
-        self.repr.instance_path = prefix.join_raw_suffix(self.repr.instance_path.as_str());
+        self.repr.instance_path = prefix.join_location(&self.repr.instance_path);
         self
     }
 

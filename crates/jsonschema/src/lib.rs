@@ -4065,7 +4065,7 @@ pub mod __private {
         }
 
         fn site(schema_path: &str, instance_path: Option<&LazyLocation>) -> MatchSite {
-            MatchSite::escaped(schema_path, instance_path.map(Into::into))
+            MatchSite::generated(schema_path, instance_path.map(Into::into))
         }
 
         fn swap(matches: &mut Option<Box<MatchAssumptions>>) {
@@ -4566,8 +4566,8 @@ pub mod __private {
         };
 
         #[must_use]
-        pub fn location(pointer: &str) -> Location {
-            Location::from_escaped(pointer)
+        pub fn location(path: &str) -> Location {
+            Location::from_generated(path)
         }
 
         /// Run a custom keyword and fill in error context exactly like the runtime validator's `CustomKeyword` wrapper.
@@ -4865,12 +4865,12 @@ pub mod __private {
                 let location = locations
                     .all
                     .entry(key)
-                    .or_insert_with(|| crate::paths::Location::from_escaped(path))
+                    .or_insert_with(|| crate::paths::Location::from_generated(path))
                     .clone();
                 locations.last = Some((key, location.clone()));
                 location
             })
-            .unwrap_or_else(|_| crate::paths::Location::from_escaped(path))
+            .unwrap_or_else(|_| crate::paths::Location::from_generated(path))
     }
 
     pub mod error {

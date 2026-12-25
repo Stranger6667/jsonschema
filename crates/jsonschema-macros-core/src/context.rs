@@ -7,7 +7,9 @@ use std::{
 use indexmap::IndexMap;
 use proc_macro2::{Ident, Span, TokenStream};
 use quote::{format_ident, quote};
-use referencing::{write_escaped_str, Draft, Registry, Uri, VocabularySet};
+use referencing::{
+    parse_index, write_escaped_str, write_index, Draft, Registry, Uri, VocabularySet,
+};
 
 use crate::codegen::{
     counting_nesting, emit::ValueEmitter, reads_level, CompiledExpr, EvaluatedBound,
@@ -829,8 +831,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
     ) -> T {
         let prev_len = self.schema_path.len();
-        self.schema_path.push('/');
-        write_escaped_str(&mut self.schema_path, segment);
+        write_name(&mut self.schema_path, segment);
         let mut scope = SchemaPathScopeGuard {
             ctx: self,
             prev_len,
@@ -838,7 +839,23 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         f(&mut scope)
     }
 
-    /// Returns the current schema path as a JSON Pointer string.
+    /// [`Self::with_schema_path_segment`] for the subschema at `index` of an array.
+    pub(crate) fn with_schema_path_index<T>(
+        &mut self,
+        index: usize,
+        f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
+    ) -> T {
+        let prev_len = self.schema_path.len();
+        self.schema_path.push('/');
+        write_index(&mut self.schema_path, index);
+        let mut scope = SchemaPathScopeGuard {
+            ctx: self,
+            prev_len,
+        };
+        f(&mut scope)
+    }
+
+    /// Returns the current schema path, as [`write_name`] writes it.
     pub(crate) fn current_schema_path(&self) -> &str {
         &self.schema_path
     }
@@ -846,10 +863,32 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
     /// Returns the path to `keyword` relative to the current schema position.
     pub(crate) fn schema_path_for_keyword(&self, keyword: &str) -> String {
         let mut path = self.schema_path.clone();
-        path.push('/');
-        write_escaped_str(&mut path, keyword);
+        write_name(&mut path, keyword);
         path
     }
+}
+
+/// Appends a property name to a schema path. A name that reads as an index gets a `~` at its end,
+/// which no JSON Pointer has there: the text alone does not tell it from an index.
+pub(crate) fn write_name(path: &mut String, name: &str) {
+    path.push('/');
+    write_escaped_str(path, name);
+    if parse_index(name).is_some() {
+        path.push('~');
+    }
+}
+
+/// The JSON Pointer of a schema path that [`write_name`] wrote.
+pub(crate) fn json_pointer(path: &str) -> String {
+    path.split('/')
+        .map(|segment| {
+            segment
+                .strip_suffix('~')
+                .filter(|name| parse_index(name).is_some())
+                .unwrap_or(segment)
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 struct DiscriminatorAssumption {

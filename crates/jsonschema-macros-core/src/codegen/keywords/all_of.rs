@@ -18,9 +18,8 @@ pub(crate) fn compile<E: ValueEmitter>(
     }
     let mut compiled = Vec::with_capacity(schemas.len());
     for (idx, schema) in schemas.iter().enumerate() {
-        let idx_str = idx.to_string();
         let expr = ctx.with_schema_path_segment("allOf", |ctx| {
-            ctx.with_schema_path_segment(&idx_str, |ctx| compile_schema(ctx, schema))
+            ctx.with_schema_path_index(idx, |ctx| compile_schema(ctx, schema))
         });
         compiled.push(expr);
     }

@@ -1104,7 +1104,7 @@ impl Evaluation {
             schema_location: Arc::from(unit.schema_location()),
             instance_location: self
                 .arena
-                .rendered_position(location.join_raw_suffix(unit.instance_location().as_str())),
+                .rendered_position(location.join_location(unit.instance_location())),
             valid: unit.valid(),
             annotations: unit.annotations().cloned(),
             dropped_annotations: unit.dropped_annotations().cloned(),
@@ -2395,7 +2395,7 @@ pub mod generated {
         Json, Node, ValidationError,
     };
     use ahash::AHashMap;
-    use referencing::{uri, write_escaped_str, Uri};
+    use referencing::{uri, Uri};
     use serde::Deserialize;
     use serde_json::Value;
     use std::{
@@ -2669,28 +2669,32 @@ pub mod generated {
             .base
             .map(|base| Uri::parse(base).expect("the generator writes a URI base"));
         let mut buffer = uri::EncodedBuffer::new();
-        let mut locate =
-            |base: Option<&Uri<String>>, pointer: &str, at: &str, annotations: Option<Value>| {
-                let keyword = Location::from_escaped(pointer);
-                let absolute =
-                    base.map(|base| Arc::new(resolve_absolute_location(base, at, &mut buffer)));
-                UnitLocation {
-                    schema: format_keyword_location(&keyword, absolute.as_ref()),
-                    keyword,
-                    absolute,
-                    aliases: Vec::new(),
-                    site: 0,
-                    annotations: annotations.map(Annotations::new),
-                    reference: Reference::default(),
-                }
-            };
+        let mut locate = |base: Option<&Uri<String>>,
+                          keyword: Location,
+                          start: usize,
+                          annotations: Option<Value>| {
+            let absolute = base.map(|base| {
+                let pointer = &keyword.as_str()[start..];
+                Arc::new(resolve_absolute_location(base, pointer, &mut buffer))
+            });
+            UnitLocation {
+                schema: format_keyword_location(&keyword, absolute.as_ref()),
+                keyword,
+                absolute,
+                aliases: Vec::new(),
+                site: 0,
+                annotations: annotations.map(Annotations::new),
+                reference: Reference::default(),
+            }
+        };
         let mut units: Vec<Option<UnitLocation>> = tables.units.iter().map(|_| None).collect();
         let mut unit_tables: Vec<Option<UnitTable>> = tables.units.into_iter().map(Some).collect();
         let mut schema_units = Vec::with_capacity(tables.schemas.len());
         let mut schemas = Vec::with_capacity(tables.schemas.len());
         for schema in tables.schemas {
-            let pointer = &schema.pointer;
-            let at = schema.at.as_deref().unwrap_or(pointer);
+            let location = Location::from_generated(&schema.pointer);
+            // Where the resource the schema sits in starts.
+            let start = schema.at.map_or(0, |at| location.as_str().len() - at.len());
             let own = schema
                 .base
                 .map(|base| Uri::parse(base).expect("the generator writes a URI base"));
@@ -2727,24 +2731,14 @@ pub mod generated {
                         },
                     ),
                 };
-                let mut below = String::from("/");
-                write_escaped_str(&mut below, &keyword);
                 units[index] = Some(UnitLocation {
-                    aliases: aliases
-                        .iter()
-                        .map(|alias| Location::from_escaped(&format!("{pointer}/{alias}")))
-                        .collect(),
+                    aliases: aliases.iter().map(|alias| location.join(alias)).collect(),
                     reference,
-                    ..locate(
-                        base,
-                        &format!("{pointer}{below}"),
-                        &format!("{at}{below}"),
-                        strings,
-                    )
+                    ..locate(base, location.join(&keyword), start, strings)
                 });
             }
             schema_units.push((schema.first, schema.count));
-            schemas.push(locate(base, pointer, at, schema.annotations));
+            schemas.push(locate(base, location, start, schema.annotations));
         }
         let mut units: Box<[UnitLocation]> = units
             .into_iter()
@@ -3751,9 +3745,10 @@ pub mod generated {
         fn rebased_path(&self, site: &UnitLocation) -> Location {
             let rebase = self.rebases.last().expect("a rebase below a `$ref`");
             let build = || {
+                let keyword = &site.keyword;
                 rebase
                     .prefix
-                    .join_raw_suffix(&site.keyword.as_str()[rebase.strip..])
+                    .join_suffix(keyword, &keyword.as_str()[rebase.strip..])
             };
             let calls = self.rebased_calls.get();
             if calls < EVALUATION_PATH_CACHE_THRESHOLD {
