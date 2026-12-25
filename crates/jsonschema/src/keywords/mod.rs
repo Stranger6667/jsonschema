@@ -279,6 +279,19 @@ pub(crate) fn keyword_is_leaf(keyword: &Keyword) -> bool {
     }
 }
 
+/// Whether the keyword accepts every instance when its value is `true`.
+pub(crate) fn accepts_all_when_true(keyword: &Keyword) -> bool {
+    matches!(
+        keyword,
+        Keyword::Builtin(
+            BuiltinKeyword::AdditionalProperties
+                | BuiltinKeyword::PropertyNames
+                | BuiltinKeyword::Items
+                | BuiltinKeyword::AdditionalItems
+        )
+    )
+}
+
 pub(crate) fn get_for_draft<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &Map<String, Value>,
@@ -598,6 +611,45 @@ mod tests {
             message,
             location,
         );
+    }
+
+    const ALL_DRAFTS: &[Draft] = &[
+        Draft::Draft4,
+        Draft::Draft6,
+        Draft::Draft7,
+        Draft::Draft201909,
+        Draft::Draft202012,
+    ];
+
+    #[test_case(ALL_DRAFTS, "additionalProperties", &json!({}), &json!({"a": 1}); "additionalProperties")]
+    #[test_case(ALL_DRAFTS, "additionalProperties", &json!({"properties": {"a": {}}, "patternProperties": {"^b": {}}}), &json!({"a": 1, "b": 2, "c": 3}); "additionalProperties beside properties and patternProperties")]
+    #[test_case(&ALL_DRAFTS[1..], "propertyNames", &json!({}), &json!({"a": 1}); "propertyNames")]
+    #[test_case(ALL_DRAFTS, "items", &json!({}), &json!([1, 2]); "items")]
+    #[test_case(&[Draft::Draft202012], "items", &json!({"prefixItems": [{}]}), &json!([1, 2]); "items beside prefixItems")]
+    #[test_case(&ALL_DRAFTS[..4], "additionalItems", &json!({"items": [{}]}), &json!([1, 2]); "additionalItems")]
+    #[test_case(&ALL_DRAFTS[..4], "additionalItems", &json!({"items": {}}), &json!([1, 2]); "additionalItems beside a schema in items")]
+    #[test_case(&ALL_DRAFTS[1..], "contains", &json!({}), &json!([1, 2]); "contains")]
+    fn true_evaluates_as_the_empty_schema(
+        drafts: &[Draft],
+        keyword: &str,
+        beside: &Value,
+        instance: &Value,
+    ) {
+        for draft in drafts {
+            let [actual, expected] = [json!(true), json!({})].map(|subschema| {
+                let mut schema = beside.clone();
+                schema[keyword] = subschema;
+                // The Draft 4 meta-schema rejects `items: true`
+                let evaluation = crate::options()
+                    .with_draft(*draft)
+                    .without_schema_validation()
+                    .build(&schema)
+                    .expect("schema compiles")
+                    .evaluate(instance);
+                serde_json::to_value(evaluation.hierarchical()).expect("hierarchical output")
+            });
+            assert_eq!(actual, expected, "{draft:?}");
+        }
     }
 
     #[test_case(&json!({"prefixItems": [{}], "items": {"type": "integer"}}), &json!([ null, 2, 3, "foo" ]), r#""foo" is not of type "integer""#)]

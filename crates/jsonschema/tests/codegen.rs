@@ -10261,6 +10261,17 @@ struct EvaluateAdditionalEmpty;
 struct EvaluateAdditionalTrue;
 
 #[jsonschema::validator(
+    schema = r#"{"properties": {"a": {"type": "integer"}}, "patternProperties": {"^b": {}}, "additionalProperties": true, "required": ["a"], "not": {"required": ["x"]}}"#,
+    draft = Draft4
+)]
+struct EvaluateAdditionalTrueBesidePatterns;
+
+#[jsonschema::validator(
+    schema = r#"{"type": "array", "minItems": 1, "items": {}, "additionalProperties": true}"#
+)]
+struct EvaluateAdditionalTrueBesideArray;
+
+#[jsonschema::validator(
     schema = r#"{"properties": {"b": {"type": "integer"}, "a": {}}, "patternProperties": {"^x": {"minLength": 2}}, "additionalProperties": {"type": "string"}}"#
 )]
 struct EvaluateObjectApplicators;
@@ -10350,6 +10361,9 @@ struct EvaluateTupleDraft7;
 
 #[jsonschema::validator(schema = r#"{"items": [{}], "additionalItems": false}"#, draft = Draft7)]
 struct EvaluateAdditionalItemsFalse;
+
+#[jsonschema::validator(schema = r#"{"items": [{}], "additionalItems": true}"#, draft = Draft7)]
+struct EvaluateAdditionalItemsTrue;
 
 #[jsonschema::validator(schema = r#"{"items": [{}, {}], "additionalItems": {"type": "string"}}"#, draft = Draft201909)]
 struct EvaluateTupleDraft201909;
@@ -10858,6 +10872,8 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateAdditionalFalse::evaluate, serde_json::json!({"additionalProperties": false}), None, Draft::Draft202012 ; "additional_false")]
 #[test_case(EvaluateAdditionalEmpty::evaluate, serde_json::json!({"additionalProperties": {}}), None, Draft::Draft202012 ; "additional_empty")]
 #[test_case(EvaluateAdditionalTrue::evaluate, serde_json::json!({"properties": {"b": {}, "a": {"type": "integer"}}, "additionalProperties": true}), None, Draft::Draft202012 ; "additional_true")]
+#[test_case(EvaluateAdditionalTrueBesidePatterns::evaluate, serde_json::json!({"properties": {"a": {"type": "integer"}}, "patternProperties": {"^b": {}}, "additionalProperties": true, "required": ["a"], "not": {"required": ["x"]}}), None, Draft::Draft4 ; "additional_true_beside_patterns")]
+#[test_case(EvaluateAdditionalTrueBesideArray::evaluate, serde_json::json!({"type": "array", "minItems": 1, "items": {}, "additionalProperties": true}), None, Draft::Draft202012 ; "additional_true_beside_array")]
 #[test_case(EvaluateObjectApplicators::evaluate, serde_json::json!({"properties": {"b": {"type": "integer"}, "a": {}}, "patternProperties": {"^x": {"minLength": 2}}, "additionalProperties": {"type": "string"}}), None, Draft::Draft202012 ; "object_applicators")]
 #[test_case(EvaluateObjectApplicatorsFalse::evaluate, serde_json::json!({"properties": {"a": {}}, "patternProperties": {"^x": {}}, "additionalProperties": false}), None, Draft::Draft202012 ; "object_applicators_false")]
 #[test_case(EvaluateClosedRequired::evaluate, serde_json::json!({"properties": {"a": {}}, "required": ["a"], "additionalProperties": false}), None, Draft::Draft202012 ; "closed_required")]
@@ -10884,6 +10900,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateItemsNested::evaluate, serde_json::json!({"items": {"properties": {"a": {"type": "integer"}}}}), None, Draft::Draft202012 ; "items_nested")]
 #[test_case(EvaluateTupleDraft7::evaluate, serde_json::json!({"items": [{"type": "integer"}, {}], "additionalItems": {"type": "string"}}), None, Draft::Draft7 ; "tuple_draft7")]
 #[test_case(EvaluateAdditionalItemsFalse::evaluate, serde_json::json!({"items": [{}], "additionalItems": false}), None, Draft::Draft7 ; "additional_items_false")]
+#[test_case(EvaluateAdditionalItemsTrue::evaluate, serde_json::json!({"items": [{}], "additionalItems": true}), None, Draft::Draft7 ; "additional_items_true")]
 #[test_case(EvaluateTupleDraft201909::evaluate, serde_json::json!({"items": [{}, {}], "additionalItems": {"type": "string"}}), None, Draft::Draft201909 ; "tuple_draft2019")]
 #[test_case(EvaluateAdditionalItemsIgnored::evaluate, serde_json::json!({"items": {"type": "integer"}, "additionalItems": false}), None, Draft::Draft7 ; "additional_items_ignored")]
 #[test_case(EvaluateAdditionalItemsWithoutItems::evaluate, serde_json::json!({"additionalItems": {"$id": "http://example.com/tail", "$ref": "#/$defs/s", "$defs": {"s": {"type": "string"}}}}), None, Draft::Draft202012 ; "additional_items_without_items")]

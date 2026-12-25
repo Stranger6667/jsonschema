@@ -146,7 +146,7 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
 
 #[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is a number is not listed as a name"; "number as name")]
 #[test_case(Draft::Draft202012, &json!({"if": {"title": "T"}}), &json!(1), "`if` without `then` and `else` has no unit"; "lone if")]
-#[test_case(Draft::Draft202012, &json!({"additionalProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "true subschema")]
+#[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "unevaluated properties true")]
 #[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]
 #[test_case(Draft::Draft202012, &json!({"unevaluatedItems": {}}), &json!([1]), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated items")]
 #[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "min contains")]
@@ -172,6 +172,8 @@ fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason
 #[test_case(BASE_URI, &json!({"properties": {"+1": {"properties": {"01": {"type": "string"}}}}}), &json!({"+1": {"01": 1}}), &[]; "names with a leading zero or plus")]
 #[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[ProblemKind::WrongLocation]; "long reference chain into an embedded resource")]
 #[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "unfinished match")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"additionalProperties": true, "properties": {"x": {}}, "patternProperties": {"^y": {}}, "required": ["w"]}}}), &json!({"x": 1, "y": 1, "z": 1}), &[]; "additional properties true through a reference")]
+#[test_case(BASE_URI, &json!({"items": true, "prefixItems": [{}], "minItems": 3}), &json!([1, 2]), &[]; "items true")]
 #[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under not")]
 #[test_case(BASE_URI, &json!({"contains": {"pattern": "(?<=ab)c"}}), &json!(["abc"]), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under contains")]
 fn location_problems_outside_the_suite(

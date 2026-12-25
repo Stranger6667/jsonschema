@@ -64,6 +64,7 @@
     },
     {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"},
     {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"},
-    {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "not": {"$ref": "#/$defs/node"}}
+    {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "not": {"$ref": "#/$defs/node"}},
+    {"properties": {"a": {}, "b": {}}, "additionalProperties": true}
   ]
 }

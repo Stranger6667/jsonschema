@@ -213,6 +213,7 @@ pub(crate) fn reference<'a, F: Json>(
         ctx,
         vec![(builtin.into(), validator)],
         None,
+        Vec::new(),
         None,
     )))
 }

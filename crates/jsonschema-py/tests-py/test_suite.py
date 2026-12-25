@@ -244,3 +244,11 @@ def test_codegen_evaluate_not_with_an_instance_of_many_levels(innermost, expecte
         instance = {"foo": instance}
     flat, _ = json.loads(jsonschema_testsuite_pyo3.evaluate(schema_key(schema), instance))
     assert flat["valid"] is expected
+
+
+def test_codegen_evaluate_order_of_declared_properties():
+    schema = {"properties": {"a": {}, "b": {}}, "additionalProperties": True}
+    instance = dict.fromkeys("edcba", 1)
+    generated = json.loads(jsonschema_testsuite_pyo3.evaluate(schema_key(schema), instance))
+    evaluation = jsonschema_rs.evaluate(schema, instance)
+    assert generated == [evaluation.list(), evaluation.hierarchical()]

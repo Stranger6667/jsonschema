@@ -1,6 +1,6 @@
 //! `additionalProperties` fused with `properties` and `patternProperties`: one validator per
 //! combination.
-use super::required;
+use super::{pattern_properties::invalid_regex, required, unevaluated_properties::Patterns};
 use crate::{
     compiler,
     error::ValidationError,
@@ -14,14 +14,14 @@ use crate::{
     paths::{LazyLocation, Location, RefTracker},
     properties::{
         are_properties_valid, compile_big_map, compile_property_patterns, compile_small_map,
-        BigValidatorsMap, PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap,
+        BigValidatorsMap, NameSet, PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap,
         HASHMAP_THRESHOLD,
     },
     regex::RegexEngine,
     types::JsonType,
     unfinished_matches::MatchSite,
     validator::{EvaluationResult, Validate, ValidationContext},
-    Json, LazyInstance, Node, Object, SerdeJson,
+    Json, LazyInstance, Node, Object,
 };
 use ahash::AHashMap;
 use referencing::Vocabulary;
@@ -206,23 +206,86 @@ impl ObjectUnits {
     }
 }
 
-/// `additionalProperties` as a schema, without `properties` or `patternProperties`.
-pub(crate) struct AdditionalPropertiesValidator<F: Json = SerdeJson> {
-    node: SchemaNode<F>,
+/// The members that `properties` and `patternProperties` beside `additionalProperties` apply to.
+trait Declared: Send + Sync + 'static {
+    fn has(
+        &self,
+        name: &str,
+        ctx: &mut ValidationContext,
+        site: impl Fn(&Location) -> MatchSite,
+    ) -> bool;
 }
-impl AdditionalPropertiesValidator {
+
+/// Without `properties` or `patternProperties`.
+struct NoneDeclared;
+
+impl Declared for NoneDeclared {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
+    fn has(&self, _: &str, _: &mut ValidationContext, _: impl Fn(&Location) -> MatchSite) -> bool {
+        false
+    }
+}
+
+struct DeclaredBeside {
+    names: NameSet,
+    patterns: Patterns,
+}
+
+impl DeclaredBeside {
+    fn new<F: Json>(
+        ctx: &compiler::Context<F>,
+        parent: &Map<String, Value>,
+    ) -> Result<Self, ValidationError<'static>> {
+        let names = match parent.get("properties") {
+            Some(Value::Object(properties)) => NameSet::new(properties.keys().map(String::as_str)),
+            _ => NameSet::default(),
+        };
+        let mut patterns = Patterns::default();
+        if let Some(Value::Object(subschemas)) = parent.get("patternProperties") {
+            let ctx = ctx.new_at_location("patternProperties");
+            for pattern in subschemas.keys() {
+                let ctx = ctx.new_at_location(pattern.as_str());
+                patterns
+                    .push(&ctx, pattern)
+                    .map_err(|()| invalid_regex(&ctx, pattern).to_owned())?;
+            }
+        }
+        Ok(DeclaredBeside { names, patterns })
+    }
+}
+
+impl Declared for DeclaredBeside {
+    fn has(
+        &self,
+        name: &str,
+        ctx: &mut ValidationContext,
+        site: impl Fn(&Location) -> MatchSite,
+    ) -> bool {
+        self.names.contains(name) || self.patterns.is_match(name, ctx, site)
+    }
+}
+
+/// `additionalProperties` as a schema that does not check `properties` or `patternProperties`.
+/// Beside them the schema is `true`, so only `evaluate` tells their members apart.
+struct AdditionalPropertiesValidator<F: Json, D = NoneDeclared> {
+    node: SchemaNode<F>,
+    declared: D,
+}
+impl<F: Json, D: Declared> AdditionalPropertiesValidator<F, D> {
+    #[inline]
+    fn compile<'a>(
         schema: &'a Value,
         ctx: &compiler::Context<F>,
+        declared: D,
     ) -> CompilationResult<'a, F> {
         let ctx = ctx.new_at_location("additionalProperties");
         Ok(Box::new(AdditionalPropertiesValidator {
             node: compiler::compile(&ctx, ctx.as_resource_ref(schema))?,
+            declared,
         }))
     }
 }
-impl<F: Json> Validate<F> for AdditionalPropertiesValidator<F> {
+impl<F: Json, D: Declared> Validate<F> for AdditionalPropertiesValidator<F, D> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
             let mut values = object.members();
@@ -280,21 +343,21 @@ impl<F: Json> Validate<F> for AdditionalPropertiesValidator<F> {
     ) -> EvaluationResult {
         if let Some(object) = instance.as_object() {
             let mut children = ChildList::default();
+            let mut names = Vec::new();
             for (name, value) in object.members() {
-                let child = self.node.evaluate_instance_below(
-                    &value,
-                    &location.push(name.as_ref()),
-                    tracker,
-                    ctx,
-                );
+                let name = name.as_ref();
+                let site = |pattern: &Location| MatchSite::located(pattern, tracker, location);
+                if self.declared.has(name, ctx, site) {
+                    continue;
+                }
+                let child =
+                    self.node
+                        .evaluate_instance_below(&value, &location.push(name), tracker, ctx);
                 children.push(ctx.arena(), child);
+                names.push(Value::String(name.to_owned()));
             }
             let mut result = EvaluationResult::from_children(children);
-            let annotated_props = object
-                .members()
-                .map(|(name, _)| serde_json::Value::String(name.as_ref().to_owned()))
-                .collect();
-            result.annotate(Annotations::new(serde_json::Value::Array(annotated_props)));
+            result.annotate(Annotations::new(Value::Array(names)));
             result
         } else {
             EvaluationResult::valid_empty()
@@ -1482,9 +1545,6 @@ fn compile_with_patterns<'a, R, F: Json>(
 where
     R: PropertyPattern + 'static,
 {
-    if let Value::Bool(true) = schema {
-        return None; // "additionalProperties" are "true" by default
-    }
     let properties = match properties {
         Some(Value::Object(map)) => Some(map),
         Some(properties) => {
@@ -1514,6 +1574,12 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
+    if *schema == Value::Bool(true) {
+        let declared = try_compile!(DeclaredBeside::new(ctx, parent));
+        return Some(AdditionalPropertiesValidator::compile(
+            schema, ctx, declared,
+        ));
+    }
     let properties = parent.get("properties");
     if let Some(patterns) = parent.get("patternProperties") {
         if let Value::Object(obj) = patterns {
@@ -1544,7 +1610,6 @@ pub(crate) fn compile<'a, F: Json>(
         }
     } else {
         match schema {
-            Value::Bool(true) => None, // "additionalProperties" are "true" by default
             Value::Bool(false) => {
                 if let Some(properties) = properties {
                     // Fuse `required`, which compiles under the validation vocabulary only
@@ -1599,7 +1664,11 @@ pub(crate) fn compile<'a, F: Json>(
                 if let Some(properties) = properties {
                     Some(compile_with_properties(ctx, properties, schema))
                 } else {
-                    Some(AdditionalPropertiesValidator::compile(schema, ctx))
+                    Some(AdditionalPropertiesValidator::compile(
+                        schema,
+                        ctx,
+                        NoneDeclared,
+                    ))
                 }
             }
         }
@@ -1609,10 +1678,23 @@ pub(crate) fn compile<'a, F: Json>(
 #[cfg(test)]
 mod tests {
     use crate::{
-        error::ValidationErrorKind, properties::HASHMAP_THRESHOLD, tests_util, PatternOptions,
+        error::ValidationErrorKind, properties::HASHMAP_THRESHOLD, tests_util, Keyword,
+        PatternOptions, ValidationError,
     };
     use serde_json::{json, Map, Value};
     use test_case::test_case;
+
+    struct Accepting;
+
+    impl<'i> Keyword<'i> for Accepting {
+        fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+            Ok(())
+        }
+
+        fn is_valid(&self, _: &'i Value) -> bool {
+            true
+        }
+    }
 
     // `required` with one name is checked by the `additionalProperties: false` walk for `is_valid`
     #[test_case(&json!({}), &[("/required", "\"a\" is a required property")]; "missing")]
@@ -2532,6 +2614,31 @@ mod tests {
         assert!(!validator.is_valid(&json!({"abc": "x"})));
     }
 
+    // The built-in `patternProperties` reports the match before `additionalProperties` gets to it
+    #[test_case(false; "built_in_pattern_properties")]
+    #[test_case(true; "custom_pattern_properties")]
+    fn evaluates_true_as_the_empty_schema_after_an_unfinished_match(is_custom: bool) {
+        let [actual, expected] = [json!(true), json!({})].map(|additional| {
+            let mut options = crate::options()
+                .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1));
+            if is_custom {
+                options =
+                    options.with_keyword("patternProperties", |_, _, _| Ok(Box::new(Accepting)));
+            }
+            let validator = options
+                .build(&json!({
+                    "patternProperties": {"(?<=ab)c": {}},
+                    "additionalProperties": additional,
+                }))
+                .expect("Invalid schema");
+            let instance = json!({"abc": 1, "d": 2});
+            let output = serde_json::to_value(validator.evaluate(&instance).hierarchical())
+                .expect("hierarchical output");
+            (validator.is_valid(&instance), output)
+        });
+        assert_eq!(actual, expected);
+    }
+
     #[test_case(&json!({"additionalProperties": 5}), "5 is not of types \"boolean\", \"object\"", "/additionalProperties"; "not schema")]
     #[test_case(&json!({"patternProperties": 5, "additionalProperties": false}), "5 is not of type \"object\"", "/patternProperties"; "pattern properties not object")]
     #[test_case(&json!({"properties": 5, "patternProperties": {"a": {}}, "additionalProperties": false}), "Unexpected type", "/properties"; "properties not object with patterns and false")]
@@ -2662,6 +2769,83 @@ mod tests {
         &json!({"additionalProperties": false}),
         &json!({}),
         &[" @ ok", "  /additionalProperties @ ok"] ; "false alone on an empty object"
+    )]
+    #[test_case(
+        &json!({"additionalProperties": true}),
+        &json!({"a": 1, "b": 2}),
+        &[
+            " @ ok",
+            "  /additionalProperties @ ok ann=[\"a\",\"b\"]",
+            "    /additionalProperties @/a ok",
+            "    /additionalProperties @/b ok",
+        ] ; "true alone"
+    )]
+    #[test_case(
+        &json!({"properties": {"a": {}}, "additionalProperties": true}),
+        &json!(5),
+        &[" @ ok", "  /properties @ ok", "  /additionalProperties @ ok"] ; "properties and true on a non-object"
+    )]
+    #[test_case(
+        &json!({"properties": {"a": {}}, "additionalProperties": true}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /properties @ ok ann=[\"a\"]",
+            "    /properties/a @/a ok",
+            "  /additionalProperties @ ok ann=[]",
+        ] ; "properties and true without an extra member"
+    )]
+    #[test_case(
+        &json!({"patternProperties": {"^b": {}, "^c+$": {}}, "additionalProperties": true}),
+        &json!({"a": 1, "bb": 2, "cc": 3}),
+        &[
+            " @ ok",
+            "  /patternProperties @ ok ann=[\"bb\",\"cc\"]",
+            "    /patternProperties/^b @/bb ok",
+            "    /patternProperties/^c+$ @/cc ok",
+            "  /additionalProperties @ ok ann=[\"a\"]",
+            "    /additionalProperties @/a ok",
+        ] ; "patterns and true"
+    )]
+    #[test_case(
+        &json!({"type": "object", "properties": {"a": {}}, "patternProperties": {"^b": {}}, "additionalProperties": true, "required": ["z"], "not": {"required": ["x"]}}),
+        &json!({"a": 1, "bb": 2, "c": 3}),
+        &[
+            " @ FAIL",
+            "  /type @ ok",
+            "  /required @ FAIL err=required",
+            "  /properties @ ok ann=[\"a\"]",
+            "    /properties/a @/a ok",
+            "  /patternProperties @ ok ann=[\"bb\"]",
+            "    /patternProperties/^b @/bb ok",
+            "  /additionalProperties @ ok ann=[\"c\"]",
+            "    /additionalProperties @/c ok",
+            "  /not @ ok",
+        ] ; "properties, patterns and true between other keywords"
+    )]
+    #[test_case(
+        &json!({"type": "array", "minItems": 1, "items": {}, "additionalProperties": true, "propertyNames": true}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /type @ ok",
+            "  /minItems @ ok",
+            "  /additionalProperties @ ok",
+            "  /propertyNames @ ok",
+            "  /items @ ok ann=true",
+            "    /items @/0 ok",
+        ] ; "true beside a checked array"
+    )]
+    #[test_case(
+        &json!({"items": true, "propertyNames": true, "required": []}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /required @ ok",
+            "  /propertyNames @ ok",
+            "  /items @ ok ann=true",
+            "    /items @/0 ok",
+        ] ; "several keywords with true"
     )]
     fn fused_evaluate_reports_each_keyword(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);

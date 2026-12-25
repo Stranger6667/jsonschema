@@ -9,7 +9,8 @@ use crate::{
 };
 use referencing::Uri;
 use std::{
-    fmt,
+    fmt, iter,
+    ops::Range,
     sync::{
         atomic::{AtomicU8, Ordering},
         Arc, OnceLock, Weak,
@@ -29,7 +30,7 @@ struct SchemaNodeInner<F: Json> {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<SchemaNodeInner<SerdeJson>>() == 128);
+const _: () = assert!(std::mem::size_of::<SchemaNodeInner<SerdeJson>>() == 120);
 
 /// How `$ref`s keep the results of their target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -160,7 +161,7 @@ enum NodeValidators<F: Json> {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<NodeValidators<SerdeJson>>() == 72);
+const _: () = assert!(std::mem::size_of::<NodeValidators<SerdeJson>>() == 64);
 
 impl<F: Json> NodeValidators<F> {
     #[allow(clippy::inline_always)]
@@ -200,7 +201,22 @@ struct KeywordValidators<F: Json> {
     /// Per-validator data only error and evaluation paths read, kept apart so `is_valid` walks
     /// densely packed validators.
     metadata: Vec<KeywordMetadata>,
+    unlisted: Option<Box<UnlistedKeywords<F>>>,
+}
+
+/// Keywords without an entry in `validators`, which `evaluate` reports with their own units.
+struct UnlistedKeywords<F: Json> {
     absorbed: Option<AbsorbedUnits>,
+    /// In priority order.
+    evaluate_only: Vec<EvaluateOnlyKeyword<F>>,
+}
+
+/// A keyword that accepts every instance, so only `evaluate` runs it.
+struct EvaluateOnlyKeyword<F: Json> {
+    /// How many of the node's validators run before it.
+    position: usize,
+    entry: KeywordValidator<F>,
+    metadata: KeywordMetadata,
 }
 
 /// Keywords a fused validator checks on its own. `evaluate` reports them as their own units, so
@@ -275,6 +291,15 @@ impl<F: Json> EntryParts<'_, F> {
 }
 
 impl KeywordMetadata {
+    fn new(keyword: Keyword) -> Self {
+        KeywordMetadata {
+            keyword,
+            location: OnceLock::new(),
+            absolute_location: OnceLock::new(),
+            schema_location: OnceLock::new(),
+        }
+    }
+
     fn location(&self, node: &Location) -> &Location {
         self.location.get_or_init(|| node.join(&self.keyword))
     }
@@ -306,6 +331,45 @@ impl KeywordMetadata {
             validator: &entry.validator,
             reports_units: entry.reports_units,
         }
+    }
+}
+
+impl<F: Json> UnlistedKeywords<F> {
+    /// Places the keywords among the sorted `validators`; `None` without any.
+    fn new(
+        absorbed: Option<Arc<AbsorbedKeywords>>,
+        mut evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
+        validators: &[(Keyword, BoxedValidator<F>)],
+    ) -> Option<Box<Self>> {
+        if absorbed.is_none() && evaluate_only.is_empty() {
+            return None;
+        }
+        let position = |keyword: &Keyword| {
+            let priority = crate::keywords::keyword_priority(keyword);
+            validators.partition_point(|(keyword, _)| {
+                crate::keywords::keyword_priority(keyword) < priority
+            })
+        };
+        evaluate_only.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
+        Some(Box::new(UnlistedKeywords {
+            absorbed: absorbed.map(|keywords| AbsorbedUnits {
+                keywords,
+                // Nothing sorts between `minItems` and `maxItems`, and nothing before `type`.
+                counts_at: position(&BuiltinKeyword::MinItems.into()),
+            }),
+            evaluate_only: evaluate_only
+                .into_iter()
+                .map(|(keyword, validator)| EvaluateOnlyKeyword {
+                    position: position(&keyword),
+                    entry: KeywordValidator {
+                        validator,
+                        is_leaf: false,
+                        reports_units: false,
+                    },
+                    metadata: KeywordMetadata::new(keyword),
+                })
+                .collect(),
+        }))
     }
 }
 
@@ -986,11 +1050,13 @@ impl<F: Json> SchemaNode<F> {
         }
     }
 
-    /// `absorbed` holds the keywords a fused validator in `validators` checks on its own.
+    /// `absorbed` holds the keywords a fused validator in `validators` checks on its own, and
+    /// `evaluate_only` those that accept every instance.
     pub(crate) fn from_keywords<V>(
         ctx: &Context<'_, F>,
         mut validators: V,
         absorbed: Option<Arc<AbsorbedKeywords>>,
+        evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
         unmatched_keywords: Option<Annotations>,
     ) -> SchemaNode<F>
     where
@@ -1002,16 +1068,7 @@ impl<F: Json> SchemaNode<F> {
         // This enables "fail fast" by running cheap validators (type, const)
         // before expensive ones (allOf, $ref).
         sorted.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
-        let absorbed = absorbed.map(|keywords| {
-            // Nothing sorts between `minItems` and `maxItems`, and nothing before `type`.
-            let priority = crate::keywords::keyword_priority(&BuiltinKeyword::MinItems.into());
-            AbsorbedUnits {
-                keywords,
-                counts_at: sorted.partition_point(|(keyword, _)| {
-                    crate::keywords::keyword_priority(keyword) < priority
-                }),
-            }
-        });
+        let unlisted = UnlistedKeywords::new(absorbed, evaluate_only, sorted);
         let count = sorted.len();
 
         let mut metadata = Vec::with_capacity(count);
@@ -1033,12 +1090,7 @@ impl<F: Json> SchemaNode<F> {
                         | crate::keywords::BuiltinKeyword::ContentMediaType
                 )
             ) && validator.reports_units();
-            metadata.push(KeywordMetadata {
-                keyword,
-                location: OnceLock::new(),
-                absolute_location: OnceLock::new(),
-                schema_location: OnceLock::new(),
-            });
+            metadata.push(KeywordMetadata::new(keyword));
             KeywordValidator {
                 validator,
                 is_leaf,
@@ -1064,7 +1116,7 @@ impl<F: Json> SchemaNode<F> {
                     unmatched_keywords,
                     validators,
                     metadata,
-                    absorbed,
+                    unlisted,
                 }),
                 absolute_base: ctx.deferred_absolute_location(),
                 schema_location: OnceLock::new(),
@@ -1191,59 +1243,87 @@ impl<F: Json> SchemaNode<F> {
         Self::keyword_result(children, invalid, annotations)
     }
 
-    /// Evaluates the node's keywords, reporting `absorbed` beside them in priority order.
+    /// Evaluates the node's keywords, reporting `unlisted` beside them in priority order.
     ///
     /// Kept out of line so the common path in `evaluate_at` compiles as without it.
     #[allow(clippy::too_many_arguments)]
     #[inline(never)]
-    fn evaluate_with_absorbed(
+    fn evaluate_with_unlisted(
+        &self,
         instance: &F::Node<'_>,
         location: &LazyLocation,
         instance_loc: InstancePosition,
         tracker: Option<&RefTracker>,
-        validators: &[KeywordValidator<F>],
-        metadata: &[KeywordMetadata],
-        node_location: &Location,
-        absolute_base: Option<&DeferredAbsoluteLocation>,
-        absorbed: &AbsorbedUnits,
-        annotations: Option<Annotations>,
+        keywords: &KeywordValidators<F>,
+        unlisted: &UnlistedKeywords<F>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        let count = instance.as_array().map(|array| array.len() as u64);
-        let keywords = &*absorbed.keywords;
+        let absolute_base = self.inner.absolute_base.as_ref();
+        let validators = keywords.validators.as_slice();
+        let parts = |range: Range<usize>| {
+            keywords.metadata[range.clone()]
+                .iter()
+                .zip(&validators[range])
+                .map(|(m, v)| m.parts(&self.location, v, absolute_base))
+        };
         let mut children = ChildList::default();
-        let node =
-            keywords.evaluate_type::<F>(instance, count.is_some(), instance_loc, tracker, ctx);
-        children.push(ctx.arena(), node);
-        let (before, after) = validators.split_at(absorbed.counts_at);
-        let (metadata_before, metadata_after) = metadata.split_at(absorbed.counts_at);
+        let mut start = 0;
+        if let Some(absorbed) = &unlisted.absorbed {
+            let count = instance.as_array().map(|array| array.len() as u64);
+            let node = absorbed.keywords.evaluate_type::<F>(
+                instance,
+                count.is_some(),
+                instance_loc,
+                tracker,
+                ctx,
+            );
+            children.push(ctx.arena(), node);
+            Self::push_subschemas(
+                instance,
+                location,
+                instance_loc,
+                tracker,
+                parts(0..absorbed.counts_at),
+                &mut children,
+                ctx,
+            );
+            absorbed.keywords.evaluate_counts::<F>(
+                instance,
+                count,
+                instance_loc,
+                tracker,
+                ctx,
+                &mut children,
+            );
+            start = absorbed.counts_at;
+        }
+        // Each sorts after `maxItems`
+        for keyword in &unlisted.evaluate_only {
+            let unit = keyword
+                .metadata
+                .parts(&self.location, &keyword.entry, absolute_base);
+            Self::push_subschemas(
+                instance,
+                location,
+                instance_loc,
+                tracker,
+                parts(start..keyword.position).chain(iter::once(unit)),
+                &mut children,
+                ctx,
+            );
+            start = keyword.position;
+        }
         Self::push_subschemas(
             instance,
             location,
             instance_loc,
             tracker,
-            metadata_before
-                .iter()
-                .zip(before)
-                .map(|(m, v)| m.parts(node_location, v, absolute_base)),
-            &mut children,
-            ctx,
-        );
-        keywords.evaluate_counts::<F>(instance, count, instance_loc, tracker, ctx, &mut children);
-        Self::push_subschemas(
-            instance,
-            location,
-            instance_loc,
-            tracker,
-            metadata_after
-                .iter()
-                .zip(after)
-                .map(|(m, v)| m.parts(node_location, v, absolute_base)),
+            parts(start..validators.len()),
             &mut children,
             ctx,
         );
         let invalid = !children.all_valid();
-        Self::keyword_result(children, invalid, annotations)
+        Self::keyword_result(children, invalid, keywords.unmatched_keywords.clone())
     }
 
     fn keyword_result(
@@ -1595,43 +1675,31 @@ impl<F: Json> SchemaNode<F> {
                 }
             }
             NodeValidators::Keyword(kvals) => {
-                let KeywordValidators {
-                    ref unmatched_keywords,
-                    ref validators,
-                    ref metadata,
-                    ref absorbed,
-                } = *kvals;
-                let validators = validators.as_slice();
-                let absolute_base = self.inner.absolute_base.as_ref();
-                let annotations: Option<Annotations> = unmatched_keywords.clone();
-                if let Some(absorbed) = absorbed {
-                    Self::evaluate_with_absorbed(
+                if let Some(unlisted) = &kvals.unlisted {
+                    return self.evaluate_with_unlisted(
                         instance,
                         location,
                         instance_loc,
                         tracker,
-                        validators,
-                        metadata,
-                        &self.location,
-                        absolute_base,
-                        absorbed,
-                        annotations,
+                        kvals,
+                        unlisted,
                         ctx,
-                    )
-                } else {
-                    Self::evaluate_subschemas(
-                        instance,
-                        location,
-                        instance_loc,
-                        tracker,
-                        metadata
-                            .iter()
-                            .zip(validators)
-                            .map(|(m, v)| m.parts(&self.location, v, absolute_base)),
-                        annotations,
-                        ctx,
-                    )
+                    );
                 }
+                let absolute_base = self.inner.absolute_base.as_ref();
+                Self::evaluate_subschemas(
+                    instance,
+                    location,
+                    instance_loc,
+                    tracker,
+                    kvals
+                        .metadata
+                        .iter()
+                        .zip(kvals.validators.as_slice())
+                        .map(|(m, v)| m.parts(&self.location, v, absolute_base)),
+                    kvals.unmatched_keywords.clone(),
+                    ctx,
+                )
             }
         }
     }

@@ -183,15 +183,12 @@ pub(crate) fn compile<'a, F: Json>(
                 let kctx = ctx.new_at_location("additionalItems");
                 let items_count = items.len();
                 match schema {
-                    Value::Object(_) => Some(AdditionalItemsObjectValidator::compile(
-                        &kctx,
-                        schema,
-                        items_count,
-                    )),
+                    Value::Object(_) | Value::Bool(true) => Some(
+                        AdditionalItemsObjectValidator::compile(&kctx, schema, items_count),
+                    ),
                     Value::Bool(false) => {
                         Some(AdditionalItemsBooleanValidator::compile(&kctx, items_count))
                     }
-                    Value::Bool(true) => None,
                     // Anything else is not a schema; fail the build like `additionalProperties`.
                     _ => {
                         let location = kctx.location().clone();
@@ -264,6 +261,17 @@ mod tests {
         &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{}], "additionalItems": false}),
         &json!([]),
         &[" @ ok", "  /items @ ok", "  /additionalItems @ ok ann=false"] ; "empty array"
+    )]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{}], "additionalItems": true}),
+        &json!([1, 2]),
+        &[
+            " @ ok",
+            "  /items @ ok ann=0",
+            "    /items/0 @/0 ok",
+            "  /additionalItems @ ok ann=true",
+            "    /additionalItems @/1 ok",
+        ] ; "true"
     )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
