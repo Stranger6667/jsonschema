@@ -1,10 +1,12 @@
+use std::collections::BTreeMap;
+
 use jsonschema::{
     canonical::{
         AlwaysValid as CoreAlwaysValid, CanonicalKind, CanonicalSchema, CanonicalView,
         CanonicalizationError, Cause as CoreCause, Containment, ContainsView as CoreContainsView,
         Distinctness, EncodedContentView as CoreEncodedContentView,
-        ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability,
-        UnknownContainmentReason, UnknownSatisfiabilityReason,
+        ObjectViolationView as CoreObjectViolationView, PreparedDocument, RawReason,
+        Satisfiability, UnknownContainmentReason, UnknownSatisfiabilityReason,
         UnsatisfiableReason as CoreUnsatisfiableReason,
     },
     JsonType,
@@ -1717,31 +1719,58 @@ fn with_canonical_options<R>(
 /// The subschemas of `schema` that accept no value, keyed by JSON Pointer, with the reason for
 /// each.
 fn find_unsatisfiable(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
-    let parsed = scan_args::<(Value,), (), (), (), _, ()>(args)?;
-    let (schema_arg,) = parsed.required;
-    let schema_value = to_schema_value(ruby, schema_arg)?;
-    with_canonical_options(ruby, parsed.keywords, |options| {
-        let prepared = catch_callback_exit(|| options.prepare(&schema_value))?
-            .map_err(|error| canonicalization_error(ruby, error))?;
+    with_prepared_document(ruby, args, |prepared| {
         let reasons = prepared
             .unsatisfiable()
             .map_err(|error| canonicalization_error(ruby, error))?;
-        let hash = ruby.hash_new();
-        for (pointer, reason) in reasons {
-            hash.aset(ruby.str_new(&pointer), reason_to_ruby(ruby, reason))?;
+        Ok(reasons_to_ruby(ruby, reasons)?.as_value())
+    })
+}
+
+/// Why the branches of an `anyOf` or `oneOf` fail, by the JSON Pointer of the branch, for each
+/// subschema of `schema` that accepts no value because of one.
+fn find_unsatisfiable_branches(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
+    with_prepared_document(ruby, args, |prepared| {
+        let subschemas = prepared
+            .unsatisfiable_branches()
+            .map_err(|error| canonicalization_error(ruby, error))?;
+        let hash = ruby.hash_new_capa(subschemas.len());
+        for (pointer, branches) in subschemas {
+            hash.aset(ruby.str_new(&pointer), reasons_to_ruby(ruby, branches)?)?;
         }
         Ok(hash.as_value())
     })
 }
 
-/// The subschemas and keywords of `schema` that accept every value.
-fn find_always_valid(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
+fn with_prepared_document(
+    ruby: &Ruby,
+    args: &[Value],
+    read: impl FnOnce(&PreparedDocument<'_>) -> Result<Value, Error>,
+) -> Result<Value, Error> {
     let parsed = scan_args::<(Value,), (), (), (), _, ()>(args)?;
     let (schema_arg,) = parsed.required;
     let schema_value = to_schema_value(ruby, schema_arg)?;
     with_canonical_options(ruby, parsed.keywords, |options| {
         let prepared = catch_callback_exit(|| options.prepare(&schema_value))?
             .map_err(|error| canonicalization_error(ruby, error))?;
+        read(&prepared)
+    })
+}
+
+fn reasons_to_ruby(
+    ruby: &Ruby,
+    reasons: BTreeMap<String, CoreUnsatisfiableReason>,
+) -> Result<RHash, Error> {
+    let hash = ruby.hash_new_capa(reasons.len());
+    for (pointer, reason) in reasons {
+        hash.aset(ruby.str_new(&pointer), reason_to_ruby(ruby, reason))?;
+    }
+    Ok(hash)
+}
+
+/// The subschemas and keywords of `schema` that accept every value.
+fn find_always_valid(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
+    with_prepared_document(ruby, args, |prepared| {
         let inner = prepared.always_valid();
         Ok(ruby.obj_wrap(AlwaysValid { inner }).as_value())
     })
@@ -2104,6 +2133,10 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         .define_singleton_method("find_always_valid", function!(find_always_valid, -1))?;
     canonical_module
         .define_singleton_method("find_unsatisfiable", function!(find_unsatisfiable, -1))?;
+    canonical_module.define_singleton_method(
+        "find_unsatisfiable_branches",
+        function!(find_unsatisfiable_branches, -1),
+    )?;
 
     let json_module = canonical_module.define_module("JSON")?;
     json_module

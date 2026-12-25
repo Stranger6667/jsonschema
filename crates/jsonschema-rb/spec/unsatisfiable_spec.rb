@@ -69,6 +69,20 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
     end
   end
 
+  it "names why each branch fails" do
+    schema = { "type" => "string", "minLength" => 5,
+               "anyOf" => [{ "type" => "integer" }, { "maxLength" => 2 }, false] }
+    branches = JSONSchema::Canonical.find_unsatisfiable_branches(schema)
+
+    expect(branches.keys).to eq([""])
+    expect(branches[""].transform_values { |reason| reason_data(reason) }).to eq(
+      "/anyOf/0" => ["conflict", [["", %w[type]], ["/anyOf/0", %w[type]]]],
+      "/anyOf/1" => ["conflict", [["", %w[type]], ["", %w[minLength]], ["/anyOf/1", %w[maxLength]]]],
+      "/anyOf/2" => ["empty", ["/anyOf/2", []]]
+    )
+    expect(reason_data(JSONSchema::Canonical.find_unsatisfiable(schema)["/anyOf/2"])).to eq("literal")
+  end
+
   it "compares causes by value" do
     schema = { "properties" => { "a" => { "type" => "string", "minLength" => 5, "maxLength" => 2 } } }
     left = JSONSchema::Canonical.find_unsatisfiable(schema)["/properties/a"].causes
@@ -134,14 +148,16 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
     expect(reason_data(reasons[""])).to eq(["conflict", [["/allOf/0", []], ["/allOf/1", %w[type]]]])
   end
 
-  it "reports a schema that fails meta-validation" do
-    expect { JSONSchema::Canonical.find_unsatisfiable({ "type" => 1 }) }
-      .to raise_error(JSONSchema::ValidationError)
-  end
+  %i[find_unsatisfiable find_unsatisfiable_branches].each do |find|
+    it "reports a schema that fails meta-validation from #{find}" do
+      expect { JSONSchema::Canonical.public_send(find, { "type" => 1 }) }
+        .to raise_error(JSONSchema::ValidationError)
+    end
 
-  it "reports a pattern past the compiled size limit" do
-    expect { JSONSchema::Canonical.find_unsatisfiable({ "type" => "string", "pattern" => "^x?.{0,100000}$" }) }
-      .to raise_error(JSONSchema::Canonical::InvalidPattern, 'invalid regular expression: "^x?.{0,100000}$"')
+    it "reports a pattern past the compiled size limit from #{find}" do
+      expect { JSONSchema::Canonical.public_send(find, { "type" => "string", "pattern" => "^x?.{0,100000}$" }) }
+        .to raise_error(JSONSchema::Canonical::InvalidPattern, 'invalid regular expression: "^x?.{0,100000}$"')
+    end
   end
 
   it "reports a reference it cannot resolve" do

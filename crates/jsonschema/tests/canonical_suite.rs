@@ -3,12 +3,35 @@
 use jsonschema::{
     canonical::{
         self, CanonicalSchema, CanonicalizationError, CanonicalizeOptions, Satisfiability,
+        UnsatisfiableReason,
     },
     Draft, Validator,
 };
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{json, Value};
 use testsuite::canonical_suite;
+
+/// With `branch` as the only one of its union, the schema at `pointer` still accepts nothing.
+fn assert_branch_fails(case: &CanonicalCase, input: &Value, pointer: &str, branch: &str) {
+    let (union, _) = branch.rsplit_once('/').expect("a branch is in a union");
+    let mut document = input.clone();
+    let only = document.pointer(branch).expect("names a branch").clone();
+    *document.pointer_mut(union).expect("names a union") = json!([only]);
+    // Another reference may lead to one of the branches taken out.
+    let Ok(selected) = case
+        .options()
+        .prepare(&document)
+        .and_then(|prepared| prepared.canonicalize_at(pointer))
+    else {
+        return;
+    };
+    assert_eq!(
+        selected.satisfiability(),
+        Satisfiability::No,
+        "case `{}`: `{branch}` reported to fail at `{pointer}` for {input}",
+        case.description
+    );
+}
 
 #[canonical_suite(path = "crates/jsonschema/tests/canonical-suite")]
 fn run_case(case: CanonicalCase) {
@@ -41,7 +64,8 @@ fn run_case(case: CanonicalCase) {
         let Ok(prepared) = case.options().prepare(input) else {
             continue;
         };
-        for pointer in prepared.unsatisfiable().expect("reports").keys() {
+        let reasons = prepared.unsatisfiable().expect("reports");
+        for pointer in reasons.keys() {
             assert_eq!(
                 prepared
                     .canonicalize_at(pointer)
@@ -51,6 +75,25 @@ fn run_case(case: CanonicalCase) {
                 "case `{}`: `{pointer}` reported empty for {input}",
                 case.description
             );
+        }
+        for (pointer, branches) in prepared.unsatisfiable_branches().expect("reports") {
+            assert!(
+                reasons.contains_key(&pointer),
+                "case `{}`: `{pointer}` has branches but no entry for {input}",
+                case.description
+            );
+            for (branch, reason) in &branches {
+                // Naming the branch itself says it accepts nothing anywhere, which it is reported for.
+                if matches!(reason, UnsatisfiableReason::Empty(cause) if cause.pointer == *branch && cause.keywords.is_empty())
+                {
+                    assert!(
+                        reasons.contains_key(branch),
+                        "case `{}`: `{branch}` has no entry for {input}",
+                        case.description
+                    );
+                }
+                assert_branch_fails(&case, input, &pointer, branch);
+            }
         }
     }
 

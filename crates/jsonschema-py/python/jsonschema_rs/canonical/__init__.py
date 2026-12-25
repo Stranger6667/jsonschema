@@ -38,6 +38,7 @@ Cause = _canonical.Cause
 UnsatisfiableReason = _canonical.UnsatisfiableReason
 find_always_valid = _canonical.find_always_valid
 find_unsatisfiable = _canonical.find_unsatisfiable
+find_unsatisfiable_branches = _canonical.find_unsatisfiable_branches
 
 CanonicalViewType = (
     TrueView
@@ -141,6 +142,7 @@ __all__ = [
     "UnsupportedResult",
     "find_always_valid",
     "find_unsatisfiable",
+    "find_unsatisfiable_branches",
     "json",
     "schema",
 ]

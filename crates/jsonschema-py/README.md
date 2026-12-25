@@ -576,6 +576,22 @@ assert "/properties/name" not in reasons
 
 A reason is `Literal` (written as `false`), `Empty` (one part accepts nothing by itself) or `Conflict` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `RAW` document reports nothing.
 
+`find_unsatisfiable_branches` gives the reason each branch of an `anyOf` or `oneOf` fails, by its pointer:
+
+```python
+from jsonschema_rs.canonical import find_unsatisfiable_branches
+
+branches = find_unsatisfiable_branches({
+    "type": "string",
+    "anyOf": [{"type": "integer"}, {"type": "null"}],
+})[""]
+
+assert [(cause.pointer, cause.keywords) for cause in branches["/anyOf/0"].causes] == [
+    ("", ["type"]),
+    ("/anyOf/0", ["type"]),
+]
+```
+
 ### Finding what accepts every value
 
 `find_always_valid` walks a whole document and collects the pointers of the subschemas and of the keywords that reject no value:

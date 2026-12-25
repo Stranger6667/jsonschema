@@ -6,6 +6,7 @@
 
 - `canonical.StringView.encoded_contents` for the media types a string must have once decoded from its `contentEncoding`.
 - `canonical.find_always_valid` for finding the subschemas and keywords of a document that accept every value.
+- `canonical.find_unsatisfiable_branches` for why each branch of an `anyOf` or `oneOf` accepts no value.
 - `registry` argument in `validator_cls_for`.
 
 ### Changed

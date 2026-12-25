@@ -451,6 +451,17 @@ reasons.key?("/properties/name")
 
 A reason is a `LiteralReason` (written as `false`), an `EmptyReason` (one part accepts nothing by itself) or a `ConflictReason` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `:raw` document reports nothing.
 
+`find_unsatisfiable_branches` gives the reason each branch of an `anyOf` or `oneOf` fails, by its pointer:
+
+```ruby
+branches = JSONSchema::Canonical.find_unsatisfiable_branches(
+  { "type" => "string", "anyOf" => [{ "type" => "integer" }, { "type" => "null" }] }
+)[""]
+
+branches["/anyOf/0"].causes.map { |cause| [cause.pointer, cause.keywords] }
+# => [["", ["type"]], ["/anyOf/0", ["type"]]]
+```
+
 ### Finding what accepts every value
 
 `JSONSchema::Canonical.find_always_valid` walks a whole document and collects the pointers of the subschemas and of the keywords that reject no value:

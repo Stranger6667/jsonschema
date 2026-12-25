@@ -483,6 +483,32 @@ def find_unsatisfiable(
     """
     ...
 
+def find_unsatisfiable_branches(
+    schema: bool | dict[str, Any],
+    /,
+    *,
+    draft: int | None = None,
+    validate_formats: bool | None = None,
+    ignore_unknown_formats: bool | None = None,
+    pattern_options: PatternOptionsType | None = None,
+    retriever: RetrieverProtocol | None = None,
+    registry: Registry | None = None,
+    base_uri: str | None = None,
+    offline: bool | None = None,
+) -> dict[str, dict[str, UnsatisfiableReason]]:
+    """Find why each branch of an ``anyOf`` or ``oneOf`` accepts no value.
+
+    Maps the JSON Pointer of each subschema that accepts no value because of one to the reasons its
+    branches fail, by the pointer of the branch.
+
+    ``Empty`` naming the branch itself means the branch accepts no value anywhere and
+    :func:`find_unsatisfiable` reports it too. A branch left out is not proven to fail.
+
+    Raises :class:`ValidationError` when the schema fails meta-schema validation and
+    :class:`CanonicalizationError` when the root is not a boolean or an object.
+    """
+    ...
+
 CanonicalViewType: TypeAlias = (
     TrueView
     | FalseView
@@ -566,6 +592,7 @@ __all__ = [
     "UnsupportedResult",
     "find_always_valid",
     "find_unsatisfiable",
+    "find_unsatisfiable_branches",
     "json",
     "schema",
 ]

@@ -1036,13 +1036,67 @@ pub(crate) fn find_unsatisfiable(
         .map_err(|error| canonicalization_error(schema.py(), error))?;
     prepared
         .unsatisfiable()
-        .map(|reasons| {
-            reasons
+        .map(reasons_to_python)
+        .map_err(|error| canonicalization_error(schema.py(), error))
+}
+
+/// find_unsatisfiable_branches(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+///
+/// Find why each branch of an ``anyOf`` or ``oneOf`` accepts no value.
+///
+/// Maps the JSON Pointer of each subschema that accepts no value because of one to the reasons its
+/// branches fail, by the pointer of the branch.
+///
+/// A branch left out is not proven to fail.
+///
+/// Raises :class:`ValidationError` when the schema fails meta-schema validation and
+/// :class:`CanonicalizationError` when the root is not a boolean or an object.
+#[pyfunction]
+#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+pub(crate) fn find_unsatisfiable_branches(
+    schema: &Bound<'_, PyAny>,
+    draft: Option<u8>,
+    validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
+    pattern_options: Option<&Bound<'_, PyAny>>,
+    retriever: Option<&Bound<'_, PyAny>>,
+    registry: Option<&crate::registry::Registry>,
+    base_uri: Option<String>,
+    offline: Option<bool>,
+) -> PyResult<BTreeMap<String, BTreeMap<String, PyUnsatisfiableReason>>> {
+    let schema_value = crate::ser::to_value(schema)?;
+    let options = build_options(
+        schema.py(),
+        draft,
+        validate_formats,
+        ignore_unknown_formats,
+        pattern_options,
+        retriever,
+        registry,
+        base_uri,
+        offline,
+    )?;
+    let prepared = options
+        .prepare(&schema_value)
+        .map_err(|error| canonicalization_error(schema.py(), error))?;
+    prepared
+        .unsatisfiable_branches()
+        .map(|subschemas| {
+            subschemas
                 .into_iter()
-                .map(|(pointer, reason)| (pointer, reason.into()))
+                .map(|(pointer, branches)| (pointer, reasons_to_python(branches)))
                 .collect()
         })
         .map_err(|error| canonicalization_error(schema.py(), error))
+}
+
+fn reasons_to_python(
+    reasons: BTreeMap<String, UnsatisfiableReason>,
+) -> BTreeMap<String, PyUnsatisfiableReason> {
+    reasons
+        .into_iter()
+        .map(|(pointer, reason)| (pointer, reason.into()))
+        .collect()
 }
 
 /// find_always_valid(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
@@ -1198,6 +1252,10 @@ pub(crate) fn init_module(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRes
     )?)?;
     canonical_module.add_function(pyo3::wrap_pyfunction!(
         find_unsatisfiable,
+        &canonical_module
+    )?)?;
+    canonical_module.add_function(pyo3::wrap_pyfunction!(
+        find_unsatisfiable_branches,
         &canonical_module
     )?)?;
 

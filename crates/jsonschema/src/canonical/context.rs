@@ -197,6 +197,36 @@ const INTERSECTION_BUDGET: u64 = 1_000_000;
 /// Variants the conditional splits of one run may produce before the document stays `Raw`.
 const VARIANT_BUDGET: u64 = 4096;
 
+/// What a run may still spend, and what it gave up on so far.
+#[derive(Clone, Copy)]
+pub(crate) struct Allowance {
+    intersections_left: u64,
+    variants_left: u64,
+    outgrew_cases: bool,
+    inexact_intersection: bool,
+}
+
+impl Allowance {
+    /// What a run starts with.
+    pub(crate) fn whole_run() -> Self {
+        Self::of(INTERSECTION_BUDGET)
+    }
+
+    pub(crate) fn of(intersections: u64) -> Self {
+        Self {
+            intersections_left: intersections,
+            variants_left: VARIANT_BUDGET,
+            outgrew_cases: false,
+            inexact_intersection: false,
+        }
+    }
+
+    /// Whether what the run built is exact: it approximated nothing and did not run out.
+    pub(crate) fn is_exact(&self) -> bool {
+        !self.inexact_intersection && self.intersections_left > 0
+    }
+}
+
 impl CanonicalizationContext {
     pub(crate) fn new(
         draft: Draft,
@@ -618,6 +648,20 @@ impl CanonicalizationContext {
         let result = probe();
         let inexact = self.inexact_intersection.replace(before);
         (result, inexact)
+    }
+
+    /// Go on with `allowance`, handing back the one in force.
+    pub(crate) fn replace_allowance(&self, allowance: Allowance) -> Allowance {
+        Allowance {
+            intersections_left: self
+                .intersections_left
+                .replace(allowance.intersections_left),
+            variants_left: self.variants_left.replace(allowance.variants_left),
+            outgrew_cases: self.outgrew_cases.replace(allowance.outgrew_cases),
+            inexact_intersection: self
+                .inexact_intersection
+                .replace(allowance.inexact_intersection),
+        }
     }
 
     /// Take one intersection from what this run may still spend, reporting whether it had any. Once
