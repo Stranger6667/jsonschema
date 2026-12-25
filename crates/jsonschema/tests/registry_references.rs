@@ -1211,7 +1211,7 @@ fn reference_two_registries_below_makes_an_identifier_ambiguous() {
 }
 
 #[test]
-fn chosen_draft_does_not_settle_which_meta_schema_is_meant() {
+fn chosen_draft_does_not_decide_which_meta_schema_is_meant() {
     let vocabulary = "https://json-schema.org/draft/2020-12/vocab/applicator";
     let documents = json!({
         "http://x/a.json": {"$id": "http://x/shared", "$schema": DRAFT202012, "$vocabulary": {vocabulary: true}},

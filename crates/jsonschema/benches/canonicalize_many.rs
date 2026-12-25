@@ -135,7 +135,7 @@ mod bench {
                 .map(|name| format!("/definitions/{name}"))
                 .collect();
             c.bench_function(&format!("canonicalize_many/definitions/{count}"), |b| {
-                // Prepared inside: what a document's definitions denote is settled as its
+                // Prepared inside: what a document's definitions denote is decided as its
                 // subschemas are read, so reusing one across iterations would measure only the
                 // reads after the first.
                 b.iter_with_large_drop(|| {

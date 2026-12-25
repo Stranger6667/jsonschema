@@ -321,14 +321,14 @@ struct Drafts<'s> {
     custom: &'s CustomDrafts,
     /// Custom meta-schemas met before the draft they build on is known. `None` where a `$schema`
     /// is not retrieved.
-    unsettled: Option<&'s RefCell<Vec<String>>>,
+    undecided_meta_schemas: Option<&'s RefCell<Vec<String>>>,
 }
 
 impl<'s> Drafts<'s> {
-    fn recording(index: &'s Index<'_>, unsettled: &'s RefCell<Vec<String>>) -> Self {
+    fn recording(index: &'s Index<'_>, undecided_meta_schemas: &'s RefCell<Vec<String>>) -> Self {
         Self {
             custom: &index.custom_drafts,
-            unsettled: Some(unsettled),
+            undecided_meta_schemas: Some(undecided_meta_schemas),
         }
     }
 
@@ -363,8 +363,10 @@ impl<'s> Drafts<'s> {
         if let Some(draft) = self.custom.get(&uri) {
             return draft.unwrap_or(Draft::Unknown);
         }
-        if let Some(unsettled) = self.unsettled {
-            unsettled.borrow_mut().push(declared.to_owned());
+        if let Some(undecided_meta_schemas) = self.undecided_meta_schemas {
+            undecided_meta_schemas
+                .borrow_mut()
+                .push(declared.to_owned());
         }
         Draft::Unknown
     }
@@ -373,12 +375,12 @@ impl<'s> Drafts<'s> {
 struct BuildState<'a> {
     queue: VecDeque<CrawlTask<'a>>,
     custom_metaschemas: Vec<String>,
-    /// Everything stored so far, to index again once more drafts are settled.
+    /// Everything stored so far, to index again once more drafts are decided.
     added: Vec<Added<'a>>,
     /// References to resolve as `$ref`s of added resources are.
     references: Vec<Uri<String>>,
     /// Custom meta-schemas of subschemas met before the draft they build on is known.
-    unsettled: RefCell<Vec<String>>,
+    undecided_meta_schemas: RefCell<Vec<String>>,
     index: Index<'a>,
     crawl: CrawlState,
     /// The state of crawls that index what is below an ignored `$id`.
@@ -394,15 +396,16 @@ impl<'a> BuildState<'a> {
             && self.crawl.deferred_refs.is_empty())
     }
 
-    fn has_unsettled_drafts(&mut self) -> bool {
-        !self.unsettled.get_mut().is_empty()
+    fn has_undecided_meta_schemas(&mut self) -> bool {
+        !self.undecided_meta_schemas.get_mut().is_empty()
     }
 
     fn drafts(&self) -> Drafts<'_> {
         Drafts {
             custom: &self.index.custom_drafts,
             // The references of an ignored `then` or `else` are not retrieved
-            unsettled: (self.crawl.ignored_depth == 0).then_some(&self.unsettled),
+            undecided_meta_schemas: (self.crawl.ignored_depth == 0)
+                .then_some(&self.undecided_meta_schemas),
         }
     }
 
@@ -426,7 +429,7 @@ impl<'a> BuildState<'a> {
             custom_metaschemas: Vec::new(),
             added: Vec::new(),
             references,
-            unsettled: RefCell::new(Vec::new()),
+            undecided_meta_schemas: RefCell::new(Vec::new()),
             index: Index::default(),
             crawl: CrawlState::new(retrieve_known_draft_meta_schemas, skip_ignored_conditionals),
             indexing_only: None,
@@ -462,7 +465,7 @@ pub(super) fn index_resources<'a>(
     );
     let mut added = collect_resources(pairs, draft_override)?;
     let added_count = added.len();
-    settle_drafts(
+    decide_drafts(
         &mut added,
         documents,
         &mut state,
@@ -508,7 +511,7 @@ pub(super) async fn index_resources_async<'a>(
     );
     let mut added = collect_resources(pairs, draft_override)?;
     let added_count = added.len();
-    settle_drafts_async(
+    decide_drafts_async(
         &mut added,
         documents,
         &mut state,
@@ -601,9 +604,9 @@ fn fetch_and_index<'a>(
     loop {
         while state.has_pending_work() {
             let flushed = flush_pending(state, documents, known_resources, resolution_cache);
-            if state.has_unsettled_drafts() {
+            if state.has_undecided_meta_schemas() {
                 let mut retrieved = Vec::new();
-                settle_drafts(
+                decide_drafts(
                     &mut retrieved,
                     documents,
                     state,
@@ -645,9 +648,9 @@ async fn fetch_and_index_async<'a>(
     loop {
         while state.has_pending_work() {
             let flushed = flush_pending(state, documents, known_resources, resolution_cache);
-            if state.has_unsettled_drafts() {
+            if state.has_undecided_meta_schemas() {
                 let mut retrieved = Vec::new();
-                settle_drafts_async(
+                decide_drafts_async(
                     &mut retrieved,
                     documents,
                     state,
@@ -679,7 +682,7 @@ async fn fetch_and_index_async<'a>(
 }
 
 /// Index everything stored so far and `retrieved` again. What the crawl found below a subschema
-/// is wrong until the draft of the subschema is settled.
+/// is wrong until the draft of the subschema is decided.
 #[cold]
 fn index_again<'a>(
     retrieved: Vec<Added<'a>>,
@@ -716,7 +719,7 @@ fn meta_schema_draft(draft_override: Option<Draft>) -> Draft {
         .unwrap_or_default()
 }
 
-/// The draft of a retrieved document without `$schema`, once the drafts of `added` are settled.
+/// The draft of a retrieved document without `$schema`, once the drafts of `added` are decided.
 fn default_draft(draft_override: Option<Draft>, added: &[Added<'_>]) -> Draft {
     match (draft_override, added) {
         (Some(Draft::Unknown), [root]) => root.draft,
@@ -815,7 +818,7 @@ fn collect_resources<'a>(
         return Err(error);
     }
     if has_self {
-        settle_self_uris(&mut added)?;
+        decide_openapi_base_uris(&mut added)?;
     }
     // Subschemas of two documents may declare one `$id`, so documents are indexed in the order of
     // their URIs.
@@ -949,7 +952,7 @@ pub(crate) fn declared_meta_schema(schema: &Value) -> Option<&str> {
 /// the way are appended to `added`.
 ///
 /// What identifies a schema depends on its draft, so this comes before indexing.
-fn settle_drafts<'a>(
+fn decide_drafts<'a>(
     added: &mut Vec<Added<'a>>,
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
@@ -957,10 +960,14 @@ fn settle_drafts<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
-    let mut settled = 0;
-    while let Some(uri) =
-        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)?
-    {
+    let mut decided_count = 0;
+    while let Some(uri) = next_missing_meta_schema(
+        added,
+        &mut decided_count,
+        documents,
+        state,
+        resolution_cache,
+    )? {
         match retriever.retrieve(&uri) {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
             Err(_) => {
@@ -971,9 +978,9 @@ fn settle_drafts<'a>(
     Ok(())
 }
 
-/// Async [`settle_drafts`].
+/// Async [`decide_drafts`].
 #[cfg(feature = "retrieve-async")]
-async fn settle_drafts_async<'a>(
+async fn decide_drafts_async<'a>(
     added: &mut Vec<Added<'a>>,
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
@@ -981,10 +988,14 @@ async fn settle_drafts_async<'a>(
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
 ) -> Result<(), Error> {
-    let mut settled = 0;
-    while let Some(uri) =
-        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)?
-    {
+    let mut decided_count = 0;
+    while let Some(uri) = next_missing_meta_schema(
+        added,
+        &mut decided_count,
+        documents,
+        state,
+        resolution_cache,
+    )? {
         match retriever.retrieve(&uri).await {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
             Err(_) => {
@@ -995,23 +1006,23 @@ async fn settle_drafts_async<'a>(
     Ok(())
 }
 
-/// Settle the drafts of `added` from the index `settled` on, then those of the custom meta-schemas
-/// that subschemas name, up to the first that needs a meta-schema to be retrieved, and return the
-/// URI of that meta-schema.
+/// Decide the drafts of `added` past the first `decided_count`, then those of the custom
+/// meta-schemas that subschemas name, up to the first that needs a meta-schema to be retrieved,
+/// and return the URI of that meta-schema.
 fn next_missing_meta_schema<'a>(
     added: &mut [Added<'a>],
-    settled: &mut usize,
+    decided_count: &mut usize,
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<Uri<String>>, Error> {
-    while let Some(resource) = added.get(*settled) {
+    while let Some(resource) = added.get(*decided_count) {
         let declared = declared_meta_schema(resource.document.contents())
             .filter(|_| resource.draft == Draft::Unknown && resource.base_uri.is_none());
         if let Some(declared) = declared {
             match underlying_draft(declared, added, documents, state, resolution_cache) {
                 Ok(Some(draft)) => {
-                    let resource = &mut added[*settled];
+                    let resource = &mut added[*decided_count];
                     resource.draft = draft;
                     let document = Arc::get_mut(&mut resource.document)
                         .expect("a document is shared only once it is stored");
@@ -1024,28 +1035,28 @@ fn next_missing_meta_schema<'a>(
                     }
                 }
                 Ok(None) => {}
-                Err(Unsettled::Missing(uri)) => return Ok(Some(uri)),
+                Err(UndecidedDraft::Missing(uri)) => return Ok(Some(uri)),
                 // A meta-schema in the circle is of no use, but nothing has to use it
-                Err(Unsettled::Circular { chain, .. }) if chain.contains(&*resource.key) => {}
-                Err(Unsettled::Circular { repeated, .. }) => {
+                Err(UndecidedDraft::Circular { chain, .. }) if chain.contains(&*resource.key) => {}
+                Err(UndecidedDraft::Circular { repeated, .. }) => {
                     return Err(Error::circular_metaschema(repeated.as_str()))
                 }
             }
         }
-        *settled += 1;
+        *decided_count += 1;
     }
-    while let Some(declared) = state.unsettled.get_mut().pop() {
+    while let Some(declared) = state.undecided_meta_schemas.get_mut().pop() {
         match underlying_draft(&declared, added, documents, state, resolution_cache) {
             Ok(draft) => {
                 if let Some(uri) = meta_schema_uri(&declared) {
                     state.index.custom_drafts.insert(uri, draft);
                 }
             }
-            Err(Unsettled::Missing(uri)) => {
-                state.unsettled.get_mut().push(declared);
+            Err(UndecidedDraft::Missing(uri)) => {
+                state.undecided_meta_schemas.get_mut().push(declared);
                 return Ok(Some(uri));
             }
-            Err(Unsettled::Circular { repeated, .. }) => {
+            Err(UndecidedDraft::Circular { repeated, .. }) => {
                 return Err(Error::circular_metaschema(repeated.as_str()))
             }
         }
@@ -1054,7 +1065,7 @@ fn next_missing_meta_schema<'a>(
 }
 
 /// Why a chain of meta-schemas does not tell the draft it builds on.
-enum Unsettled {
+enum UndecidedDraft {
     /// The meta-schema at this URI has to be retrieved.
     Missing(Uri<String>),
     /// The chain leads back to `repeated`.
@@ -1072,7 +1083,7 @@ fn underlying_draft<'a>(
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
-) -> Result<Option<Draft>, Unsettled> {
+) -> Result<Option<Draft>, UndecidedDraft> {
     let mut chain: Vec<Uri<String>> = Vec::new();
     let mut declared = declared;
     let draft = loop {
@@ -1090,7 +1101,7 @@ fn underlying_draft<'a>(
             break *draft;
         }
         if chain.contains(&uri) {
-            return Err(Unsettled::Circular {
+            return Err(UndecidedDraft::Circular {
                 chain,
                 repeated: uri,
             });
@@ -1126,7 +1137,7 @@ fn underlying_draft<'a>(
             {
                 break None;
             }
-            return Err(Unsettled::Missing(uri));
+            return Err(UndecidedDraft::Missing(uri));
         };
         chain.push(uri);
         if resource.draft() != Draft::Unknown {
@@ -1177,7 +1188,7 @@ fn embedded_resource<'v>(
 /// One document may be added under several URIs: it is the same document by address. Added under
 /// the URI its `$self` gives it too, it is based there, as a relative `$self` resolved once more
 /// would name yet another URI.
-fn settle_self_uris(added: &mut [Added<'_>]) -> Result<(), Error> {
+fn decide_openapi_base_uris(added: &mut [Added<'_>]) -> Result<(), Error> {
     // Each `$self` with the document it names, by address.
     let self_named: AHashSet<_> = added
         .iter()
@@ -1608,7 +1619,7 @@ fn activate_referenced_branches(
         has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
     };
-    let drafts = Drafts::recording(&registry.index, &state.unsettled);
+    let drafts = Drafts::recording(&registry.index, &state.undecided_meta_schemas);
     let mut unresolved = Vec::new();
     let result = (|| {
         let mut activated = false;
@@ -1895,7 +1906,7 @@ fn fetch_external_resources<'a>(
     }
     // They come in no particular order
     sort_by_uri(&mut added);
-    settle_drafts(
+    decide_drafts(
         &mut added,
         documents,
         state,
@@ -1997,7 +2008,7 @@ async fn fetch_external_resources_async<'a>(
     }
     // They come in no particular order
     sort_by_uri(&mut added);
-    settle_drafts_async(
+    decide_drafts_async(
         &mut added,
         documents,
         state,
@@ -2530,7 +2541,7 @@ fn index_nested_dialect(
 }
 
 // Children arrive with their parent's draft; a child's own `$schema` switches it. Entry nodes
-// (depth 0) already carry the draft their caller settled on, which may be a forced override.
+// (depth 0) already carry the draft their caller chose, which may be a forced override.
 #[inline]
 fn analyze_child<'v>(
     draft: Draft,
@@ -5466,7 +5477,7 @@ mod tests {
     #[test_case(document_in("http://x/chain"), &[(META7, meta7()), ("http://x/chain", json!({"$schema": META7}))]; "chain of meta-schemas")]
     #[test_case(document_in(META7), &[("http://x/file.json", json!({"$ref": META7})), (META7, meta7())]; "meta-schema another document references")]
     #[allow(clippy::needless_pass_by_value)]
-    fn test_prepare_settles_draft_from_custom_meta_schema(
+    fn test_prepare_decides_draft_from_custom_meta_schema(
         document: Value,
         others: &[(&str, Value)],
     ) {
@@ -5505,7 +5516,7 @@ mod tests {
     }
 
     #[test]
-    fn test_prepare_settles_draft_from_embedded_meta_schema() {
+    fn test_prepare_decides_draft_from_embedded_meta_schema() {
         let mut document = document_in(META7);
         document["definitions"][META7] = meta7();
         // Not in the retriever, as the document holds it
@@ -5559,8 +5570,8 @@ mod tests {
     #[test_case(|subschema| json!({"then": subschema, "$ref": "#/then"}); "in a branch without a condition")]
     #[test_case(|subschema| json!({"allOf": [{"$ref": "#/components/a/allOf/0"}], "components": {"a": subschema}}); "below a place only a reference names")]
     #[test_case(|subschema| json!({"$ref": "#/items/dependentSchemas/a", "items": {"$schema": META7, "dependentSchemas": {"a": subschema}}}); "in a keyword its draft does not have")]
-    fn test_prepare_settles_draft_of_subschema(place: fn(Value) -> Value) {
-        assert_draft_of_subschema_is_settled(place);
+    fn test_prepare_decides_draft_of_subschema(place: fn(Value) -> Value) {
+        assert_draft_of_subschema_is_decided(place);
     }
 
     #[test_case(|subschema| json!({"allOf": nested_around_the_depth_cap(&subschema)}); "deep")]
@@ -5568,11 +5579,11 @@ mod tests {
     #[test_case(|subschema| json!({"$ref": "#/components/a", "components": {"a": {"allOf": nested_around_the_depth_cap(&subschema)}}}); "deep in the target of a reference")]
     // Too slow under Miri
     #[cfg_attr(miri, ignore)]
-    fn test_prepare_settles_draft_of_deep_subschema(place: fn(Value) -> Value) {
-        assert_draft_of_subschema_is_settled(place);
+    fn test_prepare_decides_draft_of_deep_subschema(place: fn(Value) -> Value) {
+        assert_draft_of_subschema_is_decided(place);
     }
 
-    fn assert_draft_of_subschema_is_settled(place: fn(Value) -> Value) {
+    fn assert_draft_of_subschema_is_decided(place: fn(Value) -> Value) {
         // In Draft 7 the `$id` beside `$ref` does not count, so `leaf.json` is next to the document
         let document = place(json!({
             "$schema": META7,
@@ -6549,7 +6560,7 @@ mod async_tests {
     #[test_case(json!({"allOf": [{"$ref": "http://x/doc.json"}, {"$ref": "http://x/chain"}]}); "referenced meta-schema")]
     #[test_case(json!({"$ref": "http://x/doc.json"}); "meta-schema named only by the document")]
     #[tokio::test]
-    async fn test_async_prepare_settles_draft_from_custom_meta_schema(root: Value) {
+    async fn test_async_prepare_decides_draft_from_custom_meta_schema(root: Value) {
         let retriever = TestAsyncRetriever {
             schemas: AHashMap::from_iter([
                 (

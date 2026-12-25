@@ -221,7 +221,7 @@ pub fn number_is_integer(n: &serde_json::Number) -> bool {
         if n.is_i64() || n.is_u64() {
             return true;
         }
-        // With no exponent to shift the point the fractional digits settle it, which skips the
+        // With no exponent to shift the point the fractional digits decide it, which skips the
         // bignum parses below.
         let text = serde_json::Number::as_str(n);
         if let Some((integer, fraction)) = text.split_once('.') {
