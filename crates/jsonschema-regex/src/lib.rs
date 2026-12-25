@@ -19,7 +19,7 @@ use regex_syntax::{
 pub use lengths::{matches_every_string, SearchLengths};
 pub use repetition::{search_form, RepeatedClass, Search};
 pub use sequence::Sequence;
-pub use string_search::{string_matching, StringSearch};
+pub use string_search::{matches_no_string, string_matching, StringSearch};
 pub use syntax::is_valid_ecma_regex;
 use syntax::{Construct, ConstructKind};
 
