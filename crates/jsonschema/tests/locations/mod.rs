@@ -75,9 +75,6 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
         (ProblemKind::NoAnnotation, "contains") => {
             Some("`contains` has no annotation for an empty array")
         }
-        (ProblemKind::RepeatedName, "patternProperties") => {
-            Some("a name that several patterns match is repeated in the annotation")
-        }
         (
             ProblemKind::WrongPath | ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             keyword @ ("exclusiveMinimum" | "exclusiveMaximum"),

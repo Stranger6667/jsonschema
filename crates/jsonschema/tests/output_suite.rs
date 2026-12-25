@@ -150,7 +150,6 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
 #[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]
 #[test_case(Draft::Draft202012, &json!({"unevaluatedItems": {}}), &json!([1]), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated items")]
 #[test_case(Draft::Draft202012, &json!({"contains": {}, "minContains": 0}), &json!([]), "`contains` has no annotation for an empty array"; "contains and empty array")]
-#[test_case(Draft::Draft202012, &json!({"patternProperties": {"a": {}, "b": {}}}), &json!({"ab": 1}), "a name that several patterns match is repeated in the annotation"; "overlapping patterns")]
 #[test_case(Draft::Draft4, &json!({"minimum": 1, "exclusiveMinimum": true}), &json!(1), "a boolean `exclusiveMinimum` or `exclusiveMaximum` is located at the limit"; "boolean exclusive minimum")]
 #[test_case(Draft::Draft4, &json!({"maximum": 1, "exclusiveMaximum": true}), &json!(1), "a boolean `exclusiveMinimum` or `exclusiveMaximum` is located at the limit"; "boolean exclusive maximum")]
 #[test_case(Draft::Draft7, &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}), &json!("!!!"), "`contentEncoding` is located at `contentMediaType`"; "content encoding beside media type")]
