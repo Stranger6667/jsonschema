@@ -91,6 +91,7 @@
 - Leaving references beside a circular `$ref` in place.
 - Leaving a non-circular `$ref` in place when the referenced schema has its own `$id` and a definition at the pointer in that `$ref`.
 - Inlining a circular schema one extra time when references to it are written differently.
+- Running out of memory instead of returning an error when definitions refer to each other many times.
 - Inlining a schema from another draft without its `$schema`.
 - Reading a subschema by the draft of the schema around it instead of its own `$schema`.
 - Dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own.

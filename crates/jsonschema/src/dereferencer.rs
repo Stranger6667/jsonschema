@@ -5,7 +5,7 @@ use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
 use referencing::{Draft, Resolved, Resolver, ResourceRef, Retrieve, Uri};
-use serde_json::{json, Map, Value};
+use serde_json::{json, map::Entry, Map, Value};
 
 use crate::{
     bundler::is_ignored_conditional_branch, canonical::emit::schema_uri, compiler,
@@ -70,6 +70,9 @@ pub(crate) async fn dereference_with_options_async<F: Json>(
     let (registry, base_uri) = compiler::build_registry_async(config, draft, resource).await?;
     dereference_from_registry(schema, draft, &registry, &base_uri)
 }
+
+// Most real schemas stay far below; an output of this size can take over a gigabyte
+const MAX_OUTPUT_VALUES: usize = 5_000_000;
 
 // `$ref` siblings that neither validate nor change how adjacent keywords apply
 const MERGEABLE_SIBLINGS: &[&str] = &[
@@ -275,17 +278,34 @@ fn walk_identified<'r>(
     let mut walked = walk_in(value, draft, is_ignored, resolver, &output, visited)?;
     if let Value::Object(walked) = &mut walked {
         let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
-        walked.insert(keyword.to_string(), Value::String(id.to_string()));
+        let replaced = walked.insert(keyword.to_string(), Value::String(id.to_string()));
+        if replaced.is_none() {
+            visited.count(1)?;
+        }
     }
     Ok(walked)
 }
 
-/// The targets that are being inlined around a schema.
+/// The targets that are being inlined around a schema, and the size of the output.
 #[derive(Default)]
 struct Visited {
     targets: AHashSet<*const Value>,
     /// The base URI where the reference to the innermost one is.
     reference_uri: Option<Arc<Uri<String>>>,
+    /// The JSON values written to the output.
+    values: usize,
+}
+
+impl Visited {
+    fn count(&mut self, values: usize) -> Result<(), referencing::Error> {
+        self.values += values;
+        if self.values > MAX_OUTPUT_VALUES {
+            return Err(referencing::Error::DereferencedSchemaTooLarge {
+                limit: MAX_OUTPUT_VALUES,
+            });
+        }
+        Ok(())
+    }
 }
 
 /// What stands where a reference was.
@@ -343,9 +363,10 @@ fn inline<'r>(
         let uri = meta_schema_uri(inner_draft, inner_resolver, contents);
         is_other_draft = uri != meta_schema_uri(draft, resolver, value);
         if let (true, Some(uri), Value::Object(inlined)) = (is_other_draft, uri, &mut inlined) {
-            inlined
-                .entry("$schema")
-                .or_insert_with(|| Value::String(uri.to_string()));
+            if let Entry::Vacant(entry) = inlined.entry("$schema") {
+                visited.count(1)?;
+                entry.insert(Value::String(uri.to_string()));
+            }
         }
     }
     Ok(Inlined::Target {
@@ -364,7 +385,17 @@ fn walk_in<'r>(
     visited: &mut Visited,
 ) -> Result<Value, referencing::Error> {
     let Value::Object(obj) = value else {
-        return Ok(value.clone());
+        // Not a schema object, so it is copied as it is
+        let subschemas = AHashSet::default();
+        return walk_keyword(
+            value,
+            &subschemas,
+            draft,
+            is_ignored,
+            resolver,
+            output,
+            visited,
+        );
     };
     // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
     let subschemas: AHashSet<*const Value> =
@@ -412,6 +443,7 @@ fn walk_in<'r>(
         dynamic.take()
     };
     let Some(reference) = reference else {
+        visited.count(1)?;
         let mut walked = Map::with_capacity(obj.len());
         for (k, v) in obj.iter().filter(|(k, _)| stays(k)) {
             walked.insert(k.clone(), walk_sibling(v, visited)?);
@@ -423,6 +455,7 @@ fn walk_in<'r>(
     let ignores_siblings = draft < Draft::Draft201909;
     let mut dereferenced = match inline(&reference, value, draft, resolver, output, visited)? {
         Inlined::Circular(uri) => {
+            visited.count(2)?;
             let mut back_edge = Map::with_capacity(obj.len());
             for (k, v) in obj {
                 if k == reference.keyword {
@@ -480,11 +513,12 @@ fn walk_in<'r>(
                 target if !keep_siblings && !target.is_object() => return Ok(target),
                 // Merging could lose a sibling or change what it accepts, so the target goes under `allOf`
                 target => {
-                    let mut siblings = Map::with_capacity(obj.len());
+                    visited.count(1)?;
+                    let mut siblings = Map::new();
                     for (k, v) in obj.iter().filter(|(k, _)| is_kept(k)) {
                         siblings.insert(k.clone(), walk_sibling(v, visited)?);
                     }
-                    push_branch(&mut siblings, target);
+                    push_branch(&mut siblings, target, visited)?;
                     siblings
                 }
             }
@@ -492,21 +526,30 @@ fn walk_in<'r>(
     };
     if let Some(reference) = dynamic {
         let branch = match inline(&reference, value, draft, resolver, output, visited)? {
-            Inlined::Circular(uri) => json!({"$ref": uri}),
+            Inlined::Circular(uri) => {
+                visited.count(2)?;
+                json!({"$ref": uri})
+            }
             Inlined::Target { schema, .. } => schema,
         };
-        push_branch(&mut dereferenced, branch);
+        push_branch(&mut dereferenced, branch, visited)?;
     }
     Ok(Value::Object(dereferenced))
 }
 
 // Adds `branch` to `allOf`, last, so that references to the other branches still find them
-fn push_branch(schema: &mut Map<String, Value>, branch: Value) {
+fn push_branch(
+    schema: &mut Map<String, Value>,
+    branch: Value,
+    visited: &mut Visited,
+) -> Result<(), referencing::Error> {
     if let Some(Value::Array(branches)) = schema.get_mut("allOf") {
         branches.push(branch);
     } else {
+        visited.count(1)?;
         schema.insert("allOf".to_string(), Value::Array(vec![branch]));
     }
+    Ok(())
 }
 
 /// Rebuild a keyword value, walking only the subschemas found in it.
@@ -525,6 +568,7 @@ fn walk_keyword<'r>(
         let resolver = descend(resolver, draft.create_resource_ref(value))?;
         return walk(value, draft, is_ignored, &resolver, output, visited);
     }
+    visited.count(1)?;
     match value {
         Value::Object(obj) => {
             let mut result = Map::with_capacity(obj.len());
