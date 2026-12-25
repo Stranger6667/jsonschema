@@ -897,6 +897,16 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn is_keyword_overridden(&self, name: &str) -> bool {
         self.get_keyword_factory(name).is_some()
     }
+    /// The value of `keyword` in `schema`, unless a custom keyword takes it over.
+    pub(crate) fn built_in_keyword<'s>(
+        &self,
+        schema: &'s Map<String, Value>,
+        keyword: &str,
+    ) -> Option<&'s Value> {
+        schema
+            .get(keyword)
+            .filter(|_| !self.is_keyword_overridden(keyword))
+    }
     pub(crate) fn get_format(&self, format: &str) -> Option<(&String, &CustomFormat)> {
         self.config.get_format(format)
     }

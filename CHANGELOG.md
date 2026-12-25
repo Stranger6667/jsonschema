@@ -23,6 +23,7 @@
 - `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it.
 - `contains` errors located at `maxContains` when no item of the array matches.
 - `unevaluatedProperties` and `unevaluatedItems` treating members as evaluated by keywords that the draft of a subschema ignores, such as `properties` beside `$ref` in Draft 7.
+- Custom keywords named `then`, `else`, `minContains`, `maxContains`, `contentMediaType`, `contentEncoding`, or Draft 4 `exclusiveMinimum` and `exclusiveMaximum`, not replacing the built-in ones.
 - `pattern` and `patternProperties` treating non-ASCII letters as word characters at `\b` and `\B` with the `regex` engine.
 - `patternProperties` annotation repeating a name that several patterns match.
 - `multipleOf` with a divisor above 2^53 giving wrong results for large `Jsonb` numbers, such as `1e30`, without the `arbitrary-precision` feature.

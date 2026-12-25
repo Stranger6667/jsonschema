@@ -233,7 +233,7 @@ pub(crate) fn compile_media_type<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::String(media_type) = subschema {
         let func = ctx.get_content_media_type_check(media_type.as_str())?;
-        if let Some(content_encoding) = schema.get("contentEncoding") {
+        if let Some(content_encoding) = ctx.built_in_keyword(schema, "contentEncoding") {
             if let Value::String(content_encoding) = content_encoding {
                 let converter = ctx.get_content_encoding_convert(content_encoding)?;
                 Some(ContentMediaTypeAndEncodingValidator::compile(
@@ -280,11 +280,14 @@ pub(crate) fn compile_content_encoding<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     // `compile_media_type` rejects a non-string `contentMediaType` and checks the encoding together
     // with a supported media type.
-    if schema.get("contentMediaType").is_some_and(|media_type| {
-        media_type
-            .as_str()
-            .is_none_or(|media_type| ctx.get_content_media_type_check(media_type).is_some())
-    }) {
+    if ctx
+        .built_in_keyword(schema, "contentMediaType")
+        .is_some_and(|media_type| {
+            media_type
+                .as_str()
+                .is_none_or(|media_type| ctx.get_content_media_type_check(media_type).is_some())
+        })
+    {
         return None;
     }
     if let Value::String(content_encoding) = subschema {
