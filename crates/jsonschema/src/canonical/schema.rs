@@ -313,21 +313,21 @@ fn restrictions_where_differing(
             // What both sides require alike stays beside each restriction, unless it names a
             // target: negating a whole target costs more than the restriction saves.
             let shared: Vec<&Schema> = pairs()
-                .filter(|(conjunct, counterpart)| {
-                    conjunct == counterpart && !algebra::contains_reference(conjunct)
+                .filter(|(branch, counterpart)| {
+                    branch == counterpart && !algebra::contains_reference(branch)
                 })
-                .map(|(conjunct, _)| conjunct)
+                .map(|(branch, _)| branch)
                 .collect();
-            for (conjunct, counterpart) in pairs() {
-                if conjunct == counterpart {
+            for (branch, counterpart) in pairs() {
+                if branch == counterpart {
                     continue;
                 }
-                for nested in restrictions_where_differing(conjunct, counterpart, ctx, depth) {
-                    if nested == *conjunct && matches!(conjunct.kind(), SchemaKind::Reference(_)) {
+                for nested in restrictions_where_differing(branch, counterpart, ctx, depth) {
+                    if nested == *branch && matches!(branch.kind(), SchemaKind::Reference(_)) {
                         continue;
                     }
-                    restrictions.push(shared.iter().fold(nested, |restriction, conjunct| {
-                        algebra::intersect(restriction, (*conjunct).clone(), ctx)
+                    restrictions.push(shared.iter().fold(nested, |restriction, shared_branch| {
+                        algebra::intersect(restriction, (*shared_branch).clone(), ctx)
                     }));
                 }
             }
@@ -351,13 +351,13 @@ fn restrictions_where_differing(
                     }
                     // A branch the other side shares keeps what it requires without naming a
                     // target.
-                    let SchemaKind::AllOf(conjuncts) = branch.kind() else {
+                    let SchemaKind::AllOf(all_of_branches) = branch.kind() else {
                         return branch.clone();
                     };
-                    conjuncts
+                    all_of_branches
                         .as_slice()
                         .iter()
-                        .filter(|conjunct| !algebra::contains_reference(conjunct))
+                        .filter(|all_of_branch| !algebra::contains_reference(all_of_branch))
                         .cloned()
                         .reduce(|left, right| algebra::intersect(left, right, ctx))
                         .unwrap_or_else(|| branch.clone())

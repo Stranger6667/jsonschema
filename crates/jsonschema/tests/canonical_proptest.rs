@@ -1678,16 +1678,16 @@ enum Link {
     OneOfPair,
     /// An in-place branch beside a consuming one, under `anyOf`.
     AnyOfMixed,
-    /// A consuming edge conjoined with an in-place one.
+    /// A consuming edge beside an in-place one, under `allOf`.
     ContainsMixed,
     /// Terminates the ring.
     Base,
     /// A bare reference, with no assertion at all.
     Bare,
-    /// Two bare references conjoined, with no assertion at all.
-    BareConjunction,
-    /// Two bare references in a branch, with no assertion at all.
-    BareBranch,
+    /// Two bare references under `allOf`, with no assertion at all.
+    BareAllOf,
+    /// Two bare references under `anyOf`, with no assertion at all.
+    BareAnyOf,
 }
 
 /// Links that always consume structure, so every cycle they build is well founded.
@@ -1714,7 +1714,7 @@ const MANDATORY_LINKS: &[Link] = &[
 ];
 
 /// Links with no assertion, so a ring built from these alone constrains nothing.
-const BARE_LINKS: &[Link] = &[Link::Bare, Link::BareConjunction, Link::BareBranch];
+const BARE_LINKS: &[Link] = &[Link::Bare, Link::BareAllOf, Link::BareAnyOf];
 
 const ALL_LINKS: &[Link] = &[
     Link::RequiredProperty,
@@ -1732,8 +1732,8 @@ const ALL_LINKS: &[Link] = &[
     Link::ContainsMixed,
     Link::Base,
     Link::Bare,
-    Link::BareConjunction,
-    Link::BareBranch,
+    Link::BareAllOf,
+    Link::BareAnyOf,
 ];
 
 /// A definition body reaching `next`, or `second` too when the arm takes two targets.
@@ -1749,8 +1749,8 @@ fn definition_body(link: Link, next: &str, second: &str) -> Value {
             json!({"type": "object", "minProperties": 1, "propertyNames": {"$ref": next}})
         }
         Link::Bare => json!({"$ref": next}),
-        Link::BareConjunction => json!({"allOf": [{"$ref": next}, {"$ref": second}]}),
-        Link::BareBranch => json!({"anyOf": [{"$ref": next}, {"$ref": second}]}),
+        Link::BareAllOf => json!({"allOf": [{"$ref": next}, {"$ref": second}]}),
+        Link::BareAnyOf => json!({"anyOf": [{"$ref": next}, {"$ref": second}]}),
         Link::InPlace => json!({"allOf": [{"$ref": next}, {"type": "integer"}]}),
         Link::InPlaceBranch => json!({"anyOf": [{"$ref": next}, {"type": "integer"}]}),
         // Two outgoing references, which one target per body cannot produce. The check that a

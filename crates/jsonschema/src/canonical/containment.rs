@@ -233,17 +233,17 @@ impl<'a> ProofInStep<'a> {
             }
             // Each requirement of `outer` holds for a value meeting one requirement of `inner`.
             (SchemaKind::AllOf(these), SchemaKind::AllOf(others)) => {
-                these.as_slice().iter().all(|conjunct| {
+                these.as_slice().iter().all(|branch| {
                     others
                         .as_slice()
                         .iter()
-                        .any(|counterpart| self.covers(conjunct, counterpart))
+                        .any(|counterpart| self.covers(branch, counterpart))
                 })
             }
             (SchemaKind::AllOf(these), _) => these
                 .as_slice()
                 .iter()
-                .all(|conjunct| self.covers(conjunct, inner)),
+                .all(|branch| self.covers(branch, inner)),
             (_, SchemaKind::AllOf(others)) => others
                 .as_slice()
                 .iter()
