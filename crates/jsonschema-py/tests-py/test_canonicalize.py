@@ -63,33 +63,214 @@ def test_valueset_canonical_forms(schema, expected):
     assert canonicalize(schema).to_json_schema() == expected
 
 
-def test_view_const():
-    match canonicalize({"enum": [5]}).view():
-        case canonical.ConstView(value=value):
-            assert value == 5
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
+def subschema(json):
+    return CanonicalSchema, json
 
 
-def test_view_enum():
-    match canonicalize({"enum": [2, 1]}).view():
-        case canonical.EnumView(values=values):
-            assert values == [1, 2]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
+# A `CanonicalSchema` and a plain dict stay apart, so a view that holds the wrong one fails.
+def comparable(value):
+    if isinstance(value, CanonicalSchema):
+        return subschema(value.to_json_schema())
+    if isinstance(value, list):
+        return [comparable(item) for item in value]
+    if isinstance(value, dict):
+        return {key: comparable(item) for key, item in value.items()}
+    return value
 
 
-def test_view_multi_type():
-    match canonicalize({"type": ["string", "integer"]}).view():
-        case canonical.MultiTypeView(types=types):
-            assert types == ["integer", "string"]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
+def assert_view(view, view_type, expected):
+    assert isinstance(view, view_type)
+    actual = {name: comparable(getattr(view, name)) for name in expected}
+    assert actual == expected
+    # `1 == 1.0 == True` in Python
+    assert [type(value) for value in actual.values()] == [type(value) for value in expected.values()]
 
 
-def test_view_true_false():
-    assert isinstance(canonicalize({}).view(), canonical.TrueView)
-    assert isinstance(canonicalize(False).view(), canonical.FalseView)
+@pytest.mark.parametrize(
+    ("schema", "view_type", "expected"),
+    [
+        pytest.param({"enum": [5]}, canonical.ConstView, {"value": 5}, id="const"),
+        pytest.param({"enum": [2, 1]}, canonical.EnumView, {"values": [1, 2]}, id="enum"),
+        pytest.param(
+            {"type": ["string", "integer"]},
+            canonical.MultiTypeView,
+            {"types": ["integer", "string"]},
+            id="several types",
+        ),
+        pytest.param({}, canonical.TrueView, {}, id="true"),
+        pytest.param(False, canonical.FalseView, {}, id="false"),
+        pytest.param(
+            {"type": "string", "minLength": 2, "pattern": "^a"},
+            canonical.StringView,
+            {"min_length": 2, "max_length": None, "patterns": ["^a"]},
+            id="string",
+        ),
+        # Bounds past `u64` stay exact under arbitrary precision.
+        pytest.param(
+            {"type": "string", "minLength": 10**23},
+            canonical.StringView,
+            {"min_length": 10**23},
+            id="minLength past u64",
+        ),
+        pytest.param(
+            {"type": "string", "maxLength": 10**23},
+            canonical.StringView,
+            {"max_length": 10**23},
+            id="maxLength past u64",
+        ),
+        pytest.param(
+            {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True, "items": {"type": "integer"}},
+            canonical.ArrayView,
+            {
+                "min_items": 1,
+                "max_items": 3,
+                "distinctness": Distinctness.ALL_DISTINCT,
+                "prefix_items": [],
+                "items": subschema({"$schema": DRAFT202012, "type": "integer"}),
+            },
+            id="array lengths and items",
+        ),
+        pytest.param(
+            {"type": "array", "minItems": 1},
+            canonical.ArrayView,
+            {"distinctness": Distinctness.UNCONSTRAINED},
+            id="array without uniqueItems",
+        ),
+        pytest.param(
+            {"type": "array", "uniqueItems": True},
+            canonical.ArrayView,
+            {"distinctness": Distinctness.ALL_DISTINCT},
+            id="uniqueItems",
+        ),
+        pytest.param(
+            {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": True}}]},
+            canonical.ArrayView,
+            {"distinctness": Distinctness.SOME_REPEATED},
+            id="negated uniqueItems",
+        ),
+        pytest.param(
+            {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "string"}], "items": {"type": "boolean"}},
+            canonical.ArrayView,
+            {
+                "prefix_items": [
+                    subschema({"$schema": DRAFT202012, "type": "integer"}),
+                    subschema({"$schema": DRAFT202012, "type": "string"}),
+                ],
+                "items": subschema({"$schema": DRAFT202012, "type": "boolean"}),
+            },
+            id="prefixItems",
+        ),
+        pytest.param(
+            {
+                "type": "object",
+                "minProperties": 1,
+                "maxProperties": 3,
+                "required": ["a"],
+                "propertyNames": {"maxLength": 4},
+                "properties": {"a": {"type": "integer"}},
+            },
+            canonical.ObjectView,
+            {
+                "min_properties": None,
+                "max_properties": 3,
+                "required": ["a"],
+                "property_names": subschema({"$schema": DRAFT202012, "type": "string", "maxLength": 4}),
+                "properties": {"a": subschema({"$schema": DRAFT202012, "type": "integer"})},
+            },
+            id="object",
+        ),
+        pytest.param(
+            {"type": "object", "patternProperties": {"^a": {"type": "integer"}}},
+            canonical.ObjectView,
+            {"pattern_properties": {"^a": subschema({"$schema": DRAFT202012, "type": "integer"})}},
+            id="patternProperties",
+        ),
+        pytest.param(
+            {"type": "object", "minProperties": 1, "maxProperties": 3, "additionalProperties": {"type": "string"}},
+            canonical.ObjectView,
+            {
+                "min_properties": 1,
+                "max_properties": 3,
+                "additional_properties": subschema({"$schema": DRAFT202012, "type": "string"}),
+            },
+            id="object sizes and additionalProperties",
+        ),
+        pytest.param(
+            {"type": "number", "multipleOf": 0.5},
+            canonical.NumberView,
+            {"multiple_of": [0.5]},
+            id="number multipleOf",
+        ),
+        pytest.param(
+            {"type": "number", "not": {"multipleOf": 0.5}},
+            canonical.NumberView,
+            {"multiple_of": [], "not_multiple_of": [0.5]},
+            id="number negated multipleOf",
+        ),
+        pytest.param(
+            {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "not": {"type": "integer"}},
+            canonical.NumberView,
+            {"excludes_integers": True, "not_multiple_of": []},
+            id="number except integers",
+        ),
+        pytest.param(
+            {"type": "number", "minimum": 2, "exclusiveMaximum": 5},
+            canonical.NumberView,
+            {"minimum": 2, "exclusive_minimum": False, "maximum": 5, "exclusive_maximum": True},
+            id="number bounds",
+        ),
+        pytest.param(
+            {"type": "number", "multipleOf": 0.5, "exclusiveMinimum": 1},
+            canonical.NumberView,
+            {"minimum": 1.5},
+            id="number bound a float holds",
+        ),
+        pytest.param(
+            {"type": "integer", "multipleOf": 3},
+            canonical.IntegerView,
+            {"minimum": None, "multiple_of": [3]},
+            id="integer multipleOf",
+        ),
+        pytest.param(
+            {"type": "integer", "not": {"multipleOf": 3}},
+            canonical.IntegerView,
+            {"multiple_of": [], "not_multiple_of": [3]},
+            id="integer negated multipleOf",
+        ),
+        pytest.param(
+            {"type": "integer", "minimum": 10**23},
+            canonical.IntegerView,
+            {"minimum": 10**23},
+            id="integer minimum past i64",
+        ),
+        pytest.param(
+            {"type": "integer", "minimum": 2, "maximum": 9},
+            canonical.IntegerView,
+            {"minimum": 2, "maximum": 9},
+            id="integer bounds",
+        ),
+        pytest.param(
+            UNSUPPORTED,
+            canonical.RawView,
+            {"schema": UNSUPPORTED, "reason": canonical.RawReason.UNMODELED, "pointer": ""},
+            id="raw",
+        ),
+        pytest.param(
+            {"oneOf": [UNSUPPORTED, {"type": "string"}]},
+            canonical.RawView,
+            {"reason": canonical.RawReason.UNMODELED, "pointer": "/oneOf/0"},
+            id="raw because of a subschema",
+        ),
+        pytest.param(
+            {"$schema": "https://example.com/not-a-dialect"},
+            canonical.RawView,
+            {"reason": canonical.RawReason.UNKNOWN_DIALECT, "pointer": None},
+            id="raw because of an unknown dialect",
+        ),
+    ],
+)
+def test_view(schema, view_type, expected):
+    assert_view(canonicalize(schema).view(), view_type, expected)
 
 
 def test_view_typed_group_draft4_integer():
@@ -106,27 +287,6 @@ def test_view_typed_group_draft4_integer():
                     assert values == [1, 2]
                 case other:
                     pytest.fail(f"unexpected body view: {other!r}")
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_string():
-    match canonicalize({"type": "string", "minLength": 2, "pattern": "^a"}).view():
-        case canonical.StringView(min_length=min_length, max_length=max_length, patterns=patterns):
-            assert min_length == 2
-            assert max_length is None
-            assert patterns == ["^a"]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-# Bounds past `u64` stay exact under arbitrary precision.
-@pytest.mark.parametrize("keyword, attribute", [("minLength", "min_length"), ("maxLength", "max_length")])
-def test_view_string_bound_past_u64(keyword, attribute):
-    huge = 10**23
-    match canonicalize({"type": "string", keyword: huge}).view():
-        case canonical.StringView() as view:
-            assert getattr(view, attribute) == huge
         case other:
             pytest.fail(f"unexpected view: {other!r}")
 
@@ -184,181 +344,71 @@ def test_view_string_encoded_content():
             pytest.fail(f"unexpected view: {other!r}")
 
 
-def test_view_array_lengths():
-    schema = {"type": "array", "minItems": 1, "maxItems": 3, "uniqueItems": True, "items": {"type": "integer"}}
-    match canonicalize(schema).view():
-        case canonical.ArrayView(
-            min_items=min_items,
-            max_items=max_items,
-            distinctness=distinctness,
-            prefix_items=prefix_items,
-            items=items,
-        ):
-            assert min_items == 1
-            assert max_items == 3
-            assert distinctness == Distinctness.ALL_DISTINCT
-            assert prefix_items == []
-            assert items.to_json_schema() == {"$schema": DRAFT202012, "type": "integer"}
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [
+        (
+            {"type": "array", "contains": {"type": "string"}, "minContains": 0, "maxContains": 2},
+            {"schema": subschema({"$schema": DRAFT202012, "type": "string"}), "min_contains": 0, "max_contains": 2},
+        ),
+        (
+            {"type": "array", "contains": {"type": "null"}},
+            {"schema": subschema({"$schema": DRAFT202012, "type": "null"}), "min_contains": None, "max_contains": None},
+        ),
+        (
+            {"type": "array", "contains": {"type": "integer"}},
+            {
+                "schema": subschema({"$schema": DRAFT202012, "type": "integer"}),
+                "min_contains": None,
+                "max_contains": None,
+            },
+        ),
+    ],
+    ids=["both bounds", "default bounds", "default bounds of an integer"],
+)
+def test_view_array_contains(schema, expected):
+    view = canonicalize(schema).view()
+    assert isinstance(view, canonical.ArrayView)
+    [entry] = view.contains
+    assert_view(entry, canonical.ContainsView, expected)
 
 
 @pytest.mark.parametrize(
-    ("schema", "expected"),
-    (
-        ({"type": "array", "minItems": 1}, Distinctness.UNCONSTRAINED),
-        ({"type": "array", "uniqueItems": True}, Distinctness.ALL_DISTINCT),
+    ("schema", "view_type", "expected"),
+    [
         (
-            {"type": "array", "allOf": [{"not": {"type": "array", "uniqueItems": True}}]},
-            Distinctness.SOME_REPEATED,
+            {
+                "type": "object",
+                "minProperties": 1,
+                "properties": {"filter": {"type": "string"}},
+                "not": {"additionalProperties": False, "properties": {"filter": {"type": "string"}}},
+            },
+            canonical.NameFailsView,
+            {"schema": subschema({"$schema": DRAFT202012, "const": "filter"})},
         ),
-    ),
+        (
+            {
+                "type": "object",
+                "not": {
+                    "properties": {"a": True},
+                    "patternProperties": {"^b": True},
+                    "additionalProperties": {"type": "string"},
+                },
+            },
+            canonical.UndeclaredValueFailsView,
+            {"names": ["a"], "patterns": ["^b"], "additional": subschema({"$schema": DRAFT202012, "type": "string"})},
+        ),
+        (
+            {"type": "object", "not": {"patternProperties": {"^a": {"type": "string"}}}},
+            canonical.PatternValueFailsView,
+            {"pattern": "^a", "schema": subschema({"$schema": DRAFT202012, "type": "string"})},
+        ),
+    ],
+    ids=["a name", "an undeclared value", "a value under a pattern"],
 )
-def test_view_array_distinctness(schema, expected):
-    match canonicalize(schema).view():
-        case canonical.ArrayView(distinctness=distinctness):
-            assert distinctness == expected
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_array_prefix_items():
-    schema = {"type": "array", "prefixItems": [{"type": "integer"}, {"type": "string"}], "items": {"type": "boolean"}}
-    match canonicalize(schema).view():
-        case canonical.ArrayView(prefix_items=prefix_items, items=items):
-            assert [p.to_json_schema() for p in prefix_items] == [
-                {"$schema": DRAFT202012, "type": "integer"},
-                {"$schema": DRAFT202012, "type": "string"},
-            ]
-            assert items.to_json_schema() == {"$schema": DRAFT202012, "type": "boolean"}
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_array_contains():
-    schema = {"type": "array", "contains": {"type": "string"}, "minContains": 0, "maxContains": 2}
-    match canonicalize(schema).view():
-        case canonical.ArrayView(contains=[entry]):
-            assert entry.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
-            assert entry.min_contains == 0
-            assert entry.max_contains == 2
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_array_contains_default_minimum():
-    schema = {"type": "array", "contains": {"type": "null"}}
-    match canonicalize(schema).view():
-        case canonical.ArrayView(contains=[entry]):
-            assert entry.schema.to_json_schema() == {"$schema": DRAFT202012, "type": "null"}
-            assert entry.min_contains is None
-            assert entry.max_contains is None
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_object_sizes():
-    schema = {
-        "type": "object",
-        "minProperties": 1,
-        "maxProperties": 3,
-        "required": ["a"],
-        "propertyNames": {"maxLength": 4},
-        "properties": {"a": {"type": "integer"}},
-    }
-    match canonicalize(schema).view():
-        case canonical.ObjectView(
-            min_properties=min_properties,
-            max_properties=max_properties,
-            required=required,
-            property_names=property_names,
-            properties=properties,
-        ):
-            assert min_properties is None
-            assert max_properties == 3
-            assert required == ["a"]
-            assert property_names is not None
-            assert property_names.to_json_schema() == {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "string",
-                "maxLength": 4,
-            }
-            assert list(properties) == ["a"]
-            assert properties["a"].to_json_schema() == {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "integer",
-            }
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_object_pattern_properties():
-    schema = {"type": "object", "patternProperties": {"^a": {"type": "integer"}}}
-    match canonicalize(schema).view():
-        case canonical.ObjectView(pattern_properties=pattern_properties):
-            assert list(pattern_properties) == ["^a"]
-            assert pattern_properties["^a"].to_json_schema() == {
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "integer",
-            }
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_object_view_violations():
-    schema = canonicalize(
-        {
-            "type": "object",
-            "minProperties": 1,
-            "properties": {"filter": {"type": "string"}},
-            "not": {"additionalProperties": False, "properties": {"filter": {"type": "string"}}},
-        }
-    )
-    view = schema.view()
-    assert len(view.violations) == 1
-    [violation] = view.violations
-    assert isinstance(violation, canonical.NameFailsView)
-    assert violation.schema.to_json_schema()["const"] == "filter"
-
-
-def test_object_view_size_window_and_additional_properties():
-    schema = {"type": "object", "minProperties": 1, "maxProperties": 3, "additionalProperties": {"type": "string"}}
-    match canonicalize(schema).view():
-        case canonical.ObjectView(
-            min_properties=min_properties, max_properties=max_properties, additional_properties=additional
-        ):
-            assert (min_properties, max_properties) == (1, 3)
-            assert additional.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_object_view_undeclared_value_fails():
-    schema = {
-        "type": "object",
-        "not": {
-            "properties": {"a": True},
-            "patternProperties": {"^b": True},
-            "additionalProperties": {"type": "string"},
-        },
-    }
-    match canonicalize(schema).view().violations:
-        case [canonical.UndeclaredValueFailsView(names=names, patterns=patterns, additional=additional)]:
-            assert names == ["a"]
-            assert patterns == ["^b"]
-            assert additional.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
-        case other:
-            pytest.fail(f"unexpected violations: {other!r}")
-
-
-def test_object_view_pattern_value_fails():
-    schema = {"type": "object", "not": {"patternProperties": {"^a": {"type": "string"}}}}
-    match canonicalize(schema).view().violations:
-        case [canonical.PatternValueFailsView(pattern=pattern, schema=inner)]:
-            assert pattern == "^a"
-            assert inner.to_json_schema() == {"$schema": DRAFT202012, "type": "string"}
-        case other:
-            pytest.fail(f"unexpected violations: {other!r}")
+def test_object_view_violations(schema, view_type, expected):
+    [violation] = canonicalize(schema).view().violations
+    assert_view(violation, view_type, expected)
 
 
 @pytest.mark.parametrize(
@@ -405,58 +455,6 @@ def test_canonical_schema_repr():
     assert repr(canonicalize({"type": "string"})) == "<CanonicalSchema kind=multi_type draft=Draft202012>"
 
 
-def test_view_number_multiple_of():
-    match canonicalize({"type": "number", "multipleOf": 0.5}).view():
-        case canonical.NumberView(multiple_of=multiple_of):
-            assert multiple_of == [0.5]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_number_not_multiple_of():
-    match canonicalize({"type": "number", "not": {"multipleOf": 0.5}}).view():
-        case canonical.NumberView(multiple_of=multiple_of, not_multiple_of=not_multiple_of):
-            assert multiple_of == []
-            assert not_multiple_of == [0.5]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_integer_not_multiple_of():
-    match canonicalize({"type": "integer", "not": {"multipleOf": 3}}).view():
-        case canonical.IntegerView(multiple_of=multiple_of, not_multiple_of=not_multiple_of):
-            assert multiple_of == []
-            assert not_multiple_of == [3]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_number_excludes_integers():
-    schema = {"$schema": "http://json-schema.org/draft-04/schema#", "type": "number", "not": {"type": "integer"}}
-    match canonicalize(schema).view():
-        case canonical.NumberView(excludes_integers=excludes_integers, not_multiple_of=not_multiple_of):
-            assert excludes_integers is True
-            assert not_multiple_of == []
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_number_interval():
-    match canonicalize({"type": "number", "minimum": 2, "exclusiveMaximum": 5}).view():
-        case canonical.NumberView(
-            minimum=minimum,
-            exclusive_minimum=exclusive_minimum,
-            maximum=maximum,
-            exclusive_maximum=exclusive_maximum,
-        ):
-            assert minimum == 2
-            assert exclusive_minimum is False
-            assert maximum == 5
-            assert exclusive_maximum is True
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
 def test_view_number_bound_off_the_float_grid():
     # Merging `multipleOf` into an exclusive bound lands a fraction past a number no float can hold
     # apart from its neighbour, and rounding it there would accept the value the schema rejects.
@@ -500,68 +498,39 @@ def test_view_integer_past_the_digit_limit(schema):
     assert (type(exc.value), str(exc.value)) == (ValueError, digit_limit_error(int, DIGITS_PAST_LIMIT))
 
 
-def test_view_number_bound_on_the_float_grid():
-    match canonicalize({"type": "number", "multipleOf": 0.5, "exclusiveMinimum": 1}).view():
-        case canonical.NumberView(minimum=minimum):
-            assert minimum == 1.5
-            assert isinstance(minimum, float)
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_integer_multiple_of():
-    match canonicalize({"type": "integer", "multipleOf": 3}).view():
-        case canonical.IntegerView(minimum=minimum, multiple_of=multiple_of):
-            assert minimum is None
-            assert multiple_of == [3]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_integer_bound_past_i64():
-    huge = 10**23
-    match canonicalize({"type": "integer", "minimum": huge}).view():
-        case canonical.IntegerView(minimum=minimum):
-            assert minimum == huge
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_integer():
-    match canonicalize({"type": "integer", "minimum": 2, "maximum": 9}).view():
-        case canonical.IntegerView(minimum=minimum, maximum=maximum):
-            assert minimum == 2
-            assert maximum == 9
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_any_of():
-    match canonicalize({"anyOf": [{"const": 5}, {"type": "string"}]}).view():
-        case canonical.AnyOfView(branches=branches):
-            assert [branch.kind for branch in branches] == [
-                CanonicalKind.MULTI_TYPE,
-                CanonicalKind.CONST,
-            ]
-            assert all(isinstance(branch, CanonicalSchema) for branch in branches)
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_one_of():
-    schema = {
-        "oneOf": [{"$ref": "#/$defs/plain"}, {"$ref": "#/$defs/tight"}],
-        "$defs": {"plain": {"type": "string"}, "tight": {"type": "string", "minLength": 3}},
-    }
-    match canonicalize(schema).view():
-        case canonical.OneOfView(branches=branches):
-            assert [branch.kind for branch in branches] == [
-                CanonicalKind.REFERENCE,
-                CanonicalKind.REFERENCE,
-            ]
-            assert all(isinstance(branch, CanonicalSchema) for branch in branches)
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
+@pytest.mark.parametrize(
+    ("schema", "view_type", "kinds"),
+    [
+        (
+            {"anyOf": [{"const": 5}, {"type": "string"}]},
+            canonical.AnyOfView,
+            [CanonicalKind.MULTI_TYPE, CanonicalKind.CONST],
+        ),
+        (
+            {
+                "oneOf": [{"$ref": "#/$defs/plain"}, {"$ref": "#/$defs/tight"}],
+                "$defs": {"plain": {"type": "string"}, "tight": {"type": "string", "minLength": 3}},
+            },
+            canonical.OneOfView,
+            [CanonicalKind.REFERENCE, CanonicalKind.REFERENCE],
+        ),
+        # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
+        (
+            {
+                "allOf": [{"$ref": "#/$defs/value"}, {"type": "string"}],
+                "$defs": {"value": {"type": "object", "properties": {"self": {"$ref": "#/$defs/value"}}}},
+            },
+            canonical.AllOfView,
+            [CanonicalKind.MULTI_TYPE, CanonicalKind.REFERENCE],
+        ),
+    ],
+    ids=["anyOf", "oneOf", "allOf"],
+)
+def test_view_branches(schema, view_type, kinds):
+    view = canonicalize(schema).view()
+    assert isinstance(view, view_type)
+    assert all(isinstance(branch, CanonicalSchema) for branch in view.branches)
+    assert [branch.kind for branch in view.branches] == kinds
 
 
 def test_view_reference_and_definitions():
@@ -575,25 +544,6 @@ def test_view_reference_and_definitions():
     assert result.definitions()["#/$defs/value"].kind == CanonicalKind.MULTI_TYPE
 
 
-def test_view_all_of_with_symbolic_reference():
-    # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
-    schema = {
-        "allOf": [
-            {"$ref": "#/$defs/value"},
-            {"type": "string"},
-        ],
-        "$defs": {"value": {"type": "object", "properties": {"self": {"$ref": "#/$defs/value"}}}},
-    }
-    match canonicalize(schema).view():
-        case canonical.AllOfView(branches=branches):
-            assert [branch.kind for branch in branches] == [
-                CanonicalKind.MULTI_TYPE,
-                CanonicalKind.REFERENCE,
-            ]
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
 def test_view_not_with_symbolic_reference():
     match canonicalize(
         {
@@ -605,36 +555,6 @@ def test_view_not_with_symbolic_reference():
             assert inner.kind == CanonicalKind.REFERENCE
         case other:
             pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_raw():
-    match canonicalize(UNSUPPORTED).view():
-        case canonical.RawView(schema=payload, reason=reason, pointer=pointer):
-            assert payload == UNSUPPORTED
-            assert reason == canonical.RawReason.UNMODELED
-            assert pointer == ""
-        case other:
-            pytest.fail(f"unexpected view: {other!r}")
-
-
-def test_view_raw_names_the_subschema_that_stopped_it():
-    view = canonicalize({"oneOf": [UNSUPPORTED, {"type": "string"}]}).view()
-    assert isinstance(view, canonical.RawView)
-    assert view.reason == canonical.RawReason.UNMODELED
-    assert view.pointer == "/oneOf/0"
-
-
-def test_view_raw_reports_an_unknown_dialect():
-    view = canonicalize({"$schema": "https://example.com/not-a-dialect"}).view()
-    assert isinstance(view, canonical.RawView)
-    assert view.reason == canonical.RawReason.UNKNOWN_DIALECT
-    assert view.pointer is None
-
-
-def test_contains_view_is_public():
-    view = canonicalize({"type": "array", "contains": {"type": "integer"}}).view()
-    assert isinstance(view, canonical.ArrayView)
-    assert isinstance(view.contains[0], canonical.ContainsView)
 
 
 @pytest.mark.parametrize(
@@ -653,11 +573,6 @@ def test_contains_view_is_public():
 )
 def test_kind(schema, kind):
     assert canonicalize(schema).kind == kind
-
-
-def test_satisfiability():
-    assert canonicalize({"const": 5}).satisfiability() != Satisfiability.NO
-    assert canonicalize({"type": "integer", "enum": ["x"]}).satisfiability() == Satisfiability.NO
 
 
 @pytest.mark.parametrize(
@@ -841,16 +756,14 @@ def test_subtract(left, right, expected, satisfiability):
     assert result.satisfiability() == satisfiability
 
 
-@pytest.mark.parametrize("operation", ["union", "subtract"])
-def test_set_operations_reject_uncombinable_operands(operation):
+@pytest.mark.parametrize("swap", [False, True])
+@pytest.mark.parametrize("operation", ["union", "subtract", "intersect", "covers"])
+def test_set_operations_reject_unsupported_operands(operation, swap):
+    raw = canonicalize(UNSUPPORTED)
     modeled = canonicalize({"type": "string"})
+    left, right = (modeled, raw) if swap else (raw, modeled)
     with pytest.raises(canonical.UnsupportedOperand):
-        getattr(modeled, operation)(canonicalize(UNSUPPORTED))
-
-
-def test_union_rejects_draft_mismatch():
-    with pytest.raises(canonical.IncompatibleOperands):
-        canonicalize({"type": "string"}, draft=7).union(canonicalize({"type": "string"}, draft=20))
+        getattr(left, operation)(right)
 
 
 def test_result_carries_exactly_the_targets_it_still_names():
@@ -866,25 +779,18 @@ def test_result_carries_exactly_the_targets_it_still_names():
     }
 
 
-@pytest.mark.parametrize("swap", [False, True])
-def test_intersect_rejects_unsupported_operand(swap):
-    raw = canonicalize(UNSUPPORTED)
-    modeled = canonicalize({"type": "string"})
-    left, right = (modeled, raw) if swap else (raw, modeled)
-    with pytest.raises(canonical.UnsupportedOperand):
-        left.intersect(right)
-
-
 @pytest.mark.parametrize(
-    ("left", "right"),
+    ("operation", "left", "right"),
     [
-        ({"type": "string"}, {"type": "string"}),
-        ({"$defs": {"A": {"type": "string"}}, "$ref": "#/$defs/A"}, {"type": "string"}),
+        ("union", {"type": "string"}, {"type": "string"}),
+        ("intersect", {"type": "string"}, {"type": "string"}),
+        ("intersect", {"$defs": {"A": {"type": "string"}}, "$ref": "#/$defs/A"}, {"type": "string"}),
     ],
+    ids=["union", "intersect", "intersect a reference"],
 )
-def test_intersect_rejects_draft_mismatch(left, right):
+def test_set_operations_reject_draft_mismatch(operation, left, right):
     with pytest.raises(canonical.IncompatibleOperands):
-        canonicalize(left, draft=7).intersect(canonicalize(right, draft=20))
+        getattr(canonicalize(left, draft=7), operation)(canonicalize(right, draft=20))
 
 
 def test_intersect_renames_a_definition_the_two_documents_bind_differently():
@@ -922,15 +828,6 @@ def test_intersect_rejects_documents_binding_the_root_differently():
 )
 def test_covers(outer, inner, expected):
     assert canonicalize(outer).covers(canonicalize(inner)) == expected
-
-
-@pytest.mark.parametrize("swap", [False, True])
-def test_covers_rejects_unsupported_operand(swap):
-    raw = canonicalize(UNSUPPORTED)
-    modeled = canonicalize({"type": "string"})
-    left, right = (modeled, raw) if swap else (raw, modeled)
-    with pytest.raises(canonical.UnsupportedOperand):
-        left.covers(right)
 
 
 def test_covers_compares_schemas_of_different_drafts():
@@ -1082,7 +979,45 @@ def test_definition():
                 ],
             },
         ),
+        (
+            {"type": "integer", "minimum": 0},
+            {
+                "$schema": DRAFT202012,
+                "anyOf": [
+                    {"type": ["null", "boolean", "string", "array", "object"]},
+                    {"type": "integer", "maximum": -1},
+                    {"type": "number", "not": {"multipleOf": 1}},
+                ],
+            },
+        ),
+        (
+            {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"},
+            {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "anyOf": [
+                    {"type": ["null", "boolean", "string", "array", "object"]},
+                    {"type": "number", "not": {"type": "integer"}},
+                ],
+            },
+        ),
+        (
+            {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer", "enum": [1, 2]},
+            {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "anyOf": [
+                    {"type": ["null", "boolean", "string", "array", "object"]},
+                    {"type": "integer", "maximum": 0},
+                    {"type": "integer", "minimum": 3},
+                    {"type": "number", "not": {"type": "integer"}},
+                ],
+            },
+        ),
+        (
+            {"$defs": {"A": {"type": "string"}}, "$ref": "#/$defs/A"},
+            {"$schema": DRAFT202012, "type": ["null", "boolean", "number", "array", "object"]},
+        ),
     ],
+    ids=["string", "number", "integer", "draft 4 integer", "draft 4 integer enum", "reference"],
 )
 def test_negate(schema, expected):
     result = canonicalize(schema).negate()
@@ -1135,6 +1070,7 @@ def test_one_document_canonicalized_twice_combines():
         ({"const": 5}, Satisfiability.YES),
         ({"enum": [1, 2]}, Satisfiability.YES),
         (False, Satisfiability.NO),
+        ({"type": "integer", "enum": ["x"]}, Satisfiability.NO),
         ({"type": "string"}, Satisfiability.YES),
         ({"type": "string", "minLength": 2}, Satisfiability.YES),
         ({"type": "string", "pattern": "^a"}, Satisfiability.YES),
@@ -1163,90 +1099,26 @@ def test_satisfiability_answers(schema, expected):
     assert canonicalize(schema).satisfiability() is expected
 
 
-def test_negate_draft4_integer_type():
-    schema = {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}
-    result = canonicalize(schema).negate()
-    assert isinstance(result, CanonicalSchema)
-    assert result.to_json_schema() == {
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "anyOf": [
-            {"type": ["null", "boolean", "string", "array", "object"]},
-            {"type": "number", "not": {"type": "integer"}},
-        ],
-    }
+def retrieve_remote(uri):
+    assert uri == "https://example.com/remote"
+    return {"type": "string"}
 
 
-def test_negate_draft4_typed_group():
-    schema = {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer", "enum": [1, 2]}
-    result = canonicalize(schema).negate()
-    assert isinstance(result, CanonicalSchema)
-    assert result.to_json_schema() == {
-        "$schema": "http://json-schema.org/draft-04/schema#",
-        "anyOf": [
-            {"type": ["null", "boolean", "string", "array", "object"]},
-            {"type": "integer", "maximum": 0},
-            {"type": "integer", "minimum": 3},
-            {"type": "number", "not": {"type": "integer"}},
-        ],
-    }
+EXTERNAL_REGISTRY = jsonschema_rs.Registry([("https://example.com/external", {"type": "string"})])
 
 
-def test_negate_integer_leaf():
-    result = canonicalize({"type": "integer", "minimum": 0}).negate()
-    assert isinstance(result, CanonicalSchema)
-    assert result.to_json_schema() == {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "anyOf": [
-            {"type": ["null", "boolean", "string", "array", "object"]},
-            {"type": "integer", "maximum": -1},
-            {"type": "number", "not": {"multipleOf": 1}},
-        ],
-    }
-
-
-def test_negate_resolves_a_reference():
-    schema = canonicalize({"$defs": {"A": {"type": "string"}}, "$ref": "#/$defs/A"})
-    negation = schema.negate()
-    assert negation.to_json_schema() == {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": ["null", "boolean", "number", "array", "object"],
-    }
-
-
-def test_registry_resolves_an_external_reference():
-    registry = jsonschema_rs.Registry([("https://example.com/external", {"type": "string"})])
-    result = canonicalize({"$ref": "https://example.com/external"}, registry=registry)
-
-    assert jsonschema_rs.is_valid(result.to_json_schema(), "value")
-    assert not jsonschema_rs.is_valid(result.to_json_schema(), 1)
-
-
-def test_retriever_fetches_a_reference_absent_from_the_registry():
-    def retrieve(uri):
-        assert uri == "https://example.com/remote"
-        return {"type": "string"}
-
-    result = canonicalize({"$ref": "https://example.com/remote"}, retriever=retrieve)
-
-    assert jsonschema_rs.is_valid(result.to_json_schema(), "value")
-    assert not jsonschema_rs.is_valid(result.to_json_schema(), 1)
-
-
-def test_registry_retriever_is_reused():
-    def retrieve(uri):
-        assert uri == "https://example.com/remote"
-        return {"type": "string"}
-
-    registry = jsonschema_rs.Registry([], retriever=retrieve)
-    result = canonicalize({"$ref": "https://example.com/remote"}, registry=registry)
-
-    assert jsonschema_rs.is_valid(result.to_json_schema(), "value")
-    assert not jsonschema_rs.is_valid(result.to_json_schema(), 1)
-
-
-def test_base_uri_resolves_a_relative_reference():
-    registry = jsonschema_rs.Registry([("https://example.com/external", {"type": "string"})])
-    result = canonicalize({"$ref": "external"}, registry=registry, base_uri="https://example.com/root")
+@pytest.mark.parametrize(
+    ("reference", "options"),
+    [
+        ("https://example.com/external", {"registry": EXTERNAL_REGISTRY}),
+        ("external", {"registry": EXTERNAL_REGISTRY, "base_uri": "https://example.com/root"}),
+        ("https://example.com/remote", {"retriever": retrieve_remote}),
+        ("https://example.com/remote", {"registry": jsonschema_rs.Registry([], retriever=retrieve_remote)}),
+    ],
+    ids=["registry", "base URI", "retriever", "retriever of the registry"],
+)
+def test_external_reference(reference, options):
+    result = canonicalize({"$ref": reference}, **options)
 
     assert jsonschema_rs.is_valid(result.to_json_schema(), "value")
     assert not jsonschema_rs.is_valid(result.to_json_schema(), 1)
