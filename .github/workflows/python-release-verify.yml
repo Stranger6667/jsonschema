@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "!crates/jsonschema-rb/**"
       - "Cargo.toml"
       - ".cargo/**"
       - ".github/workflows/python-release-verify.yml"

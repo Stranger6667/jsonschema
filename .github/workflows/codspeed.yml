@@ -7,6 +7,8 @@ on:
   pull_request:
     paths:
       - "crates/**"
+      - "!crates/jsonschema-py/tests-py/**"
+      - "!crates/jsonschema-rb/spec/**"
       - "Cargo.toml"
       - ".cargo/**"
       - ".github/workflows/codspeed.yml"
