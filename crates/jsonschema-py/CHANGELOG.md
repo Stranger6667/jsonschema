@@ -78,6 +78,7 @@
 - `canonicalize()` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
 - `CanonicalSchema.negate()` returning a wrong schema for a union of strings when two drafts check their `format` differently.
 - `canonicalize()` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.
+- Canonicalization of a Draft 2019-09 schema with an empty `$recursiveRef`, which kept the document `Raw`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `YES` for a `pattern` that matches every string the other schema's `pattern` matches.
 - Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.

@@ -1114,7 +1114,7 @@
     }
   },
   {
-    "description": "a $recursiveRef naming anything but `#` is not a recursive reference",
+    "description": "a $recursiveRef naming anything but the root of its resource is not a recursive reference",
     "draft": "draft2019-09",
     "schema": {
       "$schema": "https://json-schema.org/draft/2019-09/schema",
@@ -1148,6 +1148,49 @@
         "data": 1,
         "valid": true
       }
+    ]
+  },
+  {
+    "description": "an empty $recursiveRef names the root of its resource as `#` does",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$id": "http://e.invalid/root",
+        "$recursiveAnchor": true,
+        "type": "object",
+        "properties": {"a": {"$ref": "tree"}},
+        "$defs": {
+          "tree": {"$id": "tree", "$recursiveAnchor": true, "type": "array", "items": {"$recursiveRef": "#"}}
+        }
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$id": "http://e.invalid/root",
+        "$recursiveAnchor": true,
+        "type": "object",
+        "properties": {"a": {"$ref": "tree"}},
+        "$defs": {
+          "tree": {"$id": "tree", "$recursiveAnchor": true, "type": "array", "items": {"$recursiveRef": ""}}
+        }
+      }
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "type": "object",
+      "properties": {
+        "a": {"$ref": "#/$defs/urn:jsonschema:canonical:http%253A%252F%252Fe.invalid%252Ftree%257Cdyn%253D%2524recursiveAnchor%2540http%253A%252F%252Fe.invalid%252Froot"}
+      },
+      "$defs": {
+        "urn:jsonschema:canonical:http%3A%2F%2Fe.invalid%2Ftree%7Cdyn%3D%24recursiveAnchor%40http%3A%2F%2Fe.invalid%2Froot": {
+          "type": "array",
+          "items": {"$ref": "#"}
+        }
+      }
+    },
+    "tests": [
+      {"data": {"a": [{"a": []}]}, "valid": true},
+      {"data": {"a": [[]]}, "valid": false},
+      {"data": {"a": [{"a": [1]}]}, "valid": false}
     ]
   },
   {
