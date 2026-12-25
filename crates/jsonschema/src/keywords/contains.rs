@@ -174,7 +174,7 @@ impl<F: Json> Validate<F> for ContainsValidator<F> {
 /// Whether a valid array without a match has an annotation, of no indices. Before 2020-12 the
 /// specification defines no annotation for `contains`.
 fn annotates_no_match<F: Json>(ctx: &compiler::Context<F>) -> bool {
-    ctx.draft() == Draft::Draft202012
+    matches!(ctx.draft(), Draft::Draft202012 | Draft::Unknown)
 }
 
 /// The matching items' units and their indices, as plain `contains` reports them, failing with
@@ -538,8 +538,7 @@ pub(crate) fn compile<'a, F: Json>(
         Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => {
             Some(ContainsValidator::compile(ctx, schema))
         }
-        Draft::Draft201909 | Draft::Draft202012 => compile_contains(ctx, parent, schema),
-        _ => None,
+        _ => compile_contains(ctx, parent, schema),
     }
 }
 
@@ -586,6 +585,24 @@ mod tests {
             [" @ ok", "  /contains @ ok"]
         );
         tests_util::is_valid(schema, &json!(1));
+    }
+
+    // A subschema whose meta-schema cannot be retrieved is read as Draft 2020-12.
+    #[test_case(&json!({"contains": {"type": "integer"}}), &json!(["a"]) ; "no match")]
+    #[test_case(&json!({"contains": {"type": "integer"}}), &json!(["a", 1]) ; "match")]
+    #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 2}), &json!(["a", 1]) ; "too few")]
+    #[test_case(&json!({"contains": {"type": "integer"}, "maxContains": 1}), &json!([1, 2]) ; "too many")]
+    #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 0}), &json!([]) ; "none needed")]
+    fn unknown_meta_schema_below_the_root(keywords: &Value, instance: &Value) {
+        let below_root = |meta_schema: &str| {
+            let mut subschema = keywords.clone();
+            subschema["$schema"] = json!(meta_schema);
+            tests_util::evaluation_outline(&json!({"allOf": [subschema]}), instance)
+        };
+        assert_eq!(
+            below_root("json-schema:///unknown"),
+            below_root("https://json-schema.org/draft/2020-12/schema")
+        );
     }
 
     // With `minContains` or `maxContains`, `contains` still reports the matching items and their
