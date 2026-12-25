@@ -401,7 +401,7 @@ pub(super) fn index_resources<'a>(
         resolution_cache,
         meta_schema_draft(draft_override),
         retriever,
-    );
+    )?;
     let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
     state
@@ -448,7 +448,7 @@ pub(super) async fn index_resources_async<'a>(
         meta_schema_draft(draft_override),
         retriever,
     )
-    .await;
+    .await?;
     let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
     state
@@ -541,7 +541,7 @@ fn fetch_and_index<'a>(
                 resolution_cache,
                 default_draft,
                 retriever,
-            );
+            )?;
             index_again(retrieved, documents, known_resources, state);
             continue;
         }
@@ -581,7 +581,7 @@ async fn fetch_and_index_async<'a>(
                 default_draft,
                 retriever,
             )
-            .await;
+            .await?;
             index_again(retrieved, documents, known_resources, state);
             continue;
         }
@@ -657,7 +657,6 @@ fn collect_resources<'a>(
     let mut added = Vec::new();
     // The error for the smallest URI is the one returned.
     let mut invalid: Option<(Arc<Uri<String>>, Error)> = None;
-    let mut has_openapi = false;
     let mut has_self = false;
     for (uri, resource) in pairs {
         let key = Arc::new(uri);
@@ -709,7 +708,6 @@ fn collect_resources<'a>(
         let document = Arc::new(document);
         // The base URI of an Open API document.
         let base_uri = if document.is_openapi() {
-            has_openapi = true;
             match openapi::self_uri(document.contents())
                 .map(|self_uri| uri::resolve_against(&key.borrow(), self_uri))
             {
@@ -741,11 +739,8 @@ fn collect_resources<'a>(
     if has_self {
         settle_self_uris(&mut added)?;
     }
-    if has_openapi {
-        // Schema Objects of two documents may declare one `$id`, so they are indexed in the order
-        // of their URIs.
-        added.sort_unstable_by(|left, right| left.key.cmp(&right.key));
-    }
+    // Two documents may declare one `$id`, so they are indexed in the order of their URIs.
+    added.sort_unstable_by(|left, right| left.key.cmp(&right.key));
     Ok(added)
 }
 
@@ -867,10 +862,10 @@ fn settle_drafts<'a>(
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn Retrieve,
-) {
+) -> Result<(), Error> {
     let mut settled = 0;
     while let Some(uri) =
-        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)
+        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)?
     {
         match retriever.retrieve(&uri) {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
@@ -879,6 +874,7 @@ fn settle_drafts<'a>(
             }
         }
     }
+    Ok(())
 }
 
 /// Async [`settle_drafts`].
@@ -890,10 +886,10 @@ async fn settle_drafts_async<'a>(
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
-) {
+) -> Result<(), Error> {
     let mut settled = 0;
     while let Some(uri) =
-        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)
+        next_missing_meta_schema(added, &mut settled, documents, state, resolution_cache)?
     {
         match retriever.retrieve(&uri).await {
             Ok(contents) => added.push(Added::retrieved(uri, contents, default_draft)),
@@ -902,6 +898,7 @@ async fn settle_drafts_async<'a>(
             }
         }
     }
+    Ok(())
 }
 
 /// Settle the drafts of `added` from the index `settled` on, then those of the custom meta-schemas
@@ -913,7 +910,7 @@ fn next_missing_meta_schema<'a>(
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
-) -> Option<Uri<String>> {
+) -> Result<Option<Uri<String>>, Error> {
     while let Some(resource) = added.get(*settled) {
         let declared = declared_meta_schema(resource.document.contents())
             .filter(|_| resource.draft == Draft::Unknown && resource.base_uri.is_none());
@@ -933,7 +930,12 @@ fn next_missing_meta_schema<'a>(
                     }
                 }
                 Ok(None) => {}
-                Err(missing) => return Some(missing),
+                Err(Unsettled::Missing(uri)) => return Ok(Some(uri)),
+                // A meta-schema in the circle is of no use, but nothing has to use it
+                Err(Unsettled::Circular { chain, .. }) if chain.contains(&*resource.key) => {}
+                Err(Unsettled::Circular { repeated, .. }) => {
+                    return Err(Error::circular_metaschema(repeated.as_str()))
+                }
             }
         }
         *settled += 1;
@@ -945,24 +947,38 @@ fn next_missing_meta_schema<'a>(
                     state.index.custom_drafts.insert(uri, draft);
                 }
             }
-            Err(missing) => {
+            Err(Unsettled::Missing(uri)) => {
                 state.unsettled.get_mut().push(declared);
-                return Some(missing);
+                return Ok(Some(uri));
+            }
+            Err(Unsettled::Circular { repeated, .. }) => {
+                return Err(Error::circular_metaschema(repeated.as_str()))
             }
         }
     }
-    None
+    Ok(None)
+}
+
+/// Why a chain of meta-schemas does not tell the draft it builds on.
+enum Unsettled {
+    /// The meta-schema at this URI has to be retrieved.
+    Missing(Uri<String>),
+    /// The chain leads back to `repeated`.
+    Circular {
+        chain: Vec<Uri<String>>,
+        repeated: Uri<String>,
+    },
 }
 
 /// The draft at the end of the chain of meta-schemas that starts with the `$schema` `declared`,
-/// `None` when the chain does not lead to one, or the URI of a meta-schema to retrieve.
+/// `None` when the chain does not lead to one.
 fn underlying_draft<'a>(
     declared: &str,
     added: &[Added<'a>],
     documents: &ResourceStore<'a>,
     state: &mut BuildState<'a>,
     resolution_cache: &mut UriCache,
-) -> Result<Option<Draft>, Uri<String>> {
+) -> Result<Option<Draft>, Unsettled> {
     let mut chain: Vec<Uri<String>> = Vec::new();
     let mut declared = declared;
     let draft = loop {
@@ -980,7 +996,10 @@ fn underlying_draft<'a>(
             break *draft;
         }
         if chain.contains(&uri) {
-            break None;
+            return Err(Unsettled::Circular {
+                chain,
+                repeated: uri,
+            });
         }
         let resource = added
             .iter()
@@ -1013,7 +1032,7 @@ fn underlying_draft<'a>(
             {
                 break None;
             }
-            return Err(uri);
+            return Err(Unsettled::Missing(uri));
         };
         chain.push(uri);
         if resource.draft() != Draft::Unknown {
@@ -1601,7 +1620,7 @@ fn fetch_external_resources<'a>(
                 resolution_cache,
                 default_draft,
                 retriever,
-            );
+            )?;
             if let Some(pointer) = pointer_of(&uri) {
                 let Added { key, draft, .. } = &added[0];
                 enqueue_reference_target(pointer, key, *draft, &mut state.queue);
@@ -1724,7 +1743,7 @@ async fn fetch_external_resources_async<'a>(
         default_draft,
         retriever,
     )
-    .await;
+    .await?;
     for (Added { key, draft, .. }, refs) in added.iter().zip(&references) {
         for (_, uri, _) in refs {
             if let Some(pointer) = pointer_of(uri) {
@@ -4887,6 +4906,30 @@ mod tests {
         );
     }
 
+    // Such meta-schemas are an error once a schema uses them
+    #[test_case(&[("http://example.com/a", "http://example.com/b"), ("http://example.com/b", "http://example.com/a")]; "two")]
+    #[test_case(&[("http://example.com/a", "http://example.com/b#"), ("http://example.com/b", "http://example.com/a#")]; "two with empty fragments")]
+    #[test_case(&[("http://example.com/a", "http://example.com/a")]; "one")]
+    fn test_prepare_accepts_circular_meta_schemas(meta_schemas: &[(&str, &str)]) {
+        let resources = meta_schemas
+            .iter()
+            .map(|(uri, own)| (*uri, json!({"$schema": own})));
+        let registry = prepare_accepted(Registry::new().extend(resources));
+
+        let error = registry
+            .add(
+                "http://example.com/root",
+                json!({"$schema": "http://example.com/a"}),
+            )
+            .expect("Schema should be accepted")
+            .prepare()
+            .expect_err("Should fail");
+        assert_eq!(
+            error.to_string(),
+            "Circular meta-schema reference detected at 'http://example.com/a'"
+        );
+    }
+
     #[test_case("https://json-schema.org/draft/2020-12/meta/format-assertion")]
     #[test_case("https://json-schema.org/draft/2019-09/meta/format")]
     fn test_prepare_accepts_bundled_meta_schema(meta_schema: &str) {
@@ -5354,14 +5397,17 @@ mod tests {
         }
     }
 
-    #[test_case(json!({}), &["http://x/meta", "http://x/other"]; "meta-schema that cannot be retrieved")]
-    #[test_case(json!({"http://x/meta": {"$schema": "http://x/meta"}, "http://x/other": {"$schema": "http://x/meta"}}), &["http://x/meta", "http://x/other"]; "meta-schema of itself")]
-    #[test_case(json!({"http://x/meta": {"$schema": "http://x/other"}, "http://x/other": {"$schema": "http://x/meta"}}), &["http://x/meta", "http://x/other"]; "meta-schemas of each other")]
+    #[test_case(json!({}), &["http://x/meta", "http://x/other"], "Unknown meta-schema: 'http://x/meta'. Custom meta-schemas must be registered in the registry before use"; "meta-schema that cannot be retrieved")]
+    #[test_case(json!({"http://x/meta": {"$schema": "http://x/meta"}, "http://x/other": {"$schema": "http://x/meta"}}), &["http://x/meta"], "Circular meta-schema reference detected at 'http://x/meta'"; "meta-schema of itself")]
+    #[test_case(json!({"http://x/meta": {"$schema": "http://x/other"}, "http://x/other": {"$schema": "http://x/meta"}}), &["http://x/meta", "http://x/other"], "Circular meta-schema reference detected at 'http://x/meta'"; "meta-schemas of each other")]
     #[allow(clippy::needless_pass_by_value)]
-    fn test_prepare_requests_each_meta_schema_once(schemas: Value, expected: &[&str]) {
+    fn test_prepare_requests_each_meta_schema_once(
+        schemas: Value,
+        expected: &[&str],
+        message: &str,
+    ) {
         let requested = Arc::new(Mutex::new(Vec::new()));
-        let resolvable = !schemas.as_object().expect("An object").is_empty();
-        let result = Registry::new()
+        let error = Registry::new()
             .retriever(RecordingRetriever {
                 schemas: serde_json::from_value(schemas).expect("Schemas by URI"),
                 requested: Arc::clone(&requested),
@@ -5372,10 +5418,10 @@ mod tests {
                 ("http://x/c", json!({"$schema": "http://x/other"})),
             ])
             .expect("Resources should be accepted")
-            .prepare();
+            .prepare()
+            .expect_err("Should fail");
 
-        // Only a meta-schema that is not there is an error
-        assert_eq!(result.is_ok(), resolvable);
+        assert_eq!(error.to_string(), message);
         let mut requested = requested.lock().expect("No panic while recording").clone();
         requested.sort_unstable();
         assert_eq!(requested, expected);

@@ -2953,7 +2953,7 @@ pub mod meta {
         mut fetch: impl FnMut(&str) -> Result<Value, referencing::Error>,
     ) -> Result<Draft, referencing::Error> {
         let mut visited = AHashSet::new();
-        let mut current_uri = start_uri.to_string();
+        let mut current_uri = start_uri.trim_end_matches('#').to_string();
 
         loop {
             if !visited.insert(current_uri.clone()) {
@@ -2971,6 +2971,7 @@ pub mod meta {
                 .get("$schema")
                 .and_then(|s| s.as_str())
                 .expect("`$schema` must exist when draft is Unknown")
+                .trim_end_matches('#')
                 .to_string();
         }
     }
@@ -10891,6 +10892,83 @@ mod async_tests {
         assert!(!validator.is_valid(&json!({
             "age": -5
         })));
+    }
+
+    // Meta-schemas that name each other tell no draft, wherever they come from
+    #[test_case(json!({"$schema": "https://example.com/first"}), "first", false; "root")]
+    #[test_case(json!({"$schema": "https://example.com/first"}), "first", true; "root with a registry")]
+    #[test_case(json!({"$schema": "https://example.com/third"}), "first", false; "root through another meta-schema")]
+    #[test_case(json!({"$schema": "https://example.com/third"}), "first", true; "root through another meta-schema with a registry")]
+    #[test_case(json!({"$schema": "https://example.com/with-fragment"}), "with-fragment", false; "empty fragments")]
+    #[test_case(json!({"$schema": "https://example.com/with-fragment"}), "with-fragment", true; "empty fragments with a registry")]
+    #[test_case(json!({"$schema": "https://example.com/own"}), "own", false; "meta-schema of itself")]
+    #[test_case(json!({"$schema": "https://example.com/own"}), "own", true; "meta-schema of itself with a registry")]
+    #[test_case(json!({"items": {"$schema": "https://example.com/first"}}), "first", false; "subschema")]
+    #[test_case(json!({"items": {"$schema": "https://example.com/first"}}), "first", true; "subschema with a registry")]
+    #[test_case(json!({"$defs": {"a": {"$schema": "https://example.com/third"}}}), "first", false; "subschema through another meta-schema")]
+    #[test_case(json!({"$defs": {"a": {"$schema": "https://example.com/third"}}}), "first", true; "subschema through another meta-schema with a registry")]
+    #[test_case(json!({"$ref": "https://example.com/document"}), "first", false; "referenced document")]
+    #[test_case(json!({"$ref": "https://example.com/document"}), "first", true; "referenced document with a registry")]
+    #[tokio::test]
+    async fn test_circular_meta_schemas(schema: Value, repeated: &str, with_registry: bool) {
+        let meta_schema = |name: &str, own: &str| {
+            (
+                format!("https://example.com/{name}"),
+                json!({"$schema": format!("https://example.com/{own}")}),
+            )
+        };
+        let documents = HashMap::from([
+            meta_schema("first", "second"),
+            meta_schema("second", "first"),
+            meta_schema("own", "own"),
+            meta_schema("with-fragment", "with-fragment#"),
+        ]);
+        let registry = Registry::new()
+            .extend(documents.clone())
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let mut retriever = TestRetriever { schemas: documents };
+        retriever.schemas.extend([
+            meta_schema("third", "first"),
+            meta_schema("document", "first"),
+        ]);
+
+        let mut blocking = crate::options().with_retriever(retriever.clone());
+        let mut non_blocking = crate::async_options().with_retriever(retriever);
+        if with_registry {
+            blocking = blocking.with_registry(&registry);
+            non_blocking = non_blocking.with_registry(&registry);
+        }
+        let errors = [
+            blocking.build(&schema).map(drop).map_err(|e| e.to_string()),
+            blocking
+                .bundle(&schema)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            blocking
+                .dereference(&schema)
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            non_blocking
+                .build(&schema)
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            non_blocking
+                .bundle(&schema)
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string()),
+            non_blocking
+                .dereference(&schema)
+                .await
+                .map(drop)
+                .map_err(|e| e.to_string()),
+        ];
+        let expected =
+            format!("Circular meta-schema reference detected at 'https://example.com/{repeated}'");
+        assert_eq!(errors, std::array::from_fn(|_| Err(expected.clone())));
     }
 
     #[tokio::test]

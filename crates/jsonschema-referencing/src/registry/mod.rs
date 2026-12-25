@@ -229,8 +229,8 @@ impl<'a> RegistryBuilder<'a> {
     /// # Errors
     ///
     /// Returns an error if a URI is invalid, a `$ref` target cannot be retrieved, a custom
-    /// `$schema` is not in the registry, or an Open API document and a different resource have
-    /// one URI.
+    /// `$schema` is not in the registry or leads to meta-schemas that name each other in a circle,
+    /// or an Open API document and a different resource have one URI.
     pub fn prepare(self) -> Result<Registry<'a>, Error> {
         // When extending an existing registry, seed known resources from the baseline so the
         // retriever skips URIs already owned by the parent.
@@ -272,8 +272,8 @@ impl<'a> RegistryBuilder<'a> {
     /// # Errors
     ///
     /// Returns an error if a URI is invalid, a `$ref` target cannot be retrieved, a custom
-    /// `$schema` is not in the registry, or an Open API document and a different resource have
-    /// one URI.
+    /// `$schema` is not in the registry or leads to meta-schemas that name each other in a circle,
+    /// or an Open API document and a different resource have one URI.
     pub async fn async_prepare(self) -> Result<Registry<'a>, Error> {
         let retriever = self
             .async_retriever
