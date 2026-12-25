@@ -389,7 +389,14 @@ impl<'a> Registry<'a> {
     ///
     /// The returned resolver borrows from this registry and cannot outlive it.
     #[must_use]
-    pub fn resolver(&self, base_uri: Uri<String>) -> Resolver<'_> {
+    pub fn resolver(&self, mut base_uri: Uri<String>) -> Resolver<'_> {
+        // Resources are stored without an empty fragment
+        if base_uri
+            .fragment()
+            .is_some_and(|fragment| fragment.as_str().is_empty())
+        {
+            base_uri.set_fragment(None);
+        }
         Resolver::new(self, Arc::new(base_uri))
     }
 

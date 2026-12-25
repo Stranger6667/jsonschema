@@ -98,9 +98,10 @@ impl Registry {
     }
 
     fn resolver(&self, base_uri: &str) -> PyResult<Resolver> {
+        let resolver = self.inner.resolver(parse_uri(base_uri)?);
         Ok(Resolver {
             registry: Arc::clone(&self.inner),
-            base_uri: parse_uri(base_uri)?,
+            base_uri: resolver.base_uri().as_ref().clone(),
             dynamic_scope: Vec::new(),
         })
     }

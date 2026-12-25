@@ -82,6 +82,7 @@
 - `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
 - `offline=True` fetching external references when `http_options` is set.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
+- `Registry.resolver()` failing to look up local references when its base URI ends with `#`.
 - `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
 - An empty `$ref` or `$dynamicRef` accepting every value instead of leading to its own document as `#` does.
 - `canonical.find_unsatisfiable` leaving out a subschema that accepts no value because of what its `$ref` leads to, when the document has a recursive definition elsewhere or the subschema has no effect on the document, such as beside `{}` in `anyOf`.

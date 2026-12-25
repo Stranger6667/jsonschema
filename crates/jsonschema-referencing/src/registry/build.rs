@@ -3146,6 +3146,35 @@ mod tests {
         );
     }
 
+    #[test_case("", &json!({"$defs": {"x": {"$anchor": "x"}}}); "empty")]
+    #[test_case("#", &json!({"$defs": {"x": {"$anchor": "x"}}}); "root")]
+    #[test_case("#/$defs/x", &json!({"$anchor": "x"}); "pointer")]
+    #[test_case("#x", &json!({"$anchor": "x"}); "anchor")]
+    fn test_lookup_local_reference_against_base_with_empty_fragment(
+        reference: &str,
+        expected: &Value,
+    ) {
+        let registry = Registry::new()
+            .add(
+                "http://example.com/root#",
+                json!({"$defs": {"x": {"$anchor": "x"}}}),
+            )
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+
+        let resolver =
+            registry.resolver(from_str("http://example.com/root#").expect("Invalid base URI"));
+        assert_eq!(resolver.base_uri().as_str(), "http://example.com/root");
+
+        let resolved = resolver.lookup(reference).expect("Should resolve");
+        assert_eq!(resolved.contents(), expected);
+        assert_eq!(
+            resolved.resolver().base_uri().as_str(),
+            "http://example.com/root"
+        );
+    }
+
     // Drafts 4-7 allow a fragment in `$id`, which makes the resource's base URI carry one.
     // RFC 3986 5.2.1 leaves the base URI's fragment undefined, so it must be dropped when
     // resolving a reference against it rather than rejected.

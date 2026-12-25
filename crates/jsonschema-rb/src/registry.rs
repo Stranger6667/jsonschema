@@ -196,10 +196,11 @@ impl Registry {
 
     #[allow(clippy::needless_pass_by_value)]
     fn resolver(ruby: &Ruby, rb_self: &Registry, base_uri: String) -> Result<Resolver, Error> {
+        let resolver = rb_self.inner.resolver(parse_uri(ruby, &base_uri)?);
         Ok(Resolver(ResolverData {
             registry: Arc::clone(&rb_self.inner),
             retriever_root: rb_self.retriever_root,
-            base_uri: parse_uri(ruby, &base_uri)?,
+            base_uri: resolver.base_uri().as_ref().clone(),
             dynamic_scope: Vec::new(),
         }))
     }
