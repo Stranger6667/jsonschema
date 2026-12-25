@@ -3407,11 +3407,16 @@ struct PropertyNamesFalseParityValidator;
 #[test]
 fn test_property_names_false_validate_parity() {
     let schema = serde_json::json!({"propertyNames":false});
-    let instance = serde_json::json!({"foo":"bar"});
+    let instance = serde_json::json!({"foo":"bar","baz":1});
     assert_validate_parity_for(
         &schema,
         PropertyNamesFalseParityValidator::is_valid(&instance),
         PropertyNamesFalseParityValidator::validate(&instance),
+        &instance,
+    );
+    assert_iter_errors_parity(
+        PropertyNamesFalseParityValidator::iter_errors(&instance),
+        &jsonschema::validator_for(&schema).expect("valid schema"),
         &instance,
     );
     // empty object is valid

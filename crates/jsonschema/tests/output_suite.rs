@@ -155,7 +155,6 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
 #[test_case(Draft::Draft7, &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}), &json!("!!!"), "`contentEncoding` is located at `contentMediaType`"; "content encoding beside media type")]
 #[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "min contains")]
 #[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!(["a", "b"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "max contains")]
-#[test_case(Draft::Draft202012, &json!({"propertyNames": false}), &json!({"a": 1}), "`propertyNames: false` rejects the object in one output and a name in the other"; "false property names")]
 fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason: &str) {
     let validator = located_validator(draft, BASE_URI, schema);
     let problems = location_problems(draft, schema, instance, &validator);
@@ -169,6 +168,7 @@ fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a/properties/x", "properties": {"x": {"properties": {"y": {"$ref": "#/$defs/s"}}}}}, "s": {"type": "string"}}}), &json!({"y": 1, "x": {"y": 1}}), &[]; "subschema in place and through a reference")]
 #[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "resource without an absolute location")]
 #[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!([1]), &[]; "no match beside max contains")]
+#[test_case(BASE_URI, &json!({"propertyNames": false}), &json!({"a": 1, "b": 2}), &[]; "false property names")]
 #[test_case(BASE_URI, &json!({"propertyNames": {"$ref": "#/$defs/s"}, "$defs": {"s": {"pattern": "^a"}}}), &json!({"b": 1}), &[]; "property names through a reference")]
 #[test_case(BASE_URI, &json!({"properties": {"+1": {"properties": {"01": {"type": "string"}}}}}), &json!({"+1": {"01": 1}}), &[]; "names with a leading zero or plus")]
 #[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[ProblemKind::WrongLocation]; "long reference chain into an embedded resource")]

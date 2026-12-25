@@ -24,6 +24,7 @@
 - `patternProperties` annotation repeating a name that several patterns match.
 - `multipleOf` with a divisor above 2^53 giving wrong results for large `Jsonb` numbers, such as `1e30`, without the `arbitrary-precision` feature.
 - Schemas with a value of the wrong type for `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` and `exclusiveMaximum` building without an error when only a `$ref` reaches them.
+- `propertyNames: false` reporting one `falseSchema` error for the whole object instead of a `propertyNames` error for each name.
 
 #### Recursive schemas and instances
 
