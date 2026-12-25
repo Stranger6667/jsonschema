@@ -37,6 +37,8 @@ pub enum Error {
     OpenApiDocumentInBundle { uri: String },
     /// A JSON Pointer leads to a part of an Open API document that is not in a Schema Object.
     OutsideSchemaObjects { pointer: String },
+    /// Dereferencing would write more than `limit` JSON values.
+    DereferencedSchemaTooLarge { limit: usize },
 }
 
 impl Error {
@@ -169,6 +171,12 @@ impl fmt::Display for Error {
             }
             Error::OutsideSchemaObjects { pointer } => {
                 write!(f, "Pointer '{pointer}' is not in a Schema Object")
+            }
+            Error::DereferencedSchemaTooLarge { limit } => {
+                write!(
+                    f,
+                    "Dereferenced schema is larger than the limit of {limit} JSON values"
+                )
             }
         }
     }

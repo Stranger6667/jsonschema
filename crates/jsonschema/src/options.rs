@@ -727,7 +727,8 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved.
+    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,
+    /// or if the output is too large.
     ///
     /// # Panics
     ///
@@ -980,7 +981,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if any `$ref` cannot be resolved.
+    /// Returns an error if any `$ref` cannot be resolved, or if the output is too large.
     pub async fn dereference(&self, schema: &Value) -> Result<Value, referencing::Error> {
         crate::dereferencer::dereference_with_options_async(self, schema).await
     }

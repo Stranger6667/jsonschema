@@ -1,5 +1,5 @@
 use jsonschema::{Draft, OpenApi, ReferencingError, Registry};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use test_case::test_case;
 
 const ADDR_URI: &str = "https://example.com/address.json";
@@ -1134,6 +1134,24 @@ fn test_unknown_ref_returns_error() {
     });
     let err = jsonschema::dereference(&schema).unwrap_err();
     assert!(matches!(err, ReferencingError::Unretrievable { .. }));
+}
+
+#[test_case(json!({"prefixItems": vec![json!({}); 2000]}); "schemas")]
+#[test_case(json!({"enum": vec![0; 2000]}); "data_in_a_schema")]
+#[test_case(json!(vec![0; 2000]); "array_instead_of_a_schema")]
+fn test_dereference_too_large_output(shared: Value) {
+    // Each definition refers twice to the next one
+    let mut definitions = Map::new();
+    for index in 0..11 {
+        let next = json!({"$ref": format!("#/$defs/{}", index + 1)});
+        definitions.insert(index.to_string(), json!({"prefixItems": [next, next]}));
+    }
+    definitions.insert("11".to_string(), shared);
+    let result = jsonschema::dereference(&json!({"$defs": definitions}));
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        Some("Dereferenced schema is larger than the limit of 5000000 JSON values")
+    );
 }
 
 #[test]

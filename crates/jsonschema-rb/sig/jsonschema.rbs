@@ -498,7 +498,7 @@ module JSONSchema
   ) -> Hash[String, untyped]
 
   # Dereference a JSON Schema by recursively replacing all $ref values
-  # with the schemas they point to.
+  # with the schemas they point to. Raises an error if the output is too large.
   def self.dereference: (
     untyped schema,
     ?draft: draft?,

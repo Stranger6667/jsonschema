@@ -167,7 +167,7 @@ jsonschema-cli bundle root.json -o bundled.json
 
 ## `jsonschema-cli dereference` — inline `$ref` targets
 
-Replaces each `$ref` with the schema it points to. Circular references are left in place.
+Replaces each `$ref` with the schema it points to. Circular references are left in place. An output that is too large is an error.
 
 ```
 jsonschema-cli dereference [OPTIONS] <SCHEMA>
