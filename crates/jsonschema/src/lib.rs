@@ -921,6 +921,7 @@
 //!   checks numbers. Instances of other types pass the format.
 //! - In Draft 2019-09 and 2020-12, `format` checks nothing unless you call
 //!   `.should_validate_formats(true)`.
+//! - [`formats`] has the built-in checks, for a draft that does not define the format.
 //!
 //! # Arbitrary Precision Numbers
 //!
@@ -1031,6 +1032,7 @@ mod content_media_type;
 pub(crate) mod dereferencer;
 pub mod error;
 mod evaluation;
+pub mod formats;
 pub(crate) use jsonschema_value::{
     cmp, numeric, unique, Array, Json, LazyInstance, Node, NodeIdentity, Object, SerdeJson,
 };

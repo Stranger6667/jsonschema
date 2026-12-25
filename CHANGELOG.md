@@ -5,6 +5,7 @@
 ### Added
 
 - `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
+- `formats` module with the built-in `format` checks, for registering one with `ValidationOptions::with_format` in a draft that does not define the format.
 
 ### Changed
 
