@@ -57,6 +57,25 @@ def test_registry_resolver_returns_base_uri_and_lookup_api():
     assert resolver.dynamic_scope == ()
 
 
+@pytest.mark.parametrize(
+    ("reference", "expected"),
+    [
+        ("#", ANCHOR_RESOURCE[0][1]),
+        ("#/$defs/thing", {"$anchor": "thing", "type": "string"}),
+        ("#thing", {"$anchor": "thing", "type": "string"}),
+    ],
+)
+def test_resolver_with_empty_fragment_in_base_uri(reference, expected):
+    resolver = Registry(ANCHOR_RESOURCE).resolver("https://example.com/anchors.json#")
+    assert resolver.base_uri == "https://example.com/anchors.json"
+
+    resolved = resolver.lookup(reference)
+
+    assert resolved.contents == expected
+    assert resolved.resolver.base_uri == "https://example.com/anchors.json"
+    assert resolved.resolver.dynamic_scope == ("https://example.com/anchors.json",)
+
+
 def test_resolver_lookup_returns_contents_follow_up_resolver_and_draft():
     registry = Registry(NESTED_RESOURCES)
 

@@ -51,6 +51,18 @@ RSpec.describe "JSONSchema::Resolver" do
     expect(resolver.dynamic_scope).to eq([])
   end
 
+  it "looks up local references when the base URI ends with an empty fragment" do
+    registry = JSONSchema::Registry.new(anchor_resource)
+    resolver = registry.resolver("https://example.com/anchors.json#")
+    expect(resolver.base_uri).to eq("https://example.com/anchors.json")
+
+    resolved = resolver.lookup("#/$defs/thing")
+
+    expect(resolved.contents).to eq("$anchor" => "thing", "type" => "string")
+    expect(resolved.resolver.base_uri).to eq("https://example.com/anchors.json")
+    expect(resolved.resolver.dynamic_scope).to eq(["https://example.com/anchors.json"])
+  end
+
   it "lookup returns contents, follow-up resolver, and draft" do
     registry = JSONSchema::Registry.new(nested_resources)
     root = registry.resolver("https://example.com/person.json")

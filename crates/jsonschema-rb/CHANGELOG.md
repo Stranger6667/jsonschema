@@ -67,6 +67,7 @@
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `canonicalize` with a registry failing on a schema with an unknown `$schema`.
+- `Registry#resolver` failing to look up local references when its base URI ends with `#`.
 - `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
