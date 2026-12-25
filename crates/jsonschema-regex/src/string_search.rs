@@ -64,6 +64,18 @@ pub fn string_matching(matching: &[&str], failing: &[&str]) -> StringSearch {
     .run()
 }
 
+/// Whether a search for `pattern` finds a match in no string at all. `false` where that is
+/// undecided.
+///
+/// The pattern is written in the `regex` syntax, as [`crate::to_rust_regex`] translates it.
+#[must_use]
+pub fn matches_no_string(pattern: &str) -> bool {
+    regex_syntax::parse(pattern)
+        .ok()
+        .and_then(|hir| Automaton::compile(&hir)?.reaches_match())
+        .is_some_and(|is_reached| !is_reached)
+}
+
 /// One state of a pattern automaton.
 #[derive(Debug)]
 enum State {
@@ -132,6 +144,31 @@ enum After {
     Unread,
     Character(char),
     End,
+}
+
+/// What may come after a position, one bit per kind of character and one for the end.
+type Ahead = u8;
+
+const AHEAD_ASCII_WORD: Ahead = 1;
+const AHEAD_UNICODE_WORD: Ahead = 1 << 1;
+const AHEAD_OTHER: Ahead = 1 << 2;
+const AHEAD_END: Ahead = 1 << 3;
+const AHEAD_ANY: Ahead = AHEAD_ASCII_WORD | AHEAD_UNICODE_WORD | AHEAD_OTHER | AHEAD_END;
+
+/// Each kind of character, as it is seen from the position after it and from the one before it.
+const CHARACTER_KINDS: [(Before, Ahead); 3] = [
+    (Before::AsciiWord, AHEAD_ASCII_WORD),
+    (Before::UnicodeWord, AHEAD_UNICODE_WORD),
+    (Before::Other, AHEAD_OTHER),
+];
+
+/// A state reached between two characters.
+#[derive(Clone, Copy)]
+struct Reached {
+    state: usize,
+    before: Before,
+    /// What the conditions passed at this position leave possible after it, never empty.
+    ahead: Ahead,
 }
 
 /// A pattern as states that take characters and states that move between them.
@@ -215,6 +252,114 @@ impl Automaton {
             states: held,
             matched: false,
         }
+    }
+
+    /// Whether some string leads from the start state to a match. `None` where the word characters
+    /// are not known.
+    fn reaches_match(&self) -> Option<bool> {
+        let kinds = self.class_kinds()?;
+        // One bit per value of `before` and `ahead` a state was reached with.
+        let mut seen = vec![0_u64; self.states.len()];
+        // A match may start at any position, so anything may be before it.
+        let mut pending: Vec<Reached> = [Before::Start]
+            .into_iter()
+            .chain(CHARACTER_KINDS.map(|(before, _)| before))
+            .map(|before| Reached {
+                state: self.start,
+                before,
+                ahead: AHEAD_ANY,
+            })
+            .collect();
+        while let Some(reached) = pending.pop() {
+            let Reached {
+                state,
+                before,
+                ahead,
+            } = reached;
+            let bit = 1 << (16 * before as u32 + u32::from(ahead));
+            if seen[state] & bit != 0 {
+                continue;
+            }
+            seen[state] |= bit;
+            let (next, ahead) = match &self.states[state] {
+                State::Match => return Some(true),
+                State::Class { class, next } => {
+                    for (before, kind) in CHARACTER_KINDS {
+                        if kinds[*class] & ahead & kind != 0 {
+                            pending.push(Reached {
+                                state: *next,
+                                before,
+                                ahead: AHEAD_ANY,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                State::Split(targets) => {
+                    pending.extend(targets.iter().map(|&state| Reached { state, ..reached }));
+                    continue;
+                }
+                State::Start(next) if before == Before::Start => (*next, ahead),
+                State::Start(_) => continue,
+                State::End(next) => (*next, ahead & AHEAD_END),
+                State::WordBoundary {
+                    word,
+                    negated,
+                    next,
+                } => {
+                    let words = CHARACTER_KINDS
+                        .iter()
+                        .filter(|(kind, _)| kind.is_word(*word))
+                        .fold(0, |words, (_, kind)| words | kind);
+                    let is_word_ahead = before.is_word(*word) == *negated;
+                    (*next, ahead & if is_word_ahead { words } else { !words })
+                }
+            };
+            if ahead != 0 {
+                pending.push(Reached {
+                    state: next,
+                    before,
+                    ahead,
+                });
+            }
+        }
+        Some(false)
+    }
+
+    /// The kinds of characters each class holds. Only word boundaries tell the kinds apart, so
+    /// without one every character is [`AHEAD_OTHER`].
+    fn class_kinds(&self) -> Option<Vec<Ahead>> {
+        if self.word_classes.is_empty() {
+            let kind = |ranges: &Vec<_>| if ranges.is_empty() { 0 } else { AHEAD_OTHER };
+            return Some(self.classes.iter().map(kind).collect());
+        }
+        let words = unicode_word()?;
+        let mut others = Vec::with_capacity(words.len() + 1);
+        let mut first = 0;
+        for &(word_first, word_last) in &words {
+            if first < word_first {
+                others.push((first, word_first - 1));
+            }
+            first = word_last + 1;
+        }
+        others.push((first, LAST_CHARACTER));
+        let past_ascii = words.partition_point(|(first, _)| *first <= 0x7F);
+        let kinds: [(&[(u32, u32)], Ahead); 3] = [
+            (&ASCII_WORD, AHEAD_ASCII_WORD),
+            (&words[past_ascii..], AHEAD_UNICODE_WORD),
+            (&others, AHEAD_OTHER),
+        ];
+        let kinds_in = |ranges: &Vec<(u32, u32)>| {
+            kinds
+                .iter()
+                .filter(|(characters, _)| {
+                    ranges
+                        .iter()
+                        .any(|(first, last)| overlaps(characters, *first, *last))
+                })
+                .fold(0, |held, (_, kind)| held | kind)
+        };
+        Some(self.classes.iter().map(kinds_in).collect())
     }
 
     /// Where a search stands before reading any character.
@@ -620,8 +765,13 @@ impl Search {
 
 /// Whether `character` lies in one of `ranges`, sorted and apart.
 fn takes(ranges: &[(u32, u32)], character: u32) -> bool {
-    let after = ranges.partition_point(|(first, _)| *first <= character);
-    after > 0 && character <= ranges[after - 1].1
+    overlaps(ranges, character, character)
+}
+
+/// Whether a character from `first` to `last` lies in one of `ranges`, sorted and apart.
+fn overlaps(ranges: &[(u32, u32)], first: u32, last: u32) -> bool {
+    let after = ranges.partition_point(|(start, _)| *start <= last);
+    after > 0 && first <= ranges[after - 1].1
 }
 
 /// The characters a found string is preferably written with, most preferred first.
@@ -656,7 +806,7 @@ mod tests {
     use regex::Regex;
     use test_case::test_case;
 
-    use super::{string_matching, StringSearch};
+    use super::{matches_no_string, string_matching, StringSearch};
 
     fn found(text: &str) -> StringSearch {
         StringSearch::Found(text.to_owned())
@@ -710,6 +860,46 @@ mod tests {
         expected: &StringSearch,
     ) {
         assert_eq!(&string_matching(matching, failing), expected);
+    }
+
+    #[test_case("a", false; "a letter")]
+    #[test_case("", false; "the empty pattern")]
+    #[test_case("$^", false; "both anchors on the empty string")]
+    #[test_case("a^", true; "a start anchor after a letter")]
+    #[test_case("$a", true; "an end anchor before a letter")]
+    #[test_case("(a^|b)", false; "an alternative that matches")]
+    #[test_case("(a^|$b)", true; "alternatives that never match")]
+    #[test_case("(a^)*b", false; "a part that never matches left out")]
+    #[test_case("(a^)+b", true; "a part that never matches required")]
+    #[test_case("a[^\\x{0}-\\x{10FFFF}]", true; "a class of no characters")]
+    #[test_case(r"a\bb", true; "a word boundary inside a word")]
+    #[test_case(r"a\Bb", false; "no word boundary inside a word")]
+    #[test_case(r"\Ba", false; "no word boundary before a letter")]
+    #[test_case(r"a\B$", true; "no word boundary at the end of a word")]
+    #[test_case(r"X$\bY", true; "an end anchor before a word boundary and a letter")]
+    #[test_case(r"\b\B", true; "a word boundary and none at one position")]
+    #[test_case(r"(\b)*\B", false; "a repeated word boundary left out")]
+    #[test_case(r"\b^a$\b", false; "word boundaries outside the anchors")]
+    #[test_case(r"^\B$", false; "no word boundary in the empty string")]
+    #[test_case(r"^\b$", true; "a word boundary in the empty string")]
+    #[test_case(r"\b(?-u:\B)", false; "a Unicode word boundary where no ASCII one is")]
+    #[test_case(r"[a-z]\b(?-u:\B)", true; "a Unicode word boundary where no ASCII one is, after an ASCII letter")]
+    #[test_case("(", false; "an invalid pattern")]
+    #[test_case(r"\b{start}a^", false; "the start of a word")]
+    #[test_case("^a{5000}b^", false; "a part repeated past the states")]
+    #[test_case("^[ab]*a[ab]{12}c^", true; "more combinations than a search visits")]
+    fn tells_patterns_matching_no_string(pattern: &str, expected: bool) {
+        assert_eq!(matches_no_string(pattern), expected);
+    }
+
+    #[hegel::test(test_cases = 5_000)]
+    fn matches_no_string_agrees_with_the_search(tc: TestCase) {
+        let pattern = draw_pattern(&tc, 4);
+        assert_eq!(
+            matches_no_string(&pattern),
+            string_matching(&[&pattern], &[]) == StringSearch::NoString,
+            "{pattern:?}"
+        );
     }
 
     fn draw_pattern(tc: &TestCase, depth: u8) -> String {
