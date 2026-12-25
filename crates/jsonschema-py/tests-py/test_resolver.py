@@ -321,3 +321,27 @@ def test_openapi_document_is_registered_under_its_self(base_uri):
 def test_openapi_document_self_names_another_resource():
     with pytest.raises(ValueError, match="Two resources are registered under 'https://example.com/api/openapi'"):
         Registry([(OPENAPI_SELF_URI, {"type": "string"})], openapi=[(OPENAPI_URI, OPENAPI_DOCUMENT_WITH_SELF)])
+
+
+def test_reference_to_an_identifier_of_two_documents():
+    with pytest.raises(ValueError, match="Two resources are registered under 'https://example.com/shared'"):
+        Registry(
+            [
+                ("https://example.com/a", {"$id": "https://example.com/shared", "type": "string"}),
+                ("https://example.com/b", {"$id": "https://example.com/shared", "type": "integer"}),
+                ("https://example.com/c", {"$ref": "https://example.com/shared"}),
+            ]
+        )
+
+
+def test_reference_between_documents_with_one_identifier():
+    registry = Registry(
+        [
+            ("https://example.com/a", {"$id": "https://example.com/shared", "$defs": {"v": {"type": "string"}}}),
+            ("https://example.com/b", {"$id": "https://example.com/shared", "$defs": {"v": {"type": "integer"}}}),
+        ]
+    )
+    second = registry.resolver("https://example.com/b")
+    first = second.lookup("https://example.com/a").resolver
+    assert first.lookup("#/$defs/v").contents == {"type": "string"}
+    assert second.lookup("#/$defs/v").contents == {"type": "integer"}

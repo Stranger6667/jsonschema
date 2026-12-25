@@ -1,0 +1,12 @@
+error: Registry error: Two resources are registered under 'json-schema:///shared'
+ --> tests/ui/documents_with_one_identifier.rs:1:1
+  |
+1 | / #[jsonschema::validator(
+2 | |     schema = r#"{"$ref": "json-schema:///shared"}"#,
+3 | |     resources = {
+4 | |         "json-schema:///a" => { schema = r#"{"$id": "json-schema:///shared", "type": "string"}"# },
+... |
+7 | | )]
+  | |__^
+  |
+  = note: this error originates in the attribute macro `jsonschema::validator` (in Nightly builds, run with -Z macro-backtrace for more info)

@@ -49,6 +49,7 @@
 - `$ref` accepting an array index with a leading `0` or `+`, such as `#/allOf/01`.
 - Relative `$ref` under `items` or `dependencies` resolving against the `$id` of an object that is not a schema, before Draft 2020-12.
 - References resolving against a URI with the directory of the root schema's relative `$id` written twice when no base URI is given. If you register resources under such a URI, write the directory once.
+- References leading to the wrong document when two different documents have the same `$id` or the `$id` of one is the URI of the other. A reference that names such a URI is an error: give each document its own.
 - Empty `$ref` and `$dynamicRef` accepting every value instead of leading to their own document.
 - `$dynamicRef` failing to build when its target has a relative `$id` ending in `/`, or when no `$ref` names the external document or meta-schema it leads to.
 - `$recursiveRef` in a `$ref` cycle leading to the wrong schema when the cycle enters a resource with `$recursiveAnchor: true`.

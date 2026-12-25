@@ -737,4 +737,28 @@ mod tests {
             .expect("Lookup failed");
         assert_eq!(resolved.contents(), outer.contents());
     }
+
+    #[test_case("http://example.com/outer#/$defs/start"; "pointer")]
+    #[test_case("http://example.com/outer#start"; "anchor")]
+    fn test_lookup_recursive_ref_from_uri_with_fragment(base_uri: &str) {
+        let start = json!({"$anchor": "start", "$recursiveAnchor": true});
+        let outer = Draft::Draft201909.create_resource(json!({"$defs": {"start": start}}));
+        let inner = Draft::Draft201909.create_resource(json!({"$recursiveAnchor": true}));
+
+        let registry = Registry::new()
+            .extend([
+                ("http://example.com/outer", &outer),
+                ("http://example.com/inner", &inner),
+            ])
+            .expect("Invalid resources")
+            .prepare()
+            .expect("Invalid resources");
+        let resolver = registry.resolver(crate::uri::from_str(base_uri).expect("Invalid base URI"));
+        let first = resolver.lookup("inner").expect("Lookup failed");
+        let resolved = first
+            .resolver()
+            .lookup_recursive_ref()
+            .expect("Lookup failed");
+        assert_eq!(resolved.contents(), &start);
+    }
 }

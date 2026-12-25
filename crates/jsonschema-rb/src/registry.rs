@@ -258,7 +258,7 @@ impl Resolver {
                 .chain(std::iter::once(&rb_self.0.base_uri))
             {
                 let next_resolved = resolver
-                    .lookup(next_uri.as_str())
+                    .enter_resource(&Arc::new(next_uri.clone()))
                     .map_err(|e| crate::referencing_error(ruby, e.to_string()))?;
                 resolver = next_resolved.into_inner().1;
             }

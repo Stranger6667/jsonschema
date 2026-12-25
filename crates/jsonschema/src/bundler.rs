@@ -21,23 +21,20 @@ fn bundle_from_registry(
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let resolver = registry.resolver(base_uri.clone());
     let resource = draft.create_resource_ref(schema);
-    let root_uri = resolver.in_subresource(resource)?.base_uri();
+    let root_resolver = resolver.in_subresource(resource)?;
+    let root_uri = root_resolver.base_uri();
     let reader_base_uri = compiler::resolve_base_uri(None, resource.id())?;
     let reader_resolver = registry.resolver(reader_base_uri);
     let walk_root = |moved: AHashSet<String>| {
         let mut walker = Walker {
             moved,
+            // The bundle may hold the other document with the `$id` of the root
+            needs_root_identifier: root_resolver.has_shared_id(),
             ..Walker::default()
         };
         walker.mark_resource(&resolver, Some(&reader_resolver));
         walker.mark_root_resources(schema, draft, &resolver, Some(&reader_resolver))?;
-        walker.walk(
-            schema,
-            draft,
-            &resolver.in_subresource(resource)?,
-            false,
-            true,
-        )?;
+        walker.walk(schema, draft, &root_resolver, false, true)?;
         walker.walk_targets()?;
         walker.walk_meta_schemas()?;
         Ok::<_, referencing::Error>(walker)
@@ -339,8 +336,8 @@ fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Dra
     }
 }
 
-/// The `$ref` values that lead nowhere in the bundle as written, each with the reference that leads
-/// to its target.
+/// The `$ref` and `$id` values that lead elsewhere in the bundle as written, each with the URI
+/// reference that takes its place.
 type References = AHashMap<*const Value, String>;
 
 /// Copy `value` with `references` in place of the values they are for.
@@ -590,7 +587,9 @@ impl<'r> Walker<'r> {
             }
             let required = required && !is_ignored_conditional_branch(obj, subresource);
             let draft = resolver.detect_draft(draft, subresource);
+            let outer_base_uri = resolver.base_uri();
             let resolver = resolver.in_subresource(draft.create_resource_ref(subresource))?;
+            self.keep_base_uri(subresource, draft, &outer_base_uri, &resolver.base_uri())?;
             if !self.is_in_meta_schemas
                 && self
                     .root_meta_schemas
@@ -618,7 +617,7 @@ impl<'r> Walker<'r> {
     ) -> Result<(), referencing::Error> {
         let lookup = || {
             let target = resolver.lookup_target(ref_str)?;
-            let resource = resolver.lookup(target.document().as_str())?;
+            let resource = resolver.enter_resource(target.document())?;
             Ok((target, resource))
         };
         let (target, resource) = match lookup() {
@@ -654,8 +653,9 @@ impl<'r> Walker<'r> {
                 draft: inner_draft,
             });
         }
-        // The bundle holds the resource under its base URI only
-        let named = resolver.resolve_uri(&resolver.base_uri().borrow(), ref_str)?;
+        // The bundle holds the resource under its base URI only, and a document that shares its
+        // `$id` with a different one has a base URI that references in it do not resolve against
+        let named = uri::resolve_against(&resolver.base_uri().borrow(), ref_str)?;
         let is_renamed = resource_uri(named.as_str()) != base_uri.as_str();
         let moved = self.moved_fragment(&base_uri, fragment);
         let document = if is_renamed {
@@ -671,6 +671,32 @@ impl<'r> Walker<'r> {
         self.needs_root_identifier |= self.is_lost(document, resolver, &base_uri)?;
         if fragment.starts_with("#/") && !is_walked(fragment, inner_draft) {
             self.add_target(resolver.enter(&target), required);
+        }
+        Ok(())
+    }
+
+    /// Write the `$id` of `schema` as `base_uri` if it sets another base URI in the bundle, below
+    /// the one at `outer_base_uri`.
+    fn keep_base_uri(
+        &mut self,
+        schema: &'r Value,
+        draft: Draft,
+        outer_base_uri: &Uri<String>,
+        base_uri: &Uri<String>,
+    ) -> Result<(), referencing::Error> {
+        let Some(id) = schema.get(draft.id_keyword()) else {
+            return Ok(());
+        };
+        let is_moved = match id.as_str().filter(|id| uri::is_relative(id)) {
+            Some(relative) if outer_base_uri != base_uri => {
+                let named = uri::resolve_against(&outer_base_uri.borrow(), relative)?;
+                resource_uri(named.as_str()) != resource_uri(base_uri.as_str())
+            }
+            _ => false,
+        };
+        if is_moved {
+            self.references
+                .insert(ptr::from_ref(id), base_uri.as_str().to_owned());
         }
         Ok(())
     }

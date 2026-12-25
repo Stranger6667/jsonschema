@@ -29,6 +29,32 @@ pub(super) struct Index<'a> {
     pub(super) openapi_documents: AHashSet<NonZeroUsize>,
     /// For each URI of an Open API document, its base URI there.
     pub(super) openapi_bases: AHashMap<Arc<Uri<String>>, Arc<Uri<String>>>,
+    /// The documents with each `$id`, by the URIs they are stored under. Without those whose `$id`
+    /// is that URI.
+    pub(super) documents_by_id: AHashMap<Arc<Uri<String>>, Vec<Arc<Uri<String>>>>,
+    pub(super) named_uris: NamedUris,
+}
+
+/// The URIs that references name, without fragments. A reference to the base URI it is under names
+/// none, as it leads to its own document (RFC 3986, 4.4).
+pub(super) type NamedUris = AHashMap<Uri<String>, NamedBy>;
+
+/// Where the references that name a URI are.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum NamedBy {
+    /// All in the document stored under this URI.
+    Document(Arc<Uri<String>>),
+    Anywhere,
+}
+
+impl NamedBy {
+    pub(super) fn and(self, other: &Self) -> Self {
+        if self == *other {
+            self
+        } else {
+            Self::Anywhere
+        }
+    }
 }
 
 /// Whether `contents` has a `$ref` that overrides the keywords beside it, as before Draft 2019-09.
@@ -97,6 +123,14 @@ impl<'a> Index<'a> {
                 Existing::Replace,
             );
         }
+    }
+
+    /// Record that the document stored under `uri` has the `$id` `id`.
+    pub(super) fn add_document_with_id(&mut self, id: Arc<Uri<String>>, uri: &Arc<Uri<String>>) {
+        self.documents_by_id
+            .entry(id)
+            .or_default()
+            .push(Arc::clone(uri));
     }
 
     fn insert_document(&mut self, key: &Arc<Uri<String>>, document: &Arc<StoredResource<'a>>) {

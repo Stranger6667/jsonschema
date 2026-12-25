@@ -169,12 +169,60 @@ impl Row {
         outcomes
     }
 
-    fn problems(&self) -> Vec<(String, String)> {
-        self.outcomes()
-            .into_iter()
-            .filter_map(|(reader, outcome)| Some((reader, outcome.err()?)))
-            .collect()
+    /// Outcomes of the bundled and the dereferenced schema.
+    fn rewritten(&self) -> Vec<(String, Result<(), String>)> {
+        let documents = self.documents.as_object().expect("documents by address");
+        let retriever = jsonschema::options().with_retriever(Recorder::new(&self.documents));
+        let mut outcomes = self.rewrite(&retriever, "retriever");
+        let registry = Registry::new()
+            .extend(documents)
+            .and_then(RegistryBuilder::prepare);
+        match registry {
+            Ok(registry) => {
+                let options = jsonschema::options().offline().with_registry(&registry);
+                outcomes.extend(self.rewrite(&options, "registry"));
+            }
+            Err(error) => outcomes.push(("registry".to_string(), Err(error.to_string()))),
+        }
+        outcomes
     }
+
+    fn rewrite(
+        &self,
+        options: &ValidationOptions<'_>,
+        source: &str,
+    ) -> Vec<(String, Result<(), String>)> {
+        let compare = |options: &ValidationOptions<'_>, schema: &Value| {
+            options
+                .build(schema)
+                .map_err(|error| error.to_string())
+                .and_then(|validator| self.compare(&validator))
+        };
+        // A bundle needs no other documents
+        let bundled = options
+            .bundle(&self.root)
+            .map_err(|error| error.to_string())
+            .and_then(|schema| compare(&jsonschema::options().offline(), &schema));
+        let dereferenced = options
+            .dereference(&self.root)
+            .map_err(|error| error.to_string())
+            .and_then(|schema| compare(options, &schema));
+        vec![
+            (format!("bundle, {source}"), bundled),
+            (format!("dereference, {source}"), dereferenced),
+        ]
+    }
+
+    fn problems(&self) -> Vec<(String, String)> {
+        problems(self.outcomes())
+    }
+}
+
+fn problems(outcomes: Vec<(String, Result<(), String>)>) -> Vec<(String, String)> {
+    outcomes
+        .into_iter()
+        .filter_map(|(reader, outcome)| Some((reader, outcome.err()?)))
+        .collect()
 }
 
 const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
@@ -518,6 +566,13 @@ fn naming_nothing(root: Value, documents: Value) -> Row {
 #[test_case(&naming_nothing(json!({"$ref": "#/$defs/missing"}), json!({})); "missing name")]
 #[test_case(&naming_nothing(json!({"$ref": "http://x/a.json#missing"}), json!({"http://x/a.json": {}})); "missing anchor in a document")]
 #[test_case(&naming_nothing(json!({"$id": "http://x/root", "$ref": "#name"}), json!({"http://x/root": {"$defs": {"s": {"$anchor": "name"}}}})); "anchor of a replaced document")]
+#[test_case(&naming_nothing(
+    json!({"allOf": [{"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}]}),
+    json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$defs": {"v": {"$anchor": "name"}}},
+        "http://x/b.json": {"$id": "http://x/shared", "$ref": "#name"},
+    }),
+); "anchor of a document with the same identifier")]
 fn references_to_nothing_are_errors(row: &Row) {
     let builds: Vec<_> = row
         .outcomes()
@@ -532,6 +587,645 @@ fn registry_of(documents: &Value) -> Registry<'_> {
         .extend(documents.as_object().expect("documents by address"))
         .and_then(RegistryBuilder::prepare)
         .expect("documents resolve")
+}
+
+/// References to two documents, whose values go under `a` and `b`.
+fn both(documents: Value, accepted: Value, rejected: Value) -> Row {
+    Row {
+        root: json!({"properties": {"a": {"$ref": "http://x/a.json"}, "b": {"$ref": "http://x/dir/b.json"}}}),
+        documents,
+        accepted,
+        rejected,
+        requested: &["http://x/a.json", "http://x/dir/b.json"],
+    }
+}
+
+/// An integer goes under `a` and a string under `b`.
+#[allow(clippy::needless_pass_by_value)]
+fn integer_and_string(first: Value, second: Value) -> Row {
+    both(
+        json!({"http://x/a.json": first, "http://x/dir/b.json": second}),
+        json!([{"a": 1}, {"b": "s"}]),
+        json!([{"a": "s"}, {"b": 1}]),
+    )
+}
+
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "type": "integer"}),
+    json!({"$id": "../shared#", "type": "string"}),
+); "no references")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$ref": "#/$defs/v", "$defs": {"v": {"type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$ref": "#/$defs/v", "$defs": {"v": {"type": "string"}}}),
+); "json pointers")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}),
+); "anchors")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$dynamicRef": "#v", "$defs": {"v": {"$dynamicAnchor": "v", "type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$dynamicRef": "#v", "$defs": {"v": {"$dynamicAnchor": "v", "type": "string"}}}),
+); "dynamic anchors")]
+#[test_case(&integer_and_string(
+    json!({"$schema": DRAFT7, "$id": "http://x/shared", "allOf": [{"$ref": "#v"}], "definitions": {"v": {"$id": "#v", "type": "integer"}}}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared", "allOf": [{"$ref": "#v"}], "definitions": {"v": {"$id": "#v", "type": "string"}}}),
+); "anchors in draft 7")]
+#[test_case(&integer_and_string(
+    json!({"$schema": DRAFT4, "id": "http://x/shared", "type": "integer"}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared", "type": "string"}),
+); "two drafts")]
+#[test_case(&integer_and_string(
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#main", "type": "integer"}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#main", "type": "string"}),
+); "identifiers with an anchor")]
+#[test_case(&integer_and_string(
+    json!({"$id": "urn:x:shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}),
+    json!({"$id": "urn:x:shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}),
+); "anchors below a urn")]
+#[test_case(&integer_and_string(
+    json!({"$id": "/dir/d/shared", "$ref": "v", "$defs": {"v": {"$id": "v", "type": "integer"}}}),
+    json!({"$id": "d/shared", "$ref": "w", "$defs": {"w": {"$id": "w", "type": "string"}}}),
+); "embedded resources")]
+#[test_case(&integer_and_string(
+    json!({"$id": "/dir/d/shared", "$ref": "#/x/v", "x": {"v": {"$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}}}),
+    json!({"$id": "d/shared", "$ref": "#/x/v", "x": {"v": {"$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}}}),
+); "anchors outside schema keywords")]
+#[test_case(&integer_and_string(
+    json!({"$id": "/dir/d/shared", "$ref": "#/then", "then": {"$ref": "d/v", "$defs": {"v": {"$id": "d/v", "type": "integer"}}}}),
+    json!({"$id": "d/shared", "$ref": "#/then", "then": {"$ref": "d/w", "$defs": {"w": {"$id": "d/w", "type": "string"}}}}),
+); "then without if")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$ref": "shared#/$defs/v", "$defs": {"v": {"type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$ref": "http://x/shared#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}),
+); "references to their own uri")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}),
+); "embedded resource of the first refers to its document")]
+#[test_case(&integer_and_string(
+    json!({"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}}),
+); "embedded resource of the second refers to its document")]
+#[test_case(&both(
+    json!({
+        "http://x/a.json": {"$schema": DRAFT201909, "$id": "http://x/shared", "type": ["integer", "object"], "additionalProperties": {"$recursiveRef": "#"}},
+        "http://x/dir/b.json": {"$schema": DRAFT201909, "$id": "http://x/shared", "type": ["string", "object"], "additionalProperties": {"$recursiveRef": "#"}},
+    }),
+    json!([{"a": {"v": 1}}, {"b": {"v": "s"}}]),
+    json!([{"a": {"v": "s"}}, {"b": {"v": 1}}]),
+); "recursive references")]
+#[test_case(&both(
+    json!({
+        "http://x/a.json": {"$schema": DRAFT201909, "$id": "http://x/shared", "$recursiveAnchor": true, "type": ["integer", "object"], "properties": {"b": {"$ref": "dir/b.json"}}},
+        "http://x/dir/b.json": {"$schema": DRAFT201909, "$id": "http://x/shared", "$recursiveAnchor": true, "type": ["string", "object"], "properties": {"v": {"$recursiveRef": "#"}}},
+    }),
+    json!([{"a": {"b": {"v": 1}}}, {"b": {"v": "s"}}]),
+    json!([{"a": {"b": {"v": "s"}}}, {"b": {"v": 1}}]),
+); "recursive reference to the outermost document")]
+#[test_case(&Row {
+    requested: &["http://x/a.json", "http://x/d/leaf.json", "http://x/dir/b.json"],
+    ..both(
+        json!({
+            "http://x/a.json": {"$id": "d/shared", "$ref": "leaf.json"},
+            "http://x/dir/b.json": {"$id": "/d/shared", "$ref": "leaf.json", "minimum": 1},
+            "http://x/d/leaf.json": {"type": "integer"},
+        }),
+        json!([{"a": 0}, {"b": 1}]),
+        json!([{"a": "s"}, {"b": 0}, {"b": "s"}]),
+    )
+}; "relative references")]
+#[test_case(&Row {
+    requested: &["http://x/a.json", "http://x/dir/b.json", "http://x/dir/d/leaf.json"],
+    ..both(
+        json!({
+            "http://x/a.json": {"$id": "/dir/d/shared", "type": "integer"},
+            "http://x/dir/b.json": {"$id": "d/shared", "$ref": "#/$defs/v/then", "$defs": {"v": {"$id": "v", "then": {"$ref": "leaf.json"}}}},
+            "http://x/dir/d/leaf.json": {"type": "string"},
+        }),
+        json!([{"a": 1}, {"b": "s"}]),
+        json!([{"a": "s"}, {"b": 1}]),
+    )
+}; "relative reference in an embedded resource")]
+#[test_case(&Row {
+    root: json!({"properties": {
+        "a": {"$ref": "http://x/a.json"}, "b": {"$ref": "http://x/dir/b.json"}, "c": {"$ref": "http://x/c.json"}
+    }}),
+    requested: &["http://x/a.json", "http://x/c.json", "http://x/dir/b.json"],
+    ..both(
+        json!({
+            "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+            "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}},
+            "http://x/c.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+        }),
+        json!([{"a": 1, "b": "s", "c": 1}]),
+        json!([{"a": "s"}, {"b": 1}, {"c": "s"}]),
+    )
+}; "two of three are equal")]
+#[test_case(&Row {
+    root: json!({"$id": "http://x/shared", "$ref": "#v", "properties": {"a": {"$ref": "http://x/a.json"}}, "$defs": {"v": {"$anchor": "v", "type": "object"}}}),
+    documents: json!({"http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}}),
+    accepted: json!([{"a": 1}]),
+    rejected: json!([1, {"a": "s"}]),
+    requested: &["http://x/a.json"],
+}; "root and a document")]
+#[test_case(&Row {
+    root: json!({"$ref": "http://x/a.json"}),
+    documents: json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "properties": {"b": {"$ref": "dir/b.json"}}, "$defs": {"v": {"$anchor": "v", "type": "object"}}},
+        "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}},
+    }),
+    accepted: json!([{"b": "s"}]),
+    rejected: json!([1, {"b": 1}]),
+    requested: &["http://x/a.json", "http://x/dir/b.json"],
+}; "one document refers to the other")]
+#[test_case(&Row {
+    root: json!({"properties": {"a": {"$ref": "http://x/a.json"}, "b": {"$ref": "http://x/shared"}}}),
+    requested: &["http://x/a.json", "http://x/shared"],
+    ..both(
+        json!({
+            "http://x/a.json": {"$schema": DRAFT7, "$id": "http://x/shared#a", "type": "integer"},
+            "http://x/shared": {"type": "string"},
+        }),
+        json!([{"a": 1, "b": "s"}]),
+        json!([{"a": "s"}, {"b": 1}]),
+    )
+}; "anchor in the uri of another document")]
+fn documents_with_one_identifier_stay_apart(row: &Row) {
+    assert_eq!(row.problems(), []);
+    assert_eq!(problems(row.rewritten()), []);
+}
+
+#[test_case(&json!({"minimum": 1}), &json!({"minimum": 1.0}); "zero fraction")]
+#[test_case(&json!({"$id": "http://x/shared"}), &json!({"$id": "shared"}); "relative identifier")]
+#[test_case(&json!({"$id": "http://x/shared"}), &json!({"$id": "http://x/shared#"}); "empty fragment")]
+#[test_case(&json!({}), &json!({"title": "A", "description": "B", "$comment": "C"}); "descriptions")]
+#[test_case(
+    &json!({"properties": {"v": {"title": "A"}}, "allOf": [{"title": "A"}]}),
+    &json!({"properties": {"v": {"title": "B"}}, "allOf": [{}]});
+    "descriptions in subschemas"
+)]
+#[test_case(
+    &json!({"dependencies": {"a": {"title": "A"}, "b": ["c"]}}),
+    &json!({"dependencies": {"a": {"title": "B"}, "b": ["c"]}});
+    "descriptions in dependencies"
+)]
+fn reference_to_one_document_written_in_two_ways_is_followed(first: &Value, second: &Value) {
+    let document = |keywords: &Value| {
+        let mut document = json!({"$id": "http://x/shared", "type": "integer"});
+        for (keyword, value) in keywords.as_object().expect("keywords") {
+            document[keyword] = value.clone();
+        }
+        document
+    };
+    let row = Row {
+        root: json!({"$ref": "http://x/shared", "not": {"allOf": [{"$ref": "http://x/a.json"}, {"maximum": 5}]}}),
+        documents: json!({"http://x/shared": document(first), "http://x/a.json": document(second)}),
+        accepted: json!([6]),
+        rejected: json!([5, "s"]),
+        requested: &["http://x/a.json", "http://x/shared"],
+    };
+    assert_eq!(row.problems(), []);
+    assert_eq!(problems(row.rewritten()), []);
+}
+
+const SHARED: &str = "Two resources are registered under 'http://x/shared'";
+
+/// `naming` is retrieved after the documents.
+#[allow(clippy::needless_pass_by_value)]
+fn naming_shared(first: Value, second: Value, naming: Value) -> Row {
+    Row {
+        root: json!({"allOf": [{"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}, {"$ref": "http://x/c.json"}]}),
+        requested: &[
+            "http://x/a.json",
+            "http://x/b.json",
+            "http://x/c.json",
+            "http://x/d.json",
+        ],
+        ..naming_nothing(
+            json!(null),
+            json!({
+                "http://x/a.json": first,
+                "http://x/b.json": second,
+                "http://x/c.json": {"$ref": "d.json"},
+                "http://x/d.json": naming,
+            }),
+        )
+    }
+}
+
+fn integer_or_string(reference: Value) -> Row {
+    naming_shared(
+        json!({"$id": "http://x/shared", "type": "integer"}),
+        json!({"$id": "shared", "type": "string"}),
+        reference,
+    )
+}
+
+#[test_case(&integer_or_string(json!({"$ref": "http://x/shared"})); "absolute reference")]
+#[test_case(&integer_or_string(json!({"$ref": "shared"})); "relative reference")]
+#[test_case(&integer_or_string(json!({"$ref": "shared#/$defs/missing"})); "reference with a fragment")]
+#[test_case(&integer_or_string(json!({"$dynamicRef": "shared"})); "dynamic reference")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "integer"}}}),
+    json!({"$id": "http://x/shared", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}}),
+    json!({}),
+); "embedded resources of both documents")]
+#[test_case(&naming_shared(
+    json!({"$schema": DRAFT4, "id": "http://x/shared#"}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared"}),
+    json!({"$ref": "shared"}),
+); "two drafts")]
+#[test_case(&naming_shared(
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#main", "type": "integer"}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#main", "type": "string"}),
+    json!({"$ref": "shared#main"}),
+); "identifiers with an anchor")]
+#[test_case(&naming_shared(
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#first", "type": "integer"}),
+    json!({"$schema": DRAFT7, "$id": "http://x/shared#second", "type": "integer"}),
+    json!({"$ref": "shared"}),
+); "identifiers with different anchors")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared", "enum": [1]}),
+    json!({"$id": "http://x/shared", "enum": [1, 2]}),
+    json!({"$ref": "shared"}),
+); "one more item")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared"}),
+    json!({"$id": "http://x/shared", "type": "integer"}),
+    json!({"$ref": "shared"}),
+); "one more keyword")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared", "minimum": 1}),
+    json!({"$id": "http://x/shared", "minimum": 1.5}),
+    json!({"$ref": "shared"}),
+); "other number")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared", "const": {"title": "A"}}),
+    json!({"$id": "http://x/shared", "const": {"title": "B"}}),
+    json!({"$ref": "shared"}),
+); "title in a value")]
+#[test_case(&naming_shared(
+    json!({"$id": "http://x/shared", "$defs": {"v": {"$id": "v"}}}),
+    json!({"$id": "http://x/shared", "$defs": {"v": {"$id": "w"}}}),
+    json!({"$ref": "shared"}),
+); "other embedded identifier")]
+#[test_case(&Row {
+    root: json!({"allOf": [{"$ref": "http://x/shared"}, {"$ref": "http://x/a.json"}]}),
+    requested: &["http://x/a.json", "http://x/shared"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$id": "http://x/shared", "type": "integer"},
+        "http://x/shared": {"type": "string"},
+    }))
+}; "uri of one document is the identifier of the other")]
+#[test_case(&Row {
+    root: json!({"allOf": [{"$ref": "http://x/shared"}, {"$ref": "http://x/a.json"}]}),
+    requested: &["http://x/a.json", "http://x/shared"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$id": "http://x/shared", "type": "integer"},
+        "http://x/shared": {"$id": "http://x/own", "type": "integer"},
+    }))
+}; "document at the uri has another identifier")]
+#[test_case(&Row {
+    root: json!({"$id": "http://x/shared", "allOf": [{"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}]}),
+    requested: &["http://x/a.json", "http://x/b.json"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$id": "http://x/shared", "type": "integer"},
+        "http://x/b.json": {"$ref": "shared"},
+    }))
+}; "identifier of the root")]
+#[test_case(&Row {
+    root: json!({"allOf": [{"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}, {"$ref": "http://x/c.json"}]}),
+    requested: &["http://x/a.json", "http://x/b.json", "http://x/c.json"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$schema": "http://x/shared"},
+        "http://x/b.json": {"$schema": DRAFT202012, "$id": "http://x/shared"},
+        "http://x/c.json": {"$schema": DRAFT202012, "$id": "http://x/shared", "type": "object"},
+    }))
+}; "meta-schema")]
+#[test_case(&Row {
+    root: json!({"allOf": [{"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}]}),
+    requested: &["http://x/a.json", "http://x/b.json"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$schema": DRAFT7, "$id": "http://x/shared", "type": "string"},
+        "http://x/b.json": {"$schema": "http://x/shared", "$id": "http://x/shared", "type": "integer"},
+    }))
+}; "meta-schema of one of the documents")]
+#[test_case(&Row {
+    root: json!({"allOf": [
+        {"$ref": "http://x/a.json"}, {"$ref": "http://x/b.json"}, {"$ref": "http://x/c.json"},
+        {"$ref": "http://x/d.json"}, {"$ref": "http://x/e.json"}
+    ]}),
+    requested: &["http://x/a.json", "http://x/b.json", "http://x/c.json", "http://x/d.json", "http://x/e.json", "http://x/f.json"],
+    ..naming_nothing(json!(null), json!({
+        "http://x/a.json": {"$id": "http://x/zoo", "type": "integer"},
+        "http://x/b.json": {"$id": "http://x/zoo", "type": "string"},
+        "http://x/c.json": {"$id": "http://x/shared", "type": "integer"},
+        "http://x/d.json": {"$id": "http://x/shared", "type": "string"},
+        "http://x/e.json": {"$ref": "f.json"},
+        "http://x/f.json": {"allOf": [{"$ref": "zoo"}, {"$ref": "shared"}]},
+    }))
+}; "smallest of two identifiers")]
+fn reference_to_an_identifier_of_two_documents_is_an_error(row: &Row) {
+    let mut outcomes = row.outcomes();
+    outcomes.extend(row.rewritten());
+    let outcomes: BTreeSet<_> = outcomes.into_iter().map(|(_, outcome)| outcome).collect();
+    assert_eq!(outcomes, BTreeSet::from([Err(SHARED.to_string())]));
+}
+
+/// Outcomes for a schema that needs `row.documents` beside a registry with `prepared`.
+fn outcomes_beside(prepared: &Value, row: &Row) -> Vec<(String, Result<(), String>)> {
+    let registry = registry_of(prepared);
+    let mut outcomes = Vec::new();
+    let recorder = Recorder::new(&row.documents);
+    let options = jsonschema::options()
+        .with_registry(&registry)
+        .with_retriever(recorder);
+    for (reader, outcome) in row.read(&options) {
+        outcomes.push((format!("{reader}, retriever"), outcome));
+    }
+    let documents = row.documents.as_object().expect("documents by address");
+    match registry
+        .extend(documents)
+        .and_then(RegistryBuilder::prepare)
+    {
+        Ok(extended) => {
+            let options = jsonschema::options().offline().with_registry(&extended);
+            for (reader, outcome) in row.read(&options) {
+                outcomes.push((format!("{reader}, extended"), outcome));
+            }
+        }
+        Err(error) => outcomes.push(("extended".to_string(), Err(error.to_string()))),
+    }
+    outcomes
+}
+
+#[test_case(
+    &json!({"http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}});
+    "second document"
+)]
+#[test_case(
+    &json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}}),
+    json!({"http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}});
+    "first document"
+)]
+#[test_case(
+    &json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+        "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}},
+    }),
+    json!({});
+    "no document"
+)]
+#[test_case(
+    &json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}}}),
+    json!({"http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}}});
+    "embedded resource of the prepared document refers to it"
+)]
+#[test_case(
+    &json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}}}),
+    json!({"http://x/a.json": {"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "integer"}}}});
+    "embedded resource of the added document refers to it"
+)]
+#[test_case(
+    &json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+        "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}},
+    }),
+    json!({"http://x/shared": {"$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "null"}}}});
+    "document stored under the identifier"
+)]
+#[test_case(
+    &json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+        "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "string"}}},
+    }),
+    json!({"http://x/dir/b.json": {"$id": "http://x/own/b", "$ref": "v"}, "http://x/own/v": {"type": "string"}});
+    "replacement with another identifier"
+)]
+#[test_case(
+    &json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}}}),
+    json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$ref": "#v", "$defs": {"v": {"$anchor": "v", "type": "integer"}}},
+        "http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}},
+    });
+    "document whose embedded resource refers to it is added again"
+)]
+fn documents_beside_a_prepared_registry_stay_apart(prepared: &Value, documents: Value) {
+    let row = Row {
+        documents,
+        ..integer_and_string(json!({}), json!({}))
+    };
+    assert_eq!(problems(outcomes_beside(prepared, &row)), []);
+}
+
+#[test_case(
+    &json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}, "http://x/c.json": {"$ref": "shared"}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "type": "string"}}),
+    &json!({"$ref": "http://x/dir/b.json"});
+    "reference in the registry"
+)]
+#[test_case(
+    &json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "type": "string"}}),
+    &json!({"allOf": [{"$ref": "http://x/dir/b.json"}, {"$ref": "http://x/shared"}]});
+    "reference in the schema"
+)]
+#[test_case(
+    &json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}, "http://x/dir/b.json": {"$id": "http://x/shared", "type": "string"}}),
+    json!({}),
+    &json!({"$ref": "http://x/shared"});
+    "both documents in the registry"
+)]
+#[test_case(
+    &json!({"http://x/shared": {"type": "integer"}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "type": "string"}}),
+    &json!({"allOf": [{"$ref": "http://x/dir/b.json"}, {"$ref": "http://x/shared"}]});
+    "identifier is the uri of a document in the registry"
+)]
+#[test_case(
+    &json!({"http://x/shared": {"type": "integer"}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$defs": {"n": {"$id": "d/n", "$ref": "../shared"}}}}),
+    &json!({"$ref": "http://x/dir/b.json"});
+    "embedded resource beside a document in the registry"
+)]
+#[test_case(
+    &json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}, "http://x/c.json": {"$ref": "shared"}}),
+    json!({"http://x/dir/b.json": {"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "string"}}}}),
+    &json!({"$ref": "http://x/dir/b.json"});
+    "references in the registry and in the added document"
+)]
+fn reference_to_an_identifier_of_a_prepared_document_is_an_error(
+    prepared: &Value,
+    documents: Value,
+    root: &Value,
+) {
+    let row = naming_nothing(root.clone(), documents);
+    let outcomes: BTreeSet<_> = outcomes_beside(prepared, &row)
+        .into_iter()
+        .map(|(_, outcome)| outcome)
+        .collect();
+    assert_eq!(outcomes, BTreeSet::from([Err(SHARED.to_string())]));
+}
+
+#[test_case(&json!({"$id": "http://x/shared", "type": "string"}), &json!({}), &json!("s"); "with one that has it")]
+#[test_case(&json!({"type": "string"}), &json!({"http://x/b.json": {"$id": "http://x/shared", "type": "null"}}), &json!(null); "with one without it")]
+fn replaced_document_does_not_share_its_identifier(
+    replacement: &Value,
+    added: &Value,
+    accepted: &Value,
+) {
+    let documents = json!({
+        "http://x/a.json": {"$id": "http://x/shared", "type": "integer"},
+        "http://x/c.json": {"$ref": "shared"},
+    });
+    let registry = registry_of(&documents);
+    let replaced = registry
+        .add("http://x/a.json", replacement)
+        .and_then(RegistryBuilder::prepare)
+        .expect("one document has the identifier");
+    let extended = replaced
+        .extend(added.as_object().expect("documents by address"))
+        .and_then(RegistryBuilder::prepare)
+        .expect("one document has the identifier");
+    let validator = jsonschema::options()
+        .with_registry(&extended)
+        .build(&json!({"$ref": "http://x/shared"}))
+        .expect("one document has the identifier");
+    let instances = [json!(1), json!("s"), json!(null)];
+    let valid: Vec<_> = instances
+        .iter()
+        .filter(|instance| validator.is_valid(instance))
+        .collect();
+    assert_eq!(valid, [accepted]);
+}
+
+#[test]
+fn root_keeps_its_identifier_beside_a_document_with_the_same_one() {
+    let root = json!({"$id": "http://x/shared", "$ref": "http://x/a.json"});
+    let documents = json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}});
+    let bundled = jsonschema::options()
+        .with_retriever(Recorder::new(&documents))
+        .with_base_uri("http://x/root.json")
+        .bundle(&root)
+        .expect("bundles");
+    assert_eq!(
+        bundled,
+        json!({
+            "$id": "http://x/shared", "$ref": "http://x/a.json",
+            "$defs": {"http://x/a.json": {"$id": "http://x/a.json", "type": "integer"}}
+        })
+    );
+}
+
+#[test]
+fn root_leaves_its_identifier_to_the_document_that_refers_to_it() {
+    let root = json!({
+        "$id": "d/shared", "$ref": "#v", "properties": {"a": {"$ref": "http://x/a.json"}},
+        "$defs": {"v": {"$anchor": "v", "type": "object"}}
+    });
+    let documents = json!({"http://x/a.json": {
+        "$id": "http://x/d/shared", "$ref": "n",
+        "$defs": {"n": {"$id": "n", "$ref": "shared#/$defs/v"}, "v": {"type": "integer"}}
+    }});
+    let registry = registry_of(&documents);
+    let options = jsonschema::options()
+        .with_registry(&registry)
+        .with_base_uri("http://x/root.json");
+    let canonical = canonical::options()
+        .with_registry(&registry)
+        .with_base_uri("http://x/root.json")
+        .canonicalize(&root)
+        .expect("canonicalizes")
+        .to_json_schema();
+    let schemas = [
+        options.bundle(&root).expect("bundles"),
+        options.dereference(&root).expect("dereferences"),
+        canonical,
+        root,
+    ];
+    let instances = [json!({"a": 1}), json!({"a": "s"}), json!(1)];
+    let valid = schemas.map(|schema| {
+        let validator = options.build(&schema).expect("valid schema");
+        instances
+            .each_ref()
+            .map(|instance| validator.is_valid(instance))
+    });
+    assert_eq!(valid, [[true, false, false]; 4]);
+}
+
+#[test]
+fn one_schema_in_two_drafts_is_ambiguous() {
+    let schema = json!({"$id": "http://x/shared", "$ref": "#/definitions/v", "minimum": 5, "definitions": {"v": {}}});
+    let prepared = Registry::new()
+        .add(
+            "http://x/a.json",
+            Draft::Draft201909.create_resource_ref(&schema),
+        )
+        .and_then(|builder| {
+            builder.add(
+                "http://x/b.json",
+                Draft::Draft202012.create_resource_ref(&schema),
+            )
+        })
+        .and_then(|builder| builder.add("http://x/c.json", json!({"$ref": "shared"})))
+        .and_then(RegistryBuilder::prepare);
+    assert_eq!(
+        prepared.map(drop).map_err(|error| error.to_string()),
+        Err(SHARED.to_string())
+    );
+}
+
+#[test]
+fn document_added_under_the_identifier_of_a_prepared_one_is_ambiguous() {
+    let prepared = json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}, "http://x/c.json": {"$ref": "shared"}});
+    let registry = registry_of(&prepared);
+    let extended = registry
+        .add("http://x/shared", json!({"type": "string"}))
+        .and_then(RegistryBuilder::prepare);
+    assert_eq!(
+        extended.map(drop).map_err(|error| error.to_string()),
+        Err(SHARED.to_string())
+    );
+}
+
+#[test]
+fn reference_two_registries_below_makes_an_identifier_ambiguous() {
+    let documents = json!({"http://x/a.json": {"$id": "http://x/shared", "type": "integer"}, "http://x/c.json": {"$ref": "shared"}});
+    let registry = registry_of(&documents);
+    let replaced = registry
+        .add("http://x/a.json", json!({"$id": "http://x/shared", "$ref": "d/n", "$defs": {"n": {"$id": "d/n", "$ref": "../shared#/$defs/v"}, "v": {"type": "integer"}}}))
+        .and_then(RegistryBuilder::prepare)
+        .expect("one document has the identifier");
+    let extended = replaced
+        .add(
+            "http://x/b.json",
+            json!({"$id": "http://x/shared", "type": "string"}),
+        )
+        .and_then(RegistryBuilder::prepare);
+    assert_eq!(
+        extended.map(drop).map_err(|error| error.to_string()),
+        Err(SHARED.to_string())
+    );
+}
+
+#[test]
+fn chosen_draft_does_not_settle_which_meta_schema_is_meant() {
+    let vocabulary = "https://json-schema.org/draft/2020-12/vocab/applicator";
+    let documents = json!({
+        "http://x/a.json": {"$id": "http://x/shared", "$schema": DRAFT202012, "$vocabulary": {vocabulary: true}},
+        "http://x/b.json": {"$id": "http://x/shared", "$schema": DRAFT202012, "$vocabulary": {}},
+    });
+    let registry = registry_of(&documents);
+    let built = jsonschema::options()
+        .with_draft(Draft::Draft202012)
+        .with_registry(&registry)
+        .build(&json!({"$schema": "http://x/shared"}));
+    assert_eq!(
+        built.map(drop).map_err(|error| error.to_string()),
+        Err(SHARED.to_string())
+    );
 }
 
 #[test]
@@ -597,14 +1291,14 @@ fn chosen_draft_keeps_the_vocabularies_of_the_meta_schema() {
     assert!(validator.is_valid(&json!("a")));
 }
 
-#[test]
-fn chosen_draft_requests_no_meta_schema() {
+#[test_case(Draft::Draft7, &json!({"$schema": "http://x/unknown", "type": "integer"}); "absolute")]
+#[test_case(Draft::Draft4, &json!({"$schema": "unknown", "id": "urn:example:root", "type": "integer"}); "relative to a urn")]
+fn chosen_draft_requests_no_meta_schema(draft: Draft, schema: &Value) {
     let recorder = Recorder::new(&json!({}));
-    let schema = json!({"$schema": "http://x/unknown", "type": "integer"});
     let validator = jsonschema::options()
-        .with_draft(Draft::Draft7)
+        .with_draft(draft)
         .with_retriever(recorder.clone())
-        .build(&schema)
+        .build(schema)
         .map(|validator| validator.is_valid(&json!("a")));
     assert_eq!(
         (
