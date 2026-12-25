@@ -47,6 +47,7 @@
 - `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
 - `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
 - `bundle` output failing to build on its own when a schema in it has a custom meta-schema.
+- `bundle` output failing to build when a referenced Draft 4, 6 or 7 document has an anchor as its `id` or `$id` and a definition with the URI of that anchor as its name.
 - `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
 - `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number.
 - `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.

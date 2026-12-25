@@ -1404,6 +1404,51 @@ fn test_bundle_embeds_resource_referenced_from_dependencies(draft: &str) {
     );
 }
 
+// The definition keeps its name, because other references may point at it.
+#[test_case(
+    &json!({"$schema": DRAFT_4, "id": "#count", "type": "integer", "definitions": {
+        "https://example.com/count#count": {"type": "string"}
+    }}),
+    &json!({"$schema": DRAFT_4, "id": COUNT_URI, "type": "integer", "definitions": {
+        "https://example.com/count#count": {"type": "string"},
+        "https://example.com/count#count_2": {"id": "#count", "allOf": [{"$ref": "#"}]}
+    }});
+    "draft 4"
+)]
+#[test_case(
+    &json!({"$schema": DRAFT_7, "$id": "#count", "type": "integer", "definitions": {
+        "https://example.com/count#count": {"type": "string"},
+        "https://example.com/count#count_2": {"type": "string"}
+    }}),
+    &json!({"$schema": DRAFT_7, "$id": COUNT_URI, "type": "integer", "definitions": {
+        "https://example.com/count#count": {"type": "string"},
+        "https://example.com/count#count_2": {"type": "string"},
+        "https://example.com/count#count_3": {"$id": "#count", "allOf": [{"$ref": "#"}]}
+    }});
+    "next name taken"
+)]
+fn test_bundle_keeps_the_anchor_in_an_id_when_a_definition_has_its_uri_as_the_name(
+    resource: &Value,
+    embedded: &Value,
+) {
+    let schema = &resource["$schema"];
+    let reference = json!({"$ref": "https://example.com/count#count"});
+    let root = json!({"$schema": schema, "allOf": [reference]});
+    let resources = [(COUNT_URI, resource.clone())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    assert_eq!(
+        bundled,
+        json!({
+            "$schema": schema,
+            "allOf": [reference],
+            "definitions": {COUNT_URI: embedded}
+        })
+    );
+    assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
+}
+
 #[test]
 fn test_bundle_keeps_the_name_of_a_resource_when_another_one_needs_a_new_name() {
     let root = json!({
