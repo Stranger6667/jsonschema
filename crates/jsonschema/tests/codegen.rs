@@ -2031,9 +2031,8 @@ struct DynamicRefHeldByItsTargetLoopingThroughRoot;
 )]
 struct DynamicRefLandingOnRootHoldingIt;
 
-// A `$ref` or `$dynamicRef` landing on the schema holding it applies nothing. A `$recursiveRef`
-// naming that schema enters it as a reference target, until the cycle guard stops it, and one
-// landing elsewhere through the dynamic scope applies the schema it lands on.
+// A reference landing on the schema holding it applies nothing, and one landing elsewhere through
+// the dynamic scope applies the schema it lands on.
 #[test_case(RecursiveRefToInlineResourceHoldingIt::is_valid, RecursiveRefToInlineResourceHoldingIt::validate, RecursiveRefToInlineResourceHoldingIt::iter_errors, RecursiveRefToInlineResourceHoldingIt::evaluate, RECURSIVE_REF_TO_INLINE_RESOURCE_HOLDING_IT ; "recursive_ref_in_inline_resource")]
 #[test_case(AnchoredRecursiveRefToInlineResourceHoldingIt::is_valid, AnchoredRecursiveRefToInlineResourceHoldingIt::validate, AnchoredRecursiveRefToInlineResourceHoldingIt::iter_errors, AnchoredRecursiveRefToInlineResourceHoldingIt::evaluate, ANCHORED_RECURSIVE_REF_TO_INLINE_RESOURCE_HOLDING_IT ; "anchored_recursive_ref_in_inline_resource")]
 #[test_case(RecursiveRefToRootHoldingIt::is_valid, RecursiveRefToRootHoldingIt::validate, RecursiveRefToRootHoldingIt::iter_errors, RecursiveRefToRootHoldingIt::evaluate, RECURSIVE_REF_TO_ROOT_HOLDING_IT ; "recursive_ref_in_root")]

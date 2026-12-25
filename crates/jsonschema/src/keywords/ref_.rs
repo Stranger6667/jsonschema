@@ -354,6 +354,19 @@ impl<F: Json> RefTarget<F> {
     }
 }
 
+/// Whether the target `resolved` is `parent`, the schema holding the reference, which then applies
+/// nothing: it would check the same instance against the same keywords again.
+///
+/// This compares node identity rather than URIs because the location pointer is relative to the
+/// enclosing document while the base URI may come from an `$id`-bearing subresource; composing the
+/// two yields a URI that does not denote this schema and can collide with the target's.
+fn leads_to_its_holder(resolved: &Resolved<'_>, parent: &Map<String, Value>) -> bool {
+    resolved
+        .contents()
+        .as_object()
+        .is_some_and(|target| std::ptr::eq(target, parent))
+}
+
 fn compile_reference_validator<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &Map<String, Value>,
@@ -377,15 +390,7 @@ fn compile_reference_validator<'a, F: Json>(
         Err(error) => return Some(Err(ValidationError::from(error))),
     };
 
-    // Direct self-reference - skip to avoid infinite recursion. This compares node identity
-    // rather than URIs because the location pointer is relative to the enclosing document
-    // while the base URI may come from an `$id`-bearing subresource; composing the two
-    // yields a URI that does not denote this schema and can collide with the target's.
-    if resolved
-        .contents()
-        .as_object()
-        .is_some_and(|target| std::ptr::eq(target, parent))
-    {
+    if leads_to_its_holder(&resolved, parent) {
         return None;
     }
 
@@ -486,26 +491,32 @@ pub(crate) fn compile_pointer_target<F: Json>(
 
 fn compile_recursive_validator<'a, F: Json>(
     ctx: &compiler::Context<F>,
+    parent: &Map<String, Value>,
     reference: &str,
-) -> CompilationResult<'a, F> {
+) -> Option<CompilationResult<'a, F>> {
     let ref_location = ctx.location().join("$recursiveRef");
-    let (_, ref_target_base) = ctx
-        .ref_target(reference, extract_ref_target_base)
-        .map_err(ValidationError::from)?;
-    let resolved = ctx
-        .lookup_recursive_reference()
-        .map_err(ValidationError::from)?;
+    let ref_target_base = match ctx.ref_target(reference, extract_ref_target_base) {
+        Ok((_, base)) => base,
+        Err(error) => return Some(Err(ValidationError::from(error))),
+    };
+    let resolved = match ctx.lookup_recursive_reference() {
+        Ok(resolved) => resolved,
+        Err(error) => return Some(Err(ValidationError::from(error))),
+    };
+    if leads_to_its_holder(&resolved, parent) {
+        return None;
+    }
     let target_location = target_location(&resolved.resolver().base_uri(), &ref_target_base);
     // Shares the node of every reference naming the resource it lands on in this dynamic scope.
     let identity = TargetIdentity::new(resolved.contents(), ref_target_base.clone());
 
     if let Some(validator) = ctx.lookup_maybe_recursive(&identity, resolved.resolver()) {
-        return Ok(Box::new(RefValidator {
+        return Some(Ok(Box::new(RefValidator {
             inner: validator,
             ref_location,
             ref_target_base,
             target_location,
-        }));
+        })));
     }
 
     ctx.mark_seen(&identity);
@@ -514,23 +525,32 @@ fn compile_recursive_validator<'a, F: Json>(
     let vocabularies = resolver.find_vocabularies(draft, contents);
     let resource_ref = draft.create_resource_ref(contents);
     let target_base = ref_target_base.clone();
-    let inner_ctx =
-        ctx.with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?;
-    compiler::compile_with_identity(
-        inner_ctx,
-        resource_ref,
-        &identity,
-        Incoming::Reference(EdgeKeyword::RecursiveRef),
+    let inner_ctx = match ctx.with_resolver_and_draft(
+        resolver,
+        resource_ref.draft(),
+        vocabularies,
+        target_base,
+    ) {
+        Ok(inner_ctx) => inner_ctx,
+        Err(error) => return Some(Err(error)),
+    };
+    Some(
+        compiler::compile_with_identity(
+            inner_ctx,
+            resource_ref,
+            &identity,
+            Incoming::Reference(EdgeKeyword::RecursiveRef),
+        )
+        .map(|target| {
+            Box::new(RefValidator {
+                inner: target.into_validator(),
+                ref_location,
+                ref_target_base,
+                target_location,
+            }) as Box<dyn Validate<F>>
+        })
+        .map_err(ValidationError::to_owned),
     )
-    .map(|target| {
-        Box::new(RefValidator {
-            inner: target.into_validator(),
-            ref_location,
-            ref_target_base,
-            target_location,
-        }) as Box<dyn Validate<F>>
-    })
-    .map_err(ValidationError::to_owned)
 }
 
 fn invalid_reference<'a, F: Json>(
@@ -583,15 +603,14 @@ pub(crate) fn compile_ref<'a, F: Json>(
 #[inline]
 pub(crate) fn compile_recursive_ref<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    _: &'a Map<String, Value>,
+    parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    Some(
-        schema
-            .as_str()
-            .ok_or_else(|| invalid_reference(ctx, "$recursiveRef", schema))
-            .and_then(|reference| compile_recursive_validator(ctx, reference)),
-    )
+    if let Some(reference) = schema.as_str() {
+        compile_recursive_validator(ctx, parent, reference)
+    } else {
+        Some(Err(invalid_reference(ctx, "$recursiveRef", schema)))
+    }
 }
 
 #[cfg(test)]
@@ -4386,6 +4405,42 @@ mod tests {
             "evaluationPath": evaluation_path,
             "absoluteKeywordLocation": "https://example.com/x#/type",
         }])
+    }
+
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#", "type": "integer"}),
+        &["/type"];
+        "recursive reference in the root"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "$recursiveRef": "#", "type": "integer"}),
+        &["/type"];
+        "recursive reference beside a recursive anchor"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "allOf": [{"$id": "https://example.com/x", "$recursiveRef": "#", "type": "integer"}]}),
+        &["/allOf/0/type"];
+        "recursive reference in an embedded resource"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$ref": "https://example.com/x", "$defs": {"x": {"$id": "https://example.com/x", "$recursiveRef": "#", "type": "integer"}}}),
+        &["/$ref/type"];
+        "recursive reference in a reference target"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$dynamicAnchor": "node", "$dynamicRef": "#node", "type": "integer"}),
+        &["/type"];
+        "dynamic reference in the root"
+    )]
+    fn reference_to_the_schema_holding_it_repeats_no_error(schema: &Value, expected: &[&str]) {
+        let validator = crate::validator_for(schema).expect("Invalid schema");
+        let paths: Vec<_> = validator
+            .iter_errors(&json!("a"))
+            .map(|error| error.evaluation_path().to_string())
+            .collect();
+        assert_eq!(paths, expected);
+        let evaluation = validator.evaluate(&json!("a"));
+        assert_eq!(evaluation.iter_errors().count(), expected.len());
     }
 
     // A resource `x` holds stays in the dynamic scope below it, entered inline or by a pointer, so

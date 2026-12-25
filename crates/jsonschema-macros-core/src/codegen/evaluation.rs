@@ -180,9 +180,9 @@ enum TreeUnit {
         anchor: Option<String>,
         /// A `$recursiveRef` resolves through the dynamic scope.
         recursive: bool,
-        /// The address of the schema holding a `$ref` or `$dynamicRef`, which applies nothing where
-        /// it lands on that schema, as the runtime compiles nothing for it there.
-        holder: Option<usize>,
+        /// The address of the schema holding the reference, which applies nothing where it lands on
+        /// that schema, as the runtime compiles nothing for it there.
+        holder: usize,
     },
     /// Array-form `items` or `prefixItems`, with a range of `Tree::tuples`.
     Tuple {
@@ -812,8 +812,8 @@ impl Tree {
     }
 
     /// The unit of a `$ref`, `$dynamicRef` or `$recursiveRef` in `holder`; none for one that does
-    /// not resolve, or for a `$ref`, or a `$dynamicRef` resolving without a dynamic anchor, naming
-    /// `holder` itself, as the runtime compiles none.
+    /// not resolve, or for one naming `holder` itself without going through the dynamic scope, as
+    /// the runtime compiles none.
     fn reference<E: ValueEmitter>(
         &mut self,
         ctx: &mut CompileContext<'_, E>,
@@ -837,9 +837,8 @@ impl Tree {
         self.function = outer_function;
         self.inline = outer_inline;
         let target = target?;
-        // A `$recursiveRef` enters the schema it lands on, the one holding it too.
-        let holder = (keyword != "$recursiveRef").then(|| std::ptr::from_ref(holder).addr());
-        if anchor.is_none() && holder == Some(self.schemas[target].address) {
+        let holder = std::ptr::from_ref(holder).addr();
+        if anchor.is_none() && !recursive && holder == self.schemas[target].address {
             return Ok(None);
         }
         Ok(Some(TreeUnit::Ref {
@@ -1202,24 +1201,6 @@ pub(super) fn compile<E: ValueEmitter>(
             _ => None,
         })
         .collect();
-    // A `$recursiveRef` naming the schema holding it re-enters that schema's code on its instance.
-    let reentered_by_holder: HashSet<usize> = tree
-        .schemas
-        .iter()
-        .flat_map(|schema| {
-            tree.units[schema.first..schema.first + schema.count]
-                .iter()
-                .filter_map(|unit| match unit {
-                    TreeUnit::Ref {
-                        target,
-                        function,
-                        holder: None,
-                        ..
-                    } if tree.schemas[*target].address == schema.address => Some(*function),
-                    _ => None,
-                })
-        })
-        .collect();
     // A `$ref` re-entering a target while the target's code compiles enters it under the guard
     // that code shares with its own references to the target.
     let mut guarded = Vec::new();
@@ -1238,9 +1219,7 @@ pub(super) fn compile<E: ValueEmitter>(
                 }
                 within = ctx.compiled_within.get(outer).and_then(Option::as_ref);
             }
-            if reentered_by_holder.contains(&id)
-                || (entered_statically.contains(&id) && ctx.reentered_targets.contains(location))
-            {
+            if entered_statically.contains(&id) && ctx.reentered_targets.contains(location) {
                 guards.insert(id, format_ident!("__guard_{}", guarded.len()));
                 guarded.push(format_ident!(
                     "{}",
@@ -2473,8 +2452,7 @@ impl Code<'_> {
                         );
                     };
                 }
-                let lands_on_holder =
-                    |schema: usize| *holder == Some(self.tree.schemas[schema].address);
+                let lands_on_holder = |schema: usize| *holder == self.tree.schemas[schema].address;
                 let (on_holder, landings): (Vec<usize>, Vec<usize>) = self
                     .landings(*target, anchor.as_deref(), *recursive)
                     .into_iter()
