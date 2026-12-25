@@ -4,6 +4,7 @@
 
 ### Added
 
+- `Draft::id_of`, `Draft::anchor_location` and `Draft::anchor_locations` for reading the identifier of a schema and finding the subschemas that declare anchors.
 - `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
 
 ### Changed

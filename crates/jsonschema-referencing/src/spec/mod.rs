@@ -14,7 +14,7 @@ pub(crate) mod openapi;
 
 use serde_json::{Map, Value};
 
-use crate::{draft::Draft, path::JsonPointerSegment, Error};
+use crate::{draft::Draft, path::JsonPointerSegment};
 
 /// How a keyword's value holds subschemas.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,12 +37,12 @@ pub(crate) fn is_ignored_conditional_branch(schema: &Map<String, Value>, key: &s
 
 /// Call `f` for every subschema of `schema`, passing `draft` through unchanged.
 #[inline]
-pub(crate) fn walk_children<'a>(
+pub(crate) fn walk_children<'a, E>(
     schema: &'a Map<String, Value>,
     draft: Draft,
     children: fn(&str, &Value) -> Children,
-    f: &mut impl FnMut(&'a str, Option<JsonPointerSegment<'a>>, &'a Value, Draft) -> Result<(), Error>,
-) -> Result<(), Error> {
+    f: &mut impl FnMut(&'a str, Option<JsonPointerSegment<'a>>, &'a Value, Draft) -> Result<(), E>,
+) -> Result<(), E> {
     for (key, value) in schema {
         match children(key, value) {
             Children::None => {}

@@ -1,11 +1,13 @@
+use core::{convert::Infallible, ops::ControlFlow};
+
 use serde_json::{Map, Value};
 
 use crate::{
     anchor,
-    path::JsonPointerSegment,
+    path::{write_escaped_str, write_index, JsonPointerSegment},
     spec::{self, draft201909, draft202012, draft4, draft6, draft7, ObjectAnalysis},
     vocabularies::{VocabularySet, DRAFT_2019_09_VOCABULARIES, DRAFT_2020_12_VOCABULARIES},
-    Anchor, Error, Resource, ResourceRef, Segments,
+    Anchor, Resource, ResourceRef, Segments,
 };
 
 /// JSON Schema specification versions.
@@ -94,7 +96,12 @@ impl Draft {
             | Draft::Unknown => "$id",
         }
     }
-    pub(crate) fn id_of(self, contents: &Value) -> Option<&str> {
+    /// The identifier `contents` declares for itself under the rules of this draft.
+    ///
+    /// `None` when it declares none, including when the draft reads the value as an anchor or
+    /// ignores it beside `$ref`.
+    #[must_use]
+    pub fn id_of(self, contents: &Value) -> Option<&str> {
         match self {
             Draft::Draft4 => spec::ids::legacy_id(contents),
             Draft::Draft6 | Draft::Draft7 => spec::ids::legacy_dollar_id(contents),
@@ -138,16 +145,11 @@ impl Draft {
             Draft::Draft202012 | Draft::Unknown => spec::analyze_object_modern(contents, true),
         }
     }
-    pub(crate) fn walk_children<'a>(
+    pub(crate) fn walk_children<'a, E>(
         self,
         contents: &'a Map<String, Value>,
-        f: &mut impl FnMut(
-            &'a str,
-            Option<JsonPointerSegment<'a>>,
-            &'a Value,
-            Draft,
-        ) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut impl FnMut(&'a str, Option<JsonPointerSegment<'a>>, &'a Value, Draft) -> Result<(), E>,
+    ) -> Result<(), E> {
         match self {
             Draft::Draft4 => spec::walk_children(contents, self, draft4::children, f),
             Draft::Draft6 => spec::walk_children(contents, self, draft6::children, f),
@@ -175,6 +177,92 @@ impl Draft {
             Draft::Draft201909 => anchor::anchor_2019(self, contents),
             Draft::Draft202012 | Draft::Unknown => anchor::anchor(self, contents),
         }
+    }
+    /// The JSON Pointer, relative to `contents`, of the subschema that declares the anchor `name`.
+    ///
+    /// Only subschemas of `contents` are searched, each by the rules of its own draft. One with an
+    /// identifier of its own is left out with everything below it: its anchors belong to another
+    /// resource.
+    ///
+    /// ```
+    /// use referencing::Draft;
+    /// use serde_json::json;
+    ///
+    /// let schema = json!({"$defs": {"Pet": {"$anchor": "pet"}}});
+    /// let location = Draft::Draft202012.anchor_location(&schema, "pet");
+    /// assert_eq!(location.as_deref(), Some("/$defs/Pet"));
+    /// ```
+    #[must_use]
+    pub fn anchor_location(self, contents: &Value, name: &str) -> Option<String> {
+        match self.walk_anchors(contents, &mut |anchor, pointer| {
+            if anchor == name {
+                ControlFlow::Break(pointer.to_owned())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }) {
+            ControlFlow::Break(pointer) => Some(pointer),
+            ControlFlow::Continue(()) => None,
+        }
+    }
+    /// Every anchor `contents` declares, each with the JSON Pointer, relative to `contents`, of the
+    /// subschema that declares it.
+    ///
+    /// The search is that of [`anchor_location`](Self::anchor_location), which finds the first of
+    /// several anchors with one name.
+    #[must_use]
+    pub fn anchor_locations(self, contents: &Value) -> Vec<(&str, String)> {
+        let mut locations = Vec::new();
+        let ControlFlow::Continue(()) = self.walk_anchors(contents, &mut |anchor, pointer| {
+            locations.push((anchor, pointer.to_owned()));
+            ControlFlow::<Infallible>::Continue(())
+        });
+        locations
+    }
+    /// Calls `f` with each anchor of `contents` and the pointer of its subschema, depth first.
+    fn walk_anchors<'a, B>(
+        self,
+        contents: &'a Value,
+        f: &mut impl FnMut(&'a str, &str) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        // One buffer holds the pointer of the subschema being visited. Everything popped between a
+        // subschema and its child descends from that subschema, so cutting the buffer back to the
+        // subschema's length restores its pointer before the child's segments are appended.
+        let mut pointer = String::new();
+        let mut stack = vec![(contents, self, 0, None)];
+        while let Some((schema, draft, parent_len, step)) = stack.pop() {
+            pointer.truncate(parent_len);
+            if let Some((key, segment)) = step {
+                pointer.push('/');
+                write_escaped_str(&mut pointer, key);
+                match segment {
+                    Some(JsonPointerSegment::Key(key)) => {
+                        pointer.push('/');
+                        write_escaped_str(&mut pointer, &key);
+                    }
+                    Some(JsonPointerSegment::Index(index)) => {
+                        pointer.push('/');
+                        write_index(&mut pointer, index);
+                    }
+                    None => {}
+                }
+            }
+            for anchor in draft.anchors(schema) {
+                f(anchor.name(), &pointer)?;
+            }
+            let Some(object) = schema.as_object() else {
+                continue;
+            };
+            let len = pointer.len();
+            let Ok(()) = draft.walk_children(object, &mut |key, segment, child, child_draft| {
+                let child_draft = child_draft.detect(child);
+                if child_draft.id_of(child).is_none() {
+                    stack.push((child, child_draft, len, Some((key, segment))));
+                }
+                Ok::<(), Infallible>(())
+            });
+        }
+        ControlFlow::Continue(())
     }
     /// Whether the value at `segments` below a schema in this draft is a subschema.
     pub(crate) fn is_subschema(self, segments: &Segments) -> bool {
@@ -381,5 +469,56 @@ mod tests {
     fn subresources_are_the_subschemas(draft: Draft, contents: &Value, expected: &Value) {
         let subresources: Value = draft.subresources_of(contents).cloned().collect();
         assert_eq!(&subresources, expected);
+    }
+
+    #[test_case(Draft::Draft202012, &json!({"$anchor": "pet"}), Some(""); "anchor at the root")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"properties": {"b": {"$anchor": "pet"}}}}}), Some("/$defs/a/properties/b"); "anchor at depth")]
+    #[test_case(Draft::Draft202012, &json!({"allOf": [true, {"items": {"$anchor": "pet"}}]}), Some("/allOf/1/items"); "anchor under an array keyword")]
+    #[test_case(Draft::Draft202012, &json!({"properties": {"a/b": {"properties": {"c~d": {"$anchor": "pet"}}}}}), Some("/properties/a~1b/properties/c~0d"); "escaped property names")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$dynamicAnchor": "pet"}}}), Some("/$defs/a"); "dynamic anchor")]
+    #[test_case(Draft::Draft201909, &json!({"$defs": {"a": {"$anchor": "pet"}}}), Some("/$defs/a"); "draft 2019-09 anchor")]
+    #[test_case(Draft::Draft201909, &json!({"$defs": {"a": {"$dynamicAnchor": "pet"}}}), None; "draft 2019-09 has no dynamic anchors")]
+    #[test_case(Draft::Draft7, &json!({"definitions": {"a": {"$id": "#pet"}}}), Some("/definitions/a"); "draft 7 fragment id")]
+    #[test_case(Draft::Draft4, &json!({"definitions": {"a": {"id": "#pet"}}}), Some("/definitions/a"); "draft 4 fragment id")]
+    #[test_case(Draft::Draft7, &json!({"definitions": {"a": {"$anchor": "pet"}}}), None; "draft 7 has no anchor keyword")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$anchor": "dog"}}}), None; "undeclared anchor")]
+    #[test_case(Draft::Draft202012, &json!({"enum": [{"$anchor": "pet"}]}), None; "anchor inside enum")]
+    #[test_case(Draft::Draft202012, &json!({"const": {"$anchor": "pet"}}), None; "anchor inside const")]
+    #[test_case(Draft::Draft202012, &json!({"examples": [{"$anchor": "pet"}]}), None; "anchor inside examples")]
+    #[test_case(Draft::Draft202012, &json!({"default": {"$anchor": "pet"}}), None; "anchor inside default")]
+    #[test_case(Draft::Draft202012, &json!({"x-extension": {"$anchor": "pet"}}), None; "anchor inside an unknown keyword")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$id": "https://example.com/a", "$defs": {"b": {"$anchor": "pet"}}}}}), None; "anchor behind a nested id")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$id": "https://example.com/a", "$anchor": "pet"}}}), None; "anchor on a nested resource")]
+    #[test_case(Draft::Draft202012, &json!({"$id": "https://example.com/root", "$defs": {"a": {"$anchor": "pet"}}}), Some("/$defs/a"); "root with its own id")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#", "$id": "#pet"}}}), Some("/$defs/a"); "nested draft 7 fragment id")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"b": {"$id": "#pet"}}}}}), Some("/$defs/a/definitions/b"); "fragment id below a nested draft 7 schema")]
+    #[test_case(Draft::Draft7, &json!({"definitions": {"a": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$anchor": "pet"}}}), Some("/definitions/a"); "nested draft 2020-12 anchor")]
+    #[test_case(Draft::Draft202012, &json!({"$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "id": "https://example.com/a", "$anchor": "pet"}}}), None; "anchor on a nested draft 4 resource")]
+    fn anchor_location(draft: Draft, contents: &Value, expected: Option<&str>) {
+        assert_eq!(draft.anchor_location(contents, "pet").as_deref(), expected);
+    }
+
+    #[test]
+    fn anchor_locations_across_siblings_and_depths() {
+        let contents = json!({
+            "$anchor": "root",
+            "$defs": {
+                "a": {"properties": {"x": {"$anchor": "deep"}, "y": {"items": {"$anchor": "deeper"}}}},
+                "b": {"prefixItems": [{"$anchor": "first"}, {"$anchor": "second"}]},
+                "c": {"$anchor": "shallow", "$dynamicAnchor": "dynamic"}
+            }
+        });
+        let mut locations = Draft::Draft202012.anchor_locations(&contents);
+        locations.sort_unstable();
+        let expected = vec![
+            ("deep", "/$defs/a/properties/x".to_string()),
+            ("deeper", "/$defs/a/properties/y/items".to_string()),
+            ("dynamic", "/$defs/c".to_string()),
+            ("first", "/$defs/b/prefixItems/0".to_string()),
+            ("root", String::new()),
+            ("second", "/$defs/b/prefixItems/1".to_string()),
+            ("shallow", "/$defs/c".to_string()),
+        ];
+        assert_eq!(locations, expected);
     }
 }
