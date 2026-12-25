@@ -978,7 +978,7 @@ fn compile(options: PatternEngineOptions, pattern: &str) -> Option<CompiledMatch
 /// The pattern in the `regex` syntax, or `None` where it has no such form.
 fn in_regex_syntax(options: PatternEngineOptions, pattern: &str) -> Option<Cow<'_, str>> {
     match (options.syntax(), options) {
-        (PatternSyntax::Ecma262, _) => jsonschema_regex::to_rust_regex(pattern).ok(),
+        (PatternSyntax::Ecma262, _) => options.translate(pattern).ok(),
         (PatternSyntax::Engine, PatternEngineOptions::Regex { .. }) => Some(Cow::Borrowed(pattern)),
         // fancy-regex parses a syntax of its own.
         (PatternSyntax::Engine, PatternEngineOptions::FancyRegex { .. }) => None,

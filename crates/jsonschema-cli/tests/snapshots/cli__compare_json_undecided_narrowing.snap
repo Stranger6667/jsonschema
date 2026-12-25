@@ -12,11 +12,11 @@ expression: "sanitize_output(String::from_utf8_lossy(&output.stdout).to_string()
     "allOf": [
       {
         "not": {
-          "pattern": "^\\b(\\d+)(s|m)$"
+          "pattern": "^(\\d+)(s|m) {0,3000}$"
         }
       }
     ],
-    "pattern": "^\\b(\\d+(?:\\.\\d+)?)(ms|s|m)?$",
+    "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)? {0,3000}$",
     "type": "string"
   },
   "no_longer_accepted": null,
