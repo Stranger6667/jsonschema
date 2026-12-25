@@ -1,5 +1,8 @@
 //! Serialization between Ruby values and `serde_json::Value`.
-use jsonschema::canonical::json::{canonical_number, BorrowedNumber};
+use jsonschema::{
+    canonical::json::{canonical_number, BorrowedNumber},
+    json::magnus_big_decimal_text,
+};
 use magnus::{
     error::ErrorType,
     exception::ExceptionClass,
@@ -439,9 +442,14 @@ impl Serialize for CanonicalRubyValue<'_> {
             ruby_value_type::RUBY_T_TRUE => serializer.serialize_bool(true),
             ruby_value_type::RUBY_T_FALSE => serializer.serialize_bool(false),
             ruby_value_type::RUBY_T_FIXNUM | ruby_value_type::RUBY_T_BIGNUM => {
-                let number = convert_integer(self.ruby, self.value)
-                    .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?;
-                number.serialize(serializer)
+                match convert_integer(self.ruby, self.value)
+                    .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?
+                {
+                    JsonValue::Number(number) if !number.is_i64() && !number.is_u64() => {
+                        serialize_number_text(number.as_str(), serializer)
+                    }
+                    number => number.serialize(serializer),
+                }
             }
             ruby_value_type::RUBY_T_FLOAT => {
                 let float = f64::try_convert(self.value)
@@ -561,9 +569,16 @@ impl Serialize for CanonicalRubyValue<'_> {
                     .value
                     .is_kind_of(self.ruby.get_inner(&BIG_DECIMAL_CLASS)) =>
             {
-                let number = convert_big_decimal_for_canonical(self.ruby, self.value)
+                let is_finite: bool = self
+                    .value
+                    .funcall("finite?", ())
                     .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?;
-                number.serialize(serializer)
+                if !is_finite {
+                    return serializer.serialize_unit();
+                }
+                let text = magnus_big_decimal_text(self.value)
+                    .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?;
+                serialize_number_text(&text, serializer)
             }
             _ => {
                 let class = self.value.class();
@@ -583,7 +598,14 @@ where
     S: Serializer,
 {
     let mut buffer = zmij::Buffer::new();
-    let text = buffer.format_finite(float);
+    serialize_number_text(buffer.format_finite(float), serializer)
+}
+
+/// Serialize the number written in `text` in the one form all equal numbers have.
+fn serialize_number_text<S>(text: &str, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
     let canonical = canonical_number(text);
     BorrowedNumber(canonical.as_deref().unwrap_or(text)).serialize(serializer)
 }
@@ -701,40 +723,10 @@ fn integer_text_from_float(float: f64) -> Option<String> {
     Some(output)
 }
 
-#[inline]
-fn convert_big_decimal_for_canonical(ruby: &Ruby, value: Value) -> Result<JsonValue, Error> {
-    let is_finite: bool = value.funcall("finite?", ())?;
-    if !is_finite {
-        return Ok(JsonValue::Null);
-    }
-
-    let fractional_part: Value = value.funcall("frac", ())?;
-    let is_integer: bool = fractional_part.funcall("zero?", ())?;
-    if is_integer {
-        let integer_value: Value = value.funcall("to_i", ())?;
-        return convert_integer(ruby, integer_value);
-    }
-
-    let decimal_text: String = value.funcall("to_s", ("F",))?;
-    if let Ok(JsonValue::Number(number)) = serde_json::from_str::<JsonValue>(&decimal_text) {
-        return Ok(JsonValue::Number(number));
-    }
-    Err(Error::new(
-        ruby.exception_arg_error(),
-        "Cannot convert BigDecimal to JSON",
-    ))
-}
-
 /// Convert Ruby BigDecimal to JSON Number while preserving precision.
 #[inline]
 fn convert_big_decimal(ruby: &Ruby, value: Value) -> Result<JsonValue, Error> {
-    // Raises an error that depends on the `bigdecimal` version when the digits do not fit in memory.
-    let decimal_text: String = value.funcall("to_s", ("F",)).map_err(|_: Error| {
-        Error::new(
-            ruby.exception_arg_error(),
-            "Cannot convert BigDecimal to JSON",
-        )
-    })?;
+    let decimal_text = magnus_big_decimal_text(value)?;
     if let Ok(JsonValue::Number(n)) = serde_json::from_str::<JsonValue>(&decimal_text) {
         return Ok(JsonValue::Number(n));
     }

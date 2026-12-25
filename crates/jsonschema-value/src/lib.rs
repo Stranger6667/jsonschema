@@ -29,11 +29,11 @@ pub use json_text::{JsonText, JsonTextDocument, JsonTextNode};
 pub use jsonb::{Jsonb, JsonbNode};
 #[cfg(feature = "magnus")]
 pub use magnus::{
-    child as magnus_child, invalidate_members_cache as magnus_invalidate_members_cache,
-    is_object as magnus_is_object, object_values as magnus_object_values,
-    probe_root as magnus_probe_root, string_node as magnus_string_node,
-    take_pending_error as magnus_take_pending_error, Magnus, PendingError,
-    PendingErrorScope as MagnusPendingErrorScope, RbNode,
+    big_decimal_text as magnus_big_decimal_text, child as magnus_child,
+    invalidate_members_cache as magnus_invalidate_members_cache, is_object as magnus_is_object,
+    object_values as magnus_object_values, probe_root as magnus_probe_root,
+    string_node as magnus_string_node, take_pending_error as magnus_take_pending_error, Magnus,
+    PendingError, PendingErrorScope as MagnusPendingErrorScope, RbNode,
 };
 #[cfg(feature = "pyo3")]
 pub use pyo3::{

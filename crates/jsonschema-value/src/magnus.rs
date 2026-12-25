@@ -25,7 +25,11 @@ use std::{
     },
 };
 
-use ::magnus::{rb_sys::FromRawValue as _, value::ReprValue as _, Value as MagnusValue};
+use ::magnus::{
+    rb_sys::FromRawValue as _,
+    value::{LazyId, ReprValue as _},
+    Value as MagnusValue,
+};
 use ahash::{AHashMap, AHashSet, AHasher};
 use rb_sys::{
     rb_ary_entry, rb_ary_new_capa, rb_ary_store, rb_big2str, rb_enc_str_coderange,
@@ -394,10 +398,30 @@ fn big_number(value: VALUE) -> Option<Number> {
     parse_number(str_ref(text)?)
 }
 
+static EXPONENT: LazyId = LazyId::new("exponent");
+static TO_S: LazyId = LazyId::new("to_s");
+
+/// The largest exponent a `BigDecimal` is written without. `1e1000000000` would take a gigabyte.
+const MAX_PLAIN_EXPONENT: u64 = 10_000;
+
+/// The JSON number a `BigDecimal` is written as; `NaN` and infinities have none and give their name.
+///
+/// # Errors
+///
+/// Returns the error Ruby raised.
+pub fn big_decimal_text(value: MagnusValue) -> Result<String, ::magnus::Error> {
+    let exponent: i64 = value.funcall(*EXPONENT, ())?;
+    let format = if exponent.unsigned_abs() > MAX_PLAIN_EXPONENT {
+        "E"
+    } else {
+        "F"
+    };
+    value.funcall(*TO_S, (format,))
+}
+
 fn big_decimal_number(value: VALUE) -> Option<Number> {
     let value = unsafe { MagnusValue::from_raw(value) };
-    let text: Result<String, _> = value.funcall("to_s", ("F",));
-    let Ok(text) = text else {
+    let Ok(text) = big_decimal_text(value) else {
         record(PendingError::Argument(
             "Cannot convert BigDecimal to JSON".to_owned(),
         ));
