@@ -483,7 +483,7 @@ impl PreparedDocument<'_> {
         locate_unsatisfiable(
             self.document,
             &mut String::new(),
-            &parsed,
+            &mut ReferencedBodies::new(&parsed),
             &resolved_reasons,
             &named,
             &mut empties,
@@ -702,51 +702,75 @@ fn detect_draft<'r>(
     Ok(options.draft_for(value)?)
 }
 
-/// Whether the body `key` names is unsatisfiable, reading through a chain of pointers as
-/// [`CanonicalSchema::satisfiability`] does.
-fn names_unsatisfiable_body(parsed: &parse::ParseOutput, key: &str) -> bool {
-    let mut key = key;
-    let mut walked: Vec<&str> = Vec::new();
-    loop {
-        if walked.contains(&key) {
-            return false;
+/// The parsed bodies that references name.
+struct ReferencedBodies<'a> {
+    parsed: &'a parse::ParseOutput,
+    /// Whether each body read so far is unsatisfiable.
+    unsatisfiable: AHashMap<&'a str, bool>,
+}
+
+impl<'a> ReferencedBodies<'a> {
+    fn new(parsed: &'a parse::ParseOutput) -> Self {
+        Self {
+            parsed,
+            unsatisfiable: AHashMap::default(),
         }
-        walked.push(key);
-        match parsed.parsed_definitions.get(key) {
-            Some(parse::ParsedBody::Unsatisfiable) => return true,
-            Some(parse::ParsedBody::Reference(next)) => {
-                key = next.as_ref();
-                continue;
+    }
+
+    /// Whether the body `key` names is unsatisfiable, reading through a chain of pointers as
+    /// [`CanonicalSchema::satisfiability`] does.
+    fn is_unsatisfiable(&mut self, key: &'a str) -> bool {
+        let mut key = key;
+        let mut walked: Vec<&str> = Vec::new();
+        let is_unsatisfiable = loop {
+            if let Some(known) = self.unsatisfiable.get(key) {
+                break *known;
             }
-            None => {}
-        }
-        let body = if key == ROOT_DEFINITION_KEY {
-            &parsed.root
-        } else {
-            match parsed.definitions.get(key) {
-                Some(body) => body,
-                None => return false,
+            // A chain that comes back here holds no unsatisfiable body.
+            self.unsatisfiable.insert(key, false);
+            walked.push(key);
+            match self.parsed.parsed_definitions.get(key) {
+                Some(parse::ParsedBody::Unsatisfiable) => break true,
+                Some(parse::ParsedBody::Reference(next)) => {
+                    key = next.as_ref();
+                    continue;
+                }
+                None => {}
+            }
+            let body = if key == ROOT_DEFINITION_KEY {
+                &self.parsed.root
+            } else {
+                match self.parsed.definitions.get(key) {
+                    Some(body) => body,
+                    None => break false,
+                }
+            };
+            match body.kind() {
+                SchemaKind::False => break true,
+                SchemaKind::Reference(next) => key = next.as_ref(),
+                SchemaKind::MultiType(_)
+                | SchemaKind::TypedGroup { .. }
+                | SchemaKind::String(_)
+                | SchemaKind::Integer(_)
+                | SchemaKind::Number(_)
+                | SchemaKind::Array(_)
+                | SchemaKind::Object(_)
+                | SchemaKind::Const(_)
+                | SchemaKind::Enum(_)
+                | SchemaKind::Not(_)
+                | SchemaKind::AllOf(_)
+                | SchemaKind::AnyOf(_)
+                | SchemaKind::OneOf(_)
+                | SchemaKind::True
+                | SchemaKind::Raw(_) => break false,
             }
         };
-        match body.kind() {
-            SchemaKind::False => return true,
-            SchemaKind::Reference(next) => key = next.as_ref(),
-            SchemaKind::MultiType(_)
-            | SchemaKind::TypedGroup { .. }
-            | SchemaKind::String(_)
-            | SchemaKind::Integer(_)
-            | SchemaKind::Number(_)
-            | SchemaKind::Array(_)
-            | SchemaKind::Object(_)
-            | SchemaKind::Const(_)
-            | SchemaKind::Enum(_)
-            | SchemaKind::Not(_)
-            | SchemaKind::AllOf(_)
-            | SchemaKind::AnyOf(_)
-            | SchemaKind::OneOf(_)
-            | SchemaKind::True
-            | SchemaKind::Raw(_) => return false,
+        if is_unsatisfiable {
+            for key in walked {
+                self.unsatisfiable.insert(key, true);
+            }
         }
+        is_unsatisfiable
     }
 }
 
@@ -856,7 +880,7 @@ fn resolve_nodes(
 fn locate_unsatisfiable<'v>(
     value: &'v Value,
     pointer: &mut String,
-    parsed: &'v parse::ParseOutput,
+    bodies: &mut ReferencedBodies<'v>,
     resolved: &'v AHashMap<usize, parse::RecordedReason>,
     named: &AHashSet<usize>,
     empties: &mut Vec<(String, &'v Value, Emptiness<'v>)>,
@@ -869,11 +893,11 @@ fn locate_unsatisfiable<'v>(
     if let Some(reason) = resolved.get(&address) {
         empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
     } else {
-        match parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
+        match bodies.parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
             Some(parse::ParsedNode::Unsatisfiable(reason)) => {
                 empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
             }
-            Some(parse::ParsedNode::Reference(key)) if names_unsatisfiable_body(parsed, key) => {
+            Some(parse::ParsedNode::Reference(key)) if bodies.is_unsatisfiable(key) => {
                 empties.push((pointer.clone(), value, Emptiness::ReferenceBody));
             }
             Some(parse::ParsedNode::Reference(_)) | None => {}
@@ -885,7 +909,7 @@ fn locate_unsatisfiable<'v>(
             for (key, child) in map {
                 pointer.push('/');
                 referencing::write_escaped_str(pointer, key);
-                locate_unsatisfiable(child, pointer, parsed, resolved, named, empties, located);
+                locate_unsatisfiable(child, pointer, bodies, resolved, named, empties, located);
                 pointer.truncate(restore);
             }
         }
@@ -894,7 +918,7 @@ fn locate_unsatisfiable<'v>(
             for (index, child) in items.iter().enumerate() {
                 pointer.push('/');
                 pointer.push_str(index_buffer.format(index));
-                locate_unsatisfiable(child, pointer, parsed, resolved, named, empties, located);
+                locate_unsatisfiable(child, pointer, bodies, resolved, named, empties, located);
                 pointer.truncate(restore);
             }
         }

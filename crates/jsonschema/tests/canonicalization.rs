@@ -1716,6 +1716,16 @@ fn unsatisfiable_keeps_a_branch_whole_when_its_target_is_outside_the_document() 
     },
     "properties": {"both": {"$ref": "#/$defs/Both"}, "a": {"$ref": "#/$defs/E"}}
 }) ; "beside definitions whose combination has no exact form")]
+#[test_case(&json!({
+    "type": "string",
+    "allOf": [{"type": "integer"}],
+    "$defs": {
+        "a": {"$ref": "#"},
+        "b": {"$ref": "#/$defs/a"},
+        "c": {"$ref": "#/$defs/b"}
+    },
+    "properties": {"x": {"$ref": "#/$defs/c"}, "y": {"$ref": "#/$defs/c"}, "z": {"$ref": "#/$defs/b"}}
+}) ; "references that share a chain to a document root that accepts nothing")]
 fn unsatisfiable_agrees_with_selecting_each_pointer(document: &Value) {
     let prepared = options().prepare(document).expect("prepares");
     let reported = prepared.unsatisfiable().expect("reports");

@@ -112,6 +112,7 @@
 
 - `CanonicalSchema#covers` and `CanonicalSchema#subtract` up to 130x faster for string `enum`s with many values.
 - `JSONSchema.canonicalize` up to 30% faster for an `anyOf` of objects with thousands of `required` keys.
+- `JSONSchema::Canonical.find_unsatisfiable` up to 100x faster for long chains of definitions that only reference the next one.
 
 ## [0.67.0] - 2026-12-20
 
