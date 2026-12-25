@@ -1,8 +1,8 @@
 use jsonschema::{
     canonical::{
-        CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizationError, Cause as CoreCause,
-        Containment, ContainsView as CoreContainsView, Distinctness,
-        EncodedContentView as CoreEncodedContentView,
+        AlwaysValid as CoreAlwaysValid, CanonicalKind, CanonicalSchema, CanonicalView,
+        CanonicalizationError, Cause as CoreCause, Containment, ContainsView as CoreContainsView,
+        Distinctness, EncodedContentView as CoreEncodedContentView,
         ObjectViolationView as CoreObjectViolationView, RawReason, Satisfiability,
         UnknownContainmentReason, UnknownSatisfiabilityReason,
         UnsatisfiableReason as CoreUnsatisfiableReason,
@@ -477,7 +477,11 @@ fn divisors_to_ruby(ruby: &Ruby, divisors: &[serde_json::Number]) -> Result<Valu
     Ok(array.as_value())
 }
 
-fn strings_to_ruby(ruby: &Ruby, values: &[String]) -> Result<Value, Error> {
+fn strings_to_ruby<'a>(
+    ruby: &Ruby,
+    values: impl IntoIterator<Item = &'a String, IntoIter: ExactSizeIterator>,
+) -> Result<Value, Error> {
+    let values = values.into_iter();
     let array = ruby.ary_new_capa(values.len());
     for value in values {
         array.push(ruby.str_new(value).as_value())?;
@@ -1500,6 +1504,44 @@ impl Cause {
     }
 }
 
+/// The subschemas and keywords of a document that accept every value, by JSON Pointer.
+#[derive(magnus::TypedData)]
+#[magnus(class = "JSONSchema::Canonical::AlwaysValid", free_immediately)]
+pub struct AlwaysValid {
+    inner: CoreAlwaysValid,
+}
+
+impl DataTypeFunctions for AlwaysValid {}
+
+impl AlwaysValid {
+    fn subschemas(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
+        strings_to_ruby(ruby, &rb_self.inner.subschemas)
+    }
+
+    fn keywords(ruby: &Ruby, rb_self: &Self) -> Result<Value, Error> {
+        strings_to_ruby(ruby, &rb_self.inner.keywords)
+    }
+
+    fn eq(rb_self: &Self, other: Value) -> bool {
+        <&AlwaysValid>::try_convert(other).is_ok_and(|other| rb_self.inner == other.inner)
+    }
+
+    fn inspect(ruby: &Ruby, rb_self: &Self) -> Result<String, Error> {
+        Ok(format!(
+            "#<JSONSchema::Canonical::AlwaysValid subschemas={} keywords={}>",
+            Self::subschemas(ruby, rb_self)?.inspect(),
+            Self::keywords(ruby, rb_self)?.inspect()
+        ))
+    }
+
+    fn deconstruct_keys(ruby: &Ruby, rb_self: &Self, _keys: Value) -> Result<RHash, Error> {
+        let hash = ruby.hash_new();
+        hash.aset(ruby.sym_new("subschemas"), Self::subschemas(ruby, rb_self)?)?;
+        hash.aset(ruby.sym_new("keywords"), Self::keywords(ruby, rb_self)?)?;
+        Ok(hash)
+    }
+}
+
 /// The subschema is written as `false`.
 #[derive(magnus::TypedData)]
 #[magnus(class = "JSONSchema::Canonical::LiteralReason", free_immediately)]
@@ -1689,6 +1731,19 @@ fn find_unsatisfiable(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
             hash.aset(ruby.str_new(&pointer), reason_to_ruby(ruby, reason))?;
         }
         Ok(hash.as_value())
+    })
+}
+
+/// The subschemas and keywords of `schema` that accept every value.
+fn find_always_valid(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
+    let parsed = scan_args::<(Value,), (), (), (), _, ()>(args)?;
+    let (schema_arg,) = parsed.required;
+    let schema_value = to_schema_value(ruby, schema_arg)?;
+    with_canonical_options(ruby, parsed.keywords, |options| {
+        let prepared = catch_callback_exit(|| options.prepare(&schema_value))?
+            .map_err(|error| canonicalization_error(ruby, error))?;
+        let inner = prepared.always_valid();
+        Ok(ruby.obj_wrap(AlwaysValid { inner }).as_value())
     })
 }
 
@@ -2012,6 +2067,16 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
     cause.define_method("inspect", method!(Cause::inspect, 0))?;
     cause.define_method("deconstruct_keys", method!(Cause::deconstruct_keys, 1))?;
 
+    let always_valid = canonical_module.define_class("AlwaysValid", ruby.class_object())?;
+    always_valid.define_method("subschemas", method!(AlwaysValid::subschemas, 0))?;
+    always_valid.define_method("keywords", method!(AlwaysValid::keywords, 0))?;
+    always_valid.define_method("==", method!(AlwaysValid::eq, 1))?;
+    always_valid.define_method("inspect", method!(AlwaysValid::inspect, 0))?;
+    always_valid.define_method(
+        "deconstruct_keys",
+        method!(AlwaysValid::deconstruct_keys, 1),
+    )?;
+
     let literal_reason = canonical_module.define_class("LiteralReason", ruby.class_object())?;
     literal_reason.define_method("inspect", method!(LiteralReason::inspect, 0))?;
     literal_reason.define_method(
@@ -2035,6 +2100,8 @@ pub(crate) fn init_canonical(ruby: &Ruby, module: &RModule) -> Result<(), Error>
         method!(ConflictReason::deconstruct_keys, 1),
     )?;
 
+    canonical_module
+        .define_singleton_method("find_always_valid", function!(find_always_valid, -1))?;
     canonical_module
         .define_singleton_method("find_unsatisfiable", function!(find_unsatisfiable, -1))?;
 

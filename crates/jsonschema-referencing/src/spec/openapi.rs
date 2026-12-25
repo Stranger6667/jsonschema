@@ -40,6 +40,10 @@ const OPERATIONS: [&str; 9] = [
 ];
 
 impl Object {
+    fn is_written_as(self, value: &Value) -> bool {
+        value.is_object() || (matches!(self, Object::Schema) && value.is_boolean())
+    }
+
     fn field(self, name: &str) -> Option<Field> {
         Some(match (self, name) {
             (Object::Components, "schemas") => Field::Named(Object::Schema),
@@ -203,7 +207,7 @@ impl Location for Untracked {
     }
 }
 
-/// A Schema Object that is a JSON object, with its location in the document.
+/// A Schema Object, an object or a boolean, with its location in the document.
 #[derive(Debug)]
 pub(crate) struct SchemaObject<'a, L> {
     pub(crate) location: L,
@@ -258,14 +262,14 @@ fn enqueue<'a, L: Location>(
     pending: &mut VecDeque<Pending<'a, L>>,
 ) {
     match (field, value) {
-        (Field::One(object), Value::Object(_)) => pending.push_back(Pending {
+        (Field::One(object), value) if object.is_written_as(value) => pending.push_back(Pending {
             object,
             contents: value,
             location,
         }),
         (Field::Each(object), Value::Array(items)) => {
             for (index, contents) in items.iter().enumerate() {
-                if contents.is_object() {
+                if object.is_written_as(contents) {
                     pending.push_back(Pending {
                         object,
                         contents,
@@ -277,7 +281,7 @@ fn enqueue<'a, L: Location>(
         (Field::Named(object) | Field::NamedOrExtension(object), Value::Object(members)) => {
             let has_extensions = matches!(field, Field::NamedOrExtension(_));
             for (name, contents) in members {
-                if contents.is_object() && !(has_extensions && is_extension(name)) {
+                if object.is_written_as(contents) && !(has_extensions && is_extension(name)) {
                     pending.push_back(Pending {
                         object,
                         contents,

@@ -164,6 +164,17 @@ impl OpenApi<&Value> {
     }
 }
 
+impl<'a> OpenApi<&'a Value> {
+    /// The Schema Objects of the document with their JSON Pointers, without the schemas nested in
+    /// them.
+    #[doc(hidden)]
+    pub fn schema_objects(&self) -> impl Iterator<Item = (String, &'a Value)> {
+        openapi::schema_objects::<String>(self.document)
+            .into_iter()
+            .map(|schema| (schema.location, schema.contents))
+    }
+}
+
 impl<'a> private::Sealed<'a> for OpenApi<&'a Value> {
     fn insert_into(
         self,

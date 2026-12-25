@@ -417,6 +417,49 @@ class UnsatisfiableReason:
         @property
         def causes(self) -> list[Cause]: ...
 
+@final
+class AlwaysValid:
+    """The subschemas and keywords of a document that accept every value, by JSON Pointer.
+
+    The pointer of a keyword holding one subschema names both: in ``{"not": False}`` the keyword
+    ``/not`` accepts every value and the subschema ``/not`` none.
+    """
+
+    __match_args__ = ("subschemas", "keywords")
+    @property
+    def subschemas(self) -> frozenset[str]:
+        """Subschemas, each read with all its keywords."""
+        ...
+    @property
+    def keywords(self) -> frozenset[str]:
+        """Keywords, each read without the ones beside it except those it depends on.
+
+        Only keywords that can reject a value count: ``title``, ``$defs`` and ``if`` do not.
+        """
+        ...
+
+def find_always_valid(
+    schema: bool | dict[str, Any],
+    /,
+    *,
+    draft: int | None = None,
+    validate_formats: bool | None = None,
+    ignore_unknown_formats: bool | None = None,
+    pattern_options: PatternOptionsType | None = None,
+    retriever: RetrieverProtocol | None = None,
+    registry: Registry | None = None,
+    base_uri: str | None = None,
+    offline: bool | None = None,
+) -> AlwaysValid:
+    """Find the subschemas and keywords that accept every value.
+
+    A pointer left out is not proven to reject a value.
+
+    Raises :class:`ValidationError` when the schema fails meta-schema validation and
+    :class:`CanonicalizationError` when the root is not a boolean or an object.
+    """
+    ...
+
 def find_unsatisfiable(
     schema: bool | dict[str, Any],
     /,
@@ -483,6 +526,7 @@ class UnsupportedResult(CanonicalizationError):
 
 __all__ = [
     "AllOfView",
+    "AlwaysValid",
     "AnyOfView",
     "ArrayView",
     "CanonicalViewType",
@@ -520,6 +564,7 @@ __all__ = [
     "UnsatisfiableReason",
     "UnsupportedOperand",
     "UnsupportedResult",
+    "find_always_valid",
     "find_unsatisfiable",
     "json",
     "schema",

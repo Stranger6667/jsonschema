@@ -1365,9 +1365,9 @@ fn parse_to_end<'a>(
 
 /// The resource a schema node belongs to and the dialect that resource is read under.
 #[derive(Clone)]
-struct Scope<'a> {
-    resolver: Resolver<'a>,
-    dialect: Dialect,
+pub(crate) struct Scope<'a> {
+    pub(crate) resolver: Resolver<'a>,
+    pub(crate) dialect: Dialect,
     /// The dialect the document itself is read under, which its canonical form is written in.
     document: Dialect,
     /// Whether the caller said to assert `format` or not, which then holds in every resource.
@@ -1388,7 +1388,7 @@ impl<'a> Deref for Scope<'a> {
 }
 
 impl<'a> Scope<'a> {
-    fn draft(&self) -> Draft {
+    pub(crate) fn draft(&self) -> Draft {
         self.dialect.draft
     }
 
@@ -1397,7 +1397,7 @@ impl<'a> Scope<'a> {
     /// A custom meta-schema can disable a standard vocabulary while keeping the same draft. The
     /// canonical IR does not carry vocabulary sets, so modeling such a resource under the draft's
     /// defaults could turn annotations into assertions (or the reverse).
-    fn has_default_vocabularies(&self, contents: &Value) -> bool {
+    pub(crate) fn has_default_vocabularies(&self, contents: &Value) -> bool {
         let actual = self.resolver.find_vocabularies(self.draft(), contents);
         if actual.custom().next().is_some() {
             return false;
@@ -1454,7 +1454,7 @@ impl<'a> Scope<'a> {
         .all(|(vocabulary, expected)| actual.contains(&vocabulary) == expected)
     }
 
-    fn of_document(resolver: Resolver<'a>, ctx: &CanonicalizationContext) -> Self {
+    pub(crate) fn of_document(resolver: Resolver<'a>, ctx: &CanonicalizationContext) -> Self {
         let document = ctx.root_dialect();
         let scope = Self {
             resolver,
@@ -1481,7 +1481,7 @@ impl<'a> Scope<'a> {
 
     /// The scope of `value`, a subschema of the node this one is at. Its own `$schema` names the
     /// draft it is read under, a custom meta-schema the draft it builds on.
-    fn descend_into(&self, value: &Value) -> Result<Self, CanonicalizationError> {
+    pub(crate) fn descend_into(&self, value: &Value) -> Result<Self, CanonicalizationError> {
         let draft = self.resolver.detect_draft(self.draft(), value);
         let resolver = self
             .resolver
@@ -1511,7 +1511,7 @@ impl<'a> Scope<'a> {
     }
 
     /// The scope a resolver reached from this one is at, in a resource written in `draft`.
-    fn at(&self, resolver: Resolver<'a>, draft: Draft) -> Self {
+    pub(crate) fn at(&self, resolver: Resolver<'a>, draft: Draft) -> Self {
         Self {
             resolver,
             dialect: self.document.of_resource(draft, self.format_assertion),
@@ -5754,7 +5754,7 @@ fn nested_numbers_are_plain_decimals(_value: &Value) -> bool {
 
 /// Read a `type` keyword value - a single name or a list of names - into a [`JsonTypeSet`];
 /// `None` when it is not a type declaration this build understands.
-fn parse_type_set(value: &Value) -> Option<JsonTypeSet> {
+pub(crate) fn parse_type_set(value: &Value) -> Option<JsonTypeSet> {
     match value {
         Value::String(name) => Some(JsonTypeSet::from(name.parse::<JsonType>().ok()?)),
         Value::Array(names) => names.iter().try_fold(JsonTypeSet::empty(), |set, name| {

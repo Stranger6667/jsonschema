@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
+        always_valid::{self, AlwaysValid},
         context::{CanonicalizationContext, Dialect, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
@@ -284,6 +285,28 @@ impl PreparedOpenApi<'_> {
         let (registry, base_uri) = self.registry();
         registry.resolver(base_uri.clone())
     }
+
+    /// The subschemas and keywords of its Schema Objects that accept every value.
+    ///
+    /// Same as [`PreparedDocument::always_valid`], for every Schema Object of the document. The
+    /// Schema Objects are not validated: a malformed keyword is not listed, and neither is a schema
+    /// whose verdict depends on one.
+    #[must_use]
+    pub fn always_valid(&self) -> AlwaysValid {
+        let roots = OpenApi::document(self.document.document)
+            .schema_objects()
+            .filter_map(|(pointer, value)| {
+                let (resolver, draft) = self.document.resource_of(&pointer, value)?;
+                Some(always_valid::Root {
+                    pointer,
+                    value,
+                    resolver,
+                    draft,
+                })
+            })
+            .collect();
+        always_valid::find(roots, &|draft| self.document.selecting(Some(draft)))
+    }
 }
 
 /// A document indexed once, ready to canonicalize any number of its subschemas.
@@ -380,6 +403,40 @@ impl PreparedDocument<'_> {
                 Err(CanonicalizationError::InvalidSchemaType(other.to_string()))
             }
         }
+    }
+
+    /// The subschemas and keywords that accept every value.
+    ///
+    /// A pointer left out is not proven to reject a value. A reference that leads nowhere and an
+    /// invalid pattern only leave out what depends on them, and a document of an unknown draft
+    /// lists nothing.
+    ///
+    /// ```
+    /// use jsonschema::canonical::options;
+    /// use serde_json::json;
+    ///
+    /// let document = json!({
+    ///     "type": "object",
+    ///     "properties": {"name": {"type": "string", "minLength": 0}, "extra": {}}
+    /// });
+    /// let found = options().prepare(&document)?.always_valid();
+    ///
+    /// assert!(found.keywords.iter().eq(["/properties/name/minLength"]));
+    /// assert!(found.subschemas.iter().eq(["/properties/extra"]));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn always_valid(&self) -> AlwaysValid {
+        let Some((registry, base_uri)) = &self.resolution else {
+            return AlwaysValid::default();
+        };
+        let root = always_valid::Root {
+            pointer: String::new(),
+            value: self.document,
+            resolver: registry.resolver(base_uri.clone()),
+            draft: self.draft,
+        };
+        always_valid::find(vec![root], &|draft| self.selecting(Some(draft)))
     }
 
     /// Where `target`, the schema at `pointer`, resolves its references from, and the draft of the

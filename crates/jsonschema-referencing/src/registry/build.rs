@@ -864,7 +864,10 @@ fn enqueue_resources<'a>(
                 documents.insert(Arc::clone(&base_uri), Arc::clone(&document));
             }
             if let Some(document_root) = document.borrowed_contents() {
-                for schema in openapi::schema_objects::<Untracked>(document_root) {
+                for schema in openapi::schema_objects::<Untracked>(document_root)
+                    .into_iter()
+                    .filter(|schema| schema.contents.is_object())
+                {
                     state.queue.push_back(CrawlTask {
                         base_uri: Arc::clone(&base_uri),
                         document_root_uri: Arc::clone(&key),
@@ -873,7 +876,10 @@ fn enqueue_resources<'a>(
                     });
                 }
             } else {
-                for schema in openapi::schema_objects::<String>(document.contents()) {
+                for schema in openapi::schema_objects::<String>(document.contents())
+                    .into_iter()
+                    .filter(|schema| schema.contents.is_object())
+                {
                     state.queue.push_back(CrawlTask {
                         base_uri: Arc::clone(&base_uri),
                         document_root_uri: Arc::clone(&key),
