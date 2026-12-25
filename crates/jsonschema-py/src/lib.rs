@@ -2594,275 +2594,70 @@ impl Validator {
     }
 }
 
-/// Draft4Validator(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
-///
-/// A JSON Schema Draft 4 validator.
-///
-///     >>> validator = Draft4Validator({"minimum": 5})
-///     >>> validator.is_valid(3)
-///     False
-///
-#[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
-struct Draft4Validator;
+/// A validator class for one draft, called `$title` in its docstring.
+macro_rules! draft_validator {
+    ($class:ident, $draft:expr, $title:literal) => {
+        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)")]
+        ///
+        #[doc = concat!("A JSON Schema ", $title, " validator.")]
+        ///
+        #[doc = concat!("    >>> validator = ", stringify!($class), "({\"minimum\": 5})")]
+        ///     >>> validator.is_valid(3)
+        ///     False
+        ///
+        #[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
+        struct $class;
 
-#[pymethods]
-impl Draft4Validator {
-    #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
-    fn new(
-        py: Python<'_>,
-        schema: &Bound<'_, PyAny>,
-        formats: Option<&Bound<'_, PyDict>>,
-        validate_formats: Option<bool>,
-        ignore_unknown_formats: Option<bool>,
-        retriever: Option<&Bound<'_, PyAny>>,
-        registry: Option<&registry::Registry>,
-        mask: Option<String>,
-        base_uri: Option<String>,
-        pattern_options: Option<&Bound<'_, PyAny>>,
-        email_options: Option<&Bound<'_, PyAny>>,
-        http_options: Option<&Bound<'_, PyAny>>,
-        keywords: Option<&Bound<'_, PyDict>>,
-        vocabularies: Option<Vec<String>>,
-        offline: Option<bool>,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(validator_for_impl(
-            py,
-            schema,
-            Some(DRAFT4),
-            formats,
-            validate_formats,
-            ignore_unknown_formats,
-            retriever,
-            registry,
-            mask,
-            base_uri,
-            pattern_options,
-            email_options,
-            http_options,
-            keywords,
-            vocabularies,
-            offline,
-        )?)
-        .add_subclass(Draft4Validator {}))
-    }
+        #[pymethods]
+        impl $class {
+            #[new]
+            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+            fn new(
+                py: Python<'_>,
+                schema: &Bound<'_, PyAny>,
+                formats: Option<&Bound<'_, PyDict>>,
+                validate_formats: Option<bool>,
+                ignore_unknown_formats: Option<bool>,
+                retriever: Option<&Bound<'_, PyAny>>,
+                registry: Option<&registry::Registry>,
+                mask: Option<String>,
+                base_uri: Option<String>,
+                pattern_options: Option<&Bound<'_, PyAny>>,
+                email_options: Option<&Bound<'_, PyAny>>,
+                http_options: Option<&Bound<'_, PyAny>>,
+                keywords: Option<&Bound<'_, PyDict>>,
+                vocabularies: Option<Vec<String>>,
+                offline: Option<bool>,
+            ) -> PyResult<PyClassInitializer<Self>> {
+                Ok(PyClassInitializer::from(validator_for_impl(
+                    py,
+                    schema,
+                    Some($draft),
+                    formats,
+                    validate_formats,
+                    ignore_unknown_formats,
+                    retriever,
+                    registry,
+                    mask,
+                    base_uri,
+                    pattern_options,
+                    email_options,
+                    http_options,
+                    keywords,
+                    vocabularies,
+                    offline,
+                )?)
+                .add_subclass($class {}))
+            }
+        }
+    };
 }
 
-/// Draft6Validator(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
-///
-/// A JSON Schema Draft 6 validator.
-///
-///     >>> validator = Draft6Validator({"minimum": 5})
-///     >>> validator.is_valid(3)
-///     False
-///
-#[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
-struct Draft6Validator;
-
-#[pymethods]
-impl Draft6Validator {
-    #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
-    fn new(
-        py: Python<'_>,
-        schema: &Bound<'_, PyAny>,
-        formats: Option<&Bound<'_, PyDict>>,
-        validate_formats: Option<bool>,
-        ignore_unknown_formats: Option<bool>,
-        retriever: Option<&Bound<'_, PyAny>>,
-        registry: Option<&registry::Registry>,
-        mask: Option<String>,
-        base_uri: Option<String>,
-        pattern_options: Option<&Bound<'_, PyAny>>,
-        email_options: Option<&Bound<'_, PyAny>>,
-        http_options: Option<&Bound<'_, PyAny>>,
-        keywords: Option<&Bound<'_, PyDict>>,
-        vocabularies: Option<Vec<String>>,
-        offline: Option<bool>,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(validator_for_impl(
-            py,
-            schema,
-            Some(DRAFT6),
-            formats,
-            validate_formats,
-            ignore_unknown_formats,
-            retriever,
-            registry,
-            mask,
-            base_uri,
-            pattern_options,
-            email_options,
-            http_options,
-            keywords,
-            vocabularies,
-            offline,
-        )?)
-        .add_subclass(Draft6Validator {}))
-    }
-}
-
-/// Draft7Validator(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
-///
-/// A JSON Schema Draft 7 validator.
-///
-///     >>> validator = Draft7Validator({"minimum": 5})
-///     >>> validator.is_valid(3)
-///     False
-///
-#[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
-struct Draft7Validator;
-
-#[pymethods]
-impl Draft7Validator {
-    #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
-    fn new(
-        py: Python<'_>,
-        schema: &Bound<'_, PyAny>,
-        formats: Option<&Bound<'_, PyDict>>,
-        validate_formats: Option<bool>,
-        ignore_unknown_formats: Option<bool>,
-        retriever: Option<&Bound<'_, PyAny>>,
-        registry: Option<&registry::Registry>,
-        mask: Option<String>,
-        base_uri: Option<String>,
-        pattern_options: Option<&Bound<'_, PyAny>>,
-        email_options: Option<&Bound<'_, PyAny>>,
-        http_options: Option<&Bound<'_, PyAny>>,
-        keywords: Option<&Bound<'_, PyDict>>,
-        vocabularies: Option<Vec<String>>,
-        offline: Option<bool>,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(validator_for_impl(
-            py,
-            schema,
-            Some(DRAFT7),
-            formats,
-            validate_formats,
-            ignore_unknown_formats,
-            retriever,
-            registry,
-            mask,
-            base_uri,
-            pattern_options,
-            email_options,
-            http_options,
-            keywords,
-            vocabularies,
-            offline,
-        )?)
-        .add_subclass(Draft7Validator {}))
-    }
-}
-
-/// Draft201909Validator(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
-///
-/// A JSON Schema Draft 2019-09 validator.
-///
-///     >>> validator = Draft201909Validator({"minimum": 5})
-///     >>> validator.is_valid(3)
-///     False
-///
-#[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
-struct Draft201909Validator;
-
-#[pymethods]
-impl Draft201909Validator {
-    #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
-    fn new(
-        py: Python<'_>,
-        schema: &Bound<'_, PyAny>,
-        formats: Option<&Bound<'_, PyDict>>,
-        validate_formats: Option<bool>,
-        ignore_unknown_formats: Option<bool>,
-        retriever: Option<&Bound<'_, PyAny>>,
-        registry: Option<&registry::Registry>,
-        mask: Option<String>,
-        base_uri: Option<String>,
-        pattern_options: Option<&Bound<'_, PyAny>>,
-        email_options: Option<&Bound<'_, PyAny>>,
-        http_options: Option<&Bound<'_, PyAny>>,
-        keywords: Option<&Bound<'_, PyDict>>,
-        vocabularies: Option<Vec<String>>,
-        offline: Option<bool>,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(validator_for_impl(
-            py,
-            schema,
-            Some(DRAFT201909),
-            formats,
-            validate_formats,
-            ignore_unknown_formats,
-            retriever,
-            registry,
-            mask,
-            base_uri,
-            pattern_options,
-            email_options,
-            http_options,
-            keywords,
-            vocabularies,
-            offline,
-        )?)
-        .add_subclass(Draft201909Validator {}))
-    }
-}
-
-/// Draft202012Validator(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
-///
-/// A JSON Schema Draft 2020-12 validator.
-///
-///     >>> validator = Draft202012Validator({"minimum": 5})
-///     >>> validator.is_valid(3)
-///     False
-///
-#[pyclass(module = "jsonschema_rs", extends=Validator, subclass)]
-struct Draft202012Validator;
-
-#[pymethods]
-impl Draft202012Validator {
-    #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
-    fn new(
-        py: Python<'_>,
-        schema: &Bound<'_, PyAny>,
-        formats: Option<&Bound<'_, PyDict>>,
-        validate_formats: Option<bool>,
-        ignore_unknown_formats: Option<bool>,
-        retriever: Option<&Bound<'_, PyAny>>,
-        registry: Option<&registry::Registry>,
-        mask: Option<String>,
-        base_uri: Option<String>,
-        pattern_options: Option<&Bound<'_, PyAny>>,
-        email_options: Option<&Bound<'_, PyAny>>,
-        http_options: Option<&Bound<'_, PyAny>>,
-        keywords: Option<&Bound<'_, PyDict>>,
-        vocabularies: Option<Vec<String>>,
-        offline: Option<bool>,
-    ) -> PyResult<PyClassInitializer<Self>> {
-        Ok(PyClassInitializer::from(validator_for_impl(
-            py,
-            schema,
-            Some(DRAFT202012),
-            formats,
-            validate_formats,
-            ignore_unknown_formats,
-            retriever,
-            registry,
-            mask,
-            base_uri,
-            pattern_options,
-            email_options,
-            http_options,
-            keywords,
-            vocabularies,
-            offline,
-        )?)
-        .add_subclass(Draft202012Validator {}))
-    }
-}
+draft_validator!(Draft4Validator, DRAFT4, "Draft 4");
+draft_validator!(Draft6Validator, DRAFT6, "Draft 6");
+draft_validator!(Draft7Validator, DRAFT7, "Draft 7");
+draft_validator!(Draft201909Validator, DRAFT201909, "Draft 2019-09");
+draft_validator!(Draft202012Validator, DRAFT202012, "Draft 2020-12");
 
 #[allow(dead_code)]
 mod build {
