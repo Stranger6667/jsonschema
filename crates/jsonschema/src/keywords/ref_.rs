@@ -372,8 +372,13 @@ fn compile_reference_validator<'a, F: Json>(
     ctx.mark_seen(&identity);
 
     if ctx.defers_ref_target(&resolved, &identity) {
-        let placeholder =
-            ctx.defer_ref_target(resolved, ref_target_base.clone(), identity, edge_keyword);
+        let placeholder = ctx.defer_ref_target(
+            resolved,
+            ref_target_base.clone(),
+            resource_start,
+            identity,
+            edge_keyword,
+        );
         return Some(Ok(Box::new(RefValidator {
             inner: placeholder,
             ref_location,

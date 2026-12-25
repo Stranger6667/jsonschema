@@ -339,6 +339,7 @@ struct DeferredTarget<'a, F: Json> {
     resolver: Resolver<'a>,
     draft: Draft,
     resource_base: Location,
+    resource_start: usize,
     identity: TargetIdentity,
     key: TargetCacheKey,
     placeholder: PendingSchemaNode<F>,
@@ -1785,6 +1786,7 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         resolved: Resolved<'a>,
         resource_base: Location,
+        resource_start: usize,
         identity: TargetIdentity,
         keyword: EdgeKeyword,
     ) -> PendingSchemaNode<F> {
@@ -1818,6 +1820,7 @@ impl<'a, F: Json> Context<'a, F> {
                 resolver,
                 draft,
                 resource_base,
+                resource_start,
                 identity,
                 key,
                 placeholder: placeholder.clone(),
@@ -2052,7 +2055,8 @@ fn compile_deferred_targets<F: Json>(
                 vocabularies,
                 target.resource_base,
             )
-            .map_err(ValidationError::into_build_error)?;
+            .map_err(ValidationError::into_build_error)?
+            .with_resource_start(target.resource_start);
         match compile_with_identity(
             target_ctx,
             resource,

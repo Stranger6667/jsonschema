@@ -171,7 +171,7 @@ fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason
 #[test_case(BASE_URI, &json!({"properties": {"1": {"$ref": "#/$defs/200"}}, "$defs": {"200": {"items": {"$ref": "#/$defs/leaf/properties/0"}}, "leaf": {"properties": {"0": {"type": "string"}}}}}), &json!({"1": [1]}), &[]; "references to numbers as names")]
 #[test_case(BASE_URI, &json!({"$ref": "nested#/properties/0", "$defs": {"200": {"$id": "nested", "properties": {"0": {"properties": {"1": {"type": "string"}}}}}}}), &json!({"1": 1}), &[]; "numbers as names in an embedded resource")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a~", "$defs": {"a~": {"properties": {"1": {"type": "string"}}}}}), &json!({"1": 1}), &[]; "reference with a lone tilde")]
-#[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[ProblemKind::WrongLocation]; "long reference chain into an embedded resource")]
+#[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[]; "long reference chain into an embedded resource")]
 #[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "unfinished match")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"additionalProperties": true, "properties": {"x": {}}, "patternProperties": {"^y": {}}, "required": ["w"]}}}), &json!({"x": 1, "y": 1, "z": 1}), &[]; "additional properties true through a reference")]
 #[test_case(BASE_URI, &json!({"items": true, "prefixItems": [{}], "minItems": 3}), &json!([1, 2]), &[]; "items true")]
