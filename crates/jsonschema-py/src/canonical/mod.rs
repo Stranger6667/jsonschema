@@ -11,7 +11,7 @@ use jsonschema::canonical::{
     UnknownSatisfiabilityReason, UnsatisfiableReason,
 };
 
-use pyo3::prelude::*;
+use pyo3::{prelude::*, types::PyTuple};
 
 /// A Python enum mirroring a core one: the same variants, converting both ways, exposing the
 /// core's `snake_case` label as `.value`.
@@ -107,6 +107,31 @@ macro_rules! decided_enum {
             #[allow(clippy::trivially_copy_pass_by_ref)]
             fn __str__(&self) -> &'static str {
                 self.value()
+            }
+        }
+    };
+}
+
+/// A frozen Python class whose attributes are its fields, listed in `__match_args__` in the order
+/// they are declared.
+macro_rules! view_class {
+    (
+        $(#[$attr:meta])*
+        struct $name:ident {
+            $($field:ident: $ty:ty),+ $(,)?
+        }
+    ) => {
+        $(#[$attr])*
+        #[pyclass(frozen, get_all, module = "jsonschema_rs.canonical")]
+        pub(crate) struct $name {
+            $($field: $ty),+
+        }
+
+        #[pymethods]
+        impl $name {
+            #[classattr]
+            fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
+                PyTuple::new(py, [$(stringify!($field)),+])
             }
         }
     };
@@ -624,22 +649,12 @@ impl PyCanonicalSchema {
     }
 }
 
-/// A schema the canonical form does not support structurally, kept verbatim.
-#[pyclass(frozen, name = "RawView", module = "jsonschema_rs.canonical")]
-pub(crate) struct RawView {
-    #[pyo3(get)]
-    schema: Py<PyAny>,
-    #[pyo3(get)]
-    reason: PyRawReason,
-    #[pyo3(get)]
-    pointer: Option<String>,
-}
-
-#[pymethods]
-impl RawView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str, &'static str) {
-        ("schema", "reason", "pointer")
+view_class! {
+    /// A schema the canonical form does not support structurally, kept verbatim.
+    struct RawView {
+        schema: Py<PyAny>,
+        reason: PyRawReason,
+        pointer: Option<String>,
     }
 }
 
@@ -651,449 +666,178 @@ pub(crate) struct TrueView;
 #[pyclass(frozen, name = "FalseView", module = "jsonschema_rs.canonical")]
 pub(crate) struct FalseView;
 
-/// Accepts a value when its JSON type is in ``types``.
-#[pyclass(frozen, name = "MultiTypeView", module = "jsonschema_rs.canonical")]
-pub(crate) struct MultiTypeView {
-    #[pyo3(get)]
-    types: Vec<String>,
-}
-
-#[pymethods]
-impl MultiTypeView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("types",)
+view_class! {
+    /// Accepts a value when its JSON type is in ``types``.
+    struct MultiTypeView {
+        types: Vec<String>,
     }
 }
 
-/// Accepts a value when its JSON type is ``type_name`` and ``body`` accepts it.
-#[pyclass(frozen, name = "TypedGroupView", module = "jsonschema_rs.canonical")]
-pub(crate) struct TypedGroupView {
-    #[pyo3(get)]
-    type_name: String,
-    #[pyo3(get)]
-    body: Py<PyAny>,
-}
-
-#[pymethods]
-impl TypedGroupView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str) {
-        ("type_name", "body")
+view_class! {
+    /// Accepts a value when its JSON type is ``type_name`` and ``body`` accepts it.
+    struct TypedGroupView {
+        type_name: String,
+        body: Py<PyAny>,
     }
 }
 
-/// A string within ``min_length``/``max_length``, matching every listed constraint and none of the
-/// excluded ones.
-#[pyclass(frozen, name = "StringView", module = "jsonschema_rs.canonical")]
-pub(crate) struct StringView {
-    #[pyo3(get)]
-    min_length: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    max_length: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    patterns: Vec<String>,
-    #[pyo3(get)]
-    excluded_patterns: Vec<String>,
-    #[pyo3(get)]
-    formats: Vec<String>,
-    #[pyo3(get)]
-    excluded_formats: Vec<String>,
-    #[pyo3(get)]
-    content_media_types: Vec<String>,
-    #[pyo3(get)]
-    content_encodings: Vec<String>,
-    #[pyo3(get)]
-    excluded: Vec<String>,
-    #[pyo3(get)]
-    encoded_contents: Vec<Py<EncodedContentView>>,
-}
-
-#[pymethods]
-impl StringView {
-    #[classattr]
-    fn __match_args__() -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            "min_length",
-            "max_length",
-            "patterns",
-            "excluded_patterns",
-            "formats",
-            "excluded_formats",
-            "content_media_types",
-            "content_encodings",
-            "excluded",
-            "encoded_contents",
-        )
+view_class! {
+    /// A string within ``min_length``/``max_length``, matching every listed constraint and none of the
+    /// excluded ones.
+    struct StringView {
+        min_length: Option<Py<PyAny>>,
+        max_length: Option<Py<PyAny>>,
+        patterns: Vec<String>,
+        excluded_patterns: Vec<String>,
+        formats: Vec<String>,
+        excluded_formats: Vec<String>,
+        content_media_types: Vec<String>,
+        content_encodings: Vec<String>,
+        excluded: Vec<String>,
+        encoded_contents: Vec<Py<EncodedContentView>>,
     }
 }
 
-/// The string decodes from ``encoding`` to a string of ``media_type``.
-#[pyclass(
-    frozen,
-    name = "EncodedContentView",
-    module = "jsonschema_rs.canonical"
-)]
-pub(crate) struct EncodedContentView {
-    #[pyo3(get)]
-    encoding: String,
-    #[pyo3(get)]
-    media_type: String,
-}
-
-#[pymethods]
-impl EncodedContentView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str) {
-        ("encoding", "media_type")
+view_class! {
+    /// The string decodes from ``encoding`` to a string of ``media_type``.
+    struct EncodedContentView {
+        encoding: String,
+        media_type: String,
     }
 }
 
-/// An array value's constraints.
-// The fields are named after the keywords they came from, whose names share the suffix.
-#[allow(clippy::struct_field_names)]
-#[pyclass(frozen, name = "ArrayView", module = "jsonschema_rs.canonical")]
-pub(crate) struct ArrayView {
-    #[pyo3(get)]
-    min_items: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    max_items: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    distinctness: PyDistinctness,
-    #[pyo3(get)]
-    prefix_items: Vec<Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    items: Option<Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    contains: Vec<Py<ContainsView>>,
-}
-
-#[pymethods]
-impl ArrayView {
-    #[classattr]
-    fn __match_args__() -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            "min_items",
-            "max_items",
-            "distinctness",
-            "prefix_items",
-            "items",
-            "contains",
-        )
+view_class! {
+    /// An array value's constraints.
+    // The fields are named after the keywords they came from, whose names share the suffix.
+    #[allow(clippy::struct_field_names)]
+    struct ArrayView {
+        min_items: Option<Py<PyAny>>,
+        max_items: Option<Py<PyAny>>,
+        distinctness: PyDistinctness,
+        prefix_items: Vec<Py<PyCanonicalSchema>>,
+        items: Option<Py<PyCanonicalSchema>>,
+        contains: Vec<Py<ContainsView>>,
     }
 }
 
-/// One `contains` requirement of an array. An absent minimum means the default of one.
-#[pyclass(frozen, name = "ContainsView", module = "jsonschema_rs.canonical")]
-pub(crate) struct ContainsView {
-    #[pyo3(get)]
-    schema: Py<PyCanonicalSchema>,
-    #[pyo3(get)]
-    min_contains: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    max_contains: Option<Py<PyAny>>,
-}
-
-#[pymethods]
-impl ContainsView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str, &'static str) {
-        ("schema", "min_contains", "max_contains")
+view_class! {
+    /// One `contains` requirement of an array. An absent minimum means the default of one.
+    struct ContainsView {
+        schema: Py<PyCanonicalSchema>,
+        min_contains: Option<Py<PyAny>>,
+        max_contains: Option<Py<PyAny>>,
     }
 }
 
-/// An object value's constraints.
-#[pyclass(frozen, name = "ObjectView", module = "jsonschema_rs.canonical")]
-pub(crate) struct ObjectView {
-    #[pyo3(get)]
-    min_properties: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    max_properties: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    required: Vec<String>,
-    #[pyo3(get)]
-    property_names: Option<Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    properties: std::collections::BTreeMap<String, Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    pattern_properties: std::collections::BTreeMap<String, Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    additional_properties: Option<Py<PyCanonicalSchema>>,
-    #[pyo3(get)]
-    violations: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl ObjectView {
-    #[classattr]
-    fn __match_args__() -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            "min_properties",
-            "max_properties",
-            "required",
-            "property_names",
-            "properties",
-            "pattern_properties",
-            "additional_properties",
-            "violations",
-        )
+view_class! {
+    /// An object value's constraints.
+    struct ObjectView {
+        min_properties: Option<Py<PyAny>>,
+        max_properties: Option<Py<PyAny>>,
+        required: Vec<String>,
+        property_names: Option<Py<PyCanonicalSchema>>,
+        properties: std::collections::BTreeMap<String, Py<PyCanonicalSchema>>,
+        pattern_properties: std::collections::BTreeMap<String, Py<PyCanonicalSchema>>,
+        additional_properties: Option<Py<PyCanonicalSchema>>,
+        violations: Vec<Py<PyAny>>,
     }
 }
 
-/// The object has a key whose name ``schema`` rejects.
-#[pyclass(frozen, name = "NameFailsView", module = "jsonschema_rs.canonical")]
-pub(crate) struct NameFailsView {
-    #[pyo3(get)]
-    schema: Py<PyCanonicalSchema>,
-}
-
-#[pymethods]
-impl NameFailsView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("schema",)
+view_class! {
+    /// The object has a key whose name ``schema`` rejects.
+    struct NameFailsView {
+        schema: Py<PyCanonicalSchema>,
     }
 }
 
-/// The object has a key outside ``names``, matching no ``patterns``, whose value ``additional``
-/// rejects.
-#[pyclass(
-    frozen,
-    name = "UndeclaredValueFailsView",
-    module = "jsonschema_rs.canonical"
-)]
-pub(crate) struct UndeclaredValueFailsView {
-    #[pyo3(get)]
-    names: Vec<String>,
-    #[pyo3(get)]
-    patterns: Vec<String>,
-    #[pyo3(get)]
-    additional: Py<PyCanonicalSchema>,
-}
-
-#[pymethods]
-impl UndeclaredValueFailsView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str, &'static str) {
-        ("names", "patterns", "additional")
+view_class! {
+    /// The object has a key outside ``names``, matching no ``patterns``, whose value ``additional``
+    /// rejects.
+    struct UndeclaredValueFailsView {
+        names: Vec<String>,
+        patterns: Vec<String>,
+        additional: Py<PyCanonicalSchema>,
     }
 }
 
-/// The object has a key matching ``pattern`` whose value ``schema`` rejects.
-#[pyclass(
-    frozen,
-    name = "PatternValueFailsView",
-    module = "jsonschema_rs.canonical"
-)]
-pub(crate) struct PatternValueFailsView {
-    #[pyo3(get)]
-    pattern: String,
-    #[pyo3(get)]
-    schema: Py<PyCanonicalSchema>,
-}
-
-#[pymethods]
-impl PatternValueFailsView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str) {
-        ("pattern", "schema")
+view_class! {
+    /// The object has a key matching ``pattern`` whose value ``schema`` rejects.
+    struct PatternValueFailsView {
+        pattern: String,
+        schema: Py<PyCanonicalSchema>,
     }
 }
 
-/// A number value within a real interval.
-#[pyclass(frozen, name = "NumberView", module = "jsonschema_rs.canonical")]
-pub(crate) struct NumberView {
-    #[pyo3(get)]
-    minimum: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    exclusive_minimum: bool,
-    #[pyo3(get)]
-    maximum: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    exclusive_maximum: bool,
-    #[pyo3(get)]
-    multiple_of: Vec<Py<PyAny>>,
-    #[pyo3(get)]
-    not_multiple_of: Vec<Py<PyAny>>,
-    #[pyo3(get)]
-    excludes_integers: bool,
-}
-
-#[pymethods]
-impl NumberView {
-    #[classattr]
-    fn __match_args__() -> (
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-        &'static str,
-    ) {
-        (
-            "minimum",
-            "exclusive_minimum",
-            "maximum",
-            "exclusive_maximum",
-            "multiple_of",
-            "not_multiple_of",
-            "excludes_integers",
-        )
+view_class! {
+    /// A number value within a real interval.
+    struct NumberView {
+        minimum: Option<Py<PyAny>>,
+        exclusive_minimum: bool,
+        maximum: Option<Py<PyAny>>,
+        exclusive_maximum: bool,
+        multiple_of: Vec<Py<PyAny>>,
+        not_multiple_of: Vec<Py<PyAny>>,
+        excludes_integers: bool,
     }
 }
 
-/// An integer value within a range, a multiple of every ``multiple_of`` divisor and of no
-/// ``not_multiple_of`` divisor.
-#[pyclass(frozen, name = "IntegerView", module = "jsonschema_rs.canonical")]
-pub(crate) struct IntegerView {
-    #[pyo3(get)]
-    minimum: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    maximum: Option<Py<PyAny>>,
-    #[pyo3(get)]
-    multiple_of: Vec<Py<PyAny>>,
-    #[pyo3(get)]
-    not_multiple_of: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl IntegerView {
-    #[classattr]
-    fn __match_args__() -> (&'static str, &'static str, &'static str, &'static str) {
-        ("minimum", "maximum", "multiple_of", "not_multiple_of")
+view_class! {
+    /// An integer value within a range, a multiple of every ``multiple_of`` divisor and of no
+    /// ``not_multiple_of`` divisor.
+    struct IntegerView {
+        minimum: Option<Py<PyAny>>,
+        maximum: Option<Py<PyAny>>,
+        multiple_of: Vec<Py<PyAny>>,
+        not_multiple_of: Vec<Py<PyAny>>,
     }
 }
 
-/// Accepts a value when at least one branch accepts it.
-#[pyclass(frozen, name = "AnyOfView", module = "jsonschema_rs.canonical")]
-pub(crate) struct AnyOfView {
-    #[pyo3(get)]
-    branches: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl AnyOfView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("branches",)
+view_class! {
+    /// Accepts a value when at least one branch accepts it.
+    struct AnyOfView {
+        branches: Vec<Py<PyAny>>,
     }
 }
 
-/// Accepts a value when exactly one branch accepts it.
-#[pyclass(frozen, name = "OneOfView", module = "jsonschema_rs.canonical")]
-pub(crate) struct OneOfView {
-    #[pyo3(get)]
-    branches: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl OneOfView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("branches",)
+view_class! {
+    /// Accepts a value when exactly one branch accepts it.
+    struct OneOfView {
+        branches: Vec<Py<PyAny>>,
     }
 }
 
-/// Accepts a value when every branch accepts it.
-#[pyclass(frozen, name = "AllOfView", module = "jsonschema_rs.canonical")]
-pub(crate) struct AllOfView {
-    #[pyo3(get)]
-    branches: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl AllOfView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("branches",)
+view_class! {
+    /// Accepts a value when every branch accepts it.
+    struct AllOfView {
+        branches: Vec<Py<PyAny>>,
     }
 }
 
-/// Accepts the values ``schema`` rejects, keeping its references symbolic.
-#[pyclass(frozen, name = "NotView", module = "jsonschema_rs.canonical")]
-pub(crate) struct NotView {
-    #[pyo3(get)]
-    schema: Py<PyCanonicalSchema>,
-}
-
-#[pymethods]
-impl NotView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("schema",)
+view_class! {
+    /// Accepts the values ``schema`` rejects, keeping its references symbolic.
+    struct NotView {
+        schema: Py<PyCanonicalSchema>,
     }
 }
 
-/// A symbolic JSON Schema reference.
-#[pyclass(frozen, name = "ReferenceView", module = "jsonschema_rs.canonical")]
-pub(crate) struct ReferenceView {
-    #[pyo3(get)]
-    uri: String,
-}
-
-#[pymethods]
-impl ReferenceView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("uri",)
+view_class! {
+    /// A symbolic JSON Schema reference.
+    struct ReferenceView {
+        uri: String,
     }
 }
 
-/// Exactly one accepted value.
-#[pyclass(frozen, name = "ConstView", module = "jsonschema_rs.canonical")]
-pub(crate) struct ConstView {
-    #[pyo3(get)]
-    value: Py<PyAny>,
-}
-
-#[pymethods]
-impl ConstView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("value",)
+view_class! {
+    /// Exactly one accepted value.
+    struct ConstView {
+        value: Py<PyAny>,
     }
 }
 
-/// A sorted, deduplicated finite set of accepted values.
-#[pyclass(frozen, name = "EnumView", module = "jsonschema_rs.canonical")]
-pub(crate) struct EnumView {
-    #[pyo3(get)]
-    values: Vec<Py<PyAny>>,
-}
-
-#[pymethods]
-impl EnumView {
-    #[classattr]
-    fn __match_args__() -> (&'static str,) {
-        ("values",)
+view_class! {
+    /// A sorted, deduplicated finite set of accepted values.
+    struct EnumView {
+        values: Vec<Py<PyAny>>,
     }
 }
 
