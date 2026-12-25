@@ -4,7 +4,14 @@ import sys
 
 import pytest
 
-from jsonschema_rs import ReferencingError, Registry, ValidationError, meta
+from jsonschema_rs import (
+    Draft202012Validator,
+    ReferencingError,
+    Registry,
+    ValidationError,
+    meta,
+    validator_cls_for,
+)
 
 
 @pytest.mark.parametrize(
@@ -265,6 +272,16 @@ def test_custom_metaschema_not_in_registry():
 
     with pytest.raises(ReferencingError, match="meta2"):
         meta.validate(schema, registry=registry)
+
+
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    [({"prefixItems": [{"type": "string"}]}, True), ({"prefixItems": {}}, False)],
+)
+def test_openapi_dialect(schema, expected):
+    schema = {"$schema": "https://spec.openapis.org/oas/3.1/dialect/base", **schema}
+    assert meta.is_valid(schema) is expected
+    assert validator_cls_for(schema) is Draft202012Validator
 
 
 def test_custom_metaschema_circular_reference():

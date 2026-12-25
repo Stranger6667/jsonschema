@@ -872,6 +872,18 @@ fn test_custom_meta_schema_draft(instance: serde_json::Value, expected: bool) {
     );
 }
 
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://spec.openapis.org/oas/3.1/dialect/base","prefixItems":[{"type":"string"}],"items":false}"##
+)]
+struct OpenApiDialectValidator;
+
+#[test_case(&serde_json::json!(["a"]), true ; "string")]
+#[test_case(&serde_json::json!([1]), false ; "number")]
+#[test_case(&serde_json::json!(["a", "b"]), false ; "two strings")]
+fn test_openapi_dialect(instance: &serde_json::Value, expected: bool) {
+    assert_eq!(OpenApiDialectValidator::is_valid(instance), expected);
+}
+
 // In draft 7 the `$id` beside `$ref` is ignored, so the reference leads back to the root.
 #[jsonschema::validator(
     schema = r##"{"$schema":"https://example.com/meta","$id":"https://example.com/tree","type":"object","allOf":[{"$id":"https://example.com/other/","$ref":"tree"}]}"##,

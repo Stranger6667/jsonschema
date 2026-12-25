@@ -2356,7 +2356,8 @@ fn record_refs<'doc>(
         let is_local = reference.starts_with('#');
         if key == "$schema"
             && (reference.starts_with("https://json-schema.org/draft/")
-                || reference.starts_with("http://json-schema.org/draft-"))
+                || reference.starts_with("http://json-schema.org/draft-")
+                || openapi::is_dialect(reference))
         {
             // One of the meta-schemas that make up a draft may name vocabularies of its own
             if Draft::from_schema_uri(reference) == Draft::Unknown {
@@ -5254,6 +5255,28 @@ mod tests {
             *requested.lock().expect("No panic while recording"),
             ["http://x/leaf.json"]
         );
+    }
+
+    #[test]
+    fn test_prepare_does_not_retrieve_an_openapi_dialect() {
+        const DIALECT: &str = "https://spec.openapis.org/oas/3.1/dialect/base";
+        let document = json!({"$schema": DIALECT, "items": {"$schema": DIALECT}});
+        let requested = Arc::new(Mutex::new(Vec::new()));
+        let registry = Registry::new()
+            .retriever(RecordingRetriever {
+                schemas: AHashMap::default(),
+                requested: Arc::clone(&requested),
+            })
+            .add("http://x/doc.json", document)
+            .expect("Resource should be accepted")
+            .prepare()
+            .expect("Registry should prepare");
+
+        assert_eq!(draft_of(&registry, "http://x/doc.json"), Draft::Draft202012);
+        assert!(requested
+            .lock()
+            .expect("No panic while recording")
+            .is_empty());
     }
 
     #[test_case(|subschema| json!({"items": subschema}); "below a keyword")]
