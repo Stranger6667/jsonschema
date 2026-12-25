@@ -166,6 +166,128 @@ fn a_reference_below_a_custom_meta_schema_reads_the_vocabularies_of_its_draft(dr
     assert_eq!(canonicalize(dialect), canonicalize(draft));
 }
 
+// A registry with `http://e.invalid/dialect`, a meta-schema building on `draft`.
+fn dialect_registry(draft: &str, vocabulary: Option<Value>) -> Registry<'static> {
+    let mut dialect = json!({"$schema": draft});
+    if let Some(vocabulary) = vocabulary {
+        dialect["$vocabulary"] = vocabulary;
+    }
+    Registry::new()
+        .add("http://e.invalid/dialect", dialect)
+        .expect("the dialect URI is valid")
+        .prepare()
+        .expect("the dialect registry prepares")
+}
+
+fn vocabularies_2020_12(others: &Value) -> Value {
+    let mut vocabularies = json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true,
+        "https://json-schema.org/draft/2020-12/vocab/unevaluated": true,
+        "https://json-schema.org/draft/2020-12/vocab/validation": true,
+        "https://json-schema.org/draft/2020-12/vocab/meta-data": true,
+        "https://json-schema.org/draft/2020-12/vocab/format-annotation": true,
+        "https://json-schema.org/draft/2020-12/vocab/content": true
+    });
+    for (uri, required) in others.as_object().expect("vocabularies by URI") {
+        vocabularies[uri] = required.clone();
+    }
+    vocabularies
+}
+
+#[test_case("http://json-schema.org/draft-04/schema#", None, |meta_schema| json!({"$schema": meta_schema, "type": "integer", "minimum": 1, "exclusiveMinimum": true}); "draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", None, |meta_schema| json!({"$schema": meta_schema, "type": "integer", "exclusiveMinimum": 1}); "draft 6")]
+#[test_case("http://json-schema.org/draft-07/schema#", None, |meta_schema| json!({"$schema": meta_schema, "if": {"type": "string"}, "then": {"minLength": 1}}); "draft 7")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", None, |meta_schema| json!({"$schema": meta_schema, "type": "object", "properties": {"a": {"$recursiveRef": "#"}}, "dependentRequired": {"a": ["b"]}}); "draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", None, |meta_schema| json!({"$schema": meta_schema, "type": "object", "properties": {"a": {"$ref": "#"}}, "unevaluatedProperties": false}); "draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", Some(vocabularies_2020_12(&json!({}))), |meta_schema| json!({"$schema": meta_schema, "type": "array", "prefixItems": [{"minimum": 1}]}); "every vocabulary of the draft")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", Some(vocabularies_2020_12(&json!({"http://e.invalid/units": false}))), |meta_schema| json!({"$schema": meta_schema, "type": "integer", "minimum": 1}); "an optional vocabulary beside those of the draft")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", None, |meta_schema| json!({"properties": {"a": {"$schema": meta_schema, "type": "integer", "minimum": 1}}}); "a subschema")]
+#[test_case("http://json-schema.org/draft-04/schema#", None, |meta_schema| json!({"properties": {"a": {"$schema": meta_schema, "type": "string", "minLength": 1, "const": "a"}}}); "a subschema in another draft")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", None, |meta_schema| json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": meta_schema, "type": "integer", "minimum": 1}}}); "a referenced definition")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", None, |meta_schema| json!({"allOf": [{"$schema": meta_schema, "properties": {"a": {"minimum": 1}}}], "unevaluatedProperties": false}); "a branch beside unevaluatedProperties")]
+#[test_case("http://json-schema.org/draft-07/schema#", None, |meta_schema| json!({"$ref": "#/x-target", "x-target": {"$schema": meta_schema, "type": "array", "prefixItems": [{"minimum": 1}], "items": {"type": "string"}}}); "a target in another draft under an unknown keyword")]
+fn a_custom_meta_schema_reads_as_the_draft_it_builds_on(
+    draft: &str,
+    vocabulary: Option<Value>,
+    schema: fn(&str) -> Value,
+) {
+    let registry = dialect_registry(draft, vocabulary);
+
+    let canonical = options()
+        .with_registry(&registry)
+        .canonicalize(&schema("http://e.invalid/dialect"))
+        .expect("canonicalizes");
+
+    assert_ne!(canonical.kind(), CanonicalKind::Raw);
+    assert_eq!(
+        canonical.to_json_schema(),
+        canonicalize(&schema(draft))
+            .expect("canonicalizes")
+            .to_json_schema()
+    );
+}
+
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true
+    }),
+    &json!({"$schema": "http://e.invalid/dialect", "minimum": 1});
+    "standard vocabularies left out"
+)]
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true
+    }),
+    &json!({"properties": {"a": {"$schema": "http://e.invalid/dialect", "minimum": 1}}});
+    "standard vocabularies left out in a subschema"
+)]
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/applicator": true
+    }),
+    &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://e.invalid/dialect", "minimum": 1}}});
+    "standard vocabularies left out in a referenced definition"
+)]
+#[test_case(
+    &vocabularies_2020_12(&json!({"http://e.invalid/units": true})),
+    &json!({"$schema": "http://e.invalid/dialect", "minimum": 1});
+    "a vocabulary beside the standard ones"
+)]
+#[test_case(
+    &vocabularies_2020_12(&json!({"https://json-schema.org/draft/2020-12/vocab/format-assertion": true})),
+    &json!({"$schema": "http://e.invalid/dialect", "format": "date"});
+    "format as an assertion"
+)]
+#[test_case(
+    &json!({
+        "https://json-schema.org/draft/2020-12/vocab/core": true,
+        "https://json-schema.org/draft/2020-12/vocab/validation": true
+    }),
+    &json!({
+        "allOf": [{"$schema": "http://e.invalid/dialect", "properties": {"a": {"minimum": 1}}}],
+        "unevaluatedProperties": false
+    });
+    "standard vocabularies left out in a branch beside unevaluatedProperties"
+)]
+fn a_custom_meta_schema_with_other_vocabularies_stays_raw(vocabulary: &Value, schema: &Value) {
+    let registry = dialect_registry(
+        "https://json-schema.org/draft/2020-12/schema",
+        Some(vocabulary.clone()),
+    );
+
+    let canonical = options()
+        .with_registry(&registry)
+        .canonicalize(schema)
+        .expect("canonicalizes");
+
+    assert_eq!(canonical.to_json_schema(), *schema);
+    assert_eq!(canonical.kind(), CanonicalKind::Raw);
+}
+
 #[test_case(
     &json!({"$schema": "https://example.com/not-a-dialect", "type": "string"}),
     RawReason::UnknownDialect,
