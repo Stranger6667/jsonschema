@@ -3122,8 +3122,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                         state.dynamic_scope.tracked(),
                         "a recursive reference is only resolved with the dynamic scope tracked"
                     );
-                    // 2019-09 constrains the value to `#`; anything else is not a recursive reference.
-                    if reference != "#" {
+                    // 2019-09 constrains the value to `#`, and the empty reference resolves to the same
+                    // schema; anything else is not a recursive reference.
+                    if !matches!(reference, "" | "#") {
                         return Ok(Step::Done(None));
                     }
                     resolve_recursive_reference(&self.scope, state)?

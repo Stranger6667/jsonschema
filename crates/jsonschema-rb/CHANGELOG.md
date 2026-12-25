@@ -92,6 +92,7 @@
 - `JSONSchema.canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
 - `CanonicalSchema#negate` returning a wrong schema for a union of strings when two drafts check their `format` differently.
 - `JSONSchema.canonicalize` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.
+- Canonicalization of a Draft 2019-09 schema with an empty `$recursiveRef`, which kept the document `Raw`.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a `pattern` that misses a string the other schema's `pattern` matches.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:yes` for a `pattern` that matches every string the other schema's `pattern` matches.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
