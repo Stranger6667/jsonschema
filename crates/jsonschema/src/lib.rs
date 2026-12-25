@@ -5639,9 +5639,24 @@ pub mod __private {
 #[cfg(test)]
 pub(crate) mod tests_util {
     use super::Validator;
-    use crate::ValidationError;
+    use crate::{Retrieve, Uri, ValidationError};
     use serde_json::{json, Value};
     use std::fmt::Write;
+
+    /// Retrieves the members of an object by their full URI.
+    pub(crate) struct Documents(pub(crate) Value);
+
+    impl Retrieve for Documents {
+        fn retrieve(
+            &self,
+            uri: &Uri<String>,
+        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+            self.0
+                .get(uri.as_str())
+                .cloned()
+                .ok_or_else(|| format!("Unknown document: {uri}").into())
+        }
+    }
 
     /// `{path} @{instance location} ok|FAIL` per unit of the hierarchical output, children
     /// indented below their parent.
@@ -5919,12 +5934,6 @@ pub(crate) mod tests_util {
                 "validate for {schema}"
             );
         }
-    }
-
-    #[track_caller]
-    pub(crate) fn assert_evaluation_path(schema: &Value, instance: &Value, expected: &str) {
-        let error = validate(schema, instance);
-        assert_eq!(error.evaluation_path().as_str(), expected);
     }
 
     #[track_caller]
