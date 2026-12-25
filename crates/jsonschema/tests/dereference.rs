@@ -512,9 +512,7 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     }),
     json!({
         "$id": "https://example.com/root",
-        "properties": {
-            "a": {"$anchor": "node", "allOf": [{"$id": "other", "type": "string"}]}
-        },
+        "properties": {"a": {"$id": "other", "type": "string"}},
         "$defs": {
             "node": {"$anchor": "node", "allOf": [{"$id": "other", "type": "string"}]},
             "other": {"$id": "other", "type": "string"}
@@ -1362,9 +1360,8 @@ fn test_dereference_cycle_under_another_base(schema: Value, expected: Value) {
     }),
     json!({"properties": {"n": {
         "$ref": "https://example.com/dir/other.json#/$defs/a",
-        "$anchor": "named",
-        "$defs": {"c": {"$anchor": "inner", "required": ["x"]}},
-        "allOf": [{"$anchor": "inner", "required": ["x"]}]
+        "$defs": {"c": {"required": ["x"]}},
+        "allOf": [{"required": ["x"]}]
     }}});
     "definitions_and_anchors"
 )]
@@ -2054,6 +2051,230 @@ fn test_dereference_dynamic_reference(
     valid: &Value,
     invalid: &Value,
 ) {
+    assert_dereferences(schema, documents, expected, valid, invalid);
+}
+
+// With the anchor of its original, a copy from another document would take over references.
+#[test_case(
+    "http://json-schema.org/draft-04/schema#", "definitions", "id", "#name",
+    &json!({"id": "#name", "type": "object", "properties": {"next": {"$ref": "#name"}}});
+    "draft4"
+)]
+#[test_case(
+    "http://json-schema.org/draft-07/schema#", "definitions", "$id", "#name",
+    &json!({"$id": "#name", "type": "object", "properties": {"next": {"$ref": "#name"}}});
+    "draft7"
+)]
+#[test_case(
+    "https://json-schema.org/draft/2019-09/schema", "$defs", "$anchor", "name",
+    &json!({"type": "object", "properties": {"next": {"$ref": "#name"}}});
+    "draft2019"
+)]
+#[test_case(
+    "https://json-schema.org/draft/2020-12/schema", "$defs", "$anchor", "name",
+    &json!({"type": "object", "properties": {"next": {"$ref": "#name"}}});
+    "draft2020"
+)]
+fn test_dereference_drops_the_anchor_of_another_document(
+    dialect: &str,
+    definitions: &str,
+    keyword: &str,
+    anchor: &str,
+    copy: &Value,
+) {
+    let node =
+        json!({keyword: anchor, "type": "object", "properties": {"next": {"$ref": "#name"}}});
+    assert_dereferences(
+        &json!({
+            "$schema": dialect,
+            definitions: {"node": node},
+            "properties": {
+                "node": {"$ref": "#name"},
+                "text": {"$ref": format!("types.json#/{definitions}/text")}
+            }
+        }),
+        &json!({
+            "types.json": {
+                "$schema": dialect,
+                definitions: {"text": {keyword: anchor, "type": "string"}}
+            }
+        }),
+        &json!({
+            "$schema": dialect,
+            definitions: {
+                "node": {keyword: anchor, "type": "object", "properties": {"next": copy}}
+            },
+            "properties": {"node": copy, "text": {"type": "string"}}
+        }),
+        &json!({"node": {"next": {"next": {}}}, "text": "a"}),
+        &json!({"node": {"next": {"next": 1}}, "text": "a"}),
+    );
+}
+
+#[test_case(
+    &json!({
+        "$defs": {"node": {"$dynamicAnchor": "name", "type": "object"}},
+        "properties": {
+            "node": {"$dynamicRef": "#name"},
+            "other": {"$ref": "#name", "title": "Other"},
+            "text": {"$ref": "types.json"}
+        }
+    }),
+    &json!({"types.json": {"items": {"$anchor": "name", "type": "string"}}}),
+    &json!({
+        "$defs": {"node": {"$dynamicAnchor": "name", "type": "object"}},
+        "properties": {
+            "node": {"$dynamicRef": "#name"},
+            "other": {"title": "Other", "type": "object"},
+            "text": {"items": {"type": "string"}}
+        }
+    }),
+    &json!({"node": {}}),
+    &json!({"node": "a"});
+    "dynamic_anchor"
+)]
+#[test_case(
+    &json!({
+        "$ref": "tree.json",
+        "$defs": {
+            "text": {"$anchor": "name", "type": "string"},
+            "tree": {
+                "$id": "tree.json",
+                "$defs": {
+                    "node": {
+                        "$anchor": "name",
+                        "type": "object",
+                        "properties": {"next": {"$ref": "#name"}}
+                    }
+                },
+                "properties": {"node": {"$ref": "#name"}, "text": {"$ref": "root.json#name"}}
+            }
+        }
+    }),
+    &json!({}),
+    &json!({
+        "allOf": [{
+            "$id": "tree.json",
+            "$defs": {
+                "node": {
+                    "$anchor": "name",
+                    "type": "object",
+                    "properties": {"next": {"type": "object", "properties": {"next": {"$ref": "#name"}}}}
+                }
+            },
+            "properties": {
+                "node": {"type": "object", "properties": {"next": {"$ref": "#name"}}},
+                "text": {"type": "string"}
+            }
+        }],
+        "$defs": {
+            "text": {"$anchor": "name", "type": "string"},
+            "tree": {
+                "$id": "tree.json",
+                "$defs": {
+                    "node": {
+                        "$anchor": "name",
+                        "type": "object",
+                        "properties": {"next": {"type": "object", "properties": {"next": {"$ref": "#name"}}}}
+                    }
+                },
+                "properties": {
+                    "node": {"type": "object", "properties": {"next": {"$ref": "#name"}}},
+                    "text": {"type": "string"}
+                }
+            }
+        }
+    }),
+    &json!({"node": {"next": {"next": {}}}, "text": "a"}),
+    &json!({"node": {"next": {"next": 1}}, "text": "a"});
+    "resource_in_schema"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "any": {},
+            "list": {
+                "$ref": "#/definitions/any",
+                "items": {"$id": "#name", "type": "array", "items": {"$ref": "#name"}}
+            }
+        },
+        "properties": {"list": {"$ref": "#name"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"any": {}, "list": {}},
+        "properties": {"list": {"$id": "#name", "type": "array", "items": {"$ref": "#name"}}}
+    }),
+    &json!({"list": [[]]}),
+    &json!({"list": [[1]]});
+    "below_keyword_beside_draft7_reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$ref": "#/$defs/holder",
+        "$defs": {
+            "holder": {"$recursiveAnchor": true, "properties": {"tree": {"$ref": "tree.json"}}}
+        }
+    }),
+    &json!({
+        "tree.json": {
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$id": "https://example.com/tree.json",
+            "$recursiveAnchor": true,
+            "properties": {"next": {"$recursiveRef": "#"}},
+            "additionalProperties": false
+        }
+    }),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "properties": {
+            "tree": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$id": "https://example.com/tree.json",
+                "$recursiveAnchor": true,
+                "properties": {"next": {"$recursiveRef": "#"}},
+                "additionalProperties": false
+            }
+        },
+        "$defs": {
+            "holder": {
+                "$recursiveAnchor": true,
+                "properties": {
+                    "tree": {
+                        "$schema": "https://json-schema.org/draft/2019-09/schema",
+                        "$id": "https://example.com/tree.json",
+                        "$recursiveAnchor": true,
+                        "properties": {"next": {"$recursiveRef": "#"}},
+                        "additionalProperties": false
+                    }
+                }
+            }
+        }
+    }),
+    &json!({"tree": {"next": {"next": {}}}}),
+    &json!({"tree": {"next": {"tree": {}}}});
+    "recursive_anchor"
+)]
+fn test_dereference_anchor_of_a_copy(
+    schema: &Value,
+    documents: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    assert_dereferences(schema, documents, expected, valid, invalid);
+}
+
+fn assert_dereferences(
+    schema: &Value,
+    documents: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
     let documents = documents.as_object().expect("documents by name");
     let registry = Registry::new()
         .extend(
@@ -2156,17 +2377,17 @@ mod async_tests {
 
 #[test_case(
     "https://example.com/openapi.json#/components/schemas/User",
-    &json!({"type": "object", "properties": {"name": {"$anchor": "name", "type": "string"}}});
+    &json!({"type": "object", "properties": {"name": {"type": "string"}}});
     "pointer into the document"
 )]
 #[test_case(
     "https://example.com/openapi.json#name",
-    &json!({"$anchor": "name", "type": "string"});
+    &json!({"type": "string"});
     "anchor of a schema object"
 )]
 #[test_case(
     "https://example.com/pet",
-    &json!({"$id": "https://example.com/pet", "type": "object", "properties": {"name": {"$anchor": "name", "type": "string"}}});
+    &json!({"$id": "https://example.com/pet", "type": "object", "properties": {"name": {"type": "string"}}});
     "id of a schema object"
 )]
 fn test_dereference_inlines_openapi_schema_objects(reference: &str, expected: &Value) {

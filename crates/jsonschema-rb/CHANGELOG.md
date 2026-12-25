@@ -55,6 +55,7 @@
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
 - `$ref` failing to build with `error sending request` when the server closes the connection that an earlier `$ref` was retrieved over.
 - `dereference` making a `$dynamicRef` or `$recursiveRef` in a referenced schema lead to another schema, or to none.
+- `dereference` making a circular `$ref`, a `$dynamicRef` or a `$recursiveRef` lead to another schema when a referenced schema has an anchor.
 - References resolving against a URI with a repeated directory when the root schema has a relative `$id` with a directory and no base URI is given. Resources registered under such a URI need to move to the URI without the repetition.
 - Missing or misplaced errors for values of an unsupported type when an `each_error` enumerator is left unfinished.
 - Custom keywords turning `throw`, `Interrupt`, `exit` and `Timeout.timeout` into a validation failure, with a crash on a later call after a `throw`.

@@ -21,7 +21,7 @@ fn dereference_from_registry(
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let output = registry.resolver(base_uri.clone());
     let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
-    let mut visited = AHashSet::new();
+    let mut visited = Visited::default();
     walk(schema, draft, &resolver, &output, &mut visited)
 }
 
@@ -202,6 +202,20 @@ fn dynamic_keywords(draft: Draft) -> Option<DynamicKeywords> {
     }
 }
 
+// Whether references in the resource of `schema` find it by its `keyword`
+fn is_anchor(keyword: &str, schema: &Map<String, Value>, draft: Draft) -> bool {
+    match draft {
+        Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => {
+            keyword == draft.id_keyword()
+                && schema[keyword]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with('#'))
+        }
+        Draft::Draft201909 => matches!(keyword, "$anchor" | "$recursiveAnchor"),
+        _ => matches!(keyword, "$anchor" | "$dynamicAnchor"),
+    }
+}
+
 // Whether the resource with `value` has a keyword that reads or extends the dynamic scope
 fn has_dynamic_keyword(value: &Value, draft: Draft, resolver: &Resolver<'_>) -> bool {
     let has_own = dynamic_keywords(draft).is_some_and(|keywords| {
@@ -233,7 +247,7 @@ fn walk<'r>(
     draft: Draft,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
-    visited: &mut AHashSet<*const Value>,
+    visited: &mut Visited,
 ) -> Result<Value, referencing::Error> {
     // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
     // against a base URI such as a URN, so it becomes absolute.
@@ -249,7 +263,7 @@ fn walk_identified<'r>(
     draft: Draft,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
-    visited: &mut AHashSet<*const Value>,
+    visited: &mut Visited,
 ) -> Result<Value, referencing::Error> {
     let id = resolver.base_uri();
     let output = output
@@ -261,6 +275,14 @@ fn walk_identified<'r>(
         walked.insert(keyword.to_string(), Value::String(id.to_string()));
     }
     Ok(walked)
+}
+
+/// The targets that are being inlined around a schema.
+#[derive(Default)]
+struct Visited {
+    targets: AHashSet<*const Value>,
+    /// The base URI where the reference to the innermost one is.
+    reference_uri: Option<Arc<Uri<String>>>,
 }
 
 /// What stands where a reference was.
@@ -280,21 +302,23 @@ fn inline<'r>(
     draft: Draft,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
-    visited: &mut AHashSet<*const Value>,
+    visited: &mut Visited,
 ) -> Result<Inlined, referencing::Error> {
     let (contents, inner_draft) = (reference.target, reference.draft);
     let inner_resolver = &reference.resolver;
     // Every reference to a schema finds it at the same address in the registry
     let target = ptr::from_ref(contents);
-    if !visited.insert(target) {
+    if !visited.targets.insert(target) {
         return Ok(Inlined::Circular(reference.uri_in(output)?));
     }
+    let outer_uri = visited.reference_uri.replace(output.base_uri());
     let mut inlined = if reference.needs_identifier(output) {
         walk_identified(contents, inner_draft, inner_resolver, output, visited)?
     } else {
         walk(contents, inner_draft, inner_resolver, output, visited)?
     };
-    visited.remove(&target);
+    visited.reference_uri = outer_uri;
+    visited.targets.remove(&target);
     // The target keeps its draft where another one applies
     let mut is_other_draft = false;
     // In the same draft, only a custom meta-schema tells them apart
@@ -319,7 +343,7 @@ fn walk_in<'r>(
     draft: Draft,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
-    visited: &mut AHashSet<*const Value>,
+    visited: &mut Visited,
 ) -> Result<Value, referencing::Error> {
     let Value::Object(obj) = value else {
         return Ok(value.clone());
@@ -331,19 +355,20 @@ fn walk_in<'r>(
         .filter(|subschema| !is_ignored_conditional_branch(obj, subschema))
         .map(ptr::from_ref)
         .collect();
-    let walk_sibling = |sibling: &Value, visited: &mut AHashSet<*const Value>| {
+    let walk_sibling = |sibling: &Value, visited: &mut Visited| {
         walk_keyword(sibling, &subschemas, draft, resolver, output, visited)
     };
 
     let mut dynamic = Reference::moved(obj, draft, resolver, output);
     let moved_keyword = dynamic.as_ref().map(|reference| reference.keyword);
-    // In another resource, a dynamic anchor would take part in dynamic scopes it is not in
-    let foreign_anchor = dynamic_keywords(draft)
-        .filter(|keywords| {
-            obj.contains_key(keywords.anchor) && output.base_uri() != resolver.base_uri()
-        })
-        .map(|keywords| keywords.anchor);
-    let stays = |keyword: &str| Some(keyword) != moved_keyword && Some(keyword) != foreign_anchor;
+    // The original keeps its anchor. References and dynamic scopes that use it could lead to a copy
+    // that has it too. Before 2019-09 the original in the same resource may be below a keyword that
+    // `$ref` overrides, so the output may hold only copies of it.
+    let drops_anchor = visited.reference_uri.as_ref() == Some(&output.base_uri())
+        && (draft >= Draft::Draft201909 || output.base_uri() != resolver.base_uri());
+    let stays = |keyword: &str| {
+        Some(keyword) != moved_keyword && !(drops_anchor && is_anchor(keyword, obj, draft))
+    };
 
     let reference = if let Some(Value::String(uri)) = obj.get("$ref") {
         let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
@@ -461,7 +486,7 @@ fn walk_keyword<'r>(
     draft: Draft,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
-    visited: &mut AHashSet<*const Value>,
+    visited: &mut Visited,
 ) -> Result<Value, referencing::Error> {
     if subschemas.contains(&ptr::from_ref(value)) {
         // A `$schema` below the root switches the draft
