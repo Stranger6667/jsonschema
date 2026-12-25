@@ -1,3 +1,4 @@
+import gc
 import json
 from contextlib import suppress
 from pathlib import Path
@@ -58,6 +59,25 @@ FAST_INSTANCE_INVALID = [
     "str",
     5,
 ]
+
+# Three errors in every record, from the same three places in the schema.
+RECORDS_SCHEMA = {
+    "$defs": {
+        "record": {
+            "type": "object",
+            "properties": {
+                "id": {"type": "integer"},
+                "name": {"type": "string"},
+                "address": {"type": "object", "properties": {"zip": {"type": "string", "maxLength": 5}}},
+            },
+            "required": ["id", "name", "email"],
+        }
+    },
+    "properties": {"records": {"type": "array", "items": {"$ref": "#/$defs/record"}}},
+}
+RECORDS_INVALID = {
+    "records": [{"id": str(index), "name": "Alice", "address": {"zip": "123456"}} for index in range(5000)]
+}
 
 # `fastjsonschema` resolves remote references over the network. Serve the draft 4 meta-schema the
 # Swagger schema points at from `jsonschema` instead, as the other two libraries do internally.
@@ -148,6 +168,25 @@ if jsonschema_rs is not None:
         if hasattr(benchmark, "group"):
             benchmark.group = f"{name}: {benchmark.group}"
         benchmark(func, load_from_benches(name))
+
+    @pytest.mark.parametrize(
+        ("validator_cls", "instance"),
+        (
+            (jsonschema_rs.Draft202012Validator, RECORDS_INVALID),
+            (jsonschema_rs.JsonTextValidator, json.dumps(RECORDS_INVALID)),
+        ),
+        ids=["object", "text"],
+    )
+    @pytest.mark.benchmark(group="many errors")
+    def test_iter_errors_many(benchmark, validator_cls, instance):
+        validator = validator_cls(RECORDS_SCHEMA)
+
+        def func():
+            # Benchmarks run with the collector off, which hides the collections that building errors starts.
+            gc.enable()
+            return list(validator.iter_errors(instance))
+
+        assert len(benchmark(func)) == 15000
 
 
 # Small schemas
