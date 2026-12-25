@@ -565,7 +565,8 @@ fn attach_definitions(
     };
     let generated_keyword = definition_keyword(draft);
     for (keyword, prefix) in [("$defs", "#/$defs/"), ("definitions", "#/definitions/")] {
-        // A `$ref` reads the `$schema` of its target only under a keyword of the draft around it.
+        // JSON Schema leaves a `$ref` undefined where no keyword of the draft leads to its target,
+        // so a `$schema` goes below a keyword there.
         let reads_schema_uri = draft.is_known_keyword(keyword);
         let mut entries: Map<_, _> = definitions
             .iter()

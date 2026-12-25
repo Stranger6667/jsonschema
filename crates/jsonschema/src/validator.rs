@@ -2438,11 +2438,12 @@ mod tests {
     #[test_case("#/$defs/a", Draft::Draft7; "own")]
     #[test_case("#/$defs/a/definitions/b", Draft::Draft7; "of the schema around it")]
     #[test_case("#/$defs/c", Draft::Draft202012; "of the root")]
+    #[test_case("#/x/a", Draft::Draft7; "own under an unknown keyword")]
     fn test_validator_map_entry_draft(pointer: &str, expected: Draft) {
         let schema = json!({"$schema": DRAFT202012, "$defs": {
             "a": {"$schema": DRAFT7, "definitions": {"b": {"type": "string"}}},
             "c": {"type": "string"}
-        }});
+        }, "x": {"a": {"$schema": DRAFT7, "type": "string"}}});
         let map = crate::validator_map_for(&schema).expect("Valid schema");
         assert_eq!(map[pointer].draft(), expected);
     }

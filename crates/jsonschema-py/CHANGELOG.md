@@ -32,6 +32,7 @@
 - A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
 - Meta-schema validation with a registry checking a subschema with a custom meta-schema by the rules of the schema around it instead of the draft the meta-schema builds on.
 - `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
+- `$ref` reading its target by the rules of the draft around it instead of the draft in the target's own `$schema`, when the target is under an unknown keyword.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
 - `dereference` dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own `definitions`.
 - `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or the instance contains itself.

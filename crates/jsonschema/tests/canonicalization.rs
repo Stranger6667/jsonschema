@@ -4289,7 +4289,8 @@ fn a_referenced_resource_the_document_draft_cannot_express_keeps_the_document_ra
         "$ref": "#/$defs/any",
         "$defs": {"any": true},
         "dependentRequired": {"a": ["b"]}
-    });
+    }),
+    false;
     "at the root of a document read under a draft it does not declare"
 )]
 #[test_case(
@@ -4301,10 +4302,14 @@ fn a_referenced_resource_the_document_draft_cannot_express_keeps_the_document_ra
             "dependentRequired": {"a": ["b"]}
         }],
         "$defs": {"any": true}
-    });
+    }),
+    true;
     "at a reference target outside any subschema position"
 )]
-fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(document: &Value) {
+fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(
+    document: &Value,
+    ignored: bool,
+) {
     let canonical = options()
         .with_draft(Draft::Draft201909)
         .canonicalize(document)
@@ -4325,7 +4330,7 @@ fn keywords_beside_a_reference_are_read_under_the_draft_of_their_node(document: 
             "{instance}"
         );
     }
-    assert!(!written.is_valid(&json!({"a": 1})));
+    assert_eq!(written.is_valid(&json!({"a": 1})), ignored);
 }
 
 #[test_case(

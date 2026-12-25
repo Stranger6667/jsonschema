@@ -686,6 +686,28 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "draft7_definitions_beside_reference_to_another_draft"
 )]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "x": {"a": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"list": {"prefixItems": [{"$ref": "#/x/a/$defs/text"}]}, "text": {"type": "string"}}
+        }},
+        "properties": {"p": {"$ref": "#/x/a/$defs/list"}}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "x": {"a": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$defs": {"list": {"prefixItems": [{"$ref": "#/x/a/$defs/text"}]}, "text": {"type": "string"}}
+        }},
+        "properties": {"p": {
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "prefixItems": [{"type": "string"}]
+        }}
+    });
+    "draft2020_12_target_under_unknown_keyword_in_draft7_schema"
+)]
 // The first `allOf` branch refers to itself by its position
 #[test_case(
     json!({

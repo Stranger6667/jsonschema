@@ -15,6 +15,7 @@ use crate::{
 };
 
 mod build;
+pub(crate) use build::declared_meta_schema;
 use build::{KnownResources, ResourceStore, StoredResource};
 
 mod index;
