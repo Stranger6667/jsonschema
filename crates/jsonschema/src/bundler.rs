@@ -18,7 +18,7 @@ fn bundle_from_registry(
     registry: &Registry<'_>,
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
-    let draft = compiler::settled_draft(draft, registry, base_uri)?;
+    let draft = compiler::root_draft(draft, registry, base_uri)?;
     let resolver = registry.resolver(base_uri.clone());
     let resource = draft.create_resource_ref(schema);
     let root_resolver = resolver.in_subresource(resource)?;

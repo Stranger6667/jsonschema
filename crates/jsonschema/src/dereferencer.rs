@@ -18,7 +18,7 @@ fn dereference_from_registry(
     registry: &referencing::Registry<'_>,
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
-    let draft = compiler::settled_draft(draft, registry, base_uri)?;
+    let draft = compiler::root_draft(draft, registry, base_uri)?;
     let mut separate = AHashSet::default();
     loop {
         let output = registry.resolver(base_uri.clone());

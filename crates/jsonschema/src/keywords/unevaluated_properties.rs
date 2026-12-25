@@ -233,7 +233,7 @@ impl<F: Json> Collected<F> {
     }
 
     /// Drops the branches found since `start` that `out` contains: `out` holds wherever they apply.
-    fn settle_within(&mut self, start: usize, out: &StaticEvaluated) {
+    fn drop_branches_within(&mut self, start: usize, out: &StaticEvaluated) {
         let mut index = start;
         while index < self.within_base.len() {
             if self.within_base[index].is_within(out) {
@@ -584,7 +584,7 @@ impl<F: Json> PropertyValidators<F> {
             && collected.parts.len() <= MAX_COLLECTED_PARTS
             && collected.within_base.len() <= MAX_COLLECTED_PARTS;
         walk.path.pop();
-        collected.settle_within(branches, out);
+        collected.drop_branches_within(branches, out);
         collected_all
     }
 

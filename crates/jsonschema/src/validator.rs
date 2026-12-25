@@ -206,7 +206,7 @@ struct LazyState {
     arena: EvaluationArena,
     /// Cycle-guard entries per instance, for representations whose nodes can repeat on their own
     /// path: from when the guard outgrows `SCANNED_GUARD_ENTRIES` until it shrinks to
-    /// `COUNTED_GUARD_FLOOR`.
+    /// `DROP_COUNTS_AT_ENTRIES`.
     guarded_instances: Option<AHashMap<NodeIdentity, u32>>,
     cycle_results: KeptCycleResults,
     /// `$ref` targets and containers for which `validate` and `iter_errors` report nothing.
@@ -250,7 +250,7 @@ const SCANNED_GUARD_ENTRIES: usize = 64;
 
 /// Counts outlive the scan until the guard shrinks to this many entries, so each rebuild is paid
 /// for by the entries pushed since the previous one.
-const COUNTED_GUARD_FLOOR: usize = SCANNED_GUARD_ENTRIES / 2;
+const DROP_COUNTS_AT_ENTRIES: usize = SCANNED_GUARD_ENTRIES / 2;
 
 impl ValidationContext {
     pub(crate) fn new() -> Self {
@@ -398,7 +398,7 @@ impl ValidationContext {
             return false;
         }
         if self.validating.len() > SCANNED_GUARD_ENTRIES
-            || (self.validating.len() > COUNTED_GUARD_FLOOR && self.has_guard_counts())
+            || (self.validating.len() > DROP_COUNTS_AT_ENTRIES && self.has_guard_counts())
         {
             return self.enter_counted(key);
         }
@@ -491,7 +491,8 @@ impl ValidationContext {
             Some((node_id, identity)),
             "ValidationContext::exit called out of order"
         );
-        if !F::ACYCLIC && self.validating.len() >= COUNTED_GUARD_FLOOR && self.has_guard_counts() {
+        if !F::ACYCLIC && self.validating.len() >= DROP_COUNTS_AT_ENTRIES && self.has_guard_counts()
+        {
             self.exit_counted(identity);
         }
     }
@@ -499,7 +500,7 @@ impl ValidationContext {
     #[cold]
     #[inline(never)]
     fn exit_counted(&mut self, identity: NodeIdentity) {
-        if self.validating.len() == COUNTED_GUARD_FLOOR {
+        if self.validating.len() == DROP_COUNTS_AT_ENTRIES {
             self.lazy().guarded_instances = None;
         } else if let Entry::Occupied(mut count) = self.guarded_instances().entry(identity) {
             if *count.get() == 1 {
