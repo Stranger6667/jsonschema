@@ -10,15 +10,6 @@ pub(crate) fn compile<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> CompiledExpr {
-    let err_instance = E::err_instance(format_ident!("instance"));
-    if value == &Value::Bool(false) {
-        let schema_path = ctx.schema_path_for_keyword("propertyNames");
-        // Like the runtime: a non-empty object fails, and the error is reported against the
-        // whole object, not individual keys.
-        let is_empty = E::object_is_empty(format_ident!("obj"));
-        return CompiledExpr::from_bool_expr(is_empty, &schema_path, &err_instance);
-    }
-
     let node = E::node_param(None);
     let key_as_value_ref = E::key_as_value_ref(format_ident!("key"));
 
