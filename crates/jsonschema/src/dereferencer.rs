@@ -22,7 +22,7 @@ fn dereference_from_registry(
     let output = registry.resolver(base_uri.clone());
     let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
     let mut visited = Visited::default();
-    walk(schema, draft, &resolver, &output, &mut visited)
+    walk(schema, draft, false, &resolver, &output, &mut visited)
 }
 
 pub(crate) fn dereference_with_options<F: Json>(
@@ -241,10 +241,12 @@ fn descend<'a, 'r>(
 }
 
 // `resolver` has the base URI inside `value`, `output` the base URI where its dereferenced form is
-// placed; they differ inside an inlined target
+// placed; they differ inside an inlined target. References stay as written if `is_ignored`: `value`
+// never applies, and the registry may not hold their targets.
 fn walk<'r>(
     value: &Value,
     draft: Draft,
+    is_ignored: bool,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
     visited: &mut Visited,
@@ -252,8 +254,8 @@ fn walk<'r>(
     // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
     // against a base URI such as a URN, so it becomes absolute.
     match descend(output, draft.create_resource_ref(value)) {
-        Ok(output) => walk_in(value, draft, resolver, &output, visited),
-        Err(_) => walk_identified(value, draft, resolver, output, visited),
+        Ok(output) => walk_in(value, draft, is_ignored, resolver, &output, visited),
+        Err(_) => walk_identified(value, draft, is_ignored, resolver, output, visited),
     }
 }
 
@@ -261,6 +263,7 @@ fn walk<'r>(
 fn walk_identified<'r>(
     value: &Value,
     draft: Draft,
+    is_ignored: bool,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
     visited: &mut Visited,
@@ -269,7 +272,7 @@ fn walk_identified<'r>(
     let output = output
         .lookup(id.as_str())
         .map_or_else(|_| resolver.clone(), |entered| entered.into_inner().1);
-    let mut walked = walk_in(value, draft, resolver, &output, visited)?;
+    let mut walked = walk_in(value, draft, is_ignored, resolver, &output, visited)?;
     if let Value::Object(walked) = &mut walked {
         let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
         walked.insert(keyword.to_string(), Value::String(id.to_string()));
@@ -313,9 +316,23 @@ fn inline<'r>(
     }
     let outer_uri = visited.reference_uri.replace(output.base_uri());
     let mut inlined = if reference.needs_identifier(output) {
-        walk_identified(contents, inner_draft, inner_resolver, output, visited)?
+        walk_identified(
+            contents,
+            inner_draft,
+            false,
+            inner_resolver,
+            output,
+            visited,
+        )?
     } else {
-        walk(contents, inner_draft, inner_resolver, output, visited)?
+        walk(
+            contents,
+            inner_draft,
+            false,
+            inner_resolver,
+            output,
+            visited,
+        )?
     };
     visited.reference_uri = outer_uri;
     visited.targets.remove(&target);
@@ -341,6 +358,7 @@ fn inline<'r>(
 fn walk_in<'r>(
     value: &Value,
     draft: Draft,
+    is_ignored: bool,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
     visited: &mut Visited,
@@ -349,17 +367,26 @@ fn walk_in<'r>(
         return Ok(value.clone());
     };
     // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
-    // Ignored branches stay as written; a reference that selects one inlines it
-    let subschemas: AHashSet<*const Value> = draft
-        .subresources_of(value)
-        .filter(|subschema| !is_ignored_conditional_branch(obj, subschema))
-        .map(ptr::from_ref)
-        .collect();
+    let subschemas: AHashSet<*const Value> =
+        draft.subresources_of(value).map(ptr::from_ref).collect();
     let walk_sibling = |sibling: &Value, visited: &mut Visited| {
-        walk_keyword(sibling, &subschemas, draft, resolver, output, visited)
+        let is_ignored = is_ignored || is_ignored_conditional_branch(obj, sibling);
+        walk_keyword(
+            sibling,
+            &subschemas,
+            draft,
+            is_ignored,
+            resolver,
+            output,
+            visited,
+        )
     };
 
-    let mut dynamic = Reference::moved(obj, draft, resolver, output);
+    let mut dynamic = if is_ignored {
+        None
+    } else {
+        Reference::moved(obj, draft, resolver, output)
+    };
     let moved_keyword = dynamic.as_ref().map(|reference| reference.keyword);
     // The original keeps its anchor. References and dynamic scopes that use it could lead to a copy
     // that has it too. Before 2019-09 the original in the same resource may be below a keyword that
@@ -370,7 +397,8 @@ fn walk_in<'r>(
         Some(keyword) != moved_keyword && !(drops_anchor && is_anchor(keyword, obj, draft))
     };
 
-    let reference = if let Some(Value::String(uri)) = obj.get("$ref") {
+    let static_reference = obj.get("$ref").filter(|_| !is_ignored);
+    let reference = if let Some(Value::String(uri)) = static_reference {
         let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
         Some(Reference {
             keyword: "$ref",
@@ -400,7 +428,9 @@ fn walk_in<'r>(
                 if k == reference.keyword {
                     back_edge.insert("$ref".to_string(), Value::String(uri.clone()));
                 } else if ignores_siblings {
-                    back_edge.insert(k.clone(), v.clone());
+                    let sibling =
+                        walk_keyword(v, &subschemas, draft, true, resolver, output, visited)?;
+                    back_edge.insert(k.clone(), sibling);
                 } else if stays(k) {
                     back_edge.insert(k.clone(), walk_sibling(v, visited)?);
                 }
@@ -479,11 +509,12 @@ fn push_branch(schema: &mut Map<String, Value>, branch: Value) {
     }
 }
 
-/// Rebuild a keyword value, dereferencing only the subschemas found in it.
+/// Rebuild a keyword value, walking only the subschemas found in it.
 fn walk_keyword<'r>(
     value: &Value,
     subschemas: &AHashSet<*const Value>,
     draft: Draft,
+    is_ignored: bool,
     resolver: &Resolver<'r>,
     output: &Resolver<'r>,
     visited: &mut Visited,
@@ -492,7 +523,7 @@ fn walk_keyword<'r>(
         // A `$schema` below the root switches the draft
         let draft = resolver.detect_draft(draft, value);
         let resolver = descend(resolver, draft.create_resource_ref(value))?;
-        return walk(value, draft, &resolver, output, visited);
+        return walk(value, draft, is_ignored, &resolver, output, visited);
     }
     match value {
         Value::Object(obj) => {
@@ -500,14 +531,14 @@ fn walk_keyword<'r>(
             for (k, v) in obj {
                 result.insert(
                     k.clone(),
-                    walk_keyword(v, subschemas, draft, resolver, output, visited)?,
+                    walk_keyword(v, subschemas, draft, is_ignored, resolver, output, visited)?,
                 );
             }
             Ok(Value::Object(result))
         }
         Value::Array(arr) => arr
             .iter()
-            .map(|v| walk_keyword(v, subschemas, draft, resolver, output, visited))
+            .map(|v| walk_keyword(v, subschemas, draft, is_ignored, resolver, output, visited))
             .collect(),
         _ => Ok(value.clone()),
     }
