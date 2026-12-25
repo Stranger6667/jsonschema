@@ -764,6 +764,35 @@ impl Validator {
         }
     }
 
+    fn build(
+        ruby: &Ruby,
+        schema: Value,
+        kw: ExtractedKwargs,
+        draft: Option<jsonschema::Draft>,
+    ) -> Result<Self, Error> {
+        let json_schema = to_schema_value(ruby, schema)?;
+        let parsed = build_parsed_options::<Magnus>(ruby, kw, draft)?;
+        let BuiltValidator {
+            validator,
+            callback_roots,
+            compilation_roots,
+        } = build_validator(
+            ruby,
+            parsed.options,
+            parsed.registry,
+            parsed.retriever,
+            parsed.callback_roots,
+            parsed.compilation_roots,
+            &json_schema,
+        )?;
+        Ok(Self {
+            validator,
+            mask: parsed.mask,
+            callback_roots,
+            _compilation_roots: compilation_roots,
+        })
+    }
+
     fn mark_callback_roots(&self, marker: &magnus::gc::Marker) {
         // Avoid panicking in Ruby GC mark paths; preserving existing roots is safer than aborting.
         let roots = match self.callback_roots.lock() {
@@ -921,28 +950,7 @@ fn validator_for(ruby: &Ruby, args: &[Value]) -> Result<Validator, Error> {
     let parsed_args = scan_args::<(Value,), (), (), (), _, ()>(args)?;
     let (schema,) = parsed_args.required;
     let kw = extract_kwargs_no_draft(ruby, parsed_args.keywords)?;
-
-    let json_schema = to_schema_value(ruby, schema)?;
-    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
-    let BuiltValidator {
-        validator,
-        callback_roots,
-        compilation_roots,
-    } = build_validator(
-        ruby,
-        parsed.options,
-        parsed.registry,
-        parsed.retriever,
-        parsed.callback_roots,
-        parsed.compilation_roots,
-        &json_schema,
-    )?;
-    Ok(Validator {
-        validator,
-        mask: parsed.mask,
-        callback_roots,
-        _compilation_roots: compilation_roots,
-    })
+    Validator::build(ruby, schema, kw, None)
 }
 
 fn validator_map_for(ruby: &Ruby, args: &[Value]) -> Result<validator_map::ValidatorMap, Error> {
@@ -1054,161 +1062,32 @@ fn canonical_json_to_string(ruby: &Ruby, object: Value) -> Result<String, Error>
     to_canonical_string(ruby, object)
 }
 
-fn is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
+// The validator and the instance of a module-level call: `(schema, instance, **options)`.
+fn validator_and_instance(ruby: &Ruby, args: &[Value]) -> Result<(Validator, Value), Error> {
     let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
     let (schema, instance) = parsed_args.required;
     let kw = extract_kwargs(ruby, parsed_args.keywords)?;
+    Ok((Validator::build(ruby, schema, kw, None)?, instance))
+}
 
-    let json_schema = to_schema_value(ruby, schema)?;
-    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
-    let BuiltValidator {
-        validator,
-        compilation_roots: _compilation_roots,
-        ..
-    } = build_validator(
-        ruby,
-        parsed.options,
-        parsed.registry,
-        parsed.retriever,
-        parsed.callback_roots,
-        parsed.compilation_roots,
-        &json_schema,
-    )?;
-
-    surface_pending_errors(instance, |node| {
-        catch_unwind_silent(AssertUnwindSafe(|| validator.is_valid(node)))
-            .map_err(|err| handle_callback_panic(ruby, err))
-    })
+fn is_valid(ruby: &Ruby, args: &[Value]) -> Result<bool, Error> {
+    let (validator, instance) = validator_and_instance(ruby, args)?;
+    Validator::is_valid(ruby, &validator, instance)
 }
 
 fn validate(ruby: &Ruby, args: &[Value]) -> Result<(), Error> {
-    let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
-    let (schema, instance) = parsed_args.required;
-    let kw = extract_kwargs(ruby, parsed_args.keywords)?;
-
-    let json_schema = to_schema_value(ruby, schema)?;
-    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
-    let BuiltValidator {
-        validator,
-        compilation_roots: _compilation_roots,
-        ..
-    } = build_validator(
-        ruby,
-        parsed.options,
-        parsed.registry,
-        parsed.retriever,
-        parsed.callback_roots,
-        parsed.compilation_roots,
-        &json_schema,
-    )?;
-
-    surface_pending_errors(instance, |node| {
-        match catch_unwind_silent(AssertUnwindSafe(|| validator.validate(node))) {
-            Ok(Ok(())) => Ok(()),
-            Ok(Err(error)) => Err(raise_validation_error(
-                ruby,
-                error,
-                Some(InstanceRoot::Object(node)),
-                parsed.mask.as_deref(),
-            )),
-            Err(err) => Err(handle_callback_panic(ruby, err)),
-        }
-    })
+    let (validator, instance) = validator_and_instance(ruby, args)?;
+    Validator::validate(ruby, &validator, instance)
 }
 
 fn each_error(ruby: &Ruby, args: &[Value]) -> Result<Value, Error> {
-    let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
-    let (schema, instance) = parsed_args.required;
-    let kw = extract_kwargs(ruby, parsed_args.keywords)?;
-
-    let json_schema = to_schema_value(ruby, schema)?;
-    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
-    let BuiltValidator {
-        validator,
-        compilation_roots: _compilation_roots,
-        ..
-    } = build_validator(
-        ruby,
-        parsed.options,
-        parsed.registry,
-        parsed.retriever,
-        parsed.callback_roots,
-        parsed.compilation_roots,
-        &json_schema,
-    )?;
-
-    surface_pending_errors(instance, |node| {
-        if ruby.block_given() {
-            // Lazy path: yield errors one at a time to the block. Building the iterator
-            // validates, which can run Ruby callbacks.
-            let mut iter = catch_unwind_silent(AssertUnwindSafe(|| validator.iter_errors(node)))
-                .map_err(|err| handle_callback_panic(ruby, err))?;
-            loop {
-                match catch_unwind_silent(AssertUnwindSafe(|| iter.next())) {
-                    Ok(Some(error)) => {
-                        let ruby_error = to_ruby_error_value(
-                            ruby,
-                            error,
-                            Some(InstanceRoot::Object(node)),
-                            parsed.mask.as_deref(),
-                        )?;
-                        ruby.yield_value::<Value, Value>(ruby_error)?;
-                    }
-                    Ok(None) => break,
-                    Err(err) => return Err(handle_callback_panic(ruby, err)),
-                }
-            }
-            return Ok(ruby.qnil().as_value());
-        }
-
-        match catch_unwind_silent(AssertUnwindSafe(|| {
-            validator.iter_errors(node).collect::<Vec<_>>()
-        })) {
-            Ok(errors) => {
-                let arr = ruby.ary_new_capa(errors.len());
-                for error in errors {
-                    arr.push(to_ruby_error_value(
-                        ruby,
-                        error,
-                        Some(InstanceRoot::Object(node)),
-                        parsed.mask.as_deref(),
-                    )?)?;
-                }
-                Ok(arr.as_value())
-            }
-            Err(err) => Err(handle_callback_panic(ruby, err)),
-        }
-    })
+    let (validator, instance) = validator_and_instance(ruby, args)?;
+    Validator::iter_errors(ruby, &validator, instance)
 }
 
 fn evaluate(ruby: &Ruby, args: &[Value]) -> Result<Evaluation, Error> {
-    let parsed_args = scan_args::<(Value, Value), (), (), (), _, ()>(args)?;
-    let (schema, instance) = parsed_args.required;
-    let kw = extract_kwargs(ruby, parsed_args.keywords)?;
-
-    let json_schema = to_schema_value(ruby, schema)?;
-    let parsed = build_parsed_options::<Magnus>(ruby, kw, None)?;
-    let mask = parsed.mask;
-    let BuiltValidator {
-        validator,
-        compilation_roots: _compilation_roots,
-        ..
-    } = build_validator(
-        ruby,
-        parsed.options,
-        parsed.registry,
-        parsed.retriever,
-        parsed.callback_roots,
-        parsed.compilation_roots,
-        &json_schema,
-    )?;
-
-    surface_pending_errors(instance, |node| {
-        match catch_unwind_silent(AssertUnwindSafe(|| validator.evaluate(node))) {
-            Ok(output) => Ok(Evaluation::new(output, mask)),
-            Err(err) => Err(handle_callback_panic(ruby, err)),
-        }
-    })
+    let (validator, instance) = validator_and_instance(ruby, args)?;
+    Validator::evaluate(ruby, &validator, instance)
 }
 
 macro_rules! define_draft_validator {
@@ -1230,29 +1109,8 @@ macro_rules! define_draft_validator {
                 let parsed_args = scan_args::<(Value,), (), (), (), _, ()>(args)?;
                 let (schema,) = parsed_args.required;
                 let kw = extract_kwargs_no_draft(ruby, parsed_args.keywords)?;
-
-                let json_schema = to_schema_value(ruby, schema)?;
-                let parsed = build_parsed_options::<Magnus>(ruby, kw, Some($draft))?;
-                let BuiltValidator {
-                    validator,
-                    callback_roots,
-                    compilation_roots,
-                } = build_validator(
-                    ruby,
-                    parsed.options,
-                    parsed.registry,
-                    parsed.retriever,
-                    parsed.callback_roots,
-                    parsed.compilation_roots,
-                    &json_schema,
-                )?;
                 Ok($name {
-                    inner: Validator {
-                        validator,
-                        mask: parsed.mask,
-                        callback_roots,
-                        _compilation_roots: compilation_roots,
-                    },
+                    inner: Validator::build(ruby, schema, kw, Some($draft))?,
                 })
             }
 
