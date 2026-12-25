@@ -2897,6 +2897,21 @@ pub mod meta {
         Ok(validator_for_draft(draft).with_registry(registry))
     }
 
+    /// The draft that a schema whose `$schema` is `uri` follows. Only `registry` can tell it for a
+    /// meta-schema outside the bundled drafts; nothing is fetched.
+    #[doc(hidden)]
+    pub fn draft_for_meta_schema(
+        uri: &str,
+        registry: Option<&Registry<'_>>,
+    ) -> Result<Draft, referencing::Error> {
+        match Draft::from_schema_uri(uri) {
+            Draft::Unknown => registry
+                .and_then(|registry| draft_in_registry(uri, registry))
+                .ok_or_else(|| referencing::Error::unknown_specification(uri)),
+            draft => Ok(draft),
+        }
+    }
+
     /// The draft that the meta-schema at `uri` builds on, if `registry` has all it needs to tell.
     pub(crate) fn draft_in_registry(uri: &str, registry: &Registry<'_>) -> Option<Draft> {
         walk_meta_schema_chain(uri, |uri| {

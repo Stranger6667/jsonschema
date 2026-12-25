@@ -5,10 +5,12 @@
 ### Added
 
 - `canonical.StringView.encoded_contents` for every `contentMediaType` a string decoded from the `contentEncoding` beside it must have.
+- `registry` argument in `validator_cls_for`.
 
 ### Changed
 
 - Canonicalization of Draft 7 `contentMediaType` beside `contentEncoding`, which kept the document `Raw`.
+- The result of `validator_cls_for` for a custom meta-schema from the Draft 2020-12 class to the class of the draft it builds on. Pass the meta-schema in `registry`; an unknown `$schema` raises `ReferencingError`.
 
 ### Fixed
 
