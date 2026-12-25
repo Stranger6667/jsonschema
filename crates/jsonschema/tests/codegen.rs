@@ -259,58 +259,10 @@ fn assert_error_parity(
 )]
 struct NestedAnyOfContextValidator;
 
-#[test]
-fn test_nested_any_of_error_context_matches_runtime() {
-    let schema = serde_json::json!({
-        "anyOf": [
-            {"type": "integer", "minimum": 10},
-            {"oneOf": [
-                {"type": "string", "minLength": 3},
-                {"type": "array", "minItems": 2}
-            ]}
-        ]
-    });
-    let instance = serde_json::json!(false);
-    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
-
-    assert_error_parity(
-        &NestedAnyOfContextValidator::validate(&instance).expect_err("invalid instance"),
-        &runtime.validate(&instance).expect_err("invalid instance"),
-    );
-    assert_iter_errors_parity(
-        NestedAnyOfContextValidator::iter_errors(&instance),
-        &runtime,
-        &instance,
-    );
-}
-
 #[jsonschema::validator(
     schema = r#"{"oneOf":[{}, {"anyOf":[{"type":"integer"},{"type":"string"}]},{"type":"boolean"}]}"#
 )]
 struct OneOfMultipleValidContextValidator;
-
-#[test]
-fn test_one_of_multiple_valid_error_context_matches_runtime() {
-    let schema = serde_json::json!({
-        "oneOf": [
-            {},
-            {"anyOf": [{"type": "integer"}, {"type": "string"}]},
-            {"type": "boolean"}
-        ]
-    });
-    let instance = serde_json::json!("value");
-    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
-
-    assert_error_parity(
-        &OneOfMultipleValidContextValidator::validate(&instance).expect_err("invalid instance"),
-        &runtime.validate(&instance).expect_err("invalid instance"),
-    );
-    assert_iter_errors_parity(
-        OneOfMultipleValidContextValidator::iter_errors(&instance),
-        &runtime,
-        &instance,
-    );
-}
 
 #[jsonschema::validator(schema = r#"{"type": "object", "properties": {"child": {"$ref": ""}}}"#)]
 struct EmptyReferenceValidator;
@@ -352,12 +304,32 @@ struct OneOfMultipleValidContextInResource;
 )]
 struct AnyOfContextInEmbeddedResource;
 
+#[jsonschema::validator(
+    schema = r##"{"$defs":{"circle":{"type":"object","required":["kind","radius"],"properties":{"kind":{"const":"circle"},"radius":{"type":"number"}}},"square":{"type":"object","required":["kind","side"],"properties":{"kind":{"const":"square"},"side":{"type":"number"}}}},"oneOf":[{"$ref":"#/$defs/circle"},{"$ref":"#/$defs/square"}]}"##
+)]
+struct OneOfDiscriminatorContextValidator;
+
+#[jsonschema::validator(
+    schema = r#"{"oneOf":[{"type":"object","required":["kind","radius"],"properties":{"kind":{"type":"string","const":"circle","minLength":8},"radius":{"type":"number"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"square"}}}]}"#
+)]
+struct OneOfDirectDiscriminatorContextValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$defs":{"node":{"$dynamicAnchor":"node","type":"integer"}},"anyOf":[{"$dynamicRef":"#node"},{"type":"string"}]}"##
+)]
+struct AnyOfDynamicRefContextValidator;
+
+#[test_case(NestedAnyOfContextValidator::validate, NestedAnyOfContextValidator::iter_errors, serde_json::json!({"anyOf": [{"type": "integer", "minimum": 10}, {"oneOf": [{"type": "string", "minLength": 3}, {"type": "array", "minItems": 2}]}]}), serde_json::json!(false) ; "nested_any_of")]
+#[test_case(OneOfMultipleValidContextValidator::validate, OneOfMultipleValidContextValidator::iter_errors, serde_json::json!({"oneOf": [{}, {"anyOf": [{"type": "integer"}, {"type": "string"}]}, {"type": "boolean"}]}), serde_json::json!("value") ; "one_of_multiple_valid_beside_nested_any_of")]
+#[test_case(OneOfDiscriminatorContextValidator::validate, OneOfDiscriminatorContextValidator::iter_errors, serde_json::json!({"$defs": {"circle": {"type": "object", "required": ["kind", "radius"], "properties": {"kind": {"const": "circle"}, "radius": {"type": "number"}}}, "square": {"type": "object", "required": ["kind", "side"], "properties": {"kind": {"const": "square"}, "side": {"type": "number"}}}}, "oneOf": [{"$ref": "#/$defs/circle"}, {"$ref": "#/$defs/square"}]}), serde_json::json!({"kind": "circle", "radius": "large"}) ; "one_of_discriminator")]
+#[test_case(OneOfDirectDiscriminatorContextValidator::validate, OneOfDirectDiscriminatorContextValidator::iter_errors, serde_json::json!({"oneOf": [{"type": "object", "required": ["kind", "radius"], "properties": {"kind": {"type": "string", "const": "circle", "minLength": 8}, "radius": {"type": "number"}}}, {"type": "object", "required": ["kind"], "properties": {"kind": {"const": "square"}}}]}), serde_json::json!({"kind": "circle", "radius": 1}) ; "one_of_direct_discriminator_keeps_non_implied_checks")]
+#[test_case(AnyOfDynamicRefContextValidator::validate, AnyOfDynamicRefContextValidator::iter_errors, serde_json::json!({"$defs": {"node": {"$dynamicAnchor": "node", "type": "integer"}}, "anyOf": [{"$dynamicRef": "#node"}, {"type": "string"}]}), serde_json::json!(false) ; "any_of_dynamic_ref")]
 // Errors of `anyOf` and `oneOf` branches are located in the resource of their keyword.
 #[test_case(AnyOfContextInResource::validate, AnyOfContextInResource::iter_errors, serde_json::json!({"$id": "http://example.com/root", "anyOf": [{"maxLength": 0}, {"minLength": 5}]}), serde_json::json!("ab") ; "any_of")]
 #[test_case(OneOfContextInResource::validate, OneOfContextInResource::iter_errors, serde_json::json!({"$id": "http://example.com/root", "oneOf": [{"maxLength": 0}, {"minLength": 5}]}), serde_json::json!("ab") ; "one_of")]
 #[test_case(OneOfMultipleValidContextInResource::validate, OneOfMultipleValidContextInResource::iter_errors, serde_json::json!({"$id": "http://example.com/root", "oneOf": [{"maxLength": 5}, {"minLength": 1}, {"maxLength": 0}]}), serde_json::json!("ab") ; "one_of_multiple_valid")]
 #[test_case(AnyOfContextInEmbeddedResource::validate, AnyOfContextInEmbeddedResource::iter_errors, serde_json::json!({"$id": "http://example.com/root", "items": {"$id": "http://example.com/item", "anyOf": [{"maxLength": 0}, {"minLength": 5}]}}), serde_json::json!(["ab"]) ; "any_of_in_embedded_resource")]
-fn test_error_context_locations_match_runtime(
+fn test_error_context_matches_runtime(
     validate: ValidateFn,
     iter_errors: IterErrorsFn,
     schema: serde_json::Value,
@@ -370,86 +342,6 @@ fn test_error_context_locations_match_runtime(
     );
     assert_iter_errors_parity(iter_errors(&instance), &runtime, &instance);
 }
-
-#[jsonschema::validator(
-    schema = r##"{"$defs":{"circle":{"type":"object","required":["kind","radius"],"properties":{"kind":{"const":"circle"},"radius":{"type":"number"}}},"square":{"type":"object","required":["kind","side"],"properties":{"kind":{"const":"square"},"side":{"type":"number"}}}},"oneOf":[{"$ref":"#/$defs/circle"},{"$ref":"#/$defs/square"}]}"##
-)]
-struct OneOfDiscriminatorContextValidator;
-
-#[test]
-fn test_one_of_discriminator_error_context_matches_runtime() {
-    let schema = serde_json::json!({
-        "$defs": {
-            "circle": {
-                "type": "object",
-                "required": ["kind", "radius"],
-                "properties": {"kind": {"const": "circle"}, "radius": {"type": "number"}}
-            },
-            "square": {
-                "type": "object",
-                "required": ["kind", "side"],
-                "properties": {"kind": {"const": "square"}, "side": {"type": "number"}}
-            }
-        },
-        "oneOf": [{"$ref": "#/$defs/circle"}, {"$ref": "#/$defs/square"}]
-    });
-    let instance = serde_json::json!({"kind": "circle", "radius": "large"});
-    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
-
-    assert_error_parity(
-        &OneOfDiscriminatorContextValidator::validate(&instance).expect_err("invalid instance"),
-        &runtime.validate(&instance).expect_err("invalid instance"),
-    );
-    assert_iter_errors_parity(
-        OneOfDiscriminatorContextValidator::iter_errors(&instance),
-        &runtime,
-        &instance,
-    );
-}
-
-#[jsonschema::validator(
-    schema = r#"{"oneOf":[{"type":"object","required":["kind","radius"],"properties":{"kind":{"type":"string","const":"circle","minLength":8},"radius":{"type":"number"}}},{"type":"object","required":["kind"],"properties":{"kind":{"const":"square"}}}]}"#
-)]
-struct OneOfDirectDiscriminatorContextValidator;
-
-#[test]
-fn test_one_of_direct_discriminator_keeps_non_implied_checks_and_context() {
-    let schema = serde_json::json!({
-        "oneOf": [
-            {
-                "type": "object",
-                "required": ["kind", "radius"],
-                "properties": {
-                    "kind": {"type": "string", "const": "circle", "minLength": 8},
-                    "radius": {"type": "number"}
-                }
-            },
-            {
-                "type": "object",
-                "required": ["kind"],
-                "properties": {"kind": {"const": "square"}}
-            }
-        ]
-    });
-    let instance = serde_json::json!({"kind": "circle", "radius": 1});
-    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
-
-    assert_error_parity(
-        &OneOfDirectDiscriminatorContextValidator::validate(&instance)
-            .expect_err("invalid instance"),
-        &runtime.validate(&instance).expect_err("invalid instance"),
-    );
-    assert_iter_errors_parity(
-        OneOfDirectDiscriminatorContextValidator::iter_errors(&instance),
-        &runtime,
-        &instance,
-    );
-}
-
-#[jsonschema::validator(
-    schema = r##"{"$defs":{"node":{"$dynamicAnchor":"node","type":"integer"}},"anyOf":[{"$dynamicRef":"#node"},{"type":"string"}]}"##
-)]
-struct AnyOfDynamicRefContextValidator;
 
 #[jsonschema::validator(
     schema = r##"{"$id":"own/","$ref":"item.json"}"##,
@@ -679,26 +571,6 @@ fn test_recursive_ref_through_definition_error_context_matches_runtime(
     );
     assert_iter_errors_parity(
         RecursiveRefThroughDefinitionContextValidator::iter_errors(&instance),
-        &runtime,
-        &instance,
-    );
-}
-
-#[test]
-fn test_any_of_dynamic_ref_error_context_matches_runtime() {
-    let schema = serde_json::json!({
-        "$defs": {"node": {"$dynamicAnchor": "node", "type": "integer"}},
-        "anyOf": [{"$dynamicRef": "#node"}, {"type": "string"}]
-    });
-    let instance = serde_json::json!(false);
-    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
-
-    assert_error_parity(
-        &AnyOfDynamicRefContextValidator::validate(&instance).expect_err("invalid instance"),
-        &runtime.validate(&instance).expect_err("invalid instance"),
-    );
-    assert_iter_errors_parity(
-        AnyOfDynamicRefContextValidator::iter_errors(&instance),
         &runtime,
         &instance,
     );
@@ -2827,9 +2699,9 @@ fn runtime_valid(schema: &serde_json::Value, instance: &serde_json::Value) -> bo
         .is_valid(instance)
 }
 
-fn build_runtime_with_resources(
+fn build_runtime_with_resources<'a>(
     schema: serde_json::Value,
-    resources: impl IntoIterator<Item = (&'static str, serde_json::Value)>,
+    resources: impl IntoIterator<Item = (&'a str, serde_json::Value)>,
 ) -> jsonschema::Validator {
     let resources: Vec<_> = resources.into_iter().collect();
     let mut builder = jsonschema::Registry::new();
@@ -2841,6 +2713,36 @@ fn build_runtime_with_resources(
         .with_registry(&registry)
         .build(&schema)
         .expect("schema should build with custom vocabulary resources")
+}
+
+// Runtime validator for `schema` whose `$schema` is `json-schema:///meta/no-<disabled>`: Draft
+// 2020-12 with the `disabled` vocabulary set to `false`.
+fn build_runtime_without_vocabulary(
+    disabled: &str,
+    schema: serde_json::Value,
+) -> jsonschema::Validator {
+    let uri = format!("json-schema:///meta/no-{disabled}");
+    let vocabularies: serde_json::Map<_, _> = [
+        "core",
+        "applicator",
+        "validation",
+        "unevaluated",
+        "format-annotation",
+    ]
+    .into_iter()
+    .map(|name| {
+        (
+            format!("https://json-schema.org/draft/2020-12/vocab/{name}"),
+            serde_json::json!(name != disabled),
+        )
+    })
+    .collect();
+    let meta_schema = serde_json::json!({
+        "$id": uri,
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$vocabulary": vocabularies
+    });
+    build_runtime_with_resources(schema, [(uri.as_str(), meta_schema)])
 }
 
 #[jsonschema::validator(
@@ -6663,10 +6565,6 @@ fn test_dependencies_affect_unevaluated_properties_like_runtime(
         DependenciesUnevaluatedPropertiesValidator::is_valid(&instance),
         expected
     );
-    assert_eq!(
-        DependenciesUnevaluatedPropertiesValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
-    );
 }
 
 #[test_case(jsonschema::Draft::Draft4, serde_json::json!(1), true ; "draft4_const_value")]
@@ -6790,38 +6688,20 @@ fn test_runtime_validator_draft_keyword_gating(
 ; "non_string_still_valid_when_validation_vocab_disabled"
 )]
 fn test_validation_vocabulary_gating_parity(instance: serde_json::Value, expected: bool) {
-    let schema = serde_json::json!({
-        "$schema": "json-schema:///meta/no-validation",
-        "type": "string",
-        "minLength": 2,
-        "enum": ["ab"]
-    });
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-validation",
-            serde_json::json!({
-                "$id": "json-schema:///meta/no-validation",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-                    "https://json-schema.org/draft/2020-12/vocab/validation": false,
-                    "https://json-schema.org/draft/2020-12/vocab/unevaluated": true,
-                    "https://json-schema.org/draft/2020-12/vocab/format-annotation": true
-                }
-            }),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "validation",
+        serde_json::json!({
+            "$schema": "json-schema:///meta/no-validation",
+            "type": "string",
+            "minLength": 2,
+            "enum": ["ab"]
+        }),
     );
 
     assert_eq!(runtime.is_valid(&instance), expected);
     assert_eq!(
         NoValidationVocabularyValidator::is_valid(&instance),
         expected
-    );
-    assert_eq!(
-        NoValidationVocabularyValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
     );
 }
 
@@ -6931,39 +6811,21 @@ fn test_declared_vocabulary_compiles() {
 ; "type_keyword_from_validation_vocab_still_applies"
 )]
 fn test_applicator_vocabulary_gating_parity(instance: serde_json::Value, expected: bool) {
-    let schema = serde_json::json!({
-        "$schema": "json-schema:///meta/no-applicator",
-        "type": "object",
-        "properties": {"a": {"type": "string"}},
-        "additionalProperties": false,
-        "allOf": [{"required": ["a"]}]
-    });
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-applicator",
-            serde_json::json!({
-                "$id": "json-schema:///meta/no-applicator",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": false,
-                    "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                    "https://json-schema.org/draft/2020-12/vocab/unevaluated": true,
-                    "https://json-schema.org/draft/2020-12/vocab/format-annotation": true
-                }
-            }),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "applicator",
+        serde_json::json!({
+            "$schema": "json-schema:///meta/no-applicator",
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "additionalProperties": false,
+            "allOf": [{"required": ["a"]}]
+        }),
     );
 
     assert_eq!(runtime.is_valid(&instance), expected);
     assert_eq!(
         NoApplicatorVocabularyValidator::is_valid(&instance),
         expected
-    );
-    assert_eq!(
-        NoApplicatorVocabularyValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
     );
 }
 
@@ -6978,38 +6840,20 @@ fn test_applicator_vocabulary_gating_parity(instance: serde_json::Value, expecte
 ; "properties_still_apply_with_applicator_vocab_enabled"
 )]
 fn test_unevaluated_vocabulary_gating_parity(instance: serde_json::Value, expected: bool) {
-    let schema = serde_json::json!({
-        "$schema": "json-schema:///meta/no-unevaluated",
-        "type": "object",
-        "properties": {"a": {"type": "string"}},
-        "unevaluatedProperties": false
-    });
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-unevaluated",
-            serde_json::json!({
-                "$id": "json-schema:///meta/no-unevaluated",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-                    "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                    "https://json-schema.org/draft/2020-12/vocab/unevaluated": false,
-                    "https://json-schema.org/draft/2020-12/vocab/format-annotation": true
-                }
-            }),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "unevaluated",
+        serde_json::json!({
+            "$schema": "json-schema:///meta/no-unevaluated",
+            "type": "object",
+            "properties": {"a": {"type": "string"}},
+            "unevaluatedProperties": false
+        }),
     );
 
     assert_eq!(runtime.is_valid(&instance), expected);
     assert_eq!(
         NoUnevaluatedVocabularyValidator::is_valid(&instance),
         expected
-    );
-    assert_eq!(
-        NoUnevaluatedVocabularyValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
     );
 }
 
@@ -7029,38 +6873,20 @@ fn test_unevaluated_vocabulary_gating_parity(instance: serde_json::Value, expect
 ; "type_still_enforced_with_validation_vocab_enabled"
 )]
 fn test_array_applicator_vocabulary_gating_parity(instance: serde_json::Value, expected: bool) {
-    let schema = serde_json::json!({
-        "$schema": "json-schema:///meta/no-applicator",
-        "type": "array",
-        "items": {"type": "string"},
-        "contains": {"type": "integer"}
-    });
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-applicator",
-            serde_json::json!({
-                "$id": "json-schema:///meta/no-applicator",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": false,
-                    "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                    "https://json-schema.org/draft/2020-12/vocab/unevaluated": true,
-                    "https://json-schema.org/draft/2020-12/vocab/format-annotation": true
-                }
-            }),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "applicator",
+        serde_json::json!({
+            "$schema": "json-schema:///meta/no-applicator",
+            "type": "array",
+            "items": {"type": "string"},
+            "contains": {"type": "integer"}
+        }),
     );
 
     assert_eq!(runtime.is_valid(&instance), expected);
     assert_eq!(
         NoApplicatorArrayVocabularyValidator::is_valid(&instance),
         expected
-    );
-    assert_eq!(
-        NoApplicatorArrayVocabularyValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
     );
 }
 
@@ -7075,38 +6901,20 @@ fn test_array_applicator_vocabulary_gating_parity(instance: serde_json::Value, e
 ; "prefix_items_still_applies_via_applicator_vocab"
 )]
 fn test_array_unevaluated_vocabulary_gating_parity(instance: serde_json::Value, expected: bool) {
-    let schema = serde_json::json!({
-        "$schema": "json-schema:///meta/no-unevaluated",
-        "type": "array",
-        "prefixItems": [{"type": "string"}],
-        "unevaluatedItems": false
-    });
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-unevaluated",
-            serde_json::json!({
-                "$id": "json-schema:///meta/no-unevaluated",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "$vocabulary": {
-                    "https://json-schema.org/draft/2020-12/vocab/core": true,
-                    "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-                    "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                    "https://json-schema.org/draft/2020-12/vocab/unevaluated": false,
-                    "https://json-schema.org/draft/2020-12/vocab/format-annotation": true
-                }
-            }),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "unevaluated",
+        serde_json::json!({
+            "$schema": "json-schema:///meta/no-unevaluated",
+            "type": "array",
+            "prefixItems": [{"type": "string"}],
+            "unevaluatedItems": false
+        }),
     );
 
     assert_eq!(runtime.is_valid(&instance), expected);
     assert_eq!(
         NoUnevaluatedArrayVocabularyValidator::is_valid(&instance),
         expected
-    );
-    assert_eq!(
-        NoUnevaluatedArrayVocabularyValidator::is_valid(&instance),
-        runtime.is_valid(&instance)
     );
 }
 
@@ -7895,11 +7703,6 @@ struct OneOfEnumTypedDiscriminator;
 #[test_case(serde_json::json!({"c":1}) ; "missing_tag")]
 fn one_of_enum_typed_discriminator_matches_runtime(instance: serde_json::Value) {
     let schema = serde_json::json!({"oneOf":[{"type":"object","required":["type"],"properties":{"type":{"type":"string","enum":["Point"]},"c":{"type":"number"}}},{"type":"object","required":["type"],"properties":{"type":{"type":"string","enum":["LineString","MultiLineString"]},"c":{"type":"string"}}}]});
-    assert_is_valid_parity(
-        &schema,
-        OneOfEnumTypedDiscriminator::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         OneOfEnumTypedDiscriminator::is_valid(&instance),
@@ -7919,11 +7722,6 @@ struct OneOfDiscriminatorAdditionalFalse;
 #[test_case(serde_json::json!({"tag":"p","data":5}) ; "second_branch_bad_value")]
 fn one_of_discriminator_additional_false_matches_runtime(instance: serde_json::Value) {
     let schema = serde_json::json!({"oneOf":[{"type":"object","required":["tag"],"additionalProperties":false,"properties":{"tag":{"const":"br"}}},{"type":"object","required":["tag"],"additionalProperties":false,"properties":{"tag":{"const":"p"},"data":{"type":"string"}}}]});
-    assert_is_valid_parity(
-        &schema,
-        OneOfDiscriminatorAdditionalFalse::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         OneOfDiscriminatorAdditionalFalse::is_valid(&instance),
@@ -7983,11 +7781,6 @@ struct OneOfOverlappingEnumTags;
 #[test_case(serde_json::json!({"k":"z"}) ; "unknown_tag")]
 fn one_of_overlapping_enum_tags_matches_runtime(instance: serde_json::Value) {
     let schema = serde_json::json!({"oneOf":[{"type":"object","required":["k"],"properties":{"k":{"enum":["a","b"]},"x":{"type":"string"}}},{"type":"object","required":["k"],"properties":{"k":{"enum":["b","c"]},"x":{"type":"number"}}}]});
-    assert_is_valid_parity(
-        &schema,
-        OneOfOverlappingEnumTags::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         OneOfOverlappingEnumTags::is_valid(&instance),
@@ -8581,12 +8374,9 @@ struct NoValidationVocabularyOneOf;
 #[test_case(serde_json::json!({"kind": "c"}) ; "unknown_value")]
 #[test_case(serde_json::json!({}) ; "no_discriminator")]
 fn test_one_of_without_validation_vocabulary_matches_runtime(instance: serde_json::Value) {
-    let runtime = build_runtime_with_resources(
+    let runtime = build_runtime_without_vocabulary(
+        "validation",
         serde_json::json!({"$schema": "json-schema:///meta/no-validation", "oneOf": [{"required": ["kind"], "properties": {"kind": {"const": "a"}}}, {"required": ["kind"], "properties": {"kind": {"const": "b"}}}]}),
-        [(
-            "json-schema:///meta/no-validation",
-            serde_json::json!({"$id": "json-schema:///meta/no-validation", "$schema": "https://json-schema.org/draft/2020-12/schema", "$vocabulary": {"https://json-schema.org/draft/2020-12/vocab/core": true, "https://json-schema.org/draft/2020-12/vocab/applicator": true, "https://json-schema.org/draft/2020-12/vocab/validation": false, "https://json-schema.org/draft/2020-12/vocab/unevaluated": true, "https://json-schema.org/draft/2020-12/vocab/format-annotation": true}}),
-        )],
     );
     assert_eq!(
         NoValidationVocabularyOneOf::is_valid(&instance),
@@ -8793,13 +8583,9 @@ struct NoValidationVocabAllFamilies;
 #[test_case(serde_json::json!([]) ; "array")]
 #[test_case(serde_json::json!({}) ; "object")]
 fn test_no_validation_vocabulary_drops_all_keyword_families(instance: serde_json::Value) {
-    let schema = serde_json::json!({"$schema":"json-schema:///meta/no-validation","type":["number","string","array","object"],"minimum":5,"minLength":2,"minItems":1,"required":["x"],"multipleOf":2});
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-validation",
-            serde_json::json!({"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "validation",
+        serde_json::json!({"$schema":"json-schema:///meta/no-validation","type":["number","string","array","object"],"minimum":5,"minLength":2,"minItems":1,"required":["x"],"multipleOf":2}),
     );
     // Validation vocab off -> no constraints enforced -> everything valid, codegen == runtime.
     assert!(NoValidationVocabAllFamilies::is_valid(&instance));
@@ -8822,13 +8608,9 @@ struct NoValidationVocabArrayApplicator;
 #[test_case(serde_json::json!([]) ; "contains_unsatisfied")]
 #[test_case(serde_json::json!([1, 2]) ; "contains_satisfied")]
 fn test_no_validation_vocab_array_applicator(instance: serde_json::Value) {
-    let schema = serde_json::json!({"$schema":"json-schema:///meta/no-validation","type":"array","contains":{},"minItems":5});
-    let runtime = build_runtime_with_resources(
-        schema,
-        [(
-            "json-schema:///meta/no-validation",
-            serde_json::json!({"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":false,"https://json-schema.org/draft/2020-12/vocab/unevaluated":true,"https://json-schema.org/draft/2020-12/vocab/format-annotation":true}}),
-        )],
+    let runtime = build_runtime_without_vocabulary(
+        "validation",
+        serde_json::json!({"$schema":"json-schema:///meta/no-validation","type":"array","contains":{},"minItems":5}),
     );
     assert_eq!(
         NoValidationVocabArrayApplicator::is_valid(&instance),
@@ -9135,11 +8917,6 @@ struct OneOfVacuousRefBranches;
 #[test_case(serde_json::json!([1]) ; "array_matches_both_vacuously")]
 fn test_one_of_vacuous_ref_branches(instance: serde_json::Value) {
     let schema = serde_json::json!({"$schema":"http://json-schema.org/draft-06/schema#","definitions":{"a":{"properties":{"resourceType":{"const":"A"},"x":{"type":"integer"}},"required":["resourceType"],"additionalProperties":false},"b":{"properties":{"resourceType":{"const":"B"},"y":{"type":"string"}},"required":["resourceType"],"additionalProperties":false}},"oneOf":[{"$ref":"#/definitions/a"},{"$ref":"#/definitions/b"}]});
-    assert_is_valid_parity(
-        &schema,
-        OneOfVacuousRefBranches::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         OneOfVacuousRefBranches::is_valid(&instance),
@@ -9161,11 +8938,6 @@ struct OneOfVacuousInlineBranches;
 #[test_case(serde_json::json!(null) ; "null_matches_both_vacuously")]
 fn test_one_of_vacuous_inline_branches(instance: serde_json::Value) {
     let schema = serde_json::json!({"oneOf":[{"properties":{"k":{"const":"a"},"x":{"type":"integer"}},"required":["k"],"additionalProperties":false},{"properties":{"k":{"const":"b"}},"required":["k"],"additionalProperties":false}]});
-    assert_is_valid_parity(
-        &schema,
-        OneOfVacuousInlineBranches::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         OneOfVacuousInlineBranches::is_valid(&instance),
@@ -9297,11 +9069,6 @@ struct RequiredFusedIntoProperties;
 #[test_case(serde_json::json!("text") ; "non_object")]
 fn test_required_fused_into_properties(instance: serde_json::Value) {
     let schema = serde_json::json!({"type":"object","required":["a","b"],"properties":{"a":{"type":"string"}}});
-    assert_is_valid_parity(
-        &schema,
-        RequiredFusedIntoProperties::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         RequiredFusedIntoProperties::is_valid(&instance),
@@ -9320,11 +9087,6 @@ struct RequiredFusedWithAdditionalFalse;
 #[test_case(serde_json::json!({"a":"x","b":1,"extra":true}) ; "additional_rejected")]
 fn test_required_fused_with_additional_false(instance: serde_json::Value) {
     let schema = serde_json::json!({"type":"object","required":["a","b"],"properties":{"a":{"type":"string"},"b":{"type":"integer"}},"additionalProperties":false});
-    assert_is_valid_parity(
-        &schema,
-        RequiredFusedWithAdditionalFalse::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         RequiredFusedWithAdditionalFalse::is_valid(&instance),
@@ -9380,11 +9142,6 @@ struct PropertyNamesRefStringOnly;
 #[test_case(serde_json::json!("text") ; "non_object")]
 fn test_property_names_ref_string_only(instance: serde_json::Value) {
     let schema = serde_json::json!({"$defs":{"s":{"type":"string","format":"uri"}},"type":"object","propertyNames":{"$ref":"#/$defs/s"}});
-    assert_is_valid_parity(
-        &schema,
-        PropertyNamesRefStringOnly::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         PropertyNamesRefStringOnly::is_valid(&instance),
@@ -9404,11 +9161,6 @@ struct PropertyNamesRefPattern;
 #[test_case(serde_json::json!({}) ; "empty_object")]
 fn test_property_names_ref_pattern(instance: serde_json::Value) {
     let schema = serde_json::json!({"$defs":{"s":{"type":"string","pattern":"^a"}},"type":"object","propertyNames":{"$ref":"#/$defs/s"}});
-    assert_is_valid_parity(
-        &schema,
-        PropertyNamesRefPattern::is_valid(&instance),
-        &instance,
-    );
     assert_validate_parity_for(
         &schema,
         PropertyNamesRefPattern::is_valid(&instance),
