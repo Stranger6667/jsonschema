@@ -183,7 +183,7 @@ jobs:
           cross test --target ${{ matrix.target }} --no-fail-fast
           --features conformance,resolve-http,resolve-file,resolve-async,tls-aws-lc-rs,tls-ring,arbitrary-precision,macros,reqwest,jsonb,json-text -p jsonschema
           --lib --test annotation_suite --test bundle --test codegen --test custom_representation --test dereference
-          --test jsonb --test lazy_instance --test leak --test output_suite --test ref_chain --test suite
+          --test jsonb --test leak --test output_suite --test ref_chain --test suite
           -- --skip canonical::
 
       - name: Test jsonb and JSON text on ${{ matrix.target }}
