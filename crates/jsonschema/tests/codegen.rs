@@ -10298,6 +10298,19 @@ struct EvaluateContainsBoundsCrossed;
 #[jsonschema::validator(schema = r#"{"contains": {"type": "integer"}, "maxContains": 1}"#, draft = Draft202012)]
 struct EvaluateContainsMax;
 
+#[test_case(serde_json::json!([]); "empty array")]
+#[test_case(serde_json::json!(["a"]); "no match")]
+#[test_case(serde_json::json!([1, 2]); "too many matches")]
+fn test_contains_beside_max_contains_validate_parity(instance: serde_json::Value) {
+    let schema = serde_json::json!({"contains": {"type": "integer"}, "maxContains": 1});
+    assert_validate_parity_for(
+        &schema,
+        EvaluateContainsMax::is_valid(&instance),
+        EvaluateContainsMax::validate(&instance),
+        &instance,
+    );
+}
+
 #[jsonschema::validator(schema = r#"{"contains": {"const": 1}, "minContains": 0}"#, draft = Draft202012)]
 struct EvaluateContainsMinZero;
 

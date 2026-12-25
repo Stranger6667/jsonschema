@@ -92,11 +92,6 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
             ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             "minContains" | "maxContains",
         ) => Some("undecided: `minContains` and `maxContains` have no unit of their own"),
-        (ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput, "contains")
-            if has("maxContains") =>
-        {
-            Some("an array without a match for `contains` is reported at `maxContains`")
-        }
         (ProblemKind::OnlyInOneOutput, "falseSchema")
             if problem.schema["propertyNames"] == json!(false) =>
         {
