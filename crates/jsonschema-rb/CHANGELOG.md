@@ -74,6 +74,7 @@
 - `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
 - Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
+- Canonicalization of a schema whose custom meta-schema is in the registry and has the vocabularies of its draft, which kept the document `Raw`.
 - Other Ruby threads stopping while `JSONSchema::Meta.valid?` and `JSONSchema::Meta.validate!` fetch a custom meta-schema.
 - `validator_at` and `meta` reading the wrong resource, or failing to find one, when a schema is named by the URI of its own relative `$id`.
 - `CanonicalSchema#subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.

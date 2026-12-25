@@ -217,7 +217,7 @@ fn reaching(referrers: &Referrers, targets: AHashSet<Arc<str>>) -> AHashSet<Arc<
 
 /// Parse a document into structural IR when every construct is modeled; `Ok((None, _))` keeps it
 /// `Raw`. Keywords the draft does not define are annotations the validator ignores, so they never
-/// block modeling - except an unknown `$schema`, whose dialect semantics are unknowable.
+/// block modeling - except a `$schema` below the root that names no known draft.
 ///
 /// Reuses the bodies `seed` holds and hands back the seed this parse leaves behind, for the reads
 /// of the same document that follow. The bodies come from a read a caller asked for rather than
@@ -624,7 +624,7 @@ fn parse_once<'a>(
     let parsed = if matches!(scope.draft(), Draft::Unknown) && scope.reads_another_draft() {
         None
     } else {
-        parse_to_end(value, true, ctx, &scope, &mut state)?
+        parse_to_end(value, ctx, &scope, &mut state)?
     };
     // An intermediate intersection the IR cannot express exactly may have produced nodes, so
     // discard the whole document rather than just that pairing site. An `allOf` outgrowing what the
@@ -1098,7 +1098,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
         let declined = ctx.enter_rewritten();
         let (parsed, inexact) = ctx.probe(|| {
             let scope = scope.descend_into(part)?;
-            parse_to_end(part, false, ctx, &scope, self)
+            parse_to_end(part, ctx, &scope, self)
         });
         ctx.leave_rewritten(declined);
         match parsed {
@@ -1221,19 +1221,13 @@ const SPECIALIZATION_COMPONENT: &percent_encoding::AsciiSet =
 /// is parsed, so neither nesting nor a chain of references deepens the call stack.
 fn parse_to_end<'a>(
     value: &Value,
-    is_root: bool,
     ctx: &CanonicalizationContext,
     scope: &Scope<'a>,
     state: &mut ParseState<'a, '_>,
 ) -> Result<Option<Schema>, CanonicalizationError> {
     let written = WrittenSchemas::default();
     let mut written_end = written.end();
-    let mut pending = vec![PendingSchema::new(
-        value,
-        is_root,
-        scope.clone(),
-        Recorded::ByCaller,
-    )];
+    let mut pending = vec![PendingSchema::new(value, scope.clone(), Recorded::ByCaller)];
     let mut parsed = None;
     loop {
         let current = pending
@@ -1379,9 +1373,9 @@ impl<'a> Scope<'a> {
     }
 
     /// The scope of `value`, a subschema of the node this one is at. Its own `$schema` names the
-    /// draft it is read under.
+    /// draft it is read under, a custom meta-schema the draft it builds on.
     fn descend_into(&self, value: &Value) -> Result<Self, CanonicalizationError> {
-        let draft = self.draft().detect(value);
+        let draft = self.resolver.detect_draft(self.draft(), value);
         let resolver = self
             .resolver
             .descend_into(draft.create_resource_ref(value))?;
@@ -1400,7 +1394,7 @@ impl<'a> Scope<'a> {
     /// The scope of `value`, a schema applied at the node this one is at, or `None` where it is
     /// written in another draft: what is read off it would be said in this node's terms.
     fn in_subresource(&self, value: &Value) -> Result<Option<Self>, CanonicalizationError> {
-        if self.draft().detect(value) != self.draft() {
+        if self.resolver.detect_draft(self.draft(), value) != self.draft() {
             return Ok(None);
         }
         let resolver = self
@@ -1513,7 +1507,6 @@ enum Recorded {
 /// A schema being parsed, with how far its parse has come.
 struct PendingSchema<'v, 'a> {
     value: &'v Value,
-    is_root: bool,
     /// The base URI of the resource holding `value`.
     scope: Scope<'a>,
     recorded: Recorded,
@@ -1773,7 +1766,6 @@ impl<'v> Keywords<'v> {
     fn read<'a: 'v>(
         &mut self,
         parsed: Option<Parsed>,
-        is_root: bool,
         scope: &Scope<'a>,
         ctx: &CanonicalizationContext,
         state: &mut ParseState<'a, '_>,
@@ -1992,13 +1984,7 @@ impl<'v> Keywords<'v> {
                 break;
             };
             match (key.as_str(), entry) {
-                ("$schema", Value::String(uri)) => {
-                    let declared = Draft::from_schema_uri(uri);
-                    // An unknown dialect has unknowable semantics.
-                    if matches!(declared, Draft::Unknown) || (!is_root && declared != scope.draft())
-                    {
-                        return Ok(Some(Step::Done(None)));
-                    }
+                ("$schema", Value::String(_)) => {
                     state.facts.reads_another_draft |= scope.reads_another_draft();
                     state.facts.reads_draft4_under_a_later_draft |=
                         scope.is_draft4_under_a_later_document();
@@ -2741,12 +2727,16 @@ fn boolean_schema(accepts: bool, state: &mut ParseState<'_, '_>) -> Schema {
 }
 
 /// Whether reading the schema object `map` starts with its keywords: it has no reference, no
-/// `unevaluated*` keyword and no `allOf` of conditionals pinning a key, which is rewritten first.
+/// `unevaluated*` keyword, no `allOf` of conditionals pinning a key, which is rewritten first, and
+/// no custom meta-schema, whose vocabularies are checked first.
 fn starts_with_keywords(map: &Map<String, Value>) -> bool {
     map.iter().all(|(key, value)| match key.as_str() {
         "$ref" | "$dynamicRef" | "$recursiveRef" | "unevaluatedProperties" | "unevaluatedItems" => {
             false
         }
+        "$schema" => value
+            .as_str()
+            .is_none_or(|uri| !matches!(Draft::from_schema_uri(uri), Draft::Unknown)),
         "allOf" => !value
             .as_array()
             .is_some_and(|branches| branches.iter().any(|branch| pinned_case(branch).is_some())),
@@ -2784,13 +2774,12 @@ fn subschema<'v, 'a: 'v>(
             let recording = state.recording == Recording::Record;
             let keep = recording && std::mem::take(&mut state.keep_next_parts);
             let mut keywords = Keywords::new(map);
-            match keywords.read(None, false, &scope, ctx, state, written, call_stack_levels)? {
+            match keywords.read(None, &scope, ctx, state, written, call_stack_levels)? {
                 None => keywords.combine(value, keep, &scope, ctx, state),
                 Some(Step::Done(parsed)) => parsed,
                 Some(step @ (Step::Parse(_) | Step::ParseBelow(_))) => {
                     let waiting = PendingSchema {
                         value,
-                        is_root: false,
                         scope,
                         recorded: Recorded::AsSubschema,
                         keep,
@@ -2821,7 +2810,6 @@ fn subschema<'v, 'a: 'v>(
         ) => {
             return Ok(Subschema::Waits(Step::Parse(PendingSchema::new(
                 value,
-                false,
                 scope,
                 Recorded::AsSubschema,
             ))))
@@ -2835,10 +2823,9 @@ fn subschema<'v, 'a: 'v>(
 }
 
 impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
-    fn new(value: &'v Value, is_root: bool, scope: Scope<'a>, recorded: Recorded) -> Self {
+    fn new(value: &'v Value, scope: Scope<'a>, recorded: Recorded) -> Self {
         Self {
             value,
-            is_root,
             scope,
             recorded,
             keep: false,
@@ -2968,15 +2955,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         // On the call stack until a subschema makes this schema wait.
         let mut keywords = Keywords::new(map);
         Ok(
-            match keywords.read(
-                None,
-                self.is_root,
-                &self.scope,
-                ctx,
-                state,
-                written,
-                call_stack_levels,
-            )? {
+            match keywords.read(None, &self.scope, ctx, state, written, call_stack_levels)? {
                 Some(step @ (Step::Parse(_) | Step::ParseBelow(_))) => {
                     self.stage = Stage::Keywords(Box::new(keywords));
                     step
@@ -3023,7 +3002,6 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         Step::Parse(PendingSchema::new(
             rewritten,
-            self.is_root,
             self.scope.clone(),
             Recorded::ByCaller,
         ))
@@ -3136,7 +3114,6 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                     references.awaited = Some(AwaitedDefinition { key, target });
                     return Ok(Step::Parse(PendingSchema::new(
                         target,
-                        false,
                         scope,
                         Recorded::ByCaller,
                     )));
@@ -3178,7 +3155,6 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         Ok(Step::Parse(PendingSchema::new(
             siblings,
-            self.is_root,
             scope,
             Recorded::AsSubschema,
         )))
@@ -3228,15 +3204,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         let Stage::Keywords(keywords) = &mut self.stage else {
             unreachable!("only a schema reading its keywords gets here")
         };
-        if let Some(step) = keywords.read(
-            parsed,
-            self.is_root,
-            &self.scope,
-            ctx,
-            state,
-            written,
-            call_stack_levels,
-        )? {
+        if let Some(step) =
+            keywords.read(parsed, &self.scope, ctx, state, written, call_stack_levels)?
+        {
             return Ok(step);
         }
         let Stage::Keywords(keywords) = std::mem::replace(&mut self.stage, Stage::Finished) else {
