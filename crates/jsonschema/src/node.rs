@@ -1,7 +1,7 @@
 use crate::{
     compiler::{Context, DeferredAbsoluteLocation},
     evaluation::{Annotations, ChildList, EvaluationNode, InstancePosition},
-    keywords::{items::AbsorbedKeywords, BoxedValidator, BuiltinKeyword, Keyword},
+    keywords::{items::ArrayShapeKeywords, BoxedValidator, BuiltinKeyword, Keyword},
     paths::{LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
     validator::{EvaluationResult, MemoKey, MemoScope, Validate, ValidationContext},
@@ -206,7 +206,7 @@ struct KeywordValidators<F: Json> {
 
 /// Keywords without an entry in `validators`, which `evaluate` reports with their own units.
 struct UnlistedKeywords<F: Json> {
-    absorbed: Option<AbsorbedUnits>,
+    array_shape_units: Option<ArrayShapeUnits>,
     /// In priority order.
     evaluate_only: Vec<EvaluateOnlyKeyword<F>>,
 }
@@ -221,8 +221,8 @@ struct EvaluateOnlyKeyword<F: Json> {
 
 /// Keywords a fused validator checks on its own. `evaluate` reports them as their own units, so
 /// the output lists the same units as without the fusion.
-struct AbsorbedUnits {
-    keywords: Arc<AbsorbedKeywords>,
+struct ArrayShapeUnits {
+    keywords: Arc<ArrayShapeKeywords>,
     /// How many of the node's validators run before `minItems` and `maxItems`; `type` runs first.
     counts_at: usize,
 }
@@ -337,11 +337,11 @@ impl KeywordMetadata {
 impl<F: Json> UnlistedKeywords<F> {
     /// Places the keywords among the sorted `validators`; `None` without any.
     fn new(
-        absorbed: Option<Arc<AbsorbedKeywords>>,
+        array_shape_keywords: Option<Arc<ArrayShapeKeywords>>,
         mut evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
         validators: &[(Keyword, BoxedValidator<F>)],
     ) -> Option<Box<Self>> {
-        if absorbed.is_none() && evaluate_only.is_empty() {
+        if array_shape_keywords.is_none() && evaluate_only.is_empty() {
             return None;
         }
         let position = |keyword: &Keyword| {
@@ -352,7 +352,7 @@ impl<F: Json> UnlistedKeywords<F> {
         };
         evaluate_only.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
         Some(Box::new(UnlistedKeywords {
-            absorbed: absorbed.map(|keywords| AbsorbedUnits {
+            array_shape_units: array_shape_keywords.map(|keywords| ArrayShapeUnits {
                 keywords,
                 // Nothing sorts between `minItems` and `maxItems`, and nothing before `type`.
                 counts_at: position(&BuiltinKeyword::MinItems.into()),
@@ -1050,12 +1050,12 @@ impl<F: Json> SchemaNode<F> {
         }
     }
 
-    /// `absorbed` holds the keywords a fused validator in `validators` checks on its own, and
-    /// `evaluate_only` those that accept every instance.
+    /// `array_shape_keywords` holds the keywords a fused validator in `validators` checks on its
+    /// own, and `evaluate_only` those that accept every instance.
     pub(crate) fn from_keywords<V>(
         ctx: &Context<'_, F>,
         mut validators: V,
-        absorbed: Option<Arc<AbsorbedKeywords>>,
+        array_shape_keywords: Option<Arc<ArrayShapeKeywords>>,
         evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
         unmatched_keywords: Option<Annotations>,
     ) -> SchemaNode<F>
@@ -1068,7 +1068,7 @@ impl<F: Json> SchemaNode<F> {
         // This enables "fail fast" by running cheap validators (type, const)
         // before expensive ones (allOf, $ref).
         sorted.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
-        let unlisted = UnlistedKeywords::new(absorbed, evaluate_only, sorted);
+        let unlisted = UnlistedKeywords::new(array_shape_keywords, evaluate_only, sorted);
         let count = sorted.len();
 
         let mut metadata = Vec::with_capacity(count);
@@ -1268,9 +1268,9 @@ impl<F: Json> SchemaNode<F> {
         };
         let mut children = ChildList::default();
         let mut start = 0;
-        if let Some(absorbed) = &unlisted.absorbed {
+        if let Some(array_shape_units) = &unlisted.array_shape_units {
             let count = instance.as_array().map(|array| array.len() as u64);
-            let node = absorbed.keywords.evaluate_type::<F>(
+            let node = array_shape_units.keywords.evaluate_type::<F>(
                 instance,
                 count.is_some(),
                 instance_loc,
@@ -1283,11 +1283,11 @@ impl<F: Json> SchemaNode<F> {
                 location,
                 instance_loc,
                 tracker,
-                parts(0..absorbed.counts_at),
+                parts(0..array_shape_units.counts_at),
                 &mut children,
                 ctx,
             );
-            absorbed.keywords.evaluate_counts::<F>(
+            array_shape_units.keywords.evaluate_counts::<F>(
                 instance,
                 count,
                 instance_loc,
@@ -1295,7 +1295,7 @@ impl<F: Json> SchemaNode<F> {
                 ctx,
                 &mut children,
             );
-            start = absorbed.counts_at;
+            start = array_shape_units.counts_at;
         }
         // Each sorts after `maxItems`
         for keyword in &unlisted.evaluate_only {

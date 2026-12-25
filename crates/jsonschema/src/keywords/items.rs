@@ -643,25 +643,25 @@ pub(crate) struct ArrayShapeValidator<F: Json = SerdeJson> {
     /// `maxItems`, or `u64::MAX` without one.
     max_items: u64,
     /// Shared with the schema node, which reports these keywords as their own output units.
-    absorbed: Arc<AbsorbedKeywords>,
+    array_shape_keywords: Arc<ArrayShapeKeywords>,
 }
 
 /// `type`, `minItems` and `maxItems` beside a fused `items`, with the locations their errors and
 /// output units report.
-pub(crate) struct AbsorbedKeywords {
+pub(crate) struct ArrayShapeKeywords {
     type_: SchemaSite,
     min_items: Option<CountConstraint>,
     max_items: Option<CountConstraint>,
 }
 
 impl ArrayShapeValidator {
-    /// Also returns the absorbed keywords, which the schema node reports as their own units.
+    /// Also returns the keywords beside `items`, which the schema node reports as their own units.
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         parent: &'a Map<String, Value>,
         items: &'a Value,
-    ) -> Result<(BoxedValidator<F>, Arc<AbsorbedKeywords>), ValidationError<'a>> {
+    ) -> Result<(BoxedValidator<F>, Arc<ArrayShapeKeywords>), ValidationError<'a>> {
         let items = FusedItems::compile(ctx, items)?;
         let constraint = |key: &str| -> Option<CountConstraint> {
             Some(CountConstraint {
@@ -669,22 +669,28 @@ impl ArrayShapeValidator {
                 site: SchemaSite::new(ctx, ctx.location().join(key)),
             })
         };
-        let absorbed = Arc::new(AbsorbedKeywords {
+        let array_shape_keywords = Arc::new(ArrayShapeKeywords {
             type_: SchemaSite::new(ctx, ctx.location().join("type")),
             min_items: constraint("minItems"),
             max_items: constraint("maxItems"),
         });
         let validator = Box::new(ArrayShapeValidator {
             items,
-            min_items: absorbed.min_items.as_ref().map_or(0, |c| c.limit),
-            max_items: absorbed.max_items.as_ref().map_or(u64::MAX, |c| c.limit),
-            absorbed: Arc::clone(&absorbed),
+            min_items: array_shape_keywords
+                .min_items
+                .as_ref()
+                .map_or(0, |c| c.limit),
+            max_items: array_shape_keywords
+                .max_items
+                .as_ref()
+                .map_or(u64::MAX, |c| c.limit),
+            array_shape_keywords: Arc::clone(&array_shape_keywords),
         });
-        Ok((validator, absorbed))
+        Ok((validator, array_shape_keywords))
     }
 }
 
-impl AbsorbedKeywords {
+impl ArrayShapeKeywords {
     #[cold]
     #[inline(never)]
     fn type_error<'i, F: Json>(
@@ -844,17 +850,19 @@ impl<F: Json> Validate<F> for ArrayShapeValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         let Some(array) = instance.as_array() else {
-            return Err(self.absorbed.type_error::<F>(instance, location, tracker));
+            return Err(self
+                .array_shape_keywords
+                .type_error::<F>(instance, location, tracker));
         };
         let count = array.len() as u64;
         if count < self.min_items {
             return Err(self
-                .absorbed
+                .array_shape_keywords
                 .min_items_error::<F>(instance, location, tracker));
         }
         if count > self.max_items {
             return Err(self
-                .absorbed
+                .array_shape_keywords
                 .max_items_error::<F>(instance, location, tracker));
         }
         match &self.items {
@@ -883,19 +891,22 @@ impl<F: Json> Validate<F> for ArrayShapeValidator<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         let Some(array) = instance.as_array() else {
-            errors.push(self.absorbed.type_error::<F>(instance, location, tracker));
+            errors.push(
+                self.array_shape_keywords
+                    .type_error::<F>(instance, location, tracker),
+            );
             return;
         };
         let count = array.len() as u64;
         if count < self.min_items {
             errors.push(
-                self.absorbed
+                self.array_shape_keywords
                     .min_items_error::<F>(instance, location, tracker),
             );
         }
         if count > self.max_items {
             errors.push(
-                self.absorbed
+                self.array_shape_keywords
                     .max_items_error::<F>(instance, location, tracker),
             );
         }
@@ -915,7 +926,7 @@ impl<F: Json> Validate<F> for ArrayShapeValidator<F> {
         }
     }
 
-    /// Evaluates `items` alone: the schema node reports the [`AbsorbedKeywords`] as their own
+    /// Evaluates `items` alone: the schema node reports the [`ArrayShapeKeywords`] as their own
     /// units, as they would be without the fusion.
     fn evaluate(
         &self,
@@ -1434,7 +1445,7 @@ mod tests {
         tests_util::assert_validity_with_draft4(&schema, instance, expected);
     }
 
-    // Absorbed keywords keep their own schema location in errors.
+    // `type`, `minItems` and `maxItems` keep their own schema location in errors.
     #[test_case(&json!({"type": "array", "items": {"type": "number"}}), &json!("x"), "/type"; "type location")]
     #[test_case(&json!({"type": "array", "minItems": 2, "items": {"type": "number"}}), &json!([1]), "/minItems"; "min location")]
     #[test_case(&json!({"type": "array", "maxItems": 1, "items": {"type": "number"}}), &json!([1, 2]), "/maxItems"; "max location")]

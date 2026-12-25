@@ -220,7 +220,7 @@ struct EvaluatedTarget<T> {
     validators: T,
     round: usize,
     /// Whether they reach no node still compiling and no deferred target.
-    settled: bool,
+    is_final: bool,
 }
 
 /// Identifies a `$ref` target: its address and its JSON Pointer from the root of the document the
@@ -379,7 +379,7 @@ impl<F: Json> Clone for InProgressTarget<F> {
 struct CachedNode<F: Json> {
     node: SchemaNode<F>,
     round: usize,
-    settled: bool,
+    is_final: bool,
     /// The node in the [`Recording`].
     recorded: MemoNode,
 }
@@ -389,7 +389,7 @@ impl<F: Json> Clone for CachedNode<F> {
         CachedNode {
             node: self.node.clone(),
             round: self.round,
-            settled: self.settled,
+            is_final: self.is_final,
             recorded: self.recorded,
         }
     }
@@ -406,7 +406,7 @@ pub(crate) enum CachedTarget<F: Json> {
 pub(crate) enum TargetNode<F: Json> {
     /// Compiled in the current round, or final.
     Owned(SchemaNode<F>),
-    /// An unsettled node from an earlier round; the tree owns it.
+    /// A node from an earlier round that is not final; the tree owns it.
     Shared(SchemaNode<F>),
 }
 
@@ -462,7 +462,7 @@ struct SharedContextState<'a, F: Json = SerdeJson> {
     deferred_targets: RefCell<VecDeque<DeferredTarget<'a, F>>>,
     round: Cell<usize>,
     /// The node compiling now reaches a node not yet compiled or a deferred target.
-    reaches_unsettled: Cell<bool>,
+    reaches_uncompiled: Cell<bool>,
     /// A compiled node was reached again, through the target or the location cache. Without
     /// that, no validation reaches one node twice on one instance.
     revisits: Cell<bool>,
@@ -541,7 +541,7 @@ impl<F: Json> SharedContextState<'_, F> {
             deferred_items_targets: RefCell::new(Vec::new()),
             deferred_targets: RefCell::new(VecDeque::new()),
             round: Cell::new(0),
-            reaches_unsettled: Cell::new(false),
+            reaches_uncompiled: Cell::new(false),
             revisits: Cell::new(false),
             recording: RefCell::new(Recording::with_capacity(capacity)),
             replaced_nodes: RefCell::new(Vec::new()),
@@ -1011,34 +1011,34 @@ impl<'a, F: Json> Context<'a, F> {
         Ok((target, resolved))
     }
 
-    /// Record that the node compiling now reaches an unsettled node.
-    fn reach_unsettled(&self) {
-        self.shared.reaches_unsettled.set(true);
+    /// Record that the node compiling now reaches a node that is not final.
+    fn record_reaches_uncompiled(&self) {
+        self.shared.reaches_uncompiled.set(true);
     }
 
     /// Start tracking what a new node reaches; returns the state to pass to `finish_node`.
     fn start_node(&self) -> bool {
-        self.shared.reaches_unsettled.replace(false)
+        self.shared.reaches_uncompiled.replace(false)
     }
 
     /// Whether the node started with `outer` is final; the enclosing node reaches what it does.
     fn finish_node(&self, outer: bool) -> bool {
-        let reaches_unsettled = self.shared.reaches_unsettled.get();
+        let reaches_uncompiled = self.shared.reaches_uncompiled.get();
         self.shared
-            .reaches_unsettled
-            .set(outer || reaches_unsettled);
-        !reaches_unsettled
+            .reaches_uncompiled
+            .set(outer || reaches_uncompiled);
+        !reaches_uncompiled
     }
 
     /// Whether the node compiling now may own `cached`.
     fn may_own(&self, cached: &CachedNode<F>) -> bool {
-        cached.settled || cached.round == self.shared.round.get()
+        cached.is_final || cached.round == self.shared.round.get()
     }
 
     /// Record the edge to `cached` the caller is about to add.
     fn reuse(&self, cached: CachedNode<F>) -> TargetNode<F> {
-        if !cached.settled {
-            self.reach_unsettled();
+        if !cached.is_final {
+            self.record_reaches_uncompiled();
         }
         if self.may_own(&cached) {
             TargetNode::Owned(cached.node)
@@ -1079,7 +1079,7 @@ impl<'a, F: Json> Context<'a, F> {
     fn start_schema(&self) -> SchemaStart {
         let round = self.shared.round.get() + 1;
         self.shared.round.set(round);
-        self.shared.reaches_unsettled.set(false);
+        self.shared.reaches_uncompiled.set(false);
         *self.shared.cached_by_schema.borrow_mut() = Some(Vec::new());
         SchemaStart {
             round,
@@ -1211,11 +1211,12 @@ impl<'a, F: Json> Context<'a, F> {
             dynamic_scope: self.resolver.dynamic_scope(),
         };
         if let Some(target) = cache.borrow().get(&key) {
-            // Unsettled validators are owned only from their own round, as `may_own` requires
-            if target.settled || target.round == self.shared.round.get() {
+            // Validators that are not final are owned only from their own round, as `may_own`
+            // requires
+            if target.is_final || target.round == self.shared.round.get() {
                 // The node compiling now reaches what the target reaches
-                if !target.settled {
-                    self.reach_unsettled();
+                if !target.is_final {
+                    self.record_reaches_uncompiled();
                 }
                 return Ok(Arc::clone(&target.validators));
             }
@@ -1224,13 +1225,13 @@ impl<'a, F: Json> Context<'a, F> {
         let round = self.shared.round.get();
         self.shared.record_cached(|| cached(key.clone()));
         if self.shared.nested_evaluated_targets.get() >= MAX_NESTED_EVALUATED_TARGETS {
-            self.reach_unsettled();
+            self.record_reaches_uncompiled();
             cache.borrow_mut().insert(
                 key.clone(),
                 EvaluatedTarget {
                     validators: Arc::clone(&validators),
                     round,
-                    settled: false,
+                    is_final: false,
                 },
             );
             deferred.borrow_mut().push(DeferredEvaluatedTarget {
@@ -1245,14 +1246,14 @@ impl<'a, F: Json> Context<'a, F> {
         }
         let outer = self.start_node();
         let filled = self.fill_evaluated_target(fill, schema, &validators);
-        let settled = self.finish_node(outer);
+        let is_final = self.finish_node(outer);
         filled?;
         cache.borrow_mut().insert(
             key,
             EvaluatedTarget {
                 validators: Arc::clone(&validators),
                 round,
-                settled,
+                is_final,
             },
         );
         Ok(validators)
@@ -1333,11 +1334,11 @@ impl<'a, F: Json> Context<'a, F> {
             let outer = self.start_node();
             let filled =
                 context.fill_evaluated_target(target.fill, target.schema, &target.validators);
-            let settled = self.finish_node(outer);
+            let is_final = self.finish_node(outer);
             *pending.borrow_mut() = compiling;
             filled?;
             if let Some(entry) = cache.borrow_mut().get_mut(&target.key) {
-                entry.settled = settled;
+                entry.is_final = is_final;
             }
         }
     }
@@ -1464,7 +1465,7 @@ impl<'a, F: Json> Context<'a, F> {
     /// Validators found here are still compiling.
     fn reach_pending<T>(&self, pending: Option<T>) -> Option<T> {
         if pending.is_some() {
-            self.reach_unsettled();
+            self.record_reaches_uncompiled();
         }
         pending
     }
@@ -1546,7 +1547,7 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         identity: TargetIdentity,
         node: &SchemaNode<F>,
-        settled: bool,
+        is_final: bool,
         recorded: MemoNode,
     ) {
         self.shared
@@ -1561,7 +1562,7 @@ impl<'a, F: Json> Context<'a, F> {
             CachedNode {
                 node: node.clone(),
                 round: self.shared.round.get(),
-                settled,
+                is_final,
                 recorded,
             },
         );
@@ -1751,7 +1752,7 @@ impl<'a, F: Json> Context<'a, F> {
             }
             if let Some((node, recorded)) = self.in_progress_placeholder(identity, target) {
                 self.shared.revisits.set(true);
-                self.reach_unsettled();
+                self.record_reaches_uncompiled();
                 return Some((CachedTarget::Placeholder(node), recorded));
             }
         }
@@ -1790,7 +1791,7 @@ impl<'a, F: Json> Context<'a, F> {
         identity: TargetIdentity,
         keyword: EdgeKeyword,
     ) -> PendingSchemaNode<F> {
-        self.reach_unsettled();
+        self.record_reaches_uncompiled();
         let key = deferred_key(&resolved, &identity);
         let existing = self
             .shared
@@ -1995,7 +1996,7 @@ fn build_validator_with_registry<R, F: Json>(
     registry: &Registry<'_>,
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let base_uri = normalize_base_uri(registry, base_uri);
-    let draft = settled_draft(draft, registry, &base_uri)?;
+    let draft = root_draft(draft, registry, &base_uri)?;
     if check == MetaSchemaCheck::NeedsRegistry {
         validate_schema(draft, schema, config.validate_formats(), registry)?;
     }
@@ -2095,14 +2096,14 @@ pub(crate) fn normalize_base_uri(registry: &Registry<'_>, base_uri: &Uri<String>
     panic!("generated registry is missing root URI '{base_uri}'");
 }
 
-/// The identifier of the root schema, `None` until the draft that decides its keyword is settled.
+/// The identifier of the root schema, `None` until the draft that decides its keyword is known.
 pub(crate) fn root_id(resource: ResourceRef<'_>) -> Option<&str> {
     resource.id().filter(|_| resource.draft() != Draft::Unknown)
 }
 
-/// The draft of the root schema at `base_uri`. `registry` settles it when a custom meta-schema
+/// The draft of the root schema at `base_uri`. `registry` decides it when a custom meta-schema
 /// leaves `draft` unknown.
-pub(crate) fn settled_draft(
+pub(crate) fn root_draft(
     draft: Draft,
     registry: &Registry<'_>,
     base_uri: &Uri<String>,
@@ -2433,9 +2434,9 @@ fn compile_root<'a, F: Json>(
     let outer = ctx.start_node();
     let node =
         compile_with_internal(&mut ctx, resource, None, Incoming::Recorded(recorded))?.into_node();
-    let settled = ctx.finish_node(outer);
+    let is_final = ctx.finish_node(outer);
     placeholder.initialize(&node);
-    referenced.finish_root(identity, &node, settled, recorded);
+    referenced.finish_root(identity, &node, is_final, recorded);
     Ok(node)
 }
 
@@ -2489,13 +2490,13 @@ fn finish_compiling<F: Json>(
     key: NodeCacheKey,
     target: Option<(&TargetIdentity, PendingSchemaNode<F>)>,
     node: &SchemaNode<F>,
-    settled: bool,
+    is_final: bool,
     recorded: MemoNode,
 ) {
     let cached = CachedNode {
         node: node.clone(),
         round: ctx.shared.round.get(),
-        settled,
+        is_final,
         recorded,
     };
     if let Some((identity, placeholder)) = target {
@@ -2542,10 +2543,10 @@ fn compile_with_internal<'a, F: Json>(
     let outer = ctx.start_node();
     let target = identity.map(|identity| (identity, start_compiling(ctx, identity, recorded)));
     let node = compile_without_cache(ctx, resource);
-    let settled = ctx.finish_node(outer);
+    let is_final = ctx.finish_node(outer);
     ctx.shared.recording.borrow_mut().leave();
     let node = node?;
-    finish_compiling(ctx, key, target, &node, settled, recorded);
+    finish_compiling(ctx, key, target, &node, is_final, recorded);
     Ok(TargetNode::Owned(node))
 }
 
@@ -2591,7 +2592,7 @@ fn compile_without_cache<'a, F: Json>(
             let mut evaluate_only = Vec::new();
             let mut annotations = Map::new();
             let array_shape = keywords::items::array_shape_fusion(ctx, schema);
-            let mut absorbed = None;
+            let mut array_shape_keywords = None;
             for (keyword, value) in schema {
                 if array_shape {
                     match keyword.as_str() {
@@ -2602,7 +2603,7 @@ fn compile_without_cache<'a, F: Json>(
                                 keywords::items::ArrayShapeValidator::compile(ctx, schema, value)
                                     .map_err(ValidationError::to_owned)?;
                             validators.push((BuiltinKeyword::Items.into(), validator));
-                            absorbed = Some(keywords);
+                            array_shape_keywords = Some(keywords);
                             continue;
                         }
                         _ => {}
@@ -2643,7 +2644,7 @@ fn compile_without_cache<'a, F: Json>(
             Ok(SchemaNode::from_keywords(
                 ctx,
                 validators,
-                absorbed,
+                array_shape_keywords,
                 evaluate_only,
                 annotations,
             ))
@@ -2911,7 +2912,7 @@ fn build_validator_map_with_registry<R, F: Json>(
     registry: &Registry<'_>,
 ) -> Result<ValidatorMap<F>, ValidationError<'static>> {
     let base_uri = normalize_base_uri(registry, base_uri);
-    let draft = settled_draft(draft, registry, &base_uri)?;
+    let draft = root_draft(draft, registry, &base_uri)?;
     if check == MetaSchemaCheck::NeedsRegistry {
         validate_schema(draft, schema, config.validate_formats(), registry)?;
     }

@@ -2395,11 +2395,7 @@ mod tests {
         ];
         "properties and patterns with subschema"
     )]
-    fn absorbing_error_locations(
-        schema: &Value,
-        instance: &Value,
-        expected: &[(&str, &str, &str)],
-    ) {
+    fn fused_error_locations(schema: &Value, instance: &Value, expected: &[(&str, &str, &str)]) {
         tests_util::assert_error_locations(schema, instance, expected);
     }
 
