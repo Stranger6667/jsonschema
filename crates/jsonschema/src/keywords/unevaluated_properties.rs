@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     compiler,
-    evaluation::{ChildList, ErrorDescription},
+    evaluation::{Annotations, ChildList, ErrorDescription},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     properties::NameSet,
@@ -1498,6 +1498,8 @@ pub(crate) struct UnevaluatedPropertiesValidator<F: Json = SerdeJson> {
     validators: PropertyValidators<F>,
     /// The sibling `properties`, which `is_valid` checks in its own walk instead of `properties`.
     own: Option<SmallPropertiesValidator<F>>,
+    /// The subschema is `false`, which leaves no name to annotate.
+    closed: bool,
     /// Filled on first use: `$ref` targets are wired up only after compilation.
     contributions: OnceLock<Option<Contributions<F>>>,
     report_contributions: OnceLock<Option<Contributions<F>>>,
@@ -1601,6 +1603,7 @@ impl UnevaluatedPropertiesValidator {
             location: ctx.location().join("unevaluatedProperties"),
             validators,
             own,
+            closed: parent.get("unevaluatedProperties") == Some(&Value::Bool(false)),
             contributions: OnceLock::new(),
             report_contributions: OnceLock::new(),
         }))
@@ -1737,6 +1740,7 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         if let Some(object) = instance.as_object() {
             let evaluated = self.reported(instance, &object, location, tracker, ctx);
             let mut children = ChildList::default();
+            let mut names = Vec::new();
             let mut unevaluated = Vec::new();
             let mut invalid = false;
 
@@ -1755,6 +1759,9 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                         invalid = true;
                         unevaluated.push(property.as_ref().to_owned());
                     }
+                    if !self.closed {
+                        names.push(Value::String(property.as_ref().to_owned()));
+                    }
                     children.push(ctx.arena(), child);
                 }
             }
@@ -1772,15 +1779,16 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                 ));
             }
 
+            let annotations = (!self.closed).then(|| Annotations::new(Value::Array(names)));
             if invalid {
                 EvaluationResult::Invalid {
                     errors,
                     children,
-                    annotations: None,
+                    annotations,
                 }
             } else {
                 EvaluationResult::Valid {
-                    annotations: None,
+                    annotations,
                     children,
                 }
             }
@@ -1795,11 +1803,10 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    // unevaluatedProperties: true is a no-op
-    if let Some(true) = schema.as_bool() {
-        return None;
+    // Only `evaluate` runs `true`; the results the other methods keep don't depend on it
+    if *schema != Value::Bool(true) {
+        ctx.record_unevaluated();
     }
-    ctx.record_unevaluated();
     Some(UnevaluatedPropertiesValidator::compile(ctx, parent))
 }
 
@@ -2741,5 +2748,159 @@ mod tests {
         });
         tests_util::is_valid(&schema, &json!({"b": {}}));
         tests_util::is_not_valid(&schema, &json!({"b": {"a": 1}}));
+    }
+
+    // Annotated with the names the keyword applies to; the subschema `true` evaluates as `{}`.
+    #[test_case(
+        &json!({"unevaluatedProperties": {"type": "integer"}}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /unevaluatedProperties @ ok ann=[\"a\"]",
+            "    /unevaluatedProperties @/a ok",
+            "      /unevaluatedProperties/type @/a ok",
+        ] ; "schema"
+    )]
+    #[test_case(
+        &json!({"unevaluatedProperties": {"type": "integer"}}),
+        &json!({"a": 1, "b": "x"}),
+        &[
+            " @ FAIL",
+            "  /unevaluatedProperties @ FAIL dropped=[\"a\",\"b\"] err=unevaluatedProperties",
+            "    /unevaluatedProperties @/a ok",
+            "      /unevaluatedProperties/type @/a ok",
+            "    /unevaluatedProperties @/b FAIL",
+            "      /unevaluatedProperties/type @/b FAIL err=type",
+        ] ; "rejected name"
+    )]
+    #[test_case(
+        &json!({"properties": {"a": {}}, "unevaluatedProperties": true}),
+        &json!({"a": 1, "b": 2, "c": 3}),
+        &[
+            " @ ok",
+            "  /properties @ ok ann=[\"a\"]",
+            "    /properties/a @/a ok",
+            "  /unevaluatedProperties @ ok ann=[\"b\",\"c\"]",
+            "    /unevaluatedProperties @/b ok",
+            "    /unevaluatedProperties @/c ok",
+        ] ; "true beside properties"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "patternProperties": {"^a": {}}, "unevaluatedProperties": true}),
+        &json!({"a": 1, "b": 2}),
+        &[
+            " @ ok",
+            "  /patternProperties @ ok ann=[\"a\"]",
+            "    /patternProperties/^a @/a ok",
+            "  /unevaluatedProperties @ ok ann=[\"b\"]",
+            "    /unevaluatedProperties @/b ok",
+        ] ; "true in 2019-09"
+    )]
+    #[test_case(
+        &json!({"additionalProperties": {}, "unevaluatedProperties": true}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /additionalProperties @ ok ann=[\"a\"]",
+            "    /additionalProperties @/a ok",
+            "  /unevaluatedProperties @ ok ann=[]",
+        ] ; "no name left"
+    )]
+    #[test_case(
+        &json!({"properties": {"a": {}}, "unevaluatedProperties": false}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /properties @ ok ann=[\"a\"]",
+            "    /properties/a @/a ok",
+            "  /unevaluatedProperties @ ok",
+        ] ; "false"
+    )]
+    #[test_case(
+        &json!({"unevaluatedProperties": false}),
+        &json!({"a": 1}),
+        &[
+            " @ FAIL",
+            "  /unevaluatedProperties @ FAIL err=unevaluatedProperties",
+            "    /unevaluatedProperties @/a FAIL err=falseSchema",
+        ] ; "false with a name left"
+    )]
+    #[test_case(
+        &json!({"allOf": [{"unevaluatedProperties": true}], "unevaluatedProperties": {}}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /allOf @ ok",
+            "    /allOf/0 @ ok",
+            "      /allOf/0/unevaluatedProperties @ ok ann=[\"a\"]",
+            "        /allOf/0/unevaluatedProperties @/a ok",
+            "  /unevaluatedProperties @ ok ann=[]",
+        ] ; "evaluated by an inner keyword"
+    )]
+    #[test_case(
+        &json!({"anyOf": [{"unevaluatedProperties": true, "required": ["b"]}, {}], "unevaluatedProperties": true}),
+        &json!({"a": 1}),
+        &[
+            " @ ok",
+            "  /anyOf @ ok",
+            "    /anyOf/1 @ ok",
+            "  /unevaluatedProperties @ ok ann=[\"a\"]",
+            "    /unevaluatedProperties @/a ok",
+        ] ; "inner keyword in a failing branch"
+    )]
+    #[test_case(
+        &json!({"$ref": "#/$defs/a", "type": "object", "unevaluatedProperties": true, "unevaluatedItems": {}, "$defs": {"a": {"properties": {"a": {}}}}}),
+        &json!({"a": 1, "b": 2}),
+        &[
+            " @ ok",
+            "  /type @ ok",
+            "  /unevaluatedProperties @ ok ann=[\"b\"]",
+            "    /unevaluatedProperties @/b ok",
+            "  /unevaluatedItems @ ok",
+            "  /$ref @ ok",
+            "    /$ref/properties @ ok ann=[\"a\"]",
+            "      /$ref/properties/a @/a ok",
+        ] ; "true among other keywords"
+    )]
+    #[test_case(
+        &json!({"type": "array", "minItems": 1, "items": {"type": "integer"}, "unevaluatedProperties": true}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /type @ ok",
+            "  /minItems @ ok",
+            "  /items @ ok ann=true",
+            "    /items @/0 ok",
+            "      /items/type @/0 ok",
+            "  /unevaluatedProperties @ ok",
+        ] ; "true and an array"
+    )]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "unevaluatedProperties": true}),
+        &json!({"a": 1}),
+        &[" @ ok ann={\"unevaluatedProperties\":true}"] ; "unknown in Draft 7"
+    )]
+    #[test_case(
+        &json!({"$ref": "#/$defs/a", "$defs": {"a": {"unevaluatedProperties": true}}}),
+        &json!({"x": 1}),
+        &[
+            " @ ok",
+            "  /$ref @ ok",
+            "    /$ref/unevaluatedProperties @ ok ann=[\"x\"]",
+            "      /$ref/unevaluatedProperties @/x ok",
+        ] ; "true behind a reference"
+    )]
+    #[test_case(
+        &json!({"$dynamicRef": "#a", "$defs": {"a": {"$dynamicAnchor": "a", "unevaluatedProperties": true}}}),
+        &json!({"x": 1}),
+        &[
+            " @ ok",
+            "  /$dynamicRef @ ok",
+            "    /$dynamicRef/unevaluatedProperties @ ok ann=[\"x\"]",
+            "      /$dynamicRef/unevaluatedProperties @/x ok",
+        ] ; "true behind a dynamic reference"
+    )]
+    fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
+        assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
 }

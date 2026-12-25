@@ -11,7 +11,7 @@ use std::{
 
 use crate::{
     compiler,
-    evaluation::{ChildList, ErrorDescription},
+    evaluation::{Annotations, ChildList, ErrorDescription},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -935,15 +935,16 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
                 ));
             }
 
+            let annotations = (children.len() != 0).then(|| Annotations::boolean(true));
             if invalid {
                 EvaluationResult::Invalid {
                     errors,
                     children,
-                    annotations: None,
+                    annotations,
                 }
             } else {
                 EvaluationResult::Valid {
-                    annotations: None,
+                    annotations,
                     children,
                 }
             }
@@ -958,10 +959,10 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    if let Some(true) = schema.as_bool() {
-        return None;
+    // Only `evaluate` runs `true`; the results the other methods keep don't depend on it
+    if *schema != Value::Bool(true) {
+        ctx.record_unevaluated();
     }
-    ctx.record_unevaluated();
     Some(UnevaluatedItemsValidator::compile(ctx, parent))
 }
 
@@ -1719,5 +1720,131 @@ mod tests {
         });
         tests_util::is_valid(&schema, &json!([1, []]));
         tests_util::is_not_valid(&schema, &json!([1, [1]]));
+    }
+
+    // Annotated only where the keyword applies to an item; the subschema `true` evaluates as `{}`.
+    #[test_case(
+        &json!({"unevaluatedItems": {}}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /unevaluatedItems @ ok ann=true",
+            "    /unevaluatedItems @/0 ok",
+        ] ; "schema"
+    )]
+    #[test_case(
+        &json!({"unevaluatedItems": {"type": "integer"}}),
+        &json!([1, "x"]),
+        &[
+            " @ FAIL",
+            "  /unevaluatedItems @ FAIL dropped=true err=unevaluatedItems",
+            "    /unevaluatedItems @/0 ok",
+            "      /unevaluatedItems/type @/0 ok",
+            "    /unevaluatedItems @/1 FAIL",
+            "      /unevaluatedItems/type @/1 FAIL err=type",
+        ] ; "rejected item"
+    )]
+    #[test_case(
+        &json!({"prefixItems": [{}], "unevaluatedItems": true}),
+        &json!([1, 2]),
+        &[
+            " @ ok",
+            "  /prefixItems @ ok ann=0",
+            "    /prefixItems/0 @/0 ok",
+            "  /unevaluatedItems @ ok ann=true",
+            "    /unevaluatedItems @/1 ok",
+        ] ; "true beside prefixItems"
+    )]
+    #[test_case(
+        &json!({"contains": {"type": "string"}, "unevaluatedItems": true}),
+        &json!(["a", 1]),
+        &[
+            " @ ok",
+            "  /contains @ ok ann=[0]",
+            "    /contains @/0 ok",
+            "      /contains/type @/0 ok",
+            "  /unevaluatedItems @ ok ann=true",
+            "    /unevaluatedItems @/1 ok",
+        ] ; "true beside contains"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "contains": {"type": "string"}, "unevaluatedItems": true}),
+        &json!(["a"]),
+        &[
+            " @ ok",
+            "  /contains @ ok ann=[0]",
+            "    /contains @/0 ok",
+            "      /contains/type @/0 ok",
+            "  /unevaluatedItems @ ok ann=true",
+            "    /unevaluatedItems @/0 ok",
+        ] ; "true beside contains in 2019-09"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{}], "additionalItems": {}, "unevaluatedItems": true}),
+        &json!([1, 2]),
+        &[
+            " @ ok",
+            "  /items @ ok ann=0",
+            "    /items/0 @/0 ok",
+            "  /additionalItems @ ok ann=true",
+            "    /additionalItems @/1 ok",
+            "  /unevaluatedItems @ ok",
+        ] ; "no item left in 2019-09"
+    )]
+    #[test_case(
+        &json!({"prefixItems": [{}], "unevaluatedItems": false}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /prefixItems @ ok ann=true",
+            "    /prefixItems/0 @/0 ok",
+            "  /unevaluatedItems @ ok",
+        ] ; "false"
+    )]
+    #[test_case(
+        &json!({"unevaluatedItems": false}),
+        &json!([1]),
+        &[
+            " @ FAIL",
+            "  /unevaluatedItems @ FAIL dropped=true err=unevaluatedItems",
+            "    /unevaluatedItems @/0 FAIL err=falseSchema",
+        ] ; "false with an item left"
+    )]
+    #[test_case(
+        &json!({"properties": {"a": {"unevaluatedItems": true}}}),
+        &json!({"a": [1]}),
+        &[
+            " @ ok",
+            "  /properties @ ok ann=[\"a\"]",
+            "    /properties/a @/a ok",
+            "      /properties/a/unevaluatedItems @/a ok ann=true",
+            "        /properties/a/unevaluatedItems @/a/0 ok",
+        ] ; "true below another keyword"
+    )]
+    #[test_case(
+        &json!({"allOf": [{"unevaluatedItems": true}], "unevaluatedItems": {}}),
+        &json!([1]),
+        &[
+            " @ ok",
+            "  /allOf @ ok",
+            "    /allOf/0 @ ok",
+            "      /allOf/0/unevaluatedItems @ ok ann=true",
+            "        /allOf/0/unevaluatedItems @/0 ok",
+            "  /unevaluatedItems @ ok",
+        ] ; "evaluated by an inner keyword"
+    )]
+    #[test_case(
+        &json!({"type": "object", "minProperties": 0, "unevaluatedItems": true, "unevaluatedProperties": true}),
+        &json!({}),
+        &[
+            " @ ok",
+            "  /type @ ok",
+            "  /minProperties @ ok",
+            "  /unevaluatedProperties @ ok ann=[]",
+            "  /unevaluatedItems @ ok",
+        ] ; "true and an object"
+    )]
+    fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
+        assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
 }

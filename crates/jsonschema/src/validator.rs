@@ -2282,6 +2282,18 @@ mod tests {
         assert_eq!(entry.error.masked_with("[REDACTED]").to_string(), expected);
     }
 
+    struct RejectAny;
+
+    impl<'i> Keyword<'i> for RejectAny {
+        fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+            Err(ValidationError::custom("rejected"))
+        }
+
+        fn is_valid(&self, _: &'i Value) -> bool {
+            false
+        }
+    }
+
     struct AcceptAny;
 
     impl<'i> Keyword<'i> for AcceptAny {
@@ -2390,6 +2402,33 @@ mod tests {
             .map(|entry| entry.schema_location)
             .collect();
         assert_eq!(locations, [expected]);
+    }
+
+    #[test_case("unevaluatedProperties"; "unevaluatedProperties")]
+    #[test_case("unevaluatedItems"; "unevaluatedItems")]
+    fn custom_keyword_replaces_unevaluated_with_true(keyword: &str) {
+        let schema = json!({keyword: true});
+        let validator = crate::options()
+            .with_keyword(keyword, |_, _, _| Ok(Box::new(RejectAny)))
+            .build(&schema)
+            .expect("Invalid schema");
+        assert!(!validator.is_valid(&json!(1)));
+        assert_eq!(
+            serde_json::to_value(validator.evaluate(&json!(1)).list()).expect("list output"),
+            json!({
+                "valid": false,
+                "details": [
+                    {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
+                    {
+                        "valid": false,
+                        "evaluationPath": format!("/{keyword}"),
+                        "schemaLocation": format!("/{keyword}"),
+                        "instanceLocation": "",
+                        "errors": {keyword: "rejected"}
+                    }
+                ]
+            })
+        );
     }
 
     #[test]

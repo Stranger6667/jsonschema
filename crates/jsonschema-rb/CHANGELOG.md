@@ -30,6 +30,7 @@
 - Schemas with a value of the wrong type for `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` and `exclusiveMaximum` building without an error when only a `$ref` reaches them.
 - `propertyNames: false` reporting one `falseSchema` error for the whole object instead of a `propertyNames` error for each name.
 - `evaluate` leaving out `additionalProperties`, `items`, `additionalItems` and `propertyNames` when their subschema is `true`.
+- `evaluate` leaving out the annotations of `unevaluatedProperties` and `unevaluatedItems`, and both keywords when their subschema is `true`.
 
 #### Recursive schemas and instances
 
