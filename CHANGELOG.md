@@ -4,123 +4,167 @@
 
 ### Added
 
-- `ValidationError::with_source` for the error that led to a validation error, such as one inside a custom keyword.
+- `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
 
 ### Changed
 
-- **BREAKING**: `canonical::StringView` to carry `encoded_contents`, every `contentMediaType` a string decoded from the `contentEncoding` beside it must have.
-- Canonicalization of Draft 7 `contentMediaType` beside `contentEncoding`, which kept the document `Raw`.
+- **BREAKING**: `canonical::StringView` to carry `encoded_contents`, the media types a string must have once decoded from its `contentEncoding`. Patterns that list its fields need the new one or `..`.
 
 ### Fixed
 
-- A subschema with a custom meta-schema being read by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
-- `bundle` failing to resolve a relative `$ref` below a Draft 4 `id` when the root schema uses a later draft.
-- `bundle` losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
-- `bundle` output failing to resolve a relative `$ref`, or a `$ref` back to the root schema, when only the options give the base URI.
-- `bundle` output failing to build when an embedded Draft 4, 6 or 7 document is itself a `$ref`.
-- `$ref` failing to build when its target is under a keyword that holds no subschemas and references an external resource from inside a schema whose `id` or `$id` is a URN.
-- Validation hanging or running out of memory when an instance contains itself more than once.
-- `dereference` leaving references beside a circular `$ref` in place.
-- Stack overflow in meta-schema checks and in `#[jsonschema::validator]` validators for `Pyo3` and `Magnus` when a schema or instance contains itself.
-- `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
-- A schema with a custom meta-schema being read by the rules of Draft 2020-12 instead of the draft the meta-schema builds on, when only a retriever or the schema itself has the meta-schema.
-- A schema with a custom meta-schema failing to build when the retriever has the meta-schema and the registry in the options does not.
-- Keywords ignored without an error when custom meta-schemas from a retriever refer to each other.
-- `dereference` reading a nested schema that declares another draft in `$schema` by the rules of the draft around it.
-- `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
-- `dereference` making a circular reference to an `allOf` branch name another branch when a `$ref` is beside the `allOf`.
-- `dereference` failing or inlining the wrong schema when the target of a `$ref` has its own `$id` and holds a relative reference.
-- `dereference` inlining a schema from another draft without its `$schema`.
-- A relative `$ref` in a custom meta-schema failing to resolve when the meta-schema is loaded from a file or URL.
-- Meta-schema validation with a registry checking a subschema with a custom meta-schema by the rules of the schema around it instead of the draft the meta-schema builds on.
-- `$ref` reading a document with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
-- `$ref` reading its target by the rules of the draft around it instead of the draft in the target's own `$schema`, when the target is under an unknown keyword.
-- `#[jsonschema::validator]` reading a schema with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
-- Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
-- `PreparedDocument::unsatisfiable` leaving out subschemas that accept no value beside `$ref`, `unevaluatedProperties`, `unevaluatedItems` or several conditionals on one property.
-- Reasons for unsatisfiable schemas naming keywords that the draft ignores.
-- `dereference` dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own `definitions`.
-- `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or the instance contains itself.
-- Names rejected by `propertyNames` left unmasked in the messages of masked errors.
-- `$ref` resolving through an array index with a leading `0` or `+`, such as `#/allOf/01`.
-- Schemas building when the meta-schema of a subschema requires an unknown vocabulary.
-- `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` listing property names with a leading `0` or `+`, such as `01`, as array indices.
-- `multipleOf` with a divisor above 2^53 giving wrong results for `Jsonb` numbers past `f64` precision, such as `1e30`, without the `arbitrary-precision` feature.
-- Checks of a schema against its meta-schema rejecting a valid subschema, or accepting an invalid one, when its `$schema` names another draft.
-- `const`, `enum`, `uniqueItems` and numeric keywords reading an integer longer than `sys.get_int_max_str_digits()` as a different number in `Pyo3` validators.
-- `bundle` leaving out a document when its `$ref` is under a keyword that holds no subschemas, such as `components`, and another `$ref` leads there.
-- `bundle` output failing to build when a definition of the schema already has the URI of a `$ref` as its name.
-- Stack overflow in `#[jsonschema::validator]` validators for recursive schemas with `unevaluatedProperties` or `unevaluatedItems`.
-- `bundle` output failing to build on its own when a schema in it has a custom meta-schema.
-- `bundle` output failing to build when a referenced Draft 4, 6 or 7 document has an anchor as its `id` or `$id` and a definition with the URI of that anchor as its name.
-- `$ref` to or inside a subschema of `dependencies` failing to resolve in Draft 2020-12, and `bundle` and `dereference` skipping `dependencies` since Draft 2019-09.
-- Keywords being ignored in a subschema with its own `$schema` under a custom meta-schema of the same draft that turns their vocabulary off.
-- `CanonicalSchema::subtract` between two drafts misreading a `format` they check differently, such as `hostname`.
-- `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.
-- `dereference` output failing to build when the base URI is a URN and a referenced schema has a relative `$id` in `then` or `else` without `if`, or beside a circular Draft 7 `$ref`.
-- `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
-- `canonicalize` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
-- `$ref` failing to build when its target is outside schema keywords and contains the `$anchor` or `$id` that a reference in it names.
-- `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
-- `dereference` making a `$dynamicRef` or `$recursiveRef` in a referenced schema lead to another schema, or to none.
-- `dereference` making a circular `$ref`, a `$dynamicRef` or a `$recursiveRef` lead to another schema when a referenced schema has an anchor.
-- `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
-- References resolving against a URI with a repeated directory when the root schema has a relative `$id` with a directory and no base URI is given. Resources registered under such a URI need to move to the URI without the repetition.
-- `$ref` failing to build with `error sending request` when the server closes the connection that an earlier `$ref` was retrieved over.
-- `timeout` in `HttpOptions` starting again for the response body instead of covering the whole request.
-- `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `contains` widened beside its `maxContains`.
-- `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
-- `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
-- `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is not a string.
-- `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it, such as `const` applied in a Draft 4 branch.
-- `propertyNames` ignoring `format` in `#[jsonschema::validator]` validators when it is a `$ref` into a schema with another `$schema`, such as Draft 7.
+- `JsonText::parse` reserving up to 8 times as much memory as a large document takes.
+
+#### Keywords
+
+- `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it.
+- `unevaluatedProperties` and `unevaluatedItems` treating members as evaluated by keywords that the draft of a subschema ignores, such as `properties` beside `$ref` in Draft 7.
+- `pattern` and `patternProperties` treating non-ASCII letters as word characters at `\b` and `\B` with the `regex` engine.
+- `multipleOf` with a divisor above 2^53 giving wrong results for large `Jsonb` numbers, such as `1e30`, without the `arbitrary-precision` feature.
+- Schemas with a value of the wrong type for `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` and `exclusiveMaximum` building without an error when only a `$ref` reaches them.
+
+#### Recursive schemas and instances
+
+- Validation hanging or running out of memory when a Python or Ruby instance contains itself more than once.
+- Stack overflow in the meta-schema check of a Python or Ruby schema that contains itself.
+- `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or a Python or Ruby instance contains itself.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
-- `$dynamicRef` failing to build or panicking when its target has a relative `$id` ending in `/`.
-- `minLength` and `maxLength` accepting a value of an unsupported Python or Ruby type, and `type: number` rejecting it as a value of another type in `Pyo3` and `Magnus` validators.
-- Canonicalization of Draft 7 `contentEncoding` or `contentMediaType` under another draft, which kept the document `Raw`.
-- Canonicalization of a schema whose custom meta-schema is in the registry and has the vocabularies of its draft, which kept the document `Raw`.
-- `validator_at` and `meta` reading the wrong resource, or failing to find one, when a schema is named by the URI of its own relative `$id`.
-- `CanonicalSchema::subtract` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
-- `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
-- `#[jsonschema::validator]` validators applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
-- `unevaluatedProperties` and `unevaluatedItems` giving wrong results in `#[jsonschema::validator]` validators when a subschema beside them has another `$schema`.
-- `canonicalize` keeping a `pattern` that another `pattern` of the same schema implies.
-- `canonicalize` writing two definitions for a referenced schema that refers to itself with `#`.
-- `canonicalize` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
-- `canonicalize` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
-- `CanonicalSchema::negate` returning a wrong schema for a union of strings when two drafts check their `format` differently.
-- `canonicalize` returning a `string` schema instead of `false` for a `pattern` beside a `not` holding a `pattern` that matches every string the first one matches.
-- Canonicalization of a Draft 2019-09 schema with an empty `$recursiveRef`, which kept the document `Raw`.
-- `CanonicalSchema::covers` answering `Unknown` instead of `No` for a `pattern` that misses a string the other schema's `pattern` matches.
-- `CanonicalSchema::covers` answering `Unknown` instead of `Yes` for a `pattern` that matches every string the other schema's `pattern` matches.
-- Validators building from a schema that only a `$ref` reaches when `uniqueItems`, `propertyNames`, `contentMediaType`, `contentEncoding` or Draft 4 `exclusiveMinimum` or `exclusiveMaximum` has a value of the wrong type.
-- `validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
-- `pattern` and `patternProperties` treating non-ASCII characters such as `β` as word characters at `\b` and `\B` in ECMA 262 patterns with the `regex` engine.
-- `ValidationOptions::build_map` ignoring the draft set with `with_draft` for the root schema.
-- `Validator::draft` of a `ValidatorMap` entry returning the draft of the root schema when the entry has its own `$schema`.
-- `$ref` failing to build when its target references an external resource and is in an object that is not a schema but has an `$id`, such as `components`.
-- `$ref` inside a schema with its own `$id` failing to build when its target is under an unknown keyword of that schema and references an external resource.
-- Stack overflow or wrong results in `#[jsonschema::validator]` validators when the root or a `$ref` target has its own `$id`, such as `"$id": "schemas/"`.
-- `canonicalize` with a registry and `jsonschema-cli compare` failing on a schema with an unknown `$schema`.
+- `iter_errors` and `evaluate` repeating the errors of a schema whose `$recursiveRef` leads to itself.
+
+#### Drafts and custom meta-schemas
+
+- Schemas, subschemas and referenced documents with a custom meta-schema being read as Draft 2020-12 instead of the draft the meta-schema builds on.
+- Schemas failing to build when the retriever has their custom meta-schema and the registry does not.
+- Relative `$ref` failing to resolve in a custom meta-schema loaded from a file or URL.
+- Circular custom meta-schemas from a retriever accepted, with keywords ignored, instead of raising an error.
+- Keywords ignored in a subschema with its own `$schema` when the schema around it has a custom meta-schema of the same draft that turns their vocabulary off.
+- Unknown required vocabularies accepted in the meta-schema of a subschema.
+- Meta-schema validation checking a subschema by the draft of the schema around it instead of its own `$schema`.
+- `$ref` reading a schema under an unknown keyword by the draft of the schema around it instead of its own `$schema`.
+
+#### References
+
+- `$ref` to an anchor in Draft 4, 6 or 7 leading to a schema whose `id` or `$id` the draft ignores because of a `$ref` beside it.
+- `$ref` accepting an array index with a leading `0` or `+`, such as `#/allOf/01`.
+- Relative `$ref` under `items` or `dependencies` resolving against the `$id` of an object that is not a schema, before Draft 2020-12.
+- References resolving against a URI with the directory of the root schema's relative `$id` written twice when no base URI is given. If you register resources under such a URI, write the directory once.
+- Empty `$ref` and `$dynamicRef` accepting every value instead of leading to their own document.
+- `$dynamicRef` failing to build when its target has a relative `$id` ending in `/`, or when no `$ref` names the external document or meta-schema it leads to.
+- `$recursiveRef` in a `$ref` cycle leading to the wrong schema when the cycle enters a resource with `$recursiveAnchor: true`.
+- `$recursiveRef` leading to a resource of another draft with `$recursiveAnchor: true`, which only Draft 2019-09 defines.
 - `Registry::resolver` failing to look up local references when its base URI ends with `#`.
-- `$dynamicRef` to an external document or a meta-schema failing to build when no `$ref` names the same document.
-- An empty `$ref` or `$dynamicRef` accepting every value instead of leading to its own document as `#` does.
-- `$ref` failing to build in a Draft 4, 6 or 7 schema whose `id` or `$id` is a URI with a fragment.
-- `PreparedDocument::unsatisfiable` leaving out a subschema that accepts no value because of what its `$ref` leads to, when the document has a recursive definition elsewhere or the subschema has no effect on the document, such as beside `{}` in `anyOf`.
+- `ValidationOptions::build_at` and the `meta` module finding the wrong resource, or none, when given the URI of a resource with a relative `$id`.
+
+#### `$ref` failing to build
+
+- When its target references an external resource and is under a keyword that holds no subschemas, such as `components`, in an object with its own `$id`.
+- When its target is under a keyword that holds no subschemas, and a reference inside the target or another `$ref` into the same document names an `$anchor` or `$id` in it.
+- When it leads into a retrieved document whose `$id` differs from its URI, and the target references another external resource.
+- In a Draft 4, 6 or 7 schema whose `id` or `$id` is a URI with a fragment.
+- When its target is in `dependencies` in Draft 2020-12.
+
+#### Retrieval
+
+- `$ref` failing with `error sending request` when the server closes a connection kept from an earlier request.
+- `timeout` in `HttpOptions` restarting for the response body instead of covering the whole request.
+
+#### `bundle`
+
+- Failing to resolve a relative `$ref` below a Draft 4 `id` when the root schema uses a later draft.
+- Losing the draft that a registry gives to a document without `$schema`, or that a subschema with its own `$id` takes from its document.
+- Leaving out a document when the `$ref` to it is under a keyword that holds no subschemas, such as `components`, and is reached through another `$ref`.
+- Leaving out documents referenced under `dependencies` in Draft 2019-09 and later.
+
+#### `bundle` output failing to build
+
+- For a relative `$ref`, or a `$ref` to the root schema, when only the options give the base URI.
+- For a `$ref` to a resource whose `id` or `$id` is only a fragment or not a string.
+- For an embedded Draft 4, 6 or 7 document that is itself a `$ref`.
+- For a schema with a custom meta-schema.
+- For a schema with a definition already named after the URI of a referenced document or its anchor.
+
+#### `dereference`
+
+- Leaving references beside a circular `$ref` in place.
+- Leaving a non-circular `$ref` in place when the referenced schema has its own `$id` and a definition at the pointer in that `$ref`.
+- Inlining a circular schema one extra time when references to it are written differently.
+- Inlining a schema from another draft without its `$schema`.
+- Reading a subschema by the draft of the schema around it instead of its own `$schema`.
+- Dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own.
+- Leaving references under `dependencies` in place in Draft 2019-09 and later.
+- Changing where a `$dynamicRef` or `$recursiveRef` in a referenced schema leads.
+- Changing where a circular `$ref` leads when a referenced schema has an anchor.
+- Changing which `allOf` branch a circular reference leads to when a `$ref` is beside the `allOf`.
+- Failing or inlining the wrong schema when a referenced schema has its own `$id` and holds a relative reference.
+- Failing, or giving output that fails to build, when the base URI is a URN and a referenced schema has a relative `$id`.
+
+#### Validator maps
+
+- `validator_map_for` leaving out the root schema instead of failing when its `$ref` does not resolve.
+- `ValidationOptions::build_map` ignoring the draft set with `with_draft` for the root schema.
+- `Validator::draft` of an entry with its own `$schema` returning the draft of the root schema.
+
+#### Errors
+
+- Names rejected by `propertyNames` left unmasked in the messages of masked errors.
+- Empty property names dropped, and names such as `01` or `+1` listed as array indices, by `Location::iter`, `Location::segments` and `IntoIterator` for `&Location`.
+
+#### `#[jsonschema::validator]`
+
+- Reading a schema with a custom meta-schema as Draft 2020-12 instead of the draft the meta-schema builds on.
+- Stack overflow on recursive schemas with `unevaluatedProperties` or `unevaluatedItems`.
+- Stack overflow in `Pyo3` and `Magnus` validators on an instance that contains itself.
+- Stack overflow or wrong results when the root schema or a `$ref` target has its own `$id`.
+- Wrong results from `unevaluatedProperties` and `unevaluatedItems` when a subschema beside them has another `$schema`.
+- Applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
+- Ignoring `format` when `propertyNames` has a `$ref` into a schema with another `$schema`.
+- `const`, `enum`, `uniqueItems` and numeric keywords in `Pyo3` validators giving wrong results for integers longer than `sys.get_int_max_str_digits()`.
+- Values of unsupported types accepted by `minLength` and `maxLength`, and rejected as another type by `type: number`, instead of raising an error in `Pyo3` and `Magnus` validators.
+
+#### Canonicalization
+
+- `canonicalize` returning a `string` schema instead of `false` when a `pattern` under `not` matches every string the `pattern` beside it matches.
+- `canonicalize` writing two definitions for a referenced schema that refers to itself with `#`.
 - `canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
-- `canonicalize` and the search for unsatisfiable subschemas resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
-- Relative `$ref` resolving against the `$id` of an object that is not a schema when the object is inside `items` or `dependencies` before Draft 2020-12.
-- `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.
-- `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
-- `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.
-- `iter_errors` and `evaluate` repeating the errors of a schema whose `$recursiveRef` leads to the schema itself.
-- `CanonicalSchema::covers` answering `Unknown` instead of `No` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
-- `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` dropping empty property names.
+- `canonicalize` with a registry, and `jsonschema-cli compare`, failing on an unknown `$schema`.
+- `canonicalize` and `PreparedDocument::unsatisfiable` resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
+- `CanonicalSchema::negate` and `CanonicalSchema::subtract` returning a wrong schema for strings with a `format` that two drafts check differently, such as `hostname`.
+- `CanonicalSchema::subtract` losing `contentEncoding` and `contentMediaType` between a Draft 7 schema and one of an earlier draft.
+
+#### `canonicalize` keeping a document `Raw`
+
+- For Draft 7 `contentMediaType` beside `contentEncoding`.
+- For Draft 7 `contentEncoding` or `contentMediaType` under another draft.
+- For a custom meta-schema in the registry that keeps the vocabularies of its draft.
+- For a Draft 2019-09 schema with an empty `$recursiveRef`.
+
+#### `canonicalize` keeping redundant keywords
+
+- For a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
+- For a `pattern` that another `pattern` of the same schema implies.
+- For an `anyOf` branch whose `pattern`, or `pattern` under `not`, accepts only strings another branch accepts.
+
+#### `CanonicalSchema::covers` answering `Unknown` instead of `No`
+
+- For a `maxContains` whose `contains` is wider than in the schema passed to `covers`.
+- For a `pattern` that misses a string the other schema's `pattern` matches.
+- For a schema that refers to its own root with `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
+
+#### `CanonicalSchema::covers` answering `Unknown` instead of `Yes`
+
+- For a `maxContains` whose `contains` is narrower than in the schema passed to `covers`, or a `minContains` whose `contains` is wider.
+- For a `pattern` that matches every string the other schema's `pattern` matches.
+
+#### `PreparedDocument::unsatisfiable`
+
+- Leaving out subschemas that accept no value in schemas with `unevaluatedProperties`, `unevaluatedItems`, several `if`/`then` branches on one property or keywords beside a `$ref`.
+- Leaving out subschemas that accept no value because of what their `$ref` leads to, when the document has a recursive definition or accepts the same values with those subschemas removed.
+- Naming wrong or too few keywords in the reasons for schemas with `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property.
+- Naming keywords in the reasons that the draft ignores.
 
 ### Performance
 
-- `CanonicalSchema::covers` and `CanonicalSchema::subtract` up to 130x faster for string `enum`s with many values.
 - `canonicalize` up to 30% faster for an `anyOf` of objects with thousands of `required` keys.
+- `CanonicalSchema::covers` and `CanonicalSchema::subtract` up to 130x faster for string `enum`s with many values.
 - `PreparedDocument::unsatisfiable` up to 100x faster for long chains of definitions that only reference the next one.
 
 ## [0.67.0] - 2026-12-20
