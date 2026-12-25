@@ -81,6 +81,10 @@ pub(crate) async fn dereference_with_options_async<F: Json>(
 // Most real schemas stay far below; an output of this size can take over a gigabyte
 const MAX_OUTPUT_VALUES: usize = 5_000_000;
 
+// Most real schemas stay below a hundred levels. Parts that are the same as in the schema are not
+// counted.
+const MAX_OUTPUT_DEPTH: usize = 500;
+
 // `$ref` siblings that neither validate nor change how adjacent keywords apply
 const MERGEABLE_SIBLINGS: &[&str] = &[
     "$schema",
@@ -591,7 +595,7 @@ impl<'a> Dereferencer<'a> {
                     Some(Pending::Identified(uri, draft)) => {
                         Step::Finished(self.identify(output, &uri, draft)?)
                     }
-                    None => return Ok(self.write(output)),
+                    None => return self.write(output),
                 },
             }
         }
@@ -1106,7 +1110,8 @@ impl<'a> Dereferencer<'a> {
                     .into_iter()
                     .filter_map(|keyword| {
                         let value = self.get(target, keyword)?;
-                        Some((keyword.to_string(), self.write(value)))
+                        // Only strings name a draft or a resource, and they are never too deep
+                        Some((keyword.to_string(), self.write(value).unwrap_or_default()))
                     })
                     .collect(),
             ),
@@ -1114,7 +1119,7 @@ impl<'a> Dereferencer<'a> {
         draft.detect(&value) != draft || draft.create_resource_ref(&value).id().is_some()
     }
 
-    fn write(&self, mut output: Output<'a>) -> Value {
+    fn write(&self, mut output: Output<'a>) -> Result<Value, referencing::Error> {
         let mut unfinished: Vec<Unfinished<'_, 'a>> = Vec::new();
         loop {
             let mut finished = match output {
@@ -1138,11 +1143,16 @@ impl<'a> Dereferencer<'a> {
                     Built::Text(text) => Some(Value::String(text.clone())),
                 },
             };
+            if unfinished.len() > MAX_OUTPUT_DEPTH {
+                return Err(referencing::Error::DereferencedSchemaTooDeep {
+                    limit: MAX_OUTPUT_DEPTH,
+                });
+            }
             output = loop {
                 if let Some(value) = finished.take() {
                     match unfinished.last_mut() {
                         Some(container) => container.insert(value),
-                        None => return value,
+                        None => return Ok(value),
                     }
                 }
                 match unfinished.last_mut().and_then(Unfinished::next) {

@@ -126,3 +126,10 @@ def test_dereference_with_retriever():
 def test_pointer_that_leads_nowhere():
     with pytest.raises(ValueError, match=r"^Pointer '/\$defs/missing' does not exist$"):
         jsonschema_rs.dereference({"$ref": "#/$defs/missing"})
+
+
+def test_deeply_nested_output():
+    components = {str(index): {"not": {"$ref": f"#/components/{index + 1}"}} for index in range(100_000)}
+    components["100000"] = {"type": "string"}
+    with pytest.raises(ValueError, match=r"^Dereferenced schema is nested deeper than the limit of 500 levels$"):
+        jsonschema_rs.dereference({"$ref": "#/components/0", "components": components})
