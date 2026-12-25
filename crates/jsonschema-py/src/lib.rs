@@ -15,6 +15,7 @@ use std::{
     sync::Arc,
 };
 
+use ahash::AHashMap;
 use email::EmailOptions;
 #[cfg(not(target_arch = "wasm32"))]
 use http::HttpOptions;
@@ -303,16 +304,24 @@ fn create_validation_error_object(
 ) -> PyResult<Py<PyAny>> {
     let ty = validation_error_type(py)?;
     let kind_obj = args.kind.into_pyobject(py)?.unbind();
-    let obj = ty.call1((
+    let verbose_message = PyString::new(py, &args.verbose_message);
+    // Sets what `ValidationError.__init__` sets. Running that Python code for every error would let the
+    // garbage collector start many times while the errors are being built.
+    let obj = ty.call_method1(intern!(py, "__new__"), (&ty, &verbose_message))?;
+    obj.setattr(
+        intern!(py, "message"),
         &args.verbose_message[..args.message_len],
-        &args.verbose_message,
-        args.schema_path,
-        args.instance_path,
-        args.evaluation_path,
-        kind_obj,
-        args.instance,
+    )?;
+    obj.setattr(intern!(py, "verbose_message"), verbose_message)?;
+    obj.setattr(intern!(py, "schema_path"), args.schema_path)?;
+    obj.setattr(intern!(py, "instance_path"), args.instance_path)?;
+    obj.setattr(intern!(py, "evaluation_path"), args.evaluation_path)?;
+    obj.setattr(intern!(py, "kind"), kind_obj)?;
+    obj.setattr(intern!(py, "instance"), args.instance)?;
+    obj.setattr(
+        intern!(py, "absolute_keyword_location"),
         args.absolute_keyword_location,
-    ))?;
+    )?;
     if let Some(cause) = args.cause {
         obj.setattr("__cause__", cause.value(py))?;
         obj.setattr("__suppress_context__", true)?;
@@ -505,7 +514,7 @@ impl ValidationErrorKind {
                         create_validation_error_object(
                             py,
                             // The nested error reports the property name at the object's location.
-                            into_validation_error_args(py, *error, mask, None)?,
+                            into_validation_error_args(py, *error, mask, None, None)?,
                         )?
                     },
                 }
@@ -718,7 +727,7 @@ fn convert_validation_context(
             }
 
             for (inner_idx, error) in errors.into_iter().enumerate() {
-                let args = match into_validation_error_args(py, error, mask, root) {
+                let args = match into_validation_error_args(py, error, mask, root, None) {
                     Ok(args) => args,
                     Err(e) => {
                         Py_DECREF(inner_list);
@@ -872,11 +881,37 @@ fn is_plain_json(value: &Bound<'_, PyAny>, depth: u8) -> bool {
     false
 }
 
+/// Lists built for the schema locations of earlier errors from the same call.
+type PathLists = AHashMap<Location, Py<PyList>>;
+
+/// The segments of `location` in a list no other error holds.
+fn schema_location_to_list(
+    py: Python<'_>,
+    location: &Location,
+    lists: Option<&mut PathLists>,
+) -> PyResult<Py<PyList>> {
+    let Some(lists) = lists else {
+        return location_to_list(py, location);
+    };
+    if let Some(list) = lists.get(location) {
+        return Ok(copy_list(py, list));
+    }
+    let list = location_to_list(py, location)?;
+    lists.insert(location.clone(), list.clone_ref(py));
+    Ok(list)
+}
+
+fn copy_list(py: Python<'_>, list: &Py<PyList>) -> Py<PyList> {
+    let list = list.bind(py);
+    list.get_slice(0, list.len()).unbind()
+}
+
 fn into_validation_error_args(
     py: Python<'_>,
     error: jsonschema::ValidationError<'_>,
     mask: Option<&str>,
     root: Option<InstanceRoot<'_, '_>>,
+    mut lists: Option<&mut PathLists>,
 ) -> PyResult<ValidationErrorArgs> {
     // Sized for the message plus what `to_error_message` appends, so neither reallocates.
     let mut message = String::with_capacity(256);
@@ -889,15 +924,14 @@ fn into_validation_error_args(
     let message_len = message.len();
     let verbose_message = to_error_message(&error, message, mask);
     let parts = error.into_parts();
-    let schema_path = location_to_list(py, &parts.schema_path)?;
+    let schema_path = schema_location_to_list(py, &parts.schema_path, lists.as_deref_mut())?;
     let instance_path = location_to_list(py, &parts.instance_path)?;
     // Without a `$ref` on the way the two locations are the same, and copying the list beats
     // parsing the location and building its segments again.
     let evaluation_path = if parts.evaluation_path.as_str() == parts.schema_path.as_str() {
-        let bound = schema_path.bind(py);
-        bound.get_slice(0, bound.len()).unbind()
+        copy_list(py, &schema_path)
     } else {
-        location_to_list(py, &parts.evaluation_path)?
+        schema_location_to_list(py, &parts.evaluation_path, lists)?
     };
     let kind = ValidationErrorKind::try_new(py, parts.kind, mask, root)?;
     // Scalars convert faster than the path to them is followed.
@@ -937,7 +971,26 @@ pub(crate) fn into_py_err(
     mask: Option<&str>,
     root: Option<InstanceRoot<'_, '_>>,
 ) -> PyResult<PyErr> {
-    validation_error_pyerr(py, into_validation_error_args(py, error, mask, root)?)
+    validation_error_pyerr(py, into_validation_error_args(py, error, mask, root, None)?)
+}
+
+/// Convert every error of one `iter_errors` call.
+fn collect_errors<'i>(
+    py: Python<'_>,
+    errors: impl Iterator<Item = jsonschema::ValidationError<'i>>,
+    mask: Option<&str>,
+    root: InstanceRoot<'_, '_>,
+) -> PyResult<ValidationErrorIter> {
+    let mut lists = PathLists::new();
+    let errors = errors
+        .map(|error| {
+            let args = into_validation_error_args(py, error, mask, Some(root), Some(&mut lists))?;
+            validation_error_pyerr(py, args)
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    Ok(ValidationErrorIter {
+        iter: errors.into_iter(),
+    })
 }
 
 pub(crate) fn get_draft(draft: u8) -> PyResult<Draft> {
@@ -1426,24 +1479,16 @@ fn iter_on_error(
     holding: bool,
 ) -> PyResult<ValidationErrorIter> {
     surface_pending_errors(instance, holding, || {
-        let mut pyerrors = vec![];
         let node = instance.as_borrowed();
-
         panic::catch_unwind(AssertUnwindSafe(|| {
-            for error in validator.iter_errors(node) {
-                pyerrors.push(into_py_err(
-                    py,
-                    error,
-                    mask,
-                    Some(InstanceRoot::Object(instance)),
-                )?);
-            }
-            PyResult::Ok(())
+            collect_errors(
+                py,
+                validator.iter_errors(node),
+                mask,
+                InstanceRoot::Object(instance),
+            )
         }))
-        .map_err(handle_format_checked_panic)??;
-        Ok(ValidationErrorIter {
-            iter: pyerrors.into_iter(),
-        })
+        .map_err(handle_format_checked_panic)?
     })
 }
 
@@ -1934,18 +1979,15 @@ impl JsonTextValidator {
     ) -> PyResult<ValidationErrorIter> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
-        let mut errors = vec![];
         panic::catch_unwind(AssertUnwindSafe(|| {
-            let root = InstanceRoot::Text(document.root());
-            for error in self.validator.iter_errors(document.root()) {
-                errors.push(into_py_err(py, error, self.mask.as_deref(), Some(root))?);
-            }
-            PyResult::Ok(())
+            collect_errors(
+                py,
+                self.validator.iter_errors(document.root()),
+                self.mask.as_deref(),
+                InstanceRoot::Text(document.root()),
+            )
         }))
-        .map_err(handle_format_checked_panic)??;
-        Ok(ValidationErrorIter {
-            iter: errors.into_iter(),
-        })
+        .map_err(handle_format_checked_panic)?
     }
     /// evaluate(instance)
     ///

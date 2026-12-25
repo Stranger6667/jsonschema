@@ -24,6 +24,7 @@ from jsonschema_rs import (
     Draft7,
     Draft201909,
     Draft202012,
+    JsonTextValidator,
     ReferencingError,
     Registry,
     ValidationError,
@@ -1439,6 +1440,7 @@ def test_iter_err_message(func):
     # Errors follow instance order
     first = next(errors)
     assert first.message == 'null is not of type "integer"'
+    assert first.args == (first.verbose_message,)
 
     second = next(errors)
     assert second.message == 'null is not of type "string"'
@@ -1461,6 +1463,28 @@ def test_iter_err_empty(func):
     with suppress(StopIteration):
         next(errs)
         pytest.fail("Validation error should happen")
+
+
+REPEATED_ERRORS_SCHEMA = {"$defs": {"item": {"type": "integer"}}, "items": {"$ref": "#/$defs/item"}}
+
+
+@pytest.mark.parametrize(
+    ("func", "instance"),
+    (
+        (validator_for(REPEATED_ERRORS_SCHEMA).iter_errors, ["a", "b", "c"]),
+        (JsonTextValidator(REPEATED_ERRORS_SCHEMA).iter_errors, '["a", "b", "c"]'),
+    ),
+    ids=("object", "text"),
+)
+def test_iter_err_changing_paths_of_one_error_keeps_the_others(func, instance):
+    first, second, third = func(instance)
+    for error in (first, second):
+        error.schema_path.append("changed")
+        error.evaluation_path.append("changed")
+    assert first.schema_path == second.schema_path == ["$defs", "item", "type", "changed"]
+    assert first.evaluation_path == second.evaluation_path == ["items", "$ref", "type", "changed"]
+    assert third.schema_path == ["$defs", "item", "type"]
+    assert third.evaluation_path == ["items", "$ref", "type"]
 
 
 class StrEnum(E.Enum):
