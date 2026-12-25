@@ -127,46 +127,25 @@ fn test_offline_resolves_a_registered_resource() {
     );
 }
 
-#[test]
-fn test_valid_instance() {
+#[test_case(r#"{"name": "John Doe"}"#, true, "valid_instance"; "valid")]
+#[test_case(r#"{"name": 123}"#, false, "invalid_instance"; "invalid")]
+fn test_instance(instance: &str, valid: bool, snapshot: &str) {
     let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#,
-    );
-    let instance = create_temp_file(&dir, "instance.json", r#"{"name": "John Doe"}"#);
+    let schema = create_temp_file(&dir, "schema.json", NAME_SCHEMA);
+    let instance = create_temp_file(&dir, "instance.json", instance);
 
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--instance").arg(&instance);
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
+    let output = cli()
+        .arg(&schema)
+        .arg("--instance")
+        .arg(&instance)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), valid);
     let sanitized = sanitize_output(
         String::from_utf8_lossy(&output.stdout).to_string(),
         &[&instance],
     );
-    assert_snapshot!(sanitized);
-}
-
-#[test]
-fn test_invalid_instance() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#,
-    );
-    let instance = create_temp_file(&dir, "instance.json", r#"{"name": 123}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--instance").arg(&instance);
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let sanitized = sanitize_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-        &[&instance],
-    );
-    assert_snapshot!(sanitized);
+    assert_snapshot!(snapshot, sanitized);
 }
 
 #[test]
@@ -588,54 +567,57 @@ fn test_output_list_ndjson() {
     }
 }
 
-#[test]
-fn test_output_text_valid() {
+#[test_case(
+    NAME_SCHEMA,
+    "valid.json",
+    r#"{"name": "Alice"}"#,
+    true,
+    "output_text_valid";
+    "valid"
+)]
+#[test_case(
+    r#"{"type": "object", "properties": {"age": {"type": "number"}}}"#,
+    "invalid.json",
+    r#"{"age": "not a number"}"#,
+    false,
+    "output_text_single_error";
+    "single error"
+)]
+#[test_case(
+    r#"{"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"}}, "required": ["name", "age"]}"#,
+    "valid.yaml",
+    "name: Alice\nage: 30\n",
+    true,
+    "output_text_valid_yaml";
+    "valid YAML"
+)]
+#[test_case(
+    r#"{"type": "object", "properties": {"age": {"type": "integer"}}, "required": ["age"]}"#,
+    "invalid.yaml",
+    "age: not a number\n",
+    false,
+    "output_text_invalid_yaml";
+    "invalid YAML"
+)]
+fn test_output_text(schema: &str, file_name: &str, instance: &str, valid: bool, snapshot: &str) {
     let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#,
-    );
-    let valid = create_temp_file(&dir, "valid.json", r#"{"name": "Alice"}"#);
+    let schema = create_temp_file(&dir, "schema.json", schema);
+    let instance = create_temp_file(&dir, file_name, instance);
 
-    let mut cmd = cli();
-    cmd.arg(&schema)
+    let output = cli()
+        .arg(&schema)
         .arg("--instance")
-        .arg(&valid)
+        .arg(&instance)
         .arg("--output")
-        .arg("text");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
+        .arg("text")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), valid);
     let sanitized = sanitize_output(
         String::from_utf8_lossy(&output.stdout).to_string(),
-        &[&valid],
+        &[&instance],
     );
-    assert_snapshot!(sanitized);
-}
-
-#[test]
-fn test_output_text_single_error() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "object", "properties": {"age": {"type": "number"}}}"#,
-    );
-    let invalid = create_temp_file(&dir, "invalid.json", r#"{"age": "not a number"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&invalid)
-        .arg("--output")
-        .arg("text");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let sanitized = sanitize_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-        &[&invalid],
-    );
-    assert_snapshot!(sanitized);
+    assert_snapshot!(snapshot, sanitized);
 }
 
 #[test]
@@ -676,69 +658,6 @@ fn test_output_text_multiple_errors() {
     assert!(sanitized.contains("2. "));
     assert!(sanitized.contains("3. "));
     assert_snapshot!(normalize_numbered_errors(&sanitized));
-}
-
-#[test]
-fn test_output_text_valid_yaml() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{
-            "type": "object",
-            "properties": {
-                "name": {"type": "string"},
-                "age": {"type": "integer"}
-            },
-            "required": ["name", "age"]
-        }"#,
-    );
-    let valid = create_temp_file(&dir, "valid.yaml", "name: Alice\nage: 30\n");
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&valid)
-        .arg("--output")
-        .arg("text");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
-    let sanitized = sanitize_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-        &[&valid],
-    );
-    assert_snapshot!(sanitized);
-}
-
-#[test]
-fn test_output_text_invalid_yaml() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{
-            "type": "object",
-            "properties": {
-                "age": {"type": "integer"}
-            },
-            "required": ["age"]
-        }"#,
-    );
-    let invalid = create_temp_file(&dir, "invalid.yaml", "age: not a number\n");
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&invalid)
-        .arg("--output")
-        .arg("text");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let sanitized = sanitize_output(
-        String::from_utf8_lossy(&output.stdout).to_string(),
-        &[&invalid],
-    );
-    assert_snapshot!(sanitized);
 }
 
 #[test]
@@ -785,63 +704,29 @@ fn test_output_text_invalid_yaml_syntax() {
     assert!(sanitized.contains("error: failed to read YAML from {FILE_1}:"));
 }
 
-#[test]
-fn test_output_hierarchical_valid() {
+#[test_case(NAME_SCHEMA, r#"{"name": "Bob"}"#, true; "valid")]
+#[test_case(r#"{"type": "object", "properties": {"age": {"type": "number", "minimum": 0}}}"#, r#"{"age": "invalid"}"#, false; "invalid")]
+fn test_output_hierarchical(schema: &str, instance: &str, valid: bool) {
     let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "object", "properties": {"name": {"type": "string"}}}"#,
-    );
-    let valid = create_temp_file(&dir, "valid.json", r#"{"name": "Bob"}"#);
+    let schema = create_temp_file(&dir, "schema.json", schema);
+    let instance = create_temp_file(&dir, "instance.json", instance);
 
-    let mut cmd = cli();
-    cmd.arg(&schema)
+    let output = cli()
+        .arg(&schema)
         .arg("--instance")
-        .arg(&valid)
+        .arg(&instance)
         .arg("--output")
-        .arg("hierarchical");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
+        .arg("hierarchical")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.success(), valid);
     let records = parse_ndjson(&String::from_utf8_lossy(&output.stdout));
     assert_eq!(records.len(), 1);
     let record = &records[0];
     assert_eq!(record["output"], "hierarchical");
     assert_eq!(record["schema"], schema);
-    assert_eq!(record["instance"], valid);
-    assert_eq!(record["payload"]["valid"], true);
-}
-
-#[test]
-fn test_output_hierarchical_invalid() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{
-            "type": "object",
-            "properties": {
-                "age": {"type": "number", "minimum": 0}
-            }
-        }"#,
-    );
-    let invalid = create_temp_file(&dir, "invalid.json", r#"{"age": "invalid"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&invalid)
-        .arg("--output")
-        .arg("hierarchical");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let records = parse_ndjson(&String::from_utf8_lossy(&output.stdout));
-    assert_eq!(records.len(), 1);
-    let record = &records[0];
-    assert_eq!(record["output"], "hierarchical");
-    assert_eq!(record["schema"], schema);
-    assert_eq!(record["instance"], invalid);
-    assert_eq!(record["payload"]["valid"], false);
+    assert_eq!(record["instance"], instance);
+    assert_eq!(record["payload"]["valid"], valid);
 }
 
 #[test]
@@ -976,89 +861,12 @@ fn test_validate_invalid_schema() {
     assert!(stdout.contains("Schema is invalid"));
 }
 
-#[test]
-fn test_instance_validation_with_invalid_schema_structured_output() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "invalid_type", "minimum": "not a number"}"#,
-    );
-    let instance = create_temp_file(&dir, "instance.json", "42");
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&instance)
-        .arg("--output")
-        .arg("flag");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("Should be valid JSON");
-
-    assert_eq!(json["output"], "flag");
-    assert_eq!(json["payload"]["valid"], false);
-    assert!(json["schema"].as_str().unwrap().ends_with("schema.json"));
-}
-
-#[test]
-fn test_instance_validation_with_invalid_schema_list_output() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "invalid_type", "minimum": "not a number"}"#,
-    );
-    let instance = create_temp_file(&dir, "instance.json", "42");
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&instance)
-        .arg("--output")
-        .arg("list");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("Should be valid JSON");
-
-    assert_eq!(json["output"], "list");
-    assert_eq!(json["payload"]["valid"], false);
-    assert!(json["schema"].as_str().unwrap().ends_with("schema.json"));
-}
-
-#[test]
-fn test_instance_validation_with_invalid_schema_hierarchical_output() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "invalid_type", "minimum": "not a number"}"#,
-    );
-    let instance = create_temp_file(&dir, "instance.json", "42");
-
-    let mut cmd = cli();
-    cmd.arg(&schema)
-        .arg("--instance")
-        .arg(&instance)
-        .arg("--output")
-        .arg("hierarchical");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("Should be valid JSON");
-
-    assert_eq!(json["output"], "hierarchical");
-    assert_eq!(json["payload"]["valid"], false);
-    assert!(json["schema"].as_str().unwrap().ends_with("schema.json"));
-}
-
-#[test]
-fn test_validate_invalid_schema_list_output() {
+#[test_case(Some("42"), "flag"; "with an instance as flag")]
+#[test_case(Some("42"), "list"; "with an instance as list")]
+#[test_case(Some("42"), "hierarchical"; "with an instance as hierarchical")]
+#[test_case(None, "list"; "schema only as list")]
+#[test_case(None, "hierarchical"; "schema only as hierarchical")]
+fn test_invalid_schema_structured_output(instance: Option<&str>, output_format: &str) {
     let dir = tempdir().unwrap();
     let schema = create_temp_file(
         &dir,
@@ -1067,38 +875,18 @@ fn test_validate_invalid_schema_list_output() {
     );
 
     let mut cmd = cli();
-    cmd.arg(&schema).arg("--output").arg("list");
-    let output = cmd.output().unwrap();
+    cmd.arg(&schema);
+    if let Some(instance) = instance {
+        let instance = create_temp_file(&dir, "instance.json", instance);
+        cmd.arg("--instance").arg(instance);
+    }
+    let output = cmd.arg("--output").arg(output_format).output().unwrap();
     assert!(!output.status.success());
 
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("Should be valid JSON");
-
-    assert_eq!(json["output"], "list");
-    assert_eq!(json["payload"]["valid"], false);
-    assert!(json["schema"].as_str().unwrap().ends_with("schema.json"));
-}
-
-#[test]
-fn test_validate_invalid_schema_hierarchical_output() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(
-        &dir,
-        "schema.json",
-        r#"{"type": "invalid_type", "minimum": "not a number"}"#,
-    );
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--output").arg("hierarchical");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let json: serde_json::Value = serde_json::from_str(&stdout).expect("Should be valid JSON");
-
-    assert_eq!(json["output"], "hierarchical");
-    assert_eq!(json["payload"]["valid"], false);
-    assert!(json["schema"].as_str().unwrap().ends_with("schema.json"));
+    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(record["output"], output_format);
+    assert_eq!(record["payload"]["valid"], false);
+    assert!(record["schema"].as_str().unwrap().ends_with("schema.json"));
 }
 
 #[test]
@@ -1140,124 +928,41 @@ fn test_validate_instance_with_json_parse_error() {
     assert!(sanitized.contains("error: failed to read JSON from {FILE_1}:"));
 }
 
-#[test]
-fn test_validate_schema_with_invalid_referenced_schema() {
-    // This test verifies that when a schema references another schema via $ref,
-    // and that referenced schema is invalid, the validation should fail.
+const REFERENCING_USER: &str = r#"{
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "type": "object",
+    "properties": {"user": {"$ref": "user.json"}}
+}"#;
+const INVALID_USER: &str =
+    r#"{"type": "invalid_type_here", "properties": {"name": {"type": "string"}}}"#;
+
+#[test_case(INVALID_USER, false, "Schema is invalid"; "invalid")]
+#[test_case(NAME_SCHEMA, true, "Schema is valid"; "valid")]
+fn test_validate_schema_with_referenced_schema(user: &str, valid: bool, expected: &str) {
     let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "main.json", REFERENCING_USER);
+    create_temp_file(&dir, "user.json", user);
 
-    // Main schema is structurally valid
-    let main_schema = create_temp_file(
-        &dir,
-        "main.json",
-        r#"{
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "user": { "$ref": "user.json" }
-            }
-        }"#,
-    );
-
-    // Referenced schema is structurally INVALID (bad type value)
-    let _ref_schema = create_temp_file(
-        &dir,
-        "user.json",
-        r#"{
-            "type": "invalid_type_here",
-            "properties": {
-                "name": { "type": "string" }
-            }
-        }"#,
-    );
-
-    let mut cmd = cli();
-    cmd.arg(&main_schema);
-    let output = cmd.output().unwrap();
-
-    // Schema validation should fail because the referenced schema is invalid
-    assert!(!output.status.success());
+    let output = cli().arg(&schema).output().unwrap();
+    assert_eq!(output.status.success(), valid);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Schema is invalid"));
+    assert!(stdout.contains(expected), "{stdout}");
 }
 
-#[test]
-fn test_validate_schema_with_valid_referenced_schema() {
-    // This test verifies that when all referenced schemas are valid, validation succeeds.
-    let dir = tempdir().unwrap();
-
-    let main_schema = create_temp_file(
-        &dir,
-        "main.json",
-        r#"{
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "user": { "$ref": "user.json" }
-            }
-        }"#,
-    );
-
-    // Referenced schema is structurally VALID
-    let _ref_schema = create_temp_file(
-        &dir,
-        "user.json",
-        r#"{
-            "type": "object",
-            "properties": {
-                "name": { "type": "string" }
-            }
-        }"#,
-    );
-
-    let mut cmd = cli();
-    cmd.arg(&main_schema);
-    let output = cmd.output().unwrap();
-
-    // Schema validation should succeed because all schemas are valid
-    assert!(output.status.success());
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("Schema is valid"));
-}
-
+// The root schema is valid on its own, so only building the validator finds the invalid reference.
 #[test]
 fn test_validate_schema_with_invalid_ref_structured_output() {
-    // This test verifies structured output when root schema is valid but referenced schema is invalid.
-    // This exercises the code path where flag_output.valid is true, but build fails.
     let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "main.json", REFERENCING_USER);
+    create_temp_file(&dir, "user.json", INVALID_USER);
 
-    let main_schema = create_temp_file(
-        &dir,
-        "main.json",
-        r#"{
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "user": { "$ref": "user.json" }
-            }
-        }"#,
-    );
-
-    // Referenced schema is structurally INVALID
-    let _ref_schema = create_temp_file(
-        &dir,
-        "user.json",
-        r#"{
-            "type": "invalid_type_here",
-            "properties": {
-                "name": { "type": "string" }
-            }
-        }"#,
-    );
-
-    let mut cmd = cli();
-    cmd.arg(&main_schema).arg("--output").arg("flag");
-    let output = cmd.output().unwrap();
-
-    // Should fail
+    let output = cli()
+        .arg(&schema)
+        .arg("--output")
+        .arg("flag")
+        .output()
+        .unwrap();
     assert!(!output.status.success());
-
-    // Should get an error message (not structured output since build fails before we can output)
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("error:"));
 }
@@ -1281,50 +986,15 @@ fn test_subschema_of_another_draft(output: &str, schema: &Value, expected: i32) 
     assert_eq!(output.status.code(), Some(expected));
 }
 
-#[test]
-fn test_http_timeout_option() {
+#[test_case(&["--timeout", "30"]; "timeout")]
+#[test_case(&["--connect-timeout", "10"]; "connect timeout")]
+#[test_case(&["--insecure"]; "insecure")]
+#[test_case(&["-k"]; "insecure short")]
+fn test_http_option(args: &[&str]) {
     let dir = tempdir().unwrap();
     let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
 
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--timeout").arg("30");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Schema is valid"));
-}
-
-#[test]
-fn test_http_connect_timeout_option() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--connect-timeout").arg("10");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Schema is valid"));
-}
-
-#[test]
-fn test_http_insecure_option() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--insecure");
-    let output = cmd.output().unwrap();
-    assert!(output.status.success());
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Schema is valid"));
-}
-
-#[test]
-fn test_http_insecure_short_option() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("-k");
-    let output = cmd.output().unwrap();
+    let output = cli().arg(&schema).args(args).output().unwrap();
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("Schema is valid"));
 }
@@ -1348,43 +1018,17 @@ fn test_http_all_options_combined() {
     assert!(output.status.success());
 }
 
-#[test]
-fn test_http_invalid_timeout_negative() {
+#[test_case(&["--timeout=-1"], "non-negative finite"; "negative timeout")]
+#[test_case(&["--timeout", "abc"], "not a valid number"; "timeout that is not a number")]
+#[test_case(&["--connect-timeout=-5"], "non-negative finite"; "negative connect timeout")]
+fn test_http_invalid_timeout(args: &[&str], expected: &str) {
     let dir = tempdir().unwrap();
     let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
 
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--timeout=-1");
-    let output = cmd.output().unwrap();
+    let output = cli().arg(&schema).args(args).output().unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("non-negative finite"));
-}
-
-#[test]
-fn test_http_invalid_timeout_not_a_number() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--timeout").arg("abc");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("not a valid number"));
-}
-
-#[test]
-fn test_http_invalid_connect_timeout_negative() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "string"}"#);
-
-    let mut cmd = cli();
-    cmd.arg(&schema).arg("--connect-timeout=-5");
-    let output = cmd.output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("non-negative finite"));
+    assert!(stderr.contains(expected), "{stderr}");
 }
 
 #[test]
@@ -1633,11 +1277,12 @@ fn test_missing_arguments_print_usage_hint(args: &[&str], expected: &str) {
     assert_eq!(String::from_utf8(output.stderr).unwrap(), expected);
 }
 
-#[test]
-fn test_bundle_bad_schema_file_prints_error_on_stderr() {
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+fn test_transform_bad_schema_file_prints_error_on_stderr(subcommand: &str) {
     let dir = tempdir().unwrap();
     let schema = create_temp_file(&dir, "schema.json", "not-json{{");
-    let output = cli().arg("bundle").arg(&schema).output().unwrap();
+    let output = cli().arg(subcommand).arg(&schema).output().unwrap();
     assert!(!output.status.success());
     let sanitized = sanitize_output(String::from_utf8(output.stderr).unwrap(), &[&schema]);
     assert!(sanitized.contains("error: failed to parse JSON from {FILE_1}:"));
@@ -1716,12 +1361,13 @@ fn test_transform_refuses_a_missing_certificate(subcommand: &str) {
     );
 }
 
-#[test]
-fn test_bundle_missing_schema_file_prints_error_on_stderr() {
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+fn test_transform_missing_schema_file_prints_error_on_stderr(subcommand: &str) {
     let dir = tempdir().unwrap();
     let missing = dir.path().join("missing-schema.json");
     let missing = missing.to_string_lossy().to_string();
-    let output = cli().arg("bundle").arg(&missing).output().unwrap();
+    let output = cli().arg(subcommand).arg(&missing).output().unwrap();
     assert!(!output.status.success());
     let sanitized = sanitize_output(String::from_utf8(output.stderr).unwrap(), &[&missing]);
     assert!(sanitized.contains("error: failed to read {FILE_1}:"));
@@ -1803,27 +1449,6 @@ fn test_dereference_output_to_file() {
     let written = fs::read_to_string(&out_path).unwrap();
     let dereferenced: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert_eq!(dereferenced, serde_json::json!({"type": "integer"}));
-}
-
-#[test]
-fn test_dereference_bad_schema_file_prints_error_on_stderr() {
-    let dir = tempdir().unwrap();
-    let schema = create_temp_file(&dir, "schema.json", "not-json{{");
-    let output = cli().arg("dereference").arg(&schema).output().unwrap();
-    assert!(!output.status.success());
-    let sanitized = sanitize_output(String::from_utf8(output.stderr).unwrap(), &[&schema]);
-    assert!(sanitized.contains("error: failed to parse JSON from {FILE_1}:"));
-}
-
-#[test]
-fn test_dereference_missing_schema_file_prints_error_on_stderr() {
-    let dir = tempdir().unwrap();
-    let missing = dir.path().join("missing-schema.json");
-    let missing = missing.to_string_lossy().to_string();
-    let output = cli().arg("dereference").arg(&missing).output().unwrap();
-    assert!(!output.status.success());
-    let sanitized = sanitize_output(String::from_utf8(output.stderr).unwrap(), &[&missing]);
-    assert!(sanitized.contains("error: failed to read {FILE_1}:"));
 }
 
 #[test]
@@ -2493,26 +2118,6 @@ fn test_self_describing_relative_to_instance_not_cwd() {
 }
 
 #[test]
-fn test_self_describing_missing_schema_property() {
-    let dir = tempdir().unwrap();
-    let instance = create_temp_file(&dir, "instance.json", r#"{"name": "John Doe"}"#);
-
-    let output = cli()
-        .arg("validate")
-        .arg("-i")
-        .arg(&instance)
-        .output()
-        .unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("no `$schema` property"), "{stderr}");
-    assert!(
-        stderr.contains("jsonschema-cli validate SCHEMA -i"),
-        "{stderr}"
-    );
-}
-
-#[test]
 fn test_self_describing_non_object_instance() {
     let dir = tempdir().unwrap();
     let instance = create_temp_file(&dir, "instance.json", "[1, 2, 3]");
@@ -2715,14 +2320,6 @@ fn test_self_describing_yaml_instance() {
         "{}",
         String::from_utf8_lossy(&output.stdout)
     );
-}
-
-#[test]
-fn test_validate_without_schema_or_instance() {
-    let output = cli().arg("validate").output().unwrap();
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("--instance"), "{stderr}");
 }
 
 /// The pointed-at subschema `$ref`s a sibling `$defs` entry, so it must still see the document.
@@ -3858,12 +3455,13 @@ const REFERENCED_VALUE: &str =
     r#"{"type": "object", "properties": {"value": {"$ref": "https://example.com/value.json"}}}"#;
 const REQUIRED_REFERENCED_VALUE: &str = r#"{"type": "object", "properties": {"value": {"$ref": "https://example.com/value.json"}}, "required": ["value"]}"#;
 
-#[test]
-fn test_compare_resolves_a_registered_resource() {
+#[test_case("https://example.com/value.json=", r#"{"type": "string"}"#; "under a given URI")]
+#[test_case("", r#"{"$id": "https://example.com/value.json", "type": "string"}"#; "under its own id")]
+fn test_compare_resolves_a_registered_resource(uri_prefix: &str, resource: &str) {
     let dir = tempdir().unwrap();
     let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
     let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
-    let resource = create_temp_file(&dir, "value.json", r#"{"type": "string"}"#);
+    let resource = create_temp_file(&dir, "value.json", resource);
 
     let output = cli()
         .arg("compare")
@@ -3871,7 +3469,7 @@ fn test_compare_resolves_a_registered_resource() {
         .arg(&new)
         .arg("--offline")
         .arg("--resource")
-        .arg(format!("https://example.com/value.json={resource}"))
+        .arg(format!("{uri_prefix}{resource}"))
         .output()
         .unwrap();
     assert_eq!(
@@ -3908,41 +3506,6 @@ fn test_compare_of_a_resource_read_in_two_drafts() {
     assert_eq!(output.status.code(), Some(4));
     assert_snapshot!(
         "compare_resource_in_two_drafts",
-        sanitize_output(
-            String::from_utf8_lossy(&output.stdout).to_string(),
-            &[&old, &new]
-        )
-    );
-}
-
-#[test]
-fn test_compare_registers_a_resource_under_its_own_id() {
-    let dir = tempdir().unwrap();
-    let old = create_temp_file(&dir, "old.json", REFERENCED_VALUE);
-    let new = create_temp_file(&dir, "new.json", REQUIRED_REFERENCED_VALUE);
-    let resource = create_temp_file(
-        &dir,
-        "value.json",
-        r#"{"$id": "https://example.com/value.json", "type": "string"}"#,
-    );
-
-    let output = cli()
-        .arg("compare")
-        .arg(&old)
-        .arg(&new)
-        .arg("--offline")
-        .arg("--resource")
-        .arg(&resource)
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert_snapshot!(
-        "compare_registered_resource",
         sanitize_output(
             String::from_utf8_lossy(&output.stdout).to_string(),
             &[&old, &new]
