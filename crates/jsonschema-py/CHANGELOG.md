@@ -24,6 +24,7 @@
 - `dereference` leaving a `$ref` that is not circular when a schema with its own `$id` has a definition at the pointer the schema is referenced by, such as `#/$defs/a`.
 - A schema with a custom meta-schema being read by the rules of Draft 2020-12 instead of the draft the meta-schema builds on, when only a retriever or the schema itself has the meta-schema.
 - A schema with a custom meta-schema failing to build when the retriever has the meta-schema and the registry in the options does not.
+- Keywords ignored without an error when custom meta-schemas from a retriever refer to each other.
 - `dereference` reading a nested schema that declares another draft in `$schema` by the rules of the draft around it.
 - `dereference` inlining a circular schema one extra time when references name it differently, such as `node.json` and `node.json#`.
 - `dereference` making a circular reference to an `allOf` branch name another branch when a `$ref` is beside the `allOf`.
