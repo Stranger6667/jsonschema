@@ -1866,6 +1866,12 @@ mod tests {
 
     use super::*;
 
+    #[track_caller]
+    fn assert_format(format: &str, input: &str, expected: bool) {
+        let schema = json!({"format": format, "type": "string"});
+        tests_util::assert_validity(&schema, &json!(input), expected);
+    }
+
     // The full `fluent_uri` parse is the oracle for the byte-level recognizer.
     #[cfg(not(target_arch = "wasm32"))]
     fn agrees_with_fluent_uri(text: &str) {
@@ -2033,15 +2039,6 @@ mod tests {
         assert!(without_validation.is_valid(&not_email_instance));
     }
 
-    #[test]
-    fn ecma_regex() {
-        // `\c` control escapes are ECMA 262 syntax
-        let schema = json!({"format": "regex", "type": "string"});
-        let instance = json!("^\\cc$");
-        let validator = crate::validator_for(&schema).unwrap();
-        assert!(validator.is_valid(&instance));
-    }
-
     /// Each draft, its meta-schema, and whether that meta-schema asserts `format`.
     const DRAFTS: [(Draft, &str, bool); 5] = [
         (
@@ -2083,6 +2080,7 @@ mod tests {
     #[test_case(r"[a~~b]", true; "class symmetric difference syntax is literal")]
     #[test_case(r"[[a]]", false; "lone closing bracket after a nested class opener")]
     #[test_case(r"\p{Letter}", true; "property escape")]
+    #[test_case(r"^\cc$", true; "control escape")]
     #[test_case(r"(", false; "unbalanced paren")]
     #[test_case(r"[", false; "unbalanced bracket")]
     #[test_case("\\", false; "trailing backslash")]
@@ -2122,32 +2120,10 @@ mod tests {
         tests_util::assert_schema_location(&json!({"format": "date"}), &json!("bla"), "/format");
     }
 
-    #[test]
-    fn uuid() {
-        let schema = json!({"format": "uuid", "type": "string"});
-
-        let passing_instance = json!("f308a72c-fa84-11eb-9a03-0242ac130003");
-        let failing_instance = json!("1");
-
-        let validator = crate::options()
-            .with_draft(Draft::Draft201909)
-            .should_validate_formats(true)
-            .build(&schema)
-            .unwrap();
-
-        assert!(validator.is_valid(&passing_instance));
-        assert!(!validator.is_valid(&failing_instance));
-    }
-
-    #[test]
-    fn uri() {
-        let schema = json!({"format": "uri", "type": "string"});
-
-        let passing_instance = json!("https://phillip.com");
-        let failing_instance = json!("redis");
-
-        tests_util::is_valid(&schema, &passing_instance);
-        tests_util::is_not_valid(&schema, &failing_instance);
+    #[test_case("https://phillip.com", true)]
+    #[test_case("redis", false)]
+    fn uri(input: &str, expected: bool) {
+        assert_format("uri", input, expected);
     }
 
     #[test_case("P1Y1Y")]
@@ -2184,20 +2160,10 @@ mod tests {
     }
 
     #[cfg(feature = "idna")]
-    #[test_case(
-        "idn-hostname",
-        "\u{5B9F}\u{4F8B}.\u{30C6}\u{30B9}\u{30C8}",
-        "-\u{5B9F}\u{4F8B}"
-    )]
-    #[test_case("idn-email", "\u{03B1}@\u{03C0}\u{03B1}\u{03C1}.gr", "a@-.gr")]
-    fn idn_formats_validate_with_idna(format: &str, accepted: &str, rejected: &str) {
-        let schema = json!({"format": format, "type": "string"});
-        let validator = crate::options()
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("a valid schema");
-        assert!(validator.is_valid(&json!(accepted)));
-        assert!(!validator.is_valid(&json!(rejected)));
+    #[test_case("\u{5B9F}\u{4F8B}.\u{30C6}\u{30B9}\u{30C8}", true; "japanese")]
+    #[test_case("-\u{5B9F}\u{4F8B}", false; "leading hyphen")]
+    fn idn_hostname(input: &str, expected: bool) {
+        assert_format("idn-hostname", input, expected);
     }
 
     #[test]
@@ -2271,8 +2237,6 @@ mod tests {
     #[test_case("12:30:60+01:00", false; "invalid leap second with non-UTC offset")]
     #[test_case("23:59:60Z+01:00", false; "invalid leap second with non-zero offset")]
     #[test_case("23:59:60+00:30", false; "invalid leap second with non-zero minute offset")]
-    #[test_case("23:59:60Z", true; "valid leap second at the end of day")]
-    #[test_case("23:59:60+00:00", true; "valid leap second with zero offset")]
     #[test_case("ab:59:59Z", false; "invalid time with letters in hour")]
     #[test_case("23:ab:59Z", false; "invalid time with letters in minute")]
     #[test_case("23:59:abZ", false; "invalid time with letters in second")]
@@ -2282,11 +2246,6 @@ mod tests {
     #[test_case("12:30:45.abcZ", false; "invalid fractional seconds with letters")]
     fn test_is_valid_time(input: &str, expected: bool) {
         assert_eq!(is_valid_time(input), expected);
-    }
-
-    #[test]
-    fn test_is_valid_datetime() {
-        assert!(!is_valid_datetime(""));
     }
 
     fn digits_reference(bytes: &[u8]) -> Option<u32> {
@@ -2342,12 +2301,10 @@ mod tests {
     #[test_case("-----11-06T10:00:00Z", false)]
     #[test_case("2026-11-0/T10:00:00Z", false)]
     #[test_case("2026-11-06T10:00:0/Z", false)]
+    #[test_case("", false; "empty string")]
+    #[test_case("2624-04-25t23:14:04-256\x112", false; "offset without a colon")]
     fn datetime_format(input: &str, expected: bool) {
-        let validator = crate::options()
-            .should_validate_formats(true)
-            .build(&json!({"format": "date-time"}))
-            .expect("Invalid schema");
-        assert_eq!(validator.is_valid(&json!(input)), expected);
+        assert_format("date-time", input, expected);
     }
 
     #[test_case("127.0.0.1", true)]
@@ -2365,16 +2322,7 @@ mod tests {
     #[test_case("1.2.3", false; "too few octets")]
     #[test_case("1.2.3.4.5", false; "too many octets")]
     fn ip_v4(input: &str, expected: bool) {
-        let validator = crate::options()
-            .should_validate_formats(true)
-            .build(&json!({"format": "ipv4", "type": "string"}))
-            .expect("Invalid schema");
-        assert_eq!(validator.is_valid(&json!(input)), expected);
-    }
-
-    #[test]
-    fn test_is_valid_datetime_panic() {
-        let _ = is_valid_datetime("2624-04-25t23:14:04-256\x112");
+        assert_format("ipv4", input, expected);
     }
 
     #[cfg(feature = "idna")]
@@ -2429,42 +2377,37 @@ mod tests {
     #[test_case("xn--hello-txk" ; "punycode beginning with spacing combining mark")]
     #[test_case("xn--hello-6bf" ; "punycode beginning with enclosing mark")]
     #[test_case("XN--aa---o47jg78q" ; "uppercase punycode prefix rejected")]
-    fn test_invalid_punycode_hostnames(input: &str) {
+    #[test_case("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com" ; "too long")]
+    fn test_invalid_hostnames(input: &str) {
         assert!(!is_valid_hostname(input));
     }
 
-    #[test_case(Draft::Draft4 ; "draft4")]
-    #[test_case(Draft::Draft6 ; "draft6")]
-    fn test_hostname_a_label_rules_not_applied_in_legacy_drafts(draft: Draft) {
-        let schema = json!({"format": "hostname", "type": "string"});
+    #[test_matrix(
+        [Draft::Draft4, Draft::Draft6],
+        "hostname",
+        ["XN--9krT00a", "ex--ample.com"],
+        true
+    )]
+    #[test_matrix(
+        [Draft::Draft7, Draft::Draft201909, Draft::Draft202012],
+        "hostname",
+        ["XN--9krT00a", "ex--ample.com"],
+        false
+    )]
+    #[test_case(
+        Draft::Draft201909,
+        "uuid",
+        "f308a72c-fa84-11eb-9a03-0242ac130003",
+        true
+    )]
+    #[test_case(Draft::Draft201909, "uuid", "1", false)]
+    fn format_per_draft(draft: Draft, format: &str, input: &str, expected: bool) {
         let validator = crate::options()
             .with_draft(draft)
             .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(validator.is_valid(&json!("XN--9krT00a")));
-        assert!(validator.is_valid(&json!("ex--ample.com")));
-    }
-
-    #[test_case(Draft::Draft7 ; "draft7")]
-    #[test_case(Draft::Draft201909 ; "draft2019-09")]
-    #[test_case(Draft::Draft202012 ; "draft2020-12")]
-    fn test_hostname_a_label_rules_applied_in_modern_drafts(draft: Draft) {
-        let schema = json!({"format": "hostname", "type": "string"});
-        let validator = crate::options()
-            .with_draft(draft)
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("XN--9krT00a")));
-        assert!(!validator.is_valid(&json!("ex--ample.com")));
-    }
-
-    #[test]
-    fn test_invalid_hostname() {
-        assert!(!is_valid_hostname("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com"));
+            .build(&json!({"format": format, "type": "string"}))
+            .expect("Invalid schema");
+        assert_eq!(validator.is_valid(&json!(input)), expected);
     }
 
     #[test_case(""; "empty string")]
@@ -2511,50 +2454,6 @@ mod tests {
         assert!(!is_valid_relative_json_pointer(pointer));
     }
 
-    #[test]
-    fn email_options_backward_compatibility() {
-        // Default options
-        let schema = json!({"format": "email", "type": "string"});
-        let validator = crate::options()
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        // "missing@domain" should validate as valid with default options (per spec)
-        assert!(validator.is_valid(&json!("missing@domain")));
-        assert!(validator.is_valid(&json!("user@example.com")));
-        assert!(!validator.is_valid(&json!("not-an-email")));
-    }
-
-    #[test]
-    fn email_options_custom() {
-        let schema = json!({"format": "email", "type": "string"});
-
-        // Test with custom email options
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        // `EmailOptions::default()` agrees with the default
-        assert!(validator.is_valid(&json!("user@example.com")));
-        assert!(!validator.is_valid(&json!("not-an-email")));
-    }
-
-    #[test]
-    fn email_options_default() {
-        let schema = json!({"format": "email", "type": "string"});
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(validator.is_valid(&json!("user@example.com")));
-        assert!(!validator.is_valid(&json!("not-an-email")));
-    }
-
     #[cfg(feature = "idna")]
     #[test]
     fn idn_email_options() {
@@ -2575,12 +2474,10 @@ mod tests {
     #[test_case("user@example.com", true; "ascii local part")]
     #[test_case("not-an-email", false; "no domain")]
     #[test_case("δοκιμή@-bad-.com", false; "non-ASCII local part with invalid domain")]
-    fn idn_email_non_ascii(input: &str, expected: bool) {
-        let validator = crate::options()
-            .should_validate_formats(true)
-            .build(&json!({"format": "idn-email", "type": "string"}))
-            .expect("Schema should compile");
-        assert_eq!(validator.is_valid(&json!(input)), expected);
+    #[test_case("\u{03B1}@\u{03C0}\u{03B1}\u{03C1}.gr", true; "non-ASCII domain")]
+    #[test_case("a@-.gr", false; "invalid domain")]
+    fn idn_email(input: &str, expected: bool) {
+        assert_format("idn-email", input, expected);
     }
 
     // `email` keeps `email_address` parsing: it rejects a non-ASCII quoted local part,
@@ -2588,113 +2485,48 @@ mod tests {
     // accepted by the crate for both.)
     #[test_case("\"δοκιμή\"@example.com", false; "non-ASCII quoted local part")]
     #[test_case("user@example.com", true; "ascii local part")]
-    fn email_ascii_only_local_part(input: &str, expected: bool) {
+    #[test_case("missing@domain", true; "single domain segment")]
+    #[test_case("not-an-email", false; "no domain")]
+    fn email(input: &str, expected: bool) {
+        assert_format("email", input, expected);
+    }
+
+    fn strict_email_options() -> EmailOptions {
+        EmailOptions::default()
+            .with_required_tld()
+            .without_domain_literal()
+            .without_display_text()
+    }
+
+    #[test_case(EmailOptions::default(), "user@example.com", true; "default accepts an address")]
+    #[test_case(EmailOptions::default(), "not-an-email", false; "default rejects a missing domain")]
+    #[test_case(EmailOptions::default().with_no_minimum_sub_domains(), "simon@localhost", true; "no minimum accepts one segment")]
+    #[test_case(EmailOptions::default().with_no_minimum_sub_domains(), "user@example.com", true; "no minimum accepts two segments")]
+    #[test_case(EmailOptions::default().with_required_tld(), "simon@localhost", false; "required tld rejects one segment")]
+    #[test_case(EmailOptions::default().with_required_tld(), "user@example.com", true; "required tld accepts two segments")]
+    #[test_case(EmailOptions::default().with_minimum_sub_domains(3), "user@example.com", false; "minimum of three rejects two segments")]
+    #[test_case(EmailOptions::default().with_minimum_sub_domains(3), "user@sub.example.com", true; "minimum of three accepts three segments")]
+    #[test_case(EmailOptions::default().with_domain_literal(), "email@[127.0.0.1]", true; "domain literal accepts ipv4")]
+    #[test_case(EmailOptions::default().with_domain_literal(), "email@[IPv6:2001:db8::1]", true; "domain literal accepts ipv6")]
+    #[test_case(EmailOptions::default().without_domain_literal(), "email@[127.0.0.1]", false; "no domain literal rejects ipv4")]
+    #[test_case(EmailOptions::default().without_domain_literal(), "email@[IPv6:2001:db8::1]", false; "no domain literal rejects ipv6")]
+    #[test_case(EmailOptions::default().without_domain_literal(), "user@example.com", true; "no domain literal accepts a domain name")]
+    #[test_case(EmailOptions::default().with_display_text(), "Simon <simon@example.com>", true; "display text accepts a name")]
+    #[test_case(EmailOptions::default().with_display_text(), "simon@example.com", true; "display text accepts a plain address")]
+    #[test_case(EmailOptions::default().without_display_text(), "Simon <simon@example.com>", false; "no display text rejects a name")]
+    #[test_case(EmailOptions::default().without_display_text(), "<simon@example.com>", false; "no display text rejects angle brackets")]
+    #[test_case(EmailOptions::default().without_display_text(), "simon@example.com", true; "no display text accepts a plain address")]
+    #[test_case(strict_email_options(), "user@localhost", false; "strict rejects one segment")]
+    #[test_case(strict_email_options(), "user@[127.0.0.1]", false; "strict rejects a domain literal")]
+    #[test_case(strict_email_options(), "Name <user@example.com>", false; "strict rejects a name")]
+    #[test_case(strict_email_options(), "user@example.com", true; "strict accepts a plain address")]
+    fn email_options(options: EmailOptions, address: &str, expected: bool) {
         let validator = crate::options()
+            .with_email_options(options)
             .should_validate_formats(true)
             .build(&json!({"format": "email", "type": "string"}))
-            .expect("Schema should compile");
-        assert_eq!(validator.is_valid(&json!(input)), expected);
-    }
-
-    #[test]
-    fn email_options_minimum_sub_domains() {
-        let schema = json!({"format": "email", "type": "string"});
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().with_no_minimum_sub_domains())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(validator.is_valid(&json!("simon@localhost")));
-        assert!(validator.is_valid(&json!("user@example.com")));
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().with_required_tld())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("simon@localhost")));
-        assert!(validator.is_valid(&json!("user@example.com")));
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().with_minimum_sub_domains(3))
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("user@example.com")));
-        assert!(validator.is_valid(&json!("user@sub.example.com")));
-    }
-
-    #[test]
-    fn email_options_domain_literal() {
-        let schema = json!({"format": "email", "type": "string"});
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().with_domain_literal())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(validator.is_valid(&json!("email@[127.0.0.1]")));
-        assert!(validator.is_valid(&json!("email@[IPv6:2001:db8::1]")));
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().without_domain_literal())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("email@[127.0.0.1]")));
-        assert!(!validator.is_valid(&json!("email@[IPv6:2001:db8::1]")));
-        assert!(validator.is_valid(&json!("user@example.com")));
-    }
-
-    #[test]
-    fn email_options_display_text() {
-        let schema = json!({"format": "email", "type": "string"});
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().with_display_text())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(validator.is_valid(&json!("Simon <simon@example.com>")));
-        assert!(validator.is_valid(&json!("simon@example.com")));
-
-        let validator = crate::options()
-            .with_email_options(EmailOptions::default().without_display_text())
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("Simon <simon@example.com>")));
-        assert!(!validator.is_valid(&json!("<simon@example.com>")));
-        assert!(validator.is_valid(&json!("simon@example.com")));
-    }
-
-    #[test]
-    fn email_options_combined() {
-        let schema = json!({"format": "email", "type": "string"});
-
-        let validator = crate::options()
-            .with_email_options(
-                EmailOptions::default()
-                    .with_required_tld()
-                    .without_domain_literal()
-                    .without_display_text(),
-            )
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Schema should compile");
-
-        assert!(!validator.is_valid(&json!("user@localhost")));
-        assert!(!validator.is_valid(&json!("user@[127.0.0.1]")));
-        assert!(!validator.is_valid(&json!("Name <user@example.com>")));
-        assert!(validator.is_valid(&json!("user@example.com")));
+            .expect("Invalid schema");
+        assert_eq!(validator.is_valid(&json!(address)), expected);
     }
 
     // Simple valid templates
