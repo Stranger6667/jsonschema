@@ -8,6 +8,8 @@
 - `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
 - `formats` module with the built-in `format` checks, for registering one with `ValidationOptions::with_format` in a draft that does not define the format.
 - `PreparedDocument::always_valid` and `PreparedOpenApi::always_valid` for finding the subschemas and keywords of a document that accept every value.
+- `canonical::PreparedOpenApi::unsatisfiable` for finding the subschemas of an Open API document that accept no value.
+- `canonical::PreparedDocument::unsatisfiable_branches` and `canonical::PreparedOpenApi::unsatisfiable_branches` for why each branch of an `anyOf` or `oneOf` accepts no value.
 
 ### Changed
 

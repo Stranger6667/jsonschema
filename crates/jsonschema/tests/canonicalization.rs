@@ -2023,6 +2023,744 @@ fn unsatisfiable_keeps_a_branch_whole_when_its_target_is_outside_the_document() 
     );
 }
 
+fn conflict(causes: &[Cause]) -> UnsatisfiableReason {
+    UnsatisfiableReason::Conflict(causes.to_vec())
+}
+
+#[test_case(
+    &json!({"type": "string", "minLength": 5, "anyOf": [{"type": "integer"}, {"maxLength": 2}]}),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("", &["type"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[
+            cause("", &["type"]),
+            cause("", &["minLength"]),
+            cause("/anyOf/1", &["maxLength"]),
+        ])),
+    ];
+    "one branch against one keyword and one against two"
+)]
+#[test_case(
+    &json!({"type": "string", "anyOf": [
+        false,
+        {"type": "integer", "minimum": 5, "maximum": 3},
+        {"type": "integer"}
+    ]}),
+    "",
+    &[
+        ("/anyOf/0", UnsatisfiableReason::Empty(cause("/anyOf/0", &[]))),
+        ("/anyOf/1", UnsatisfiableReason::Empty(cause("/anyOf/1", &[]))),
+        ("/anyOf/2", conflict(&[cause("", &["type"]), cause("/anyOf/2", &["type"])])),
+    ];
+    "branches that accept nothing by themselves"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"anyOf": [false, false]}}}),
+    "/properties/a",
+    &[
+        ("/properties/a/anyOf/0", UnsatisfiableReason::Empty(cause("/properties/a/anyOf/0", &[]))),
+        ("/properties/a/anyOf/1", UnsatisfiableReason::Empty(cause("/properties/a/anyOf/1", &[]))),
+    ];
+    "only branches that accept nothing by themselves"
+)]
+#[test_case(
+    &json!({"oneOf": [{"type": "string"}, {"type": "string"}]}),
+    "",
+    &[];
+    "a oneOf whose branches accept the same values"
+)]
+#[test_case(
+    &json!({"type": "string", "oneOf": [{"type": "string"}, {"type": "string"}, {"type": "integer"}]}),
+    "",
+    &[("/oneOf/2", conflict(&[cause("", &["type"]), cause("/oneOf/2", &["type"])]))];
+    "a oneOf with two branches that accept the same values and one that conflicts"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"A": {"type": "object"}, "B": {"type": "object", "required": ["b"]}},
+        "type": "string",
+        "oneOf": [{"$ref": "#/$defs/A"}, {"$ref": "#/$defs/B"}]
+    }),
+    "",
+    &[
+        ("/oneOf/0", conflict(&[cause("", &["type"]), cause("/$defs/A", &["type"])])),
+        ("/oneOf/1", conflict(&[cause("", &["type"]), cause("/$defs/B", &["type"])])),
+    ];
+    "branches that are references"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"S": {"type": "string"}},
+        "$ref": "#/$defs/S",
+        "anyOf": [{"type": "integer"}, {"type": "null"}]
+    }),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("/$defs/S", &["type"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[cause("/$defs/S", &["type"]), cause("/anyOf/1", &["type"])])),
+    ];
+    "beside a reference"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"Either": {"anyOf": [{"type": "integer"}, {"type": "null"}]}},
+        "$ref": "#/$defs/Either",
+        "type": "string"
+    }),
+    "",
+    &[
+        ("/$defs/Either/anyOf/0", conflict(&[
+            cause("", &["type"]),
+            cause("/$defs/Either/anyOf/0", &["type"]),
+        ])),
+        ("/$defs/Either/anyOf/1", conflict(&[
+            cause("", &["type"]),
+            cause("/$defs/Either/anyOf/1", &["type"]),
+        ])),
+    ];
+    "in the target of a reference"
+)]
+#[test_case(
+    &json!({"type": "string", "allOf": [{"anyOf": [{"type": "integer"}, {"type": "null"}]}]}),
+    "",
+    &[
+        ("/allOf/0/anyOf/0", conflict(&[cause("", &["type"]), cause("/allOf/0/anyOf/0", &["type"])])),
+        ("/allOf/0/anyOf/1", conflict(&[cause("", &["type"]), cause("/allOf/0/anyOf/1", &["type"])])),
+    ];
+    "in an allOf branch"
+)]
+#[test_case(
+    &json!({
+        "type": "string",
+        "anyOf": [{"type": "integer"}, {"type": "null"}],
+        "unevaluatedProperties": {"type": "string"}
+    }),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("", &["type"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[cause("", &["type"]), cause("/anyOf/1", &["type"])])),
+    ];
+    "beside unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "anyOf": [{"type": "integer"}, {"type": "null"}],
+        "allOf": [
+            {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": {"required": ["x"]}},
+            {"if": {"properties": {"t": {"const": "b"}}, "required": ["t"]}, "then": {"required": ["y"]}}
+        ]
+    }),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("", &["type"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[cause("", &["type"]), cause("/anyOf/1", &["type"])])),
+    ];
+    "beside conditionals on one key"
+)]
+#[test_case(
+    &json!({"type": "string", "anyOf": [
+        {"type": "integer"},
+        {"oneOf": [{"type": "null"}, {"type": "boolean"}]}
+    ]}),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("", &["type"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[
+            cause("", &["type"]),
+            cause("/anyOf/1", &["oneOf"]),
+        ])),
+        ("/anyOf/1/oneOf/0", conflict(&[cause("", &["type"]), cause("/anyOf/1/oneOf/0", &["type"])])),
+        ("/anyOf/1/oneOf/1", conflict(&[cause("", &["type"]), cause("/anyOf/1/oneOf/1", &["type"])])),
+    ];
+    "a oneOf inside an anyOf branch"
+)]
+#[test_case(
+    &json!({
+        "anyOf": [{"type": "string"}, {"type": "null"}],
+        "oneOf": [{"type": "integer"}, {"type": "boolean"}]
+    }),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[cause("", &["oneOf"]), cause("/anyOf/0", &["type"])])),
+        ("/anyOf/1", conflict(&[cause("", &["oneOf"]), cause("/anyOf/1", &["type"])])),
+        ("/oneOf/0", conflict(&[cause("", &["anyOf"]), cause("/oneOf/0", &["type"])])),
+        ("/oneOf/1", conflict(&[cause("", &["anyOf"]), cause("/oneOf/1", &["type"])])),
+    ];
+    "two unions that conflict"
+)]
+// The first of the two ways to the branches gives their reasons.
+#[test_case(
+    &json!({
+        "$defs": {"Either": {"anyOf": [{"type": "integer"}, {"type": "null"}]}},
+        "type": "string",
+        "anyOf": [{"$ref": "#/$defs/Either"}, {"$ref": "#/$defs/Either"}]
+    }),
+    "",
+    &[
+        ("/$defs/Either/anyOf/0", conflict(&[
+            cause("", &["type"]),
+            cause("/$defs/Either/anyOf/0", &["type"]),
+        ])),
+        ("/$defs/Either/anyOf/1", conflict(&[
+            cause("", &["type"]),
+            cause("/$defs/Either/anyOf/1", &["type"]),
+        ])),
+        ("/anyOf/0", conflict(&[cause("", &["type"]), cause("/$defs/Either", &["anyOf"])])),
+        ("/anyOf/1", conflict(&[cause("", &["type"]), cause("/$defs/Either", &["anyOf"])])),
+    ];
+    "branches that two others lead to"
+)]
+#[test_case(
+    &json!({"enum": ["abcdef", 1], "anyOf": [{"type": "string", "maxLength": 2}, {"type": "null"}]}),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[
+            cause("", &["enum"]),
+            cause("/anyOf/0", &["type"]),
+            cause("/anyOf/0", &["maxLength"]),
+        ])),
+        ("/anyOf/1", conflict(&[cause("", &["enum"]), cause("/anyOf/1", &["type"])])),
+    ];
+    "a branch that conflicts only with all of its keywords together"
+)]
+#[test_case(
+    &json!({"type": "string", "minLength": 5, "oneOf": [
+        {"type": "string"},
+        {"type": "string", "minLength": 3},
+        {"type": "integer"}
+    ]}),
+    "",
+    &[("/oneOf/2", conflict(&[cause("", &["type"]), cause("/oneOf/2", &["type"])]))];
+    "a oneOf whose branches accept the same values beside two keywords"
+)]
+#[test_case(
+    &json!({
+        "either": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "$ref": "#/either",
+        "type": "string"
+    }),
+    "",
+    &[
+        ("/either/anyOf/0", conflict(&[cause("", &["type"]), cause("/either/anyOf/0", &["type"])])),
+        ("/either/anyOf/1", conflict(&[cause("", &["type"]), cause("/either/anyOf/1", &["type"])])),
+    ];
+    "in a schema under an unknown keyword"
+)]
+fn unsatisfiable_branches_names_why_each_branch_fails(
+    document: &Value,
+    pointer: &str,
+    expected: &[(&str, UnsatisfiableReason)],
+) {
+    let prepared = options().prepare(document).expect("prepares");
+    let reasons = prepared.unsatisfiable().expect("reports");
+    let mut branches = prepared.unsatisfiable_branches().expect("reports");
+    assert!(reasons.contains_key(pointer));
+    assert_eq!(
+        branches.remove(pointer).unwrap_or_default(),
+        expected_reasons(expected)
+    );
+    for (branch, reason) in expected {
+        if matches!(reason, UnsatisfiableReason::Empty(_)) {
+            assert!(reasons.contains_key(*branch), "{branch}");
+        }
+    }
+    assert_reported_alike_as_component(document);
+}
+
+const COMPONENT: &str = "/components/schemas/Component";
+
+fn in_component(
+    reasons: BTreeMap<String, UnsatisfiableReason>,
+) -> BTreeMap<String, UnsatisfiableReason> {
+    let move_cause = |cause: Cause| Cause {
+        pointer: format!("{COMPONENT}{}", cause.pointer),
+        ..cause
+    };
+    reasons
+        .into_iter()
+        .map(|(pointer, reason)| {
+            let reason = match reason {
+                UnsatisfiableReason::Empty(cause) => UnsatisfiableReason::Empty(move_cause(cause)),
+                UnsatisfiableReason::Conflict(causes) => {
+                    UnsatisfiableReason::Conflict(causes.into_iter().map(move_cause).collect())
+                }
+                UnsatisfiableReason::Literal => UnsatisfiableReason::Literal,
+            };
+            (format!("{COMPONENT}{pointer}"), reason)
+        })
+        .collect()
+}
+
+/// As a component of an Open API document, `schema` is reported on as it is by itself.
+fn assert_reported_alike_as_component(schema: &Value) {
+    let mut schema = schema.clone();
+    // References lead into the schema, not into the document around it.
+    schema["$id"] = json!("https://example.com/component");
+    let document = json!({"openapi": "3.1.0", "components": {"schemas": {"Component": schema}}});
+    let component = options().prepare_openapi(&document).expect("prepares");
+    let alone = options().prepare(&schema).expect("prepares");
+    assert_eq!(
+        component.unsatisfiable(),
+        in_component(alone.unsatisfiable().expect("reports"))
+    );
+    assert_eq!(
+        component.unsatisfiable_branches(),
+        alone
+            .unsatisfiable_branches()
+            .expect("reports")
+            .into_iter()
+            .map(|(pointer, branches)| (format!("{COMPONENT}{pointer}"), in_component(branches)))
+            .collect()
+    );
+}
+
+fn expected_reasons(
+    expected: &[(&str, UnsatisfiableReason)],
+) -> BTreeMap<String, UnsatisfiableReason> {
+    expected
+        .iter()
+        .map(|(pointer, reason)| ((*pointer).to_string(), reason.clone()))
+        .collect()
+}
+
+// The branches of a retrieved schema have no pointer in the document.
+#[test]
+fn unsatisfiable_branches_names_none_outside_the_document() {
+    let external = json!({"anyOf": [{"type": "integer"}, {"type": "null"}]});
+    let registry = Registry::new()
+        .add("https://example.com/either", &external)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"allOf": [{"$ref": "https://example.com/either"}, {"type": "string"}]});
+    let prepared = options()
+        .with_registry(&registry)
+        .prepare(&document)
+        .expect("prepares");
+
+    assert_eq!(
+        prepared.unsatisfiable().expect("reports"),
+        BTreeMap::from([(
+            String::new(),
+            conflict(&[cause("/allOf/0", &[]), cause("/allOf/1", &["type"])])
+        )])
+    );
+    assert_eq!(
+        prepared.unsatisfiable_branches().expect("reports"),
+        BTreeMap::new()
+    );
+}
+
+// Read through its references, the outermost definition holds 2^20 branches.
+#[test]
+fn unsatisfiable_branches_explains_a_limited_number_of_nested_branches() {
+    let mut definitions = Map::new();
+    definitions.insert("D0".to_string(), json!({"type": "integer"}));
+    for level in 1..=20 {
+        let below = json!({"$ref": format!("#/$defs/D{}", level - 1)});
+        definitions.insert(
+            format!("D{level}"),
+            json!({"anyOf": [below, below, {"type": "integer", "minimum": level}]}),
+        );
+    }
+    let document = json!({"$defs": definitions, "$ref": "#/$defs/D20", "type": "string"});
+    let branches = options()
+        .prepare(&document)
+        .expect("prepares")
+        .unsatisfiable_branches()
+        .expect("reports");
+    let explained = branches[""].len();
+    assert!((3..=60).contains(&explained), "{explained}");
+}
+
+/// A document whose component `Name` accepts strings, with `schemas` beside it.
+fn openapi_with_schemas(schemas: &Value) -> Value {
+    let mut document = json!({
+        "openapi": "3.1.0",
+        "components": {"schemas": {"Name": {"type": "string"}}}
+    });
+    document["components"]["schemas"]
+        .as_object_mut()
+        .expect("a map of Schema Objects")
+        .extend(schemas.as_object().expect("a map").clone());
+    document
+}
+
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "User": {"properties": {"name": {"allOf": [
+            {"$ref": "#/components/schemas/Name"},
+            {"type": "integer"}
+        ]}}}
+    })),
+    &[("/components/schemas/User/properties/name", conflict(&[
+        cause("/components/schemas/Name", &["type"]),
+        cause("/components/schemas/User/properties/name/allOf/1", &["type"]),
+    ]))];
+    "a reference between components"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({"Never": false, "Uses": {"$ref": "#/components/schemas/Never"}})),
+    &[
+        ("/components/schemas/Never", UnsatisfiableReason::Literal),
+        ("/components/schemas/Uses", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Uses", &["$ref"])
+        )),
+    ];
+    "a component written as false"
+)]
+#[test_case(
+    &json!({
+        "openapi": "3.1.0",
+        "paths": {"/users/{id}": {
+            "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "enum": [1]}}],
+            "post": {
+                "requestBody": {"content": {"application/json": {
+                    "schema": {"type": "integer", "minimum": 5, "maximum": 3},
+                    "example": {"type": "integer", "minimum": 5, "maximum": 3}
+                }}},
+                "responses": {"200": {
+                    "description": "OK",
+                    "headers": {"X-Rate": {"schema": {"const": 1, "type": "string"}}},
+                    "content": {"application/json": {"schema": {"items": false, "properties": {"a": false}}}}
+                }}
+            }
+        }}
+    }),
+    &[
+        ("/paths/~1users~1{id}/parameters/0/schema", UnsatisfiableReason::Empty(
+            cause("/paths/~1users~1{id}/parameters/0/schema", &["type", "enum"])
+        )),
+        ("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", UnsatisfiableReason::Empty(
+            cause("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", &["minimum", "maximum"])
+        )),
+        ("/paths/~1users~1{id}/post/responses/200/content/application~1json/schema/items", UnsatisfiableReason::Literal),
+        ("/paths/~1users~1{id}/post/responses/200/content/application~1json/schema/properties/a", UnsatisfiableReason::Literal),
+        ("/paths/~1users~1{id}/post/responses/200/headers/X-Rate/schema", UnsatisfiableReason::Empty(
+            cause("/paths/~1users~1{id}/post/responses/200/headers/X-Rate/schema", &["type", "const"])
+        )),
+    ];
+    "schemas under paths"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Id": {"$id": "https://example.com/id", "type": "integer", "$defs": {"text": {"$anchor": "text", "type": "string"}}},
+        "Tag": {"$anchor": "tag", "type": "string"},
+        "Uses": {"properties": {
+            "id": {"$ref": "https://example.com/id", "type": "string"},
+            "text": {"$ref": "https://example.com/id#text", "type": "null"},
+            "tag": {"$ref": "#tag", "type": "integer"},
+            "ok": {"$ref": "#tag", "minLength": 1}
+        }}
+    })),
+    &[
+        ("/components/schemas/Uses/properties/id", conflict(&[
+            cause("/components/schemas/Id", &["type"]),
+            cause("/components/schemas/Uses/properties/id", &["type"]),
+        ])),
+        ("/components/schemas/Uses/properties/tag", conflict(&[
+            cause("/components/schemas/Tag", &["type"]),
+            cause("/components/schemas/Uses/properties/tag", &["type"]),
+        ])),
+        ("/components/schemas/Uses/properties/text", conflict(&[
+            cause("/components/schemas/Id/$defs/text", &["type"]),
+            cause("/components/schemas/Uses/properties/text", &["type"]),
+        ])),
+    ];
+    "references by id and anchor"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Node": {"type": "object", "properties": {
+            "next": {"$ref": "#/components/schemas/Node"},
+            "name": {"$ref": "#/components/schemas/Name", "type": "integer"}
+        }},
+        "Holder": {"properties": {"node": {"$ref": "#/components/schemas/Node"}, "never": false}}
+    })),
+    &[
+        ("/components/schemas/Holder/properties/never", UnsatisfiableReason::Literal),
+        ("/components/schemas/Node/properties/name", conflict(&[
+            cause("/components/schemas/Name", &["type"]),
+            cause("/components/schemas/Node/properties/name", &["type"]),
+        ])),
+    ];
+    "a recursive component"
+)]
+// Draft 7 ignores the keywords beside `$ref`.
+#[test_case(
+    &json!({
+        "openapi": "3.1.0",
+        "jsonSchemaDialect": "http://json-schema.org/draft-07/schema#",
+        "components": {"schemas": {
+            "Name": {"type": "string"},
+            "Draft7": {"$ref": "#/components/schemas/Name", "type": "integer"},
+            "Later": {
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$ref": "#/components/schemas/Name",
+                "type": "integer"
+            },
+            "Tuple": {"type": "array", "prefixItems": [false], "items": [false], "minItems": 1}
+        }}
+    }),
+    &[
+        ("/components/schemas/Later", conflict(&[
+            cause("/components/schemas/Name", &["type"]),
+            cause("/components/schemas/Later", &["type"]),
+        ])),
+        ("/components/schemas/Tuple", conflict(&[
+            cause("/components/schemas/Tuple", &["type"]),
+            cause("/components/schemas/Tuple", &["items", "minItems"]),
+        ])),
+        ("/components/schemas/Tuple/items/0", UnsatisfiableReason::Literal),
+    ];
+    "a default dialect and a schema object of another"
+)]
+// `dependencies` beside `unevaluatedProperties` has no canonical form.
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Unmodeled": {
+            "properties": {"a": false, "b": {"$ref": "#/components/schemas/Empty"}},
+            "dependencies": {},
+            "unevaluatedProperties": false
+        },
+        "Uses": {"properties": {"unmodeled": {"$ref": "#/components/schemas/Unmodeled"}, "a": false}},
+        "Empty": {"type": "string", "enum": [1]},
+        "Object": {"properties": {"a": false}}
+    })),
+    &[
+        ("/components/schemas/Empty", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Empty", &["type", "enum"])
+        )),
+        ("/components/schemas/Object/properties/a", UnsatisfiableReason::Literal),
+    ];
+    "an unmodeled schema object"
+)]
+// The two maps of `Inexact` need an intersection the form cannot write.
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Inexact": {"properties": {"a": false, "map": {"allOf": [
+            {"additionalProperties": {"type": "string"}, "patternProperties": {"^a": {"minLength": 2}}},
+            {"additionalProperties": {"type": "string"}, "patternProperties": {"^b": {"maxLength": 5}}}
+        ]}}},
+        "Uses": {"properties": {"inexact": {"$ref": "#/components/schemas/Inexact"}, "a": false}},
+        "Object": {"properties": {"a": false}}
+    })),
+    &[("/components/schemas/Object/properties/a", UnsatisfiableReason::Literal)];
+    "a schema object with an intersection the form cannot write"
+)]
+// Drafts 6 and 7 check `hostname` differently, so no draft writes `Mixed`.
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Mixed": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "properties": {"a": false, "host": {"allOf": [
+                {"type": "string", "format": "hostname"},
+                {"$schema": "http://json-schema.org/draft-06/schema#", "$id": "https://example.com/earlier", "format": "hostname"}
+            ]}}
+        },
+        "Object": {"properties": {"a": false}}
+    })),
+    &[("/components/schemas/Object/properties/a", UnsatisfiableReason::Literal)];
+    "a schema object that no draft writes"
+)]
+#[test_case(
+    &json!({
+        "openapi": "3.1.0",
+        "x-schema": {"type": "string", "enum": [1]},
+        "components": {
+            "examples": {"Schema": {"value": {"type": "string", "enum": [1]}}},
+            "schemas": {
+                "Example": {"example": {"allOf": [false]}, "examples": [{"items": false}], "default": {"not": {}}},
+                "Extension": {"$ref": "#/x-schema"}
+            }
+        }
+    }),
+    &[("/components/schemas/Extension", UnsatisfiableReason::Empty(
+        cause("/components/schemas/Extension", &["$ref"])
+    ))];
+    "what looks like a schema outside schema objects"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Pet": {"type": "string", "anyOf": [{"type": "integer"}, {"$ref": "#/components/schemas/Tag"}]},
+        "Tag": {"type": "object"}
+    })),
+    &[("/components/schemas/Pet", conflict(&[
+        cause("/components/schemas/Pet", &["type"]),
+        cause("/components/schemas/Pet", &["anyOf"]),
+    ]))];
+    "branches that conflict with the schema around them"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Beside": {"$ref": "#/components/schemas/Name", "properties": {"a": false, "b": {"type": "string", "enum": [1]}}},
+        "Closed": {"properties": {"a": false}, "anyOf": [{"required": ["b"]}, false], "unevaluatedProperties": false}
+    })),
+    &[
+        ("/components/schemas/Beside/properties/a", UnsatisfiableReason::Literal),
+        ("/components/schemas/Beside/properties/b", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Beside/properties/b", &["type", "enum"])
+        )),
+        ("/components/schemas/Closed/anyOf/1", UnsatisfiableReason::Literal),
+        ("/components/schemas/Closed/properties/a", UnsatisfiableReason::Literal),
+        ("/components/schemas/Closed/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
+    "inside a schema with a reference beside other keywords or with unevaluatedProperties"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Before": {"items": false},
+        "Tree": {
+            "$id": "https://example.com/tree",
+            "$dynamicAnchor": "node",
+            "properties": {"children": {"items": {"$dynamicRef": "#node"}}, "never": false}
+        }
+    })),
+    &[
+        ("/components/schemas/Before/items", UnsatisfiableReason::Literal),
+        ("/components/schemas/Tree/properties/never", UnsatisfiableReason::Literal),
+    ];
+    "a dynamic reference"
+)]
+#[test_case(&json!({"openapi": "3.1.0"}), &[]; "no schema objects")]
+fn prepared_openapi_document_names_why_schema_objects_accept_nothing(
+    document: &Value,
+    expected: &[(&str, UnsatisfiableReason)],
+) {
+    let prepared = options().prepare_openapi(document).expect("prepares");
+    let reported = prepared.unsatisfiable();
+    assert_eq!(reported, expected_reasons(expected));
+
+    for pointer in every_pointer(document) {
+        if let Ok(selected) = prepared.canonicalize_at(&pointer) {
+            if selected.satisfiability() != Satisfiability::No {
+                assert!(!reported.contains_key(&pointer), "{pointer}");
+            }
+        }
+    }
+}
+
+// The meta-schema turns the validation vocabulary off, so no draft reads the schemas naming it.
+#[test]
+fn prepared_openapi_document_leaves_out_a_schema_object_with_a_custom_vocabulary() {
+    let registry = dialect_registry(
+        "https://json-schema.org/draft/2020-12/schema",
+        Some(json!({
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true
+        })),
+    );
+    let document = openapi_with_schemas(&json!({
+        "Custom": {"$schema": "http://e.invalid/dialect", "items": false},
+        "Object": {"items": false},
+        "Uses": {"items": false, "properties": {"a": {"$ref": "#/components/schemas/Custom"}}}
+    }));
+    let prepared = options()
+        .with_registry(&registry)
+        .prepare_openapi(&document)
+        .expect("prepares");
+
+    assert_eq!(
+        prepared.unsatisfiable(),
+        expected_reasons(&[(
+            "/components/schemas/Object/items",
+            UnsatisfiableReason::Literal
+        )])
+    );
+}
+
+// Open API 3.0 writes an excluded bound as a flag beside the bound, as Draft 4 does.
+#[test]
+fn prepared_openapi_3_0_document_reports_schema_objects_read_as_draft_4() {
+    let document = json!({
+        "openapi": "3.0.3",
+        "components": {"schemas": {
+            "Count": {"type": "integer", "minimum": 3, "maximum": 4, "exclusiveMinimum": true, "exclusiveMaximum": true},
+            "Name": {"type": "string", "nullable": true}
+        }}
+    });
+    let prepared = options()
+        .with_draft(Draft::Draft4)
+        .prepare_openapi(&document)
+        .expect("prepares");
+    assert_eq!(
+        prepared.unsatisfiable(),
+        BTreeMap::from([(
+            "/components/schemas/Count".to_string(),
+            UnsatisfiableReason::Empty(cause(
+                "/components/schemas/Count",
+                &["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]
+            ))
+        )])
+    );
+}
+
+#[test]
+fn prepared_openapi_document_names_why_each_branch_fails() {
+    let document = openapi_with_schemas(&json!({
+        "Pet": {"type": "string", "anyOf": [{"type": "integer"}, {"$ref": "#/components/schemas/Tag"}]},
+        "Tag": {"type": "object"}
+    }));
+    let prepared = options().prepare_openapi(&document).expect("prepares");
+    let around = || cause("/components/schemas/Pet", &["type"]);
+    assert_eq!(
+        prepared.unsatisfiable_branches(),
+        BTreeMap::from([(
+            "/components/schemas/Pet".to_string(),
+            expected_reasons(&[
+                (
+                    "/components/schemas/Pet/anyOf/0",
+                    conflict(&[
+                        around(),
+                        cause("/components/schemas/Pet/anyOf/0", &["type"])
+                    ])
+                ),
+                (
+                    "/components/schemas/Pet/anyOf/1",
+                    conflict(&[around(), cause("/components/schemas/Tag", &["type"])])
+                ),
+            ])
+        )])
+    );
+}
+
+#[test_case(&json!({"type": 5, "items": false}); "a schema the meta-schema rejects")]
+#[test_case(&json!(5); "a number")]
+#[test_case(&json!({"items": false, "pattern": "("}); "an invalid pattern")]
+#[test_case(&json!({"items": false, "allOf": [{"$ref": "#/components/schemas/Missing"}]}); "a reference that leads nowhere")]
+#[test_case(
+    &json!({"items": false, "properties": {"outer": {"$ref": "#/components/schemas/Outer"}}});
+    "a chain of references that ends nowhere"
+)]
+fn prepared_openapi_document_leaves_out_the_schema_objects_that_fail(schema: &Value) {
+    let document = openapi_with_schemas(&json!({
+        "Before": {"items": false},
+        "Invalid": schema,
+        "Inner": {"allOf": [{"$ref": "#/components/schemas/Missing"}]},
+        "Outer": {"properties": {"inner": {"$ref": "#/components/schemas/Inner"}}},
+        "Uses": {"items": false, "properties": {"outer": {"$ref": "#/components/schemas/Outer"}}},
+        "ZLast": {"items": false}
+    }));
+    let prepared = options().prepare_openapi(&document).expect("prepares");
+    prepared
+        .canonicalize_at("/components/schemas/Invalid")
+        .expect_err("rejects");
+    assert_eq!(
+        prepared.unsatisfiable(),
+        expected_reasons(&[
+            (
+                "/components/schemas/Before/items",
+                UnsatisfiableReason::Literal
+            ),
+            (
+                "/components/schemas/ZLast/items",
+                UnsatisfiableReason::Literal
+            ),
+        ])
+    );
+}
+
 #[test_case(&json!({
     "$defs": {"dead": {"allOf": [{"type": "integer", "minimum": 5}, {"maximum": 3}]}},
     "type": "object",

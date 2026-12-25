@@ -426,6 +426,21 @@ module JSONSchema
       ?registry: Registry?,
       ?base_uri: String?
     ) -> Hash[String, unsatisfiable_reason]
+
+    # Why the branches of an `anyOf` or `oneOf` fail, keyed by the JSON Pointer of the branch, for
+    # each subschema that accepts no value because of one.
+    #
+    # A branch left out is not proven to fail.
+    def self.find_unsatisfiable_branches: (
+      untyped schema,
+      ?draft: JSONSchema::draft?,
+      ?validate_formats: bool?,
+      ?ignore_unknown_formats: bool?,
+      ?pattern_options: (RegexOptions | FancyRegexOptions)?,
+      ?retriever: (^(String) -> untyped)?,
+      ?registry: Registry?,
+      ?base_uri: String?
+    ) -> Hash[String, Hash[String, unsatisfiable_reason]]
   end
 
   # Reduce a schema to its canonical form.

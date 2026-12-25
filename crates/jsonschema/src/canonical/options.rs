@@ -1,7 +1,8 @@
 //! Configuration and entry points for canonicalization.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    convert::Infallible,
     iter,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -16,7 +17,12 @@ use crate::{
         context::{CanonicalizationContext, Dialect, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
-        parse::{self, Seed},
+        parse::{
+            self,
+            branches::Explainer,
+            schema_objects::{self, SchemaRoot},
+            ParseOutput, Seed,
+        },
         ref_merge,
         schema::CanonicalSchema,
         CanonicalizationError, DefinitionMap, ROOT_DEFINITION_KEY,
@@ -238,6 +244,28 @@ pub struct PreparedOpenApi<'a> {
     document: PreparedDocument<'a>,
 }
 
+/// What to find out about the subschemas that accept no value.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Explain {
+    Subschemas,
+    /// Also why the branches of an `anyOf` or `oneOf` fail.
+    Branches,
+}
+
+/// The subschemas of a document that accept no value, by pointer.
+#[derive(Default)]
+struct Report {
+    reasons: BTreeMap<String, UnsatisfiableReason>,
+    /// Why the branches behind a reason fail, by the pointer of the branch.
+    branches: BTreeMap<String, BTreeMap<String, UnsatisfiableReason>>,
+}
+
+/// A schema in a Schema Object, with where it resolves its references from and its draft.
+struct SchemaObject<'v> {
+    schema: &'v Value,
+    resource: Option<(Resolver<'v>, Draft)>,
+}
+
 impl PreparedOpenApi<'_> {
     fn registry(&self) -> (&Registry<'_>, &Uri<String>) {
         let (registry, base_uri) = self
@@ -256,6 +284,12 @@ impl PreparedOpenApi<'_> {
     /// `pointer` names nothing and [`CanonicalizationError::OutsideSchemaObjects`] when it names
     /// what is not in a Schema Object.
     pub fn canonicalize_at(&self, pointer: &str) -> Result<CanonicalSchema, CanonicalizationError> {
+        let SchemaObject { schema, resource } = self.schema_object(pointer)?;
+        self.document.reduce(schema, resource)
+    }
+
+    /// The valid schema at `pointer`, which leads to a Schema Object or into one.
+    fn schema_object(&self, pointer: &str) -> Result<SchemaObject<'_>, CanonicalizationError> {
         let target = referencing::pointer(self.document.document, pointer)
             .ok_or_else(|| CanonicalizationError::PointerNotFound(pointer.to_string()))?;
         if !OpenApi::document(self.document.document).has_schema_object_at(pointer) {
@@ -272,7 +306,87 @@ impl PreparedOpenApi<'_> {
             .map_or(self.document.draft, |(_, draft)| *draft);
         let (registry, _) = self.registry();
         validate_schema(draft, target, self.document.format_assertion, registry)?;
-        self.document.reduce(target, resource)
+        Ok(SchemaObject {
+            schema: target,
+            resource,
+        })
+    }
+
+    /// The subschemas in Schema Objects that accept no value, by pointer from the document root,
+    /// each with why.
+    ///
+    /// A pointer left out is not proven satisfiable. A Schema Object left out as a whole is one with
+    /// an unmodeled construct or one that [`canonicalize_at`](Self::canonicalize_at) fails on.
+    ///
+    /// ```
+    /// use jsonschema::canonical::options;
+    /// use serde_json::json;
+    ///
+    /// let document = json!({
+    ///     "openapi": "3.1.0",
+    ///     "components": {"schemas": {
+    ///         "Name": {"type": "string"},
+    ///         "User": {"properties": {
+    ///             "name": {"$ref": "#/components/schemas/Name", "type": "integer"}
+    ///         }}
+    ///     }}
+    /// });
+    /// let prepared = options().prepare_openapi(&document)?;
+    /// assert_eq!(
+    ///     prepared.unsatisfiable().keys().collect::<Vec<_>>(),
+    ///     ["/components/schemas/User/properties/name"]
+    /// );
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn unsatisfiable(&self) -> BTreeMap<String, UnsatisfiableReason> {
+        self.report(Explain::Subschemas).reasons
+    }
+
+    /// Why the branches of an `anyOf` or `oneOf` fail, for the subschemas in Schema Objects that
+    /// accept no value because of one.
+    ///
+    /// Same as [`PreparedDocument::unsatisfiable_branches`], with pointers from the document root.
+    #[must_use]
+    pub fn unsatisfiable_branches(
+        &self,
+    ) -> BTreeMap<String, BTreeMap<String, UnsatisfiableReason>> {
+        self.report(Explain::Branches).branches
+    }
+
+    fn report(&self, explain: Explain) -> Report {
+        let (registry, base_uri) = self.registry();
+        let resolver = registry.resolver(base_uri.clone());
+        let roots = self.schema_roots(&resolver);
+        let Ok(report) =
+            self.document
+                .report_under::<Infallible>(&roots, &resolver, explain, |context| {
+                    Ok(schema_objects::parse_schemas(
+                        self.document.document,
+                        &roots,
+                        context,
+                        &resolver,
+                    ))
+                });
+        report
+    }
+
+    /// Every valid Schema Object. `resolver` is at the base URI of the document.
+    fn schema_roots<'v>(&'v self, resolver: &Resolver<'v>) -> Vec<SchemaRoot<'v>> {
+        OpenApi::document(self.document.document)
+            .schema_objects()
+            .filter_map(|(pointer, _)| {
+                let SchemaObject { schema, resource } = self.schema_object(&pointer).ok()?;
+                let (resolver, draft) =
+                    resource.unwrap_or_else(|| (resolver.clone(), self.document.draft));
+                Some(SchemaRoot {
+                    pointer,
+                    schema,
+                    resolver,
+                    draft,
+                })
+            })
+            .collect()
     }
 
     /// A resolver for references written in the document, at its base URI.
@@ -466,14 +580,72 @@ impl PreparedDocument<'_> {
     pub fn unsatisfiable(
         &self,
     ) -> Result<BTreeMap<String, UnsatisfiableReason>, CanonicalizationError> {
+        Ok(self.report(Explain::Subschemas)?.reasons)
+    }
+
+    /// Why the branches of an `anyOf` or `oneOf` fail, for the subschemas that accept no value
+    /// because of one.
+    ///
+    /// The outer key is the pointer of the subschema, as [`unsatisfiable`](Self::unsatisfiable)
+    /// reports it, and the inner one the pointer of the branch, with those of the unions inside a
+    /// branch beside it. [`UnsatisfiableReason::Conflict`] names what in the branch conflicts with
+    /// the schema around it. [`UnsatisfiableReason::Empty`] naming the branch itself means the branch
+    /// accepts no value anywhere and has its own entry in [`unsatisfiable`](Self::unsatisfiable).
+    ///
+    /// A branch left out is not proven to fail. Those of a `oneOf` may accept the same values, which
+    /// leaves none that exactly one branch accepts.
+    ///
+    /// ```
+    /// use jsonschema::canonical::{options, UnsatisfiableReason};
+    /// use serde_json::json;
+    ///
+    /// let document = json!({"type": "string", "anyOf": [{"type": "integer"}, {"type": "null"}]});
+    /// let branches = options().prepare(&document)?.unsatisfiable_branches()?;
+    /// let UnsatisfiableReason::Conflict(causes) = &branches[""]["/anyOf/0"] else {
+    ///     panic!("the branch accepts integers by itself");
+    /// };
+    /// assert_eq!(causes[0].pointer, "");
+    /// assert_eq!(causes[1].pointer, "/anyOf/0");
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// Same as [`unsatisfiable`](Self::unsatisfiable).
+    pub fn unsatisfiable_branches(
+        &self,
+    ) -> Result<BTreeMap<String, BTreeMap<String, UnsatisfiableReason>>, CanonicalizationError>
+    {
+        Ok(self.report(Explain::Branches)?.branches)
+    }
+
+    fn report(&self, explain: Explain) -> Result<Report, CanonicalizationError> {
         let Some((registry, base_uri)) = &self.resolution else {
-            return Ok(BTreeMap::new());
+            return Ok(Report::default());
         };
         let resolver = registry.resolver(base_uri.clone());
+        let root = SchemaRoot {
+            pointer: String::new(),
+            schema: self.document,
+            resolver: resolver.clone(),
+            draft: self.draft,
+        };
+        self.report_under(&[root], &resolver, explain, |context| {
+            parse::parse_tracking_nodes(self.document, context, &resolver)
+        })
+    }
+
+    /// What is reported of the subschemas under `roots`, as `parse` reads them.
+    fn report_under<'v, E>(
+        &'v self,
+        roots: &[SchemaRoot<'v>],
+        resolver: &Resolver<'v>,
+        explain: Explain,
+        parse: impl Fn(&CanonicalizationContext) -> Result<Option<ParseOutput>, E>,
+    ) -> Result<Report, E> {
         let mut context = self.context();
-        let Some(mut parsed) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
-        else {
-            return Ok(BTreeMap::new());
+        let Some(mut parsed) = parse(&context)? else {
+            return Ok(Report::default());
         };
         // A Draft 4 resource may accept `1.0` alone, which the document's own rule reads as
         // nothing.
@@ -481,29 +653,50 @@ impl PreparedDocument<'_> {
             context = self
                 .context()
                 .reading_integers(IntegerRule::WrittenWithoutFraction);
-            let Some(reread) = parse::parse_tracking_nodes(self.document, &context, &resolver)?
-            else {
-                return Ok(BTreeMap::new());
+            let Some(reread) = parse(&context)? else {
+                return Ok(Report::default());
             };
             parsed = reread;
+        }
+        let schemas: Vec<&Value> = roots.iter().map(|root| root.schema).collect();
+        if explain == Explain::Branches {
+            let mut parsed_nodes = std::mem::take(&mut parsed.parsed_nodes);
+            Explainer {
+                roots: &schemas,
+                accepted: &parsed.union_branches,
+                kept: parsed.kept(),
+                ctx: &context,
+                resolved: None,
+            }
+            .explain(
+                parsed_nodes
+                    .iter_mut()
+                    .filter_map(|(node, entry)| match entry {
+                        parse::ParsedNode::Unsatisfiable(reason) => Some((*node as usize, reason)),
+                        parse::ParsedNode::Reference(_) => None,
+                    }),
+            );
+            parsed.parsed_nodes = parsed_nodes;
         }
         // A node holding a reference may still simplify to `false` once every body is known, as
         // `canonicalize` simplifies it; it is resolved and named the same way here.
         let mut resolved_reasons = AHashMap::default();
         if !parsed.with_reference.is_empty() {
-            let unresolved: AHashMap<usize, &Schema> = parsed
+            let mut unresolved: AHashMap<usize, &Schema> = parsed
                 .with_reference
                 .iter()
                 .map(|(address, schema)| (*address, schema))
                 .collect();
-            let whole = ref_merge::MergedDocument::of(&parsed, &context);
+            let whole = (!parsed.is_isolated)
+                .then(|| ref_merge::MergedDocument::of(&parsed, &context))
+                .flatten();
             // The first pass gives up on a document with a recursive body, and lacks the bodies only
             // a node simplified away names. The second resolves every subschema that reaches no
             // recursive body, but none that names one or the document root.
             let is_partial =
                 whole.is_none() || parsed.definitions.len() < parsed.read_definitions.len();
-            let partial =
-                is_partial.then(|| ref_merge::MergedDocument::of_mergeable(&parsed, &context));
+            let partial = is_partial
+                .then(|| ref_merge::MergedDocument::of_mergeable(&parsed, &context, roots.len()));
             for resolved in whole.iter().chain(&partial) {
                 for (key, body) in resolved.definitions() {
                     if matches!(body.kind(), SchemaKind::False) {
@@ -512,13 +705,23 @@ impl PreparedDocument<'_> {
                             .insert(Arc::clone(key), parse::ParsedBody::Unsatisfiable);
                     }
                 }
-                resolve_nodes(
-                    self.document,
-                    &unresolved,
-                    resolved,
-                    &parsed.kept(),
-                    &mut resolved_reasons,
-                );
+                let kept = parsed.kept();
+                let mut found = AHashMap::default();
+                for schema in &schemas {
+                    resolve_nodes(schema, &unresolved, resolved, &kept, &mut found);
+                }
+                unresolved.retain(|node, _| !found.contains_key(node));
+                if explain == Explain::Branches {
+                    Explainer {
+                        roots: &schemas,
+                        accepted: &parsed.union_branches,
+                        kept,
+                        ctx: resolved.context(),
+                        resolved: Some(resolved),
+                    }
+                    .explain(found.iter_mut().map(|(node, reason)| (*node, reason)));
+                }
+                resolved_reasons.extend(found);
             }
         }
         let mut named = AHashSet::default();
@@ -537,27 +740,39 @@ impl PreparedDocument<'_> {
         }
         let mut empties = Vec::new();
         let mut located = AHashMap::default();
-        locate_unsatisfiable(
-            self.document,
-            &mut String::new(),
-            context.root_dialect(),
-            &Reasons {
-                resolved: &resolved_reasons,
-                named: &named,
-                resolver: &resolver,
-                format_assertion: context.format_assertion(),
-            },
-            &mut ReferencedBodies::new(&parsed),
-            &mut empties,
-            &mut located,
-        );
-        Ok(empties
-            .into_iter()
-            .map(|(node, reason)| {
-                let reason = resolve_reason(reason, &node, &located);
-                (node.pointer, reason)
-            })
-            .collect())
+        let reasons = Reasons {
+            resolved: &resolved_reasons,
+            named: &named,
+            resolver,
+            format_assertion: context.format_assertion(),
+        };
+        let mut bodies = ReferencedBodies::new(&parsed);
+        for root in roots {
+            locate_unsatisfiable(
+                root.schema,
+                &mut root.pointer.clone(),
+                context
+                    .root_dialect()
+                    .of_resource(root.draft, context.format_assertion()),
+                &reasons,
+                &mut bodies,
+                &mut empties,
+                &mut located,
+            );
+        }
+        let mut report = Report::default();
+        for (node, reason) in empties {
+            if let Emptiness::Recorded(recorded) = &reason {
+                let mut branches = BTreeMap::new();
+                resolve_branches(recorded, &node, &located, &mut branches);
+                if !branches.is_empty() {
+                    report.branches.insert(node.pointer.clone(), branches);
+                }
+            }
+            let reason = resolve_reason(reason, &node, &located);
+            report.reasons.insert(node.pointer, reason);
+        }
+        Ok(report)
     }
 
     /// The definition bodies earlier reads of this document parsed. A poisoned cache reads as
@@ -1029,22 +1244,48 @@ fn resolve_reason(
     located: &AHashMap<usize, Located<'_>>,
 ) -> UnsatisfiableReason {
     match reason {
-        Emptiness::Recorded(parse::RecordedReason::Literal) => UnsatisfiableReason::Literal,
-        Emptiness::Recorded(parse::RecordedReason::Empty(cause)) => {
-            UnsatisfiableReason::Empty(resolve_cause(cause, node, located))
-        }
-        Emptiness::Recorded(parse::RecordedReason::Conflict(causes)) => {
-            UnsatisfiableReason::Conflict(
-                causes
-                    .iter()
-                    .map(|cause| resolve_cause(cause, node, located))
-                    .collect(),
-            )
-        }
+        Emptiness::Recorded(reason) => resolve_recorded(reason, node, located),
         Emptiness::ReferenceBody => UnsatisfiableReason::Empty(Cause {
             pointer: node.pointer.clone(),
             keywords: node.keywords_of(parse::PartKind::Reference),
         }),
+    }
+}
+
+fn resolve_recorded(
+    reason: &parse::RecordedReason,
+    node: &Located<'_>,
+    located: &AHashMap<usize, Located<'_>>,
+) -> UnsatisfiableReason {
+    match reason {
+        parse::RecordedReason::Literal => UnsatisfiableReason::Literal,
+        parse::RecordedReason::Empty(cause) => {
+            UnsatisfiableReason::Empty(resolve_cause(cause, node, located))
+        }
+        parse::RecordedReason::Conflict(causes) => UnsatisfiableReason::Conflict(
+            causes
+                .iter()
+                .map(|cause| resolve_cause(cause, node, located))
+                .collect(),
+        ),
+    }
+}
+
+/// Why the branches of the unions `reason` names fail, those of the outer unions first. A branch that
+/// two others lead to through references keeps the first reason.
+fn resolve_branches(
+    reason: &parse::RecordedReason,
+    node: &Located<'_>,
+    located: &AHashMap<usize, Located<'_>>,
+    into: &mut BTreeMap<String, UnsatisfiableReason>,
+) {
+    let mut pending = VecDeque::from([reason]);
+    while let Some(reason) = pending.pop_front() {
+        for (branch, reason) in reason.causes().iter().flat_map(|cause| &cause.branches) {
+            into.entry(located[branch].pointer.clone())
+                .or_insert_with(|| resolve_recorded(reason, node, located));
+            pending.push_back(reason);
+        }
     }
 }
 
@@ -1074,7 +1315,7 @@ fn resolve_cause(
 
 #[cfg(test)]
 mod tests {
-    use super::{options, parse, CanonicalizationContext, PreparedDocument};
+    use super::{options, parse, schema_objects, CanonicalizationContext, PreparedDocument};
     use serde_json::{json, Map, Value};
     use test_case::test_case;
 
@@ -1098,6 +1339,58 @@ mod tests {
         }
         let (parsed, _) = parse::parse(document, &context, &resolver, None).expect("parses");
         (parsed.is_some(), context.intersections_taken())
+    }
+
+    /// An Open API document with `count` components that each reference one of `size` properties
+    /// besides `last`.
+    fn components_sharing_one(count: usize, size: usize, last: &Value) -> Value {
+        let mut properties: Map<_, _> = (0..size)
+            .map(|index| {
+                let property = json!({"allOf": [
+                    {"type": "string", "minLength": index},
+                    {"maxLength": index + 5}
+                ]});
+                (format!("p{index}"), property)
+            })
+            .collect();
+        properties.insert("z".to_string(), last.clone());
+        let mut schemas = Map::new();
+        schemas.insert(
+            "Shared".to_string(),
+            json!({"type": "object", "properties": properties}),
+        );
+        for index in 0..count {
+            schemas.insert(
+                format!("Uses{index}"),
+                json!({"type": "object", "properties": {
+                    "shared": {"$ref": "#/components/schemas/Shared"},
+                    "never": {"allOf": [{"type": "string"}, {"type": "integer"}]}
+                }}),
+            );
+        }
+        json!({"openapi": "3.1.0", "components": {"schemas": schemas}})
+    }
+
+    /// How many intersections parsing every Schema Object of `document` took.
+    fn schema_objects_cost(document: &Value) -> u64 {
+        let prepared = options().prepare_openapi(document).expect("prepares");
+        let resolver = prepared.resolver();
+        let roots = prepared.schema_roots(&resolver);
+        let context = prepared.document.context();
+        schema_objects::parse_schemas(document, &roots, &context, &resolver)
+            .expect("reads a known draft");
+        context.intersections_taken()
+    }
+
+    // Each further component costs its own size, not that of the component it references.
+    #[test_case(&json!({}); "with a form")]
+    #[test_case(&json!({"dependencies": {}, "unevaluatedProperties": false}); "without a form")]
+    fn a_component_shared_by_schema_objects_is_parsed_once(last: &Value) {
+        let cost = |count, size| schema_objects_cost(&components_sharing_one(count, size, last));
+        let added_beside_small = cost(20, 10) - cost(10, 10);
+        let added_beside_large = cost(20, 200) - cost(10, 200);
+        assert!(added_beside_small > 0);
+        assert_eq!(added_beside_small, added_beside_large);
     }
 
     fn all_of_two_way_unions(count: usize) -> Value {

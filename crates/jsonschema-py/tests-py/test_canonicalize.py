@@ -15,6 +15,7 @@ from jsonschema_rs.canonical import (
     UnsatisfiableReason,
     find_always_valid,
     find_unsatisfiable,
+    find_unsatisfiable_branches,
 )
 
 DRAFT202012 = "https://json-schema.org/draft/2020-12/schema"
@@ -1220,6 +1221,20 @@ def test_find_unsatisfiable_reasons_match_by_pattern():
             pytest.fail(f"expected a conflict, got {other!r}")
 
 
+def test_find_unsatisfiable_branches_names_why_each_branch_fails():
+    schema = {"type": "string", "minLength": 5, "anyOf": [{"type": "integer"}, {"maxLength": 2}, False]}
+
+    branches = find_unsatisfiable_branches(schema)
+
+    assert list(branches) == [""]
+    assert {pointer: reason_data(reason) for pointer, reason in branches[""].items()} == {
+        "/anyOf/0": ("conflict", [("", ["type"]), ("/anyOf/0", ["type"])]),
+        "/anyOf/1": ("conflict", [("", ["type"]), ("", ["minLength"]), ("/anyOf/1", ["maxLength"])]),
+        "/anyOf/2": ("empty", ("/anyOf/2", [])),
+    }
+    assert reason_data(find_unsatisfiable(schema)["/anyOf/2"]) == "literal"
+
+
 def test_cause_compares_and_hashes_by_value():
     schema = {"properties": {"a": {"type": "string", "minLength": 5, "maxLength": 2}}}
     left = find_unsatisfiable(schema)["/properties/a"].causes
@@ -1246,7 +1261,7 @@ def test_find_unsatisfiable_reads_the_registry():
     assert reason_data(reasons[""]) == ("conflict", [("/allOf/0", []), ("/allOf/1", ["type"])])
 
 
-@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable])
+@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable, find_unsatisfiable_branches])
 def test_find_rejects_offline_with_a_retriever(find):
     def retrieve(uri: str):
         return {}
@@ -1255,15 +1270,16 @@ def test_find_rejects_offline_with_a_retriever(find):
         find({"$ref": "https://example.com/schema.json"}, offline=True, retriever=retrieve)
 
 
-@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable])
+@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable, find_unsatisfiable_branches])
 def test_find_reports_a_schema_that_fails_meta_validation(find):
     with pytest.raises(ValidationError):
         find({"type": 1})
 
 
-def test_find_unsatisfiable_reports_an_invalid_pattern():
+@pytest.mark.parametrize("find", [find_unsatisfiable, find_unsatisfiable_branches])
+def test_find_unsatisfiable_reports_an_invalid_pattern(find):
     with pytest.raises(canonical.InvalidPattern) as exc:
-        find_unsatisfiable({"properties": {"a": {"pattern": "("}}})
+        find({"properties": {"a": {"pattern": "("}}})
     assert str(exc.value) == 'invalid regular expression: "("'
 
 

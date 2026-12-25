@@ -97,7 +97,14 @@ impl MergedDocument {
     /// The bodies `parsed` read that merge on their own, whatever the rest of the document holds. A
     /// body on a reference cycle, of a shape `mergeable` refuses, or that the pass could only
     /// approximate is left out, and so is every body reading one left out.
-    pub(crate) fn of_mergeable(parsed: &ParseOutput, ctx: &CanonicalizationContext) -> Self {
+    ///
+    /// `roots` is how many schemas of the document are read, each with a pass worth of
+    /// intersections.
+    pub(crate) fn of_mergeable(
+        parsed: &ParseOutput,
+        ctx: &CanonicalizationContext,
+        roots: usize,
+    ) -> Self {
         let mut definitions = DefinitionMap::new();
         let mut order = Vec::new();
         for uri in emptiness::targets_first(&parsed.read_definitions) {
@@ -108,7 +115,8 @@ impl MergedDocument {
             }
         }
         let mut document = Self {
-            resolving: reading(&definitions, ctx),
+            resolving: reading(&definitions, ctx)
+                .within(MERGE_BUDGET.saturating_mul(u64::try_from(roots).unwrap_or(u64::MAX))),
             plain: ctx.fresh(),
             is_partial: true,
         };
