@@ -2,7 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{hash_map::DefaultHasher, BTreeMap, HashSet},
     hash::{Hash, Hasher},
-    ptr,
+    ptr, slice,
 };
 
 use jsonschema::{
@@ -2937,6 +2937,31 @@ fn assert_validation_parity(schema: &Value, instances: &[Value]) {
             raw.is_valid(instance),
             canon.is_valid(instance),
             "parity disagrees on {instance}\n  canonical = {canonical}"
+        );
+    }
+}
+
+// `accepts` takes the verdicts of `left` and `right` and returns the one `combined` must give.
+#[track_caller]
+fn assert_combination_parity(
+    left: &Value,
+    right: &Value,
+    combined: &CanonicalSchema,
+    accepts: fn(bool, bool) -> bool,
+    instances: &[Value],
+) {
+    let combined = combined.to_json_schema();
+    let left_validator = validator_for(left).expect("left builds");
+    let right_validator = validator_for(right).expect("right builds");
+    let combined_validator = validator_for(&combined).expect("combined builds");
+    for instance in instances {
+        assert_eq!(
+            combined_validator.is_valid(instance),
+            accepts(
+                left_validator.is_valid(instance),
+                right_validator.is_valid(instance)
+            ),
+            "disagrees on {instance}\n  left = {left}\n  right = {right}\n  combined = {combined}"
         );
     }
 }
@@ -6625,22 +6650,18 @@ fn a_closed_map_keeps_the_pattern_schema_of_an_accepted_key() {
         .expect("canonicalizes")
         .intersect(&canonicalize(&patterned).expect("canonicalizes"))
         .expect("intersects");
-    let closed_validator = validator_for(&closed).expect("builds");
-    let patterned_validator = validator_for(&patterned).expect("builds");
-    let merged_validator = validator_for(&merged.to_json_schema()).expect("builds");
-    for instance in [
-        json!({}),
-        json!({"a": "x"}),
-        json!({"a": 1}),
-        json!({"b": 1}),
-    ] {
-        assert_eq!(
-            closed_validator.is_valid(&instance) && patterned_validator.is_valid(&instance),
-            merged_validator.is_valid(&instance),
-            "the intersection disagrees on {instance}\n  merged = {}",
-            merged.to_json_schema()
-        );
-    }
+    assert_combination_parity(
+        &closed,
+        &patterned,
+        &merged,
+        |left, right| left && right,
+        &[
+            json!({}),
+            json!({"a": "x"}),
+            json!({"a": 1}),
+            json!({"b": 1}),
+        ],
+    );
 }
 
 // Intersecting two pointers gives a body no name denotes, so `intersect` writes it out; a union leaves
@@ -6727,21 +6748,19 @@ fn a_target_two_definitions_share_is_read_through() {
     .expect("canonicalizes");
     let object = canonicalize(&json!({"type": "object"})).expect("canonicalizes");
     let merged = sharing.intersect(&object).expect("intersects");
-    let sharing_validator = validator_for(&sharing.to_json_schema()).expect("builds");
-    let merged_validator = validator_for(&merged.to_json_schema()).expect("builds");
-    for instance in [
-        json!({"x": "a"}),
-        json!({"y": "a"}),
-        json!({"x": 1}),
-        json!({}),
-        json!("x"),
-    ] {
-        assert_eq!(
-            sharing_validator.is_valid(&instance) && instance.is_object(),
-            merged_validator.is_valid(&instance),
-            "{instance}"
-        );
-    }
+    assert_combination_parity(
+        &sharing.to_json_schema(),
+        &object.to_json_schema(),
+        &merged,
+        |left, right| left && right,
+        &[
+            json!({"x": "a"}),
+            json!({"y": "a"}),
+            json!({"x": 1}),
+            json!({}),
+            json!("x"),
+        ],
+    );
 }
 
 // A `#` inside a definition body names the document root, which is no entry of the map, so the walk
@@ -8147,8 +8166,6 @@ fn union_and_difference_keep_validation_parity(
         .expect("subtracts");
     let left_validator = validator_for(left).expect("builds");
     let right_validator = validator_for(right).expect("builds");
-    let united_validator = validator_for(&united.to_json_schema()).expect("builds");
-    let difference_validator = validator_for(&difference.to_json_schema()).expect("builds");
     let regions = |predicate: fn(bool, bool) -> bool| {
         instances.iter().any(|instance| {
             predicate(
@@ -8167,22 +8184,20 @@ fn union_and_difference_keep_validation_parity(
             && regions(|left, right| !left && !right),
         "case has no instance separating the difference, the union and the outside\n  left = {left}\n  right = {right}"
     );
-    for instance in &instances {
-        let in_left = left_validator.is_valid(instance);
-        let in_right = right_validator.is_valid(instance);
-        assert_eq!(
-            in_left || in_right,
-            united_validator.is_valid(instance),
-            "union disagrees on {instance}\n  left = {left}\n  right = {right}\n  union = {}",
-            united.to_json_schema()
-        );
-        assert_eq!(
-            in_left && !in_right,
-            difference_validator.is_valid(instance),
-            "difference disagrees on {instance}\n  left = {left}\n  right = {right}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
+    assert_combination_parity(
+        left,
+        right,
+        &united,
+        |left, right| left || right,
+        &instances,
+    );
+    assert_combination_parity(
+        left,
+        right,
+        &difference,
+        |left, right| left && !right,
+        &instances,
+    );
 }
 
 #[test]
@@ -8461,16 +8476,13 @@ fn a_negation_keeps_the_root_its_pointer_names() {
     // root it names rather than repointing `#` at itself.
     let objects = canonicalize(&json!({"type": "object"})).expect("canonicalizes");
     let intersection = recursive.intersect(&objects).expect("intersects");
-    let negation_validator = validator_for(&intersection.to_json_schema()).expect("builds");
-    let recursive_validator = validator_for(&recursive.to_json_schema()).expect("builds");
-    for instance in [json!({"a": {}}), json!({"a": 1}), json!("x"), json!({})] {
-        assert_eq!(
-            recursive_validator.is_valid(&instance),
-            negation_validator.is_valid(&instance),
-            "the result disagrees on {instance}\n  result = {}",
-            intersection.to_json_schema()
-        );
-    }
+    assert_combination_parity(
+        &recursive.to_json_schema(),
+        &objects.to_json_schema(),
+        &intersection,
+        |left, right| left && right,
+        &[json!({"a": {}}), json!({"a": 1}), json!("x"), json!({})],
+    );
 }
 
 // Two children of one root keep that root's map, so the references in the result still resolve -
@@ -8488,31 +8500,24 @@ fn union_and_difference_keep_references_resolvable_within_one_document() {
     };
     let left = view.properties.get("a").expect("property a").clone();
     let right = view.properties.get("b").expect("property b").clone();
-    let left_validator = validator_for(&left.to_json_schema()).expect("builds");
-    let right_validator = validator_for(&right.to_json_schema()).expect("builds");
-    for (combined, accepts) in [
-        (
-            left.union(&right).expect("unions"),
-            (|left: bool, right: bool| left || right) as fn(bool, bool) -> bool,
-        ),
-        (
-            left.subtract(&right).expect("subtracts"),
-            (|left, right| left && !right) as fn(bool, bool) -> bool,
-        ),
-    ] {
-        let emitted = combined.to_json_schema();
-        let validator = validator_for(&emitted).expect("the emitted references resolve");
-        for instance in [json!("a"), json!("abc"), json!(1), json!(null)] {
-            assert_eq!(
-                accepts(
-                    left_validator.is_valid(&instance),
-                    right_validator.is_valid(&instance)
-                ),
-                validator.is_valid(&instance),
-                "disagrees on {instance}\n  combined = {emitted}"
-            );
-        }
-    }
+    let instances = [json!("a"), json!("abc"), json!(1), json!(null)];
+    let united = left.union(&right).expect("unions");
+    let difference = left.subtract(&right).expect("subtracts");
+    let (left, right) = (left.to_json_schema(), right.to_json_schema());
+    assert_combination_parity(
+        &left,
+        &right,
+        &united,
+        |left, right| left || right,
+        &instances,
+    );
+    assert_combination_parity(
+        &left,
+        &right,
+        &difference,
+        |left, right| left && !right,
+        &instances,
+    );
 }
 
 // `#` names the document a node was read against. A combination of nodes from two documents becomes
@@ -8522,12 +8527,6 @@ fn union_and_difference_keep_references_resolvable_within_one_document() {
 #[test_case(&json!({"type": "object", "properties": {"a": {"$ref": "#"}}}), &json!({"type": "object", "minProperties": 1}); "a root self-reference beside an object")]
 #[test_case(&json!({"type": "object", "properties": {"a": {"$ref": "#"}}}), &json!({"type": "object", "required": ["a"]}); "a root self-reference beside a requirement")]
 fn combining_across_documents_never_rebinds_a_root_reference(left: &Value, right: &Value) {
-    // One operation: its name, what it returned, and the verdict it owes on an instance.
-    struct Combination {
-        name: &'static str,
-        result: Result<CanonicalSchema, CanonicalizationError>,
-        accepts: fn(bool, bool) -> bool,
-    }
     let instances = [
         json!({"a": "x"}),
         json!({"a": {"a": "x"}}),
@@ -8536,54 +8535,23 @@ fn combining_across_documents_never_rebinds_a_root_reference(left: &Value, right
         json!({}),
         json!("x"),
     ];
-    let left_validator = validator_for(left).expect("builds");
-    let right_validator = validator_for(right).expect("builds");
     let canonical_left = canonicalize(left).expect("canonicalizes");
     let canonical_right = canonicalize(right).expect("canonicalizes");
-    let combinations = [
-        Combination {
-            name: "union",
-            result: canonical_left.union(&canonical_right),
-            accepts: |left, right| left || right,
-        },
-        Combination {
-            name: "intersect",
-            result: canonical_left.intersect(&canonical_right),
-            accepts: |left, right| left && right,
-        },
-        Combination {
-            name: "subtract",
-            result: canonical_left.subtract(&canonical_right),
-            accepts: |left, right| left && !right,
-        },
-    ];
-    for Combination {
-        name,
-        result,
-        accepts,
-    } in combinations
-    {
-        let combined = match result {
-            Ok(combined) => combined,
-            // Declining is the other sound result.
-            Err(error) => {
-                assert!(matches!(error, CanonicalizationError::UnsupportedResult));
-                continue;
-            }
-        };
-        let emitted = combined.to_json_schema();
-        let validator = validator_for(&emitted).expect("builds");
-        for instance in &instances {
-            assert_eq!(
-                accepts(
-                    left_validator.is_valid(instance),
-                    right_validator.is_valid(instance)
-                ),
-                validator.is_valid(instance),
-                "{name} disagrees on {instance}\n  left = {left}\n  right = {right}\n  combined = {emitted}"
-            );
-        }
-    }
+    let check = |result: Result<CanonicalSchema, CanonicalizationError>,
+                 accepts: fn(bool, bool) -> bool| match result {
+        Ok(combined) => assert_combination_parity(left, right, &combined, accepts, &instances),
+        // Declining is the other sound result.
+        Err(error) => assert!(matches!(error, CanonicalizationError::UnsupportedResult)),
+    };
+    check(canonical_left.union(&canonical_right), |left, right| {
+        left || right
+    });
+    check(canonical_left.intersect(&canonical_right), |left, right| {
+        left && right
+    });
+    check(canonical_left.subtract(&canonical_right), |left, right| {
+        left && !right
+    });
 }
 
 // Canonicalizing one document twice builds two maps that resolve every pointer the same way, so the
@@ -8708,21 +8676,18 @@ fn a_union_survives_an_unsupported_intersection() {
         Err(CanonicalizationError::UnsupportedResult)
     ));
     let united = left.union(&right).expect("`anyOf` expresses the union");
-    let validator = validator_for(&united.to_json_schema()).expect("builds");
-    let left_validator = validator_for(&left.to_json_schema()).expect("builds");
-    let right_validator = validator_for(&right.to_json_schema()).expect("builds");
-    for instance in [
-        json!({"ab": "x"}),
-        json!({"a": "y"}),
-        json!({"b": 1}),
-        json!("x"),
-    ] {
-        assert_eq!(
-            left_validator.is_valid(&instance) || right_validator.is_valid(&instance),
-            validator.is_valid(&instance),
-            "the union disagrees on {instance}"
-        );
-    }
+    assert_combination_parity(
+        &left.to_json_schema(),
+        &right.to_json_schema(),
+        &united,
+        |left, right| left || right,
+        &[
+            json!({"ab": "x"}),
+            json!({"a": "y"}),
+            json!({"b": 1}),
+            json!("x"),
+        ],
+    );
 }
 
 // The bindings expose these labels verbatim.
@@ -8927,27 +8892,24 @@ fn intersect_additional_and_patterns_keeps_validation_parity(left: &Value, right
     let merged = canonicalize(left)
         .expect("canonicalizes")
         .intersect(&canonicalize(right).expect("canonicalizes"))
-        .expect("intersects")
-        .to_json_schema();
-    let document = canonicalize(&json!({"allOf": [left, right]}))
-        .expect("canonicalizes")
-        .to_json_schema();
+        .expect("intersects");
+    let document = canonicalize(&json!({"allOf": [left, right]})).expect("canonicalizes");
 
-    let left_validator = validator_for(left).expect("compiles");
-    let right_validator = validator_for(right).expect("compiles");
-    let merged_validator = validator_for(&merged).expect("compiles");
-    let document_validator = validator_for(&document).expect("compiles");
-    for instance in [
-        json!({"a1": 5}),
-        json!({"a1": "s"}),
-        json!({"b": "s"}),
-        json!({"b": 5}),
-        json!({}),
-        json!(1),
-    ] {
-        let both = left_validator.is_valid(&instance) && right_validator.is_valid(&instance);
-        assert_eq!(merged_validator.is_valid(&instance), both, "{instance}");
-        assert_eq!(document_validator.is_valid(&instance), both, "{instance}");
+    for combined in [merged, document] {
+        assert_combination_parity(
+            left,
+            right,
+            &combined,
+            |left, right| left && right,
+            &[
+                json!({"a1": 5}),
+                json!({"a1": "s"}),
+                json!({"b": "s"}),
+                json!({"b": 5}),
+                json!({}),
+                json!(1),
+            ],
+        );
     }
 }
 
@@ -9058,26 +9020,23 @@ fn intersect_merges_pattern_maps_naming_the_same_patterns_beside_additional_sche
         .expect("canonicalizes")
         .intersect(&additional)
         .expect("intersects");
-    let merged = left.intersect(&right).expect("intersects").to_json_schema();
+    let merged = left.intersect(&right).expect("intersects");
 
-    let left_validator = validator_for(&left.to_json_schema()).expect("compiles");
-    let right_validator = validator_for(&right.to_json_schema()).expect("compiles");
-    let merged_validator = validator_for(&merged).expect("compiles");
-    for instance in [
-        json!({"a1": "abc"}),
-        json!({"a1": "abcde"}),
-        json!({"a1": "a"}),
-        json!({"a1": 5}),
-        json!({"b": "abc"}),
-        json!({"b": "a"}),
-        json!({}),
-    ] {
-        assert_eq!(
-            merged_validator.is_valid(&instance),
-            left_validator.is_valid(&instance) && right_validator.is_valid(&instance),
-            "{instance}"
-        );
-    }
+    assert_combination_parity(
+        &left.to_json_schema(),
+        &right.to_json_schema(),
+        &merged,
+        |left, right| left && right,
+        &[
+            json!({"a1": "abc"}),
+            json!({"a1": "abcde"}),
+            json!({"a1": "a"}),
+            json!({"a1": 5}),
+            json!({"b": "abc"}),
+            json!({"b": "a"}),
+            json!({}),
+        ],
+    );
 }
 
 fn draft4(body: &Value) -> Value {
@@ -9107,14 +9066,14 @@ fn intersect_draft4_closed_pattern_maps_keeps_validation_parity(instance: &Value
     let merged = canonicalize(&left)
         .expect("canonicalizes")
         .intersect(&canonicalize(&right).expect("canonicalizes"))
-        .expect("intersects")
-        .to_json_schema();
+        .expect("intersects");
 
-    let both = validator_for(&left).expect("compiles").is_valid(instance)
-        && validator_for(&right).expect("compiles").is_valid(instance);
-    assert_eq!(
-        validator_for(&merged).expect("compiles").is_valid(instance),
-        both
+    assert_combination_parity(
+        &left,
+        &right,
+        &merged,
+        |left, right| left && right,
+        slice::from_ref(instance),
     );
 }
 
@@ -9187,16 +9146,14 @@ fn negate_intersected_draft4_closed_pattern_maps_keeps_validation_parity(instanc
         .intersect(&canonicalize(&right).expect("canonicalizes"))
         .expect("intersects")
         .negate()
-        .expect("negates")
-        .to_json_schema();
+        .expect("negates");
 
-    let both = validator_for(&left).expect("compiles").is_valid(instance)
-        && validator_for(&right).expect("compiles").is_valid(instance);
-    assert_eq!(
-        validator_for(&negation)
-            .expect("compiles")
-            .is_valid(instance),
-        !both
+    assert_combination_parity(
+        &left,
+        &right,
+        &negation,
+        |left, right| !(left && right),
+        slice::from_ref(instance),
     );
 }
 
@@ -9299,26 +9256,22 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     let merged = canonicalize(&left)
         .expect("canonicalizes")
         .intersect(&canonicalize(&right).expect("canonicalizes"))
-        .expect("intersects")
-        .to_json_schema();
+        .expect("intersects");
 
-    let left_validator = validator_for(&left).expect("compiles");
-    let right_validator = validator_for(&right).expect("compiles");
-    let merged_validator = validator_for(&merged).expect("compiles");
-    for instance in [
-        json!({}),
-        json!({"a1": 5}),
-        json!({"a1": "s"}),
-        json!({"b1": 5}),
-        json!({"c": 1}),
-        json!({"x": 1}),
-    ] {
-        assert_eq!(
-            merged_validator.is_valid(&instance),
-            left_validator.is_valid(&instance) && right_validator.is_valid(&instance),
-            "{instance}"
-        );
-    }
+    assert_combination_parity(
+        &left,
+        &right,
+        &merged,
+        |left, right| left && right,
+        &[
+            json!({}),
+            json!({"a1": 5}),
+            json!({"a1": "s"}),
+            json!({"b1": 5}),
+            json!({"c": 1}),
+            json!({"x": 1}),
+        ],
+    );
 }
 
 #[test_case(&json!({"type": "integer"}), &json!({"type": "integer"}), Containment::Yes; "identical forms")]
@@ -13103,18 +13056,13 @@ fn a_rename_updates_the_keys_that_refer_to_it() {
     assert_eq!(old.covers(&new).expect("covers"), Containment::No);
     assert_eq!(new.covers(&old).expect("covers"), Containment::No);
     let difference = old.subtract(&new).expect("subtracts");
-    let (taken, removed, left_over) = (
-        validator_for(&old.to_json_schema()).expect("builds"),
-        validator_for(&new.to_json_schema()).expect("builds"),
-        validator_for(&difference.to_json_schema()).expect("builds"),
+    assert_combination_parity(
+        &old.to_json_schema(),
+        &new.to_json_schema(),
+        &difference,
+        |left, right| left && !right,
+        &[json!(1), json!("a"), json!(null), json!({})],
     );
-    for instance in [json!(1), json!("a"), json!(null), json!({})] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}"
-        );
-    }
 }
 
 // A `$defs` key is a name private to its document, so two versions may bind it differently: the
@@ -13390,25 +13338,19 @@ fn an_additional_schema_no_key_reaches_says_nothing() {
     }))
     .expect("canonicalizes");
     let intersection = integers.intersect(&canonical).expect("intersects");
-    let (left, right, both) = (
-        validator_for(&patterned).expect("builds"),
-        validator_for(&integers.to_json_schema()).expect("builds"),
-        validator_for(&intersection.to_json_schema()).expect("builds"),
+    assert_combination_parity(
+        &patterned,
+        &integers.to_json_schema(),
+        &intersection,
+        |left, right| left && right,
+        &[
+            json!({"a": 1}),
+            json!({"ab": 2}),
+            json!({"a": "s"}),
+            json!({}),
+            json!({"b": 1}),
+        ],
     );
-    for instance in [
-        json!({"a": 1}),
-        json!({"ab": 2}),
-        json!({"a": "s"}),
-        json!({}),
-        json!({"b": 1}),
-    ] {
-        assert_eq!(
-            left.is_valid(&instance) && right.is_valid(&instance),
-            both.is_valid(&instance),
-            "the intersection disagrees on {instance}\n  intersection = {}",
-            intersection.to_json_schema()
-        );
-    }
 }
 
 // What a purely in-place reference cycle accepts is left to the validator, not the algebra, so the
@@ -13749,24 +13691,18 @@ fn an_excluding_additional_schema_beside_a_pattern_map_keeps_the_keys_the_patter
         .intersect(&canonicalize(&patterned).expect("canonicalizes"))
         .expect("intersects");
 
-    let (left, right, both) = (
-        validator_for(&additional).expect("builds"),
-        validator_for(&patterned).expect("builds"),
-        validator_for(&intersection.to_json_schema()).expect("builds"),
+    assert_combination_parity(
+        &additional,
+        &patterned,
+        &intersection,
+        |left, right| left && right,
+        &[
+            json!({"a": 2}),
+            json!({"b": 2}),
+            json!({"a": "s"}),
+            json!({}),
+        ],
     );
-    for instance in [
-        json!({"a": 2}),
-        json!({"b": 2}),
-        json!({"a": "s"}),
-        json!({}),
-    ] {
-        assert_eq!(
-            left.is_valid(&instance) && right.is_valid(&instance),
-            both.is_valid(&instance),
-            "the intersection disagrees on {instance}\n  intersection = {}",
-            intersection.to_json_schema()
-        );
-    }
 }
 
 // A requirement needs a key present to break its rule, and a leaf whose every accepted key is
@@ -13789,26 +13725,20 @@ fn a_difference_moving_a_requirement_onto_a_closed_leaf_agrees_with_the_validato
         .subtract(&canonicalize(&named_b).expect("canonicalizes"))
         .expect("subtracts");
 
-    let (taken, removed, left_over) = (
-        validator_for(&closed).expect("builds"),
-        validator_for(&named_b).expect("builds"),
-        validator_for(&difference.to_json_schema()).expect("builds"),
+    assert_combination_parity(
+        &closed,
+        &named_b,
+        &difference,
+        |left, right| left && !right,
+        &[
+            json!({"a": null}),
+            json!({"a": 1}),
+            json!({"b": 1}),
+            json!({"b": null}),
+            json!({"c": 1}),
+            json!({}),
+        ],
     );
-    for instance in [
-        json!({"a": null}),
-        json!({"a": 1}),
-        json!({"b": 1}),
-        json!({"b": null}),
-        json!({"c": 1}),
-        json!({}),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
 }
 
 // Under Draft 4 a member equals a value the `integer` type turns away: `{"a": 1}` and `{"a": 1.0}`
@@ -13824,40 +13754,22 @@ fn a_draft_4_member_half_a_requirement_accepts_is_not_accepted_whole() {
         "type": "object",
         "additionalProperties": {"$ref": "#/$defs/t"}
     });
-    let canonicalize = |schema: &Value| {
-        options()
-            .with_draft(Draft::Draft4)
-            .canonicalize(schema)
-            .expect("canonicalizes")
-    };
-    let build = |schema: &Value| {
-        jsonschema::options()
-            .with_draft(Draft::Draft4)
-            .build(schema)
-            .expect("builds")
-    };
-    let difference = canonicalize(&taken)
-        .subtract(&canonicalize(&removed))
+    let difference = canonical_draft4(&taken)
+        .subtract(&canonical_draft4(&removed))
         .expect("subtracts");
 
-    let (taken, removed, left_over) = (
-        build(&taken),
-        build(&removed),
-        build(&difference.to_json_schema()),
+    assert_combination_parity(
+        &draft4(&taken),
+        &draft4(&removed),
+        &difference,
+        |left, right| left && !right,
+        &[
+            json!({"a": 1}),
+            json!({"a": 1.0}),
+            json!({"a": "x"}),
+            json!({}),
+        ],
     );
-    for instance in [
-        json!({"a": 1}),
-        json!({"a": 1.0}),
-        json!({"a": "x"}),
-        json!({}),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
 }
 
 // Renaming rewrites whatever holds the reference, so the result is the same wherever in a document
@@ -13898,36 +13810,79 @@ fn a_draft_4_member_half_a_requirement_accepts_is_not_accepted_whole() {
             "$ref": "#/$defs/held"});
     "reached through a union branch"
 )]
+// The rename follows the references back, so a key reached from two places is renamed once.
+#[test_case(
+    &json!({
+        "$defs": {
+            "x": {"type": "TYPE"},
+            "left": {"type": "object", "properties": {"p": {"$ref": "#/$defs/x"}}},
+            "right": {"type": "array", "items": {"$ref": "#/$defs/x"}},
+            "both": {"anyOf": [{"$ref": "#/$defs/left"}, {"$ref": "#/$defs/right"}]},
+            // Reached from nothing that is renamed, so it is left exactly as it was.
+            "apart": {"not": {"type": "null"}}
+        },
+        "anyOf": [{"$ref": "#/$defs/both"}, {"$ref": "#/$defs/apart"}]
+    });
+    "reached from two entries"
+)]
+// A node holding no renamed reference comes back exactly as it was, whatever shape holds it.
+#[test_case(
+    &json!({
+        "$defs": {
+            "x": {"type": "TYPE"},
+            "held": {"type": "object", "properties": {"p": {"$ref": "#/$defs/x"}}},
+            "other": {"type": "object", "required": ["z"]},
+            // Neither reaches `x`, so neither is renamed - one symbolic, one a choice.
+            "negated": {"not": {"$ref": "#/$defs/other"}},
+            "chosen": {"oneOf": [{"$ref": "#/$defs/other"}, {"type": "integer"}]}
+        },
+        "anyOf": [{"$ref": "#/$defs/held"}, {"$ref": "#/$defs/negated"}, {"$ref": "#/$defs/chosen"}]
+    });
+    "beside entries that do not reach it"
+)]
+// A negation the form keeps symbolic still holds a reference of its own, which the rename rewrites.
+#[test_case(
+    &json!({
+        "$defs": {
+            "r": {"type": "object", "properties": {"a": {"$ref": "#/$defs/r"}}},
+            "x": {"type": "object", "patternProperties": {"^a": {"type": "TYPE"}}},
+            // One negation over an entry the rename leaves alone, one over the edited entry.
+            "held": {"allOf": [{"not": {"$ref": "#/$defs/r"}}, {"not": {"$ref": "#/$defs/x"}}]}
+        },
+        "$ref": "#/$defs/held"
+    });
+    "reached through a symbolic negation"
+)]
 fn an_edited_entry_is_renamed_apart_wherever_it_is_reached_from(shape: &Value) {
-    let version = |ty: &str| {
-        let source: Value =
-            serde_json::from_str(&shape.to_string().replace("TYPE", ty)).expect("a schema");
-        (
-            canonicalize(&source).expect("canonicalizes"),
-            validator_for(&source).expect("builds"),
-        )
+    let version = |ty: &str| -> Value {
+        serde_json::from_str(&shape.to_string().replace("TYPE", ty)).expect("a schema")
     };
-    let (old, taken) = version("integer");
-    let (new, removed) = version("string");
+    let (old_source, new_source) = (version("integer"), version("string"));
+    let old = canonicalize(&old_source).expect("canonicalizes");
+    let new = canonicalize(&new_source).expect("canonicalizes");
 
-    // Both maps bind `#/$defs/x`, and `#/$defs/held` reaches it: renaming one renames the other.
+    // Both maps bind `#/$defs/x`: renaming one renames every entry that reaches it.
     let difference = old.subtract(&new).expect("subtracts");
-    let left_over = validator_for(&difference.to_json_schema()).expect("builds");
-    for instance in [
-        json!(1),
-        json!("a"),
-        json!(null),
-        json!({"p": 1}),
-        json!([1]),
-        json!({}),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
+    assert_combination_parity(
+        &old_source,
+        &new_source,
+        &difference,
+        |old, new| old && !new,
+        &[
+            json!(1),
+            json!("a"),
+            json!(null),
+            json!({}),
+            json!({"p": 1}),
+            json!({"p": "a"}),
+            json!({"a": 1}),
+            json!({"a": "s"}),
+            json!({"b": 1}),
+            json!({"z": 1}),
+            json!([1]),
+            json!(["a"]),
+        ],
+    );
     // Which side gives way is read off the two bodies, so operand order changes nothing.
     assert_eq!(
         old.union(&new).expect("unions"),
@@ -14052,118 +14007,29 @@ fn a_pruned_private_name_does_not_launder_a_retrieved_resource() {
     ));
 }
 
-// The rename follows the references back, so a key reached from two places is renamed once, and a
-// node holding no renamed reference is handed back as it was.
-#[test]
-fn a_rename_reaches_every_holder_once() {
-    let version = |ty: &str| {
-        let source = json!({
-            "$defs": {
-                "x": {"type": ty},
-                "left": {"type": "object", "properties": {"p": {"$ref": "#/$defs/x"}}},
-                "right": {"type": "array", "items": {"$ref": "#/$defs/x"}},
-                "both": {"anyOf": [{"$ref": "#/$defs/left"}, {"$ref": "#/$defs/right"}]},
-                // Reached from nothing that is renamed, so it is left exactly as it was.
-                "apart": {"not": {"type": "null"}}
-            },
-            "anyOf": [{"$ref": "#/$defs/both"}, {"$ref": "#/$defs/apart"}]
-        });
-        (
-            canonicalize(&source).expect("canonicalizes"),
-            validator_for(&source).expect("builds"),
-        )
-    };
-    let (old, taken) = version("integer");
-    let (new, removed) = version("string");
-
-    let difference = old.subtract(&new).expect("subtracts");
-    let left_over = validator_for(&difference.to_json_schema()).expect("builds");
-    for instance in [
-        json!({"p": 1}),
-        json!({"p": "a"}),
-        json!([1]),
-        json!(["a"]),
-        json!(1),
-        json!(null),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
-}
-
 // A requirement a negation leaves behind holds a reference of its own, which the rename rewrites
 // like any other.
 #[test]
 fn a_rename_rewrites_the_requirements_a_negation_left() {
-    let version = |ty: &str| {
-        let source = json!({
-            "$defs": {"keys": {"type": "string", "pattern": ty},
+    let version = |pattern: &str| {
+        json!({
+            "$defs": {"keys": {"type": "string", "pattern": pattern},
                       "held": {"not": {"type": "object", "propertyNames": {"$ref": "#/$defs/keys"}}}},
             "$ref": "#/$defs/held"
-        });
-        (
-            canonicalize(&source).expect("canonicalizes"),
-            validator_for(&source).expect("builds"),
-        )
+        })
     };
-    let (old, taken) = version("^a");
-    let (new, removed) = version("^b");
-
-    let difference = old.subtract(&new).expect("subtracts");
-    let left_over = validator_for(&difference.to_json_schema()).expect("builds");
-    for instance in [json!({"a": 1}), json!({"b": 1}), json!({}), json!(1)] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
-}
-
-// A node holding no renamed reference comes back exactly as it was, whatever shape holds it.
-#[test]
-fn a_rename_leaves_the_entries_it_does_not_reach_alone() {
-    let version = |ty: &str| {
-        let source = json!({
-            "$defs": {
-                "x": {"type": ty},
-                "held": {"type": "object", "properties": {"p": {"$ref": "#/$defs/x"}}},
-                "other": {"type": "object", "required": ["z"]},
-                // Neither reaches `x`, so neither is renamed - one symbolic, one a choice.
-                "negated": {"not": {"$ref": "#/$defs/other"}},
-                "chosen": {"oneOf": [{"$ref": "#/$defs/other"}, {"type": "integer"}]}
-            },
-            "anyOf": [{"$ref": "#/$defs/held"}, {"$ref": "#/$defs/negated"}, {"$ref": "#/$defs/chosen"}]
-        });
-        (
-            canonicalize(&source).expect("canonicalizes"),
-            validator_for(&source).expect("builds"),
-        )
-    };
-    let (old, taken) = version("integer");
-    let (new, removed) = version("string");
-
-    let difference = old.subtract(&new).expect("subtracts");
-    let left_over = validator_for(&difference.to_json_schema()).expect("builds");
-    for instance in [
-        json!({"p": 1}),
-        json!({"p": "a"}),
-        json!({"z": 1}),
-        json!(1),
-        json!(null),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
+    let (old, new) = (version("^a"), version("^b"));
+    let difference = canonicalize(&old)
+        .expect("canonicalizes")
+        .subtract(&canonicalize(&new).expect("canonicalizes"))
+        .expect("subtracts");
+    assert_combination_parity(
+        &old,
+        &new,
+        &difference,
+        |old, new| old && !new,
+        &[json!({"a": 1}), json!({"b": 1}), json!({}), json!(1)],
+    );
 }
 
 // A node holding no `$ref` sees nothing of its document, so two written the same way are one schema
@@ -14185,46 +14051,6 @@ fn nodes_holding_no_reference_compare_across_documents() {
 
     assert_eq!(here, there);
     assert_eq!(here.cmp(&there), Ordering::Equal);
-}
-
-// A negation the form keeps symbolic still holds a reference of its own, which the rename
-// rewrites along with everything else the edited entry is reached from.
-#[test]
-fn a_rename_rewrites_a_symbolic_negation() {
-    let version = |ty: &str| {
-        let source = json!({
-            "$defs": {
-                "r": {"type": "object", "properties": {"a": {"$ref": "#/$defs/r"}}},
-                "x": {"type": "object", "patternProperties": {"^a": {"type": ty}}},
-                // One negation over an entry the rename leaves alone, one over the edited entry.
-                "held": {"allOf": [{"not": {"$ref": "#/$defs/r"}}, {"not": {"$ref": "#/$defs/x"}}]}
-            },
-            "$ref": "#/$defs/held"
-        });
-        (
-            canonicalize(&source).expect("canonicalizes"),
-            validator_for(&source).expect("builds"),
-        )
-    };
-    let (old, taken) = version("integer");
-    let (new, removed) = version("string");
-
-    let difference = old.subtract(&new).expect("subtracts");
-    let left_over = validator_for(&difference.to_json_schema()).expect("builds");
-    for instance in [
-        json!({"a": 1}),
-        json!({"a": "s"}),
-        json!({"b": 1}),
-        json!(1),
-        json!(null),
-    ] {
-        assert_eq!(
-            taken.is_valid(&instance) && !removed.is_valid(&instance),
-            left_over.is_valid(&instance),
-            "the difference disagrees on {instance}\n  difference = {}",
-            difference.to_json_schema()
-        );
-    }
 }
 
 #[test]
