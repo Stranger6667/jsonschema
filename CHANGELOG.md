@@ -46,6 +46,7 @@
 - Circular custom meta-schemas from a retriever accepted, with keywords ignored, instead of raising an error.
 - Keywords ignored in a subschema with its own `$schema` when the schema around it has a custom meta-schema of the same draft that turns their vocabulary off.
 - Unknown required vocabularies accepted in the meta-schema of a subschema.
+- `contains`, `minContains` and `maxContains` ignored in a subschema whose `$schema` cannot be retrieved.
 - Meta-schema validation checking a subschema by the draft of the schema around it instead of its own `$schema`.
 - `$ref` reading a schema under an unknown keyword by the draft of the schema around it instead of its own `$schema`.
 
