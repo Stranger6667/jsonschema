@@ -3,6 +3,9 @@ use referencing::{Retrieve, Uri};
 use serde_json::Value;
 
 #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+use std::time::{Duration, Instant};
+
+#[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
 use crate::HttpOptions;
 
 /// Error that can occur when creating an HTTP retriever.
@@ -89,9 +92,6 @@ macro_rules! configure_http_client {
         if let Some(connect_timeout) = $options.connect_timeout {
             builder = builder.connect_timeout(connect_timeout);
         }
-        if let Some(timeout) = $options.timeout {
-            builder = builder.timeout(timeout);
-        }
         if $options.danger_accept_invalid_certs {
             builder = builder.danger_accept_invalid_certs(true);
         }
@@ -112,6 +112,22 @@ fn install_tls_provider() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     #[cfg(all(not(feature = "tls-aws-lc-rs"), feature = "tls-ring"))]
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Build a GET request that ends once `timeout` has passed since `started`.
+/// Works with both `reqwest::Client` and `reqwest::blocking::Client`.
+///
+/// The timeout is set on the request, as the blocking client applies its own one to the headers and
+/// to the body separately.
+#[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+macro_rules! get_request {
+    ($client:expr, $uri:expr, $timeout:expr, $started:expr) => {{
+        let request = $client.get($uri.as_str());
+        match $timeout {
+            Some(timeout) => request.timeout(timeout.saturating_sub($started.elapsed())),
+            None => request,
+        }
+    }};
 }
 
 /// Whether an open connection ended before the response, as when the server closes an idle one just
@@ -167,6 +183,7 @@ pub(crate) struct DefaultRetriever;
 #[derive(Debug)]
 pub struct HttpRetriever {
     client: reqwest::blocking::Client,
+    timeout: Option<Duration>,
 }
 
 #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
@@ -185,6 +202,7 @@ impl HttpRetriever {
         let builder = configure_http_client!(reqwest::blocking::Client::builder(), options);
         Ok(Self {
             client: builder.build().map_err(HttpRetrieverError::ClientBuild)?,
+            timeout: options.timeout,
         })
     }
 }
@@ -197,7 +215,8 @@ impl Retrieve for HttpRetriever {
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         match uri.scheme().as_str() {
             "http" | "https" => {
-                let send = || self.client.get(uri.as_str()).send();
+                let started = Instant::now();
+                let send = || get_request!(self.client, uri, self.timeout, started).send();
                 let response = send().or_else(|error| {
                     if is_connection_lost(&error) {
                         send()
@@ -246,6 +265,7 @@ impl Retrieve for HttpRetriever {
 #[derive(Debug)]
 pub struct AsyncHttpRetriever {
     client: reqwest::Client,
+    timeout: Option<Duration>,
 }
 
 #[cfg(all(
@@ -268,6 +288,7 @@ impl AsyncHttpRetriever {
         let builder = configure_http_client!(reqwest::Client::builder(), options);
         Ok(Self {
             client: builder.build().map_err(HttpRetrieverError::ClientBuild)?,
+            timeout: options.timeout,
         })
     }
 }
@@ -285,7 +306,8 @@ impl referencing::AsyncRetrieve for AsyncHttpRetriever {
     ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
         match uri.scheme().as_str() {
             "http" | "https" => {
-                let send = || self.client.get(uri.as_str()).send();
+                let started = Instant::now();
+                let send = || get_request!(self.client, uri, self.timeout, started).send();
                 let response = match send().await {
                     Err(error) if is_connection_lost(&error) => send().await?,
                     result => result?,
@@ -551,6 +573,7 @@ mod tests {
     use std::{
         io::{BufRead, BufReader},
         net::{TcpListener, TcpStream},
+        time::Duration,
     };
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     use test_case::test_case;
@@ -607,12 +630,13 @@ mod tests {
         format!("http://{address}/schema.json")
     }
 
-    #[test]
+    #[test_case(&HttpOptions::new(); "default options")]
+    #[test_case(&HttpOptions::new().timeout(Duration::from_secs(30)); "timeout")]
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_http_retriever_reused_connection_closed_by_server() {
+    fn test_http_retriever_reused_connection_closed_by_server(options: &HttpOptions) {
         let uri =
             referencing::uri::from_str(&serve_closing_reused_connection()).expect("valid URI");
-        let retriever = HttpRetriever::new(&HttpOptions::new()).expect("builds the client");
+        let retriever = HttpRetriever::new(options).expect("builds the client");
 
         for _ in 0..2 {
             let schema =
@@ -621,16 +645,18 @@ mod tests {
         }
     }
 
+    #[test_case(&HttpOptions::new(); "default options")]
+    #[test_case(&HttpOptions::new().timeout(Duration::from_secs(30)); "timeout")]
     #[tokio::test]
     #[cfg(all(
         feature = "resolve-http",
         feature = "resolve-async",
         not(target_arch = "wasm32")
     ))]
-    async fn test_async_http_retriever_reused_connection_closed_by_server() {
+    async fn test_async_http_retriever_reused_connection_closed_by_server(options: &HttpOptions) {
         let uri =
             referencing::uri::from_str(&serve_closing_reused_connection()).expect("valid URI");
-        let retriever = AsyncHttpRetriever::new(&HttpOptions::new()).expect("builds the client");
+        let retriever = AsyncHttpRetriever::new(options).expect("builds the client");
 
         for _ in 0..2 {
             let schema = referencing::AsyncRetrieve::retrieve(&retriever, &uri)
@@ -638,6 +664,109 @@ mod tests {
                 .expect("retrieves the schema");
             assert_eq!(schema, json!({"type": "integer"}));
         }
+    }
+
+    /// Wait before the headers of every response and again before its body.
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn serve_slow_headers_and_body(delay: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
+        let address = listener.local_addr().expect("has an address");
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut reader = BufReader::new(stream.expect("accepts a connection"));
+                read_request(&mut reader);
+                std::thread::sleep(delay);
+                // The client may be gone after its timeout
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n"
+                );
+                std::thread::sleep(delay);
+                let _ = write!(reader.get_mut(), "{{\"type\":\"integer\"}}");
+            }
+        });
+        format!("http://{address}/schema.json")
+    }
+
+    /// Answer the first request at once. Wait before closing its connection on the second one, and
+    /// again before answering on a new connection.
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn serve_slow_retry(delay: Duration) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
+        let address = listener.local_addr().expect("has an address");
+        std::thread::spawn(move || {
+            for (index, stream) in listener.incoming().enumerate() {
+                let mut reader = BufReader::new(stream.expect("accepts a connection"));
+                read_request(&mut reader);
+                if index > 0 {
+                    std::thread::sleep(delay);
+                }
+                // The client may be gone after its timeout
+                let _ = write!(
+                    reader.get_mut(),
+                    "HTTP/1.1 200 OK\r\nContent-Length: 18\r\n\r\n{{\"type\":\"integer\"}}"
+                );
+                if index == 0 {
+                    read_request(&mut reader);
+                    std::thread::sleep(delay);
+                }
+            }
+        });
+        format!("http://{address}/schema.json")
+    }
+
+    // Each delay is within the timeout, both together are not.
+    #[test_case(serve_slow_headers_and_body, 0; "headers and body")]
+    #[test_case(serve_slow_retry, 1; "request sent again")]
+    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
+    fn test_http_retriever_timeout_covers_whole_request(
+        serve: fn(Duration) -> String,
+        retrieved_before: usize,
+    ) {
+        let uri =
+            referencing::uri::from_str(&serve(Duration::from_millis(1200))).expect("valid URI");
+        let options = HttpOptions::new().timeout(Duration::from_secs(2));
+        let retriever = HttpRetriever::new(&options).expect("builds the client");
+        for _ in 0..retrieved_before {
+            referencing::Retrieve::retrieve(&retriever, &uri).expect("retrieves the schema");
+        }
+
+        let error = referencing::Retrieve::retrieve(&retriever, &uri).expect_err("times out");
+
+        assert!(error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout));
+    }
+
+    #[test_case(serve_slow_headers_and_body, 0; "headers and body")]
+    #[test_case(serve_slow_retry, 1; "request sent again")]
+    #[tokio::test]
+    #[cfg(all(
+        feature = "resolve-http",
+        feature = "resolve-async",
+        not(target_arch = "wasm32")
+    ))]
+    async fn test_async_http_retriever_timeout_covers_whole_request(
+        serve: fn(Duration) -> String,
+        retrieved_before: usize,
+    ) {
+        let uri =
+            referencing::uri::from_str(&serve(Duration::from_millis(1200))).expect("valid URI");
+        let options = HttpOptions::new().timeout(Duration::from_secs(2));
+        let retriever = AsyncHttpRetriever::new(&options).expect("builds the client");
+        for _ in 0..retrieved_before {
+            referencing::AsyncRetrieve::retrieve(&retriever, &uri)
+                .await
+                .expect("retrieves the schema");
+        }
+
+        let error = referencing::AsyncRetrieve::retrieve(&retriever, &uri)
+            .await
+            .expect_err("times out");
+
+        assert!(error
+            .downcast_ref::<reqwest::Error>()
+            .is_some_and(reqwest::Error::is_timeout));
     }
 
     #[test]

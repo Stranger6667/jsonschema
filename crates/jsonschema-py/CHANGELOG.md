@@ -60,6 +60,7 @@
 - `$ref` failing to build when it points into a retrieved document whose `$id` differs from the URI it was retrieved from, and the target references another external resource.
 - References resolving against a URI with a repeated directory when the root schema has a relative `$id` with a directory and no base URI is given. Resources registered under such a URI need to move to the URI without the repetition.
 - `$ref` failing to build with `error sending request` when the server closes the connection that an earlier `$ref` was retrieved over.
+- `timeout` in `HttpOptions` starting again for the response body instead of covering the whole request.
 - `canonicalize()` keeping a `contains` with `minContains` or `maxContains` that another `contains` of the same array implies.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `YES` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
