@@ -10,7 +10,9 @@ pub(crate) fn compile<E: ValueEmitter>(
 ) -> Option<CompiledExpr> {
     let then_schema = parent.get("then");
     let else_schema = parent.get("else");
-    if then_schema.is_none() && else_schema.is_none() {
+    // Without branches only `evaluate` applies the condition, but the `$ref` targets it re-enters
+    // are known only while they compile.
+    if then_schema.is_none() && else_schema.is_none() && !ctx.config.methods.evaluate {
         return None;
     }
 

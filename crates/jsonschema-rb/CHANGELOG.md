@@ -21,6 +21,8 @@
 #### Keywords
 
 - `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it.
+- `evaluate` leaving out `if` and the annotations of its subschema when the schema has neither `then` nor `else`.
+- Schemas with an unresolvable `$ref` or an invalid `pattern` under `if` building without an error when they have neither `then` nor `else`.
 - `contains` errors located at `maxContains` when no item of the array matches.
 - `unevaluatedProperties` and `unevaluatedItems` treating members as evaluated by keywords that the draft of a subschema ignores, such as `properties` beside `$ref` in Draft 7.
 - Custom keywords named `then`, `else`, `minContains`, `maxContains`, `contentMediaType`, `contentEncoding`, or Draft 4 `exclusiveMinimum` and `exclusiveMaximum`, not replacing the built-in ones.

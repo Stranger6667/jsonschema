@@ -10619,10 +10619,58 @@ struct EvaluateIfElse;
 #[jsonschema::validator(schema = r#"{"if": {"type": "integer"}, "minLength": 1}"#, draft = Draft202012)]
 struct EvaluateIfAlone;
 
-// The runtime compiles `if`, `then` and `else` only together, leaving these references unresolved.
-#[jsonschema::validator(schema = r##"{"if": {"$ref": "#/$defs/missing"}, "minLength": 1}"##, draft = Draft202012)]
-struct EvaluateIfWithoutBranches;
+#[jsonschema::validator(schema = r##"{"if": {"title": "T", "type": "integer"}, "type": "integer"}"##, draft = Draft202012)]
+struct EvaluateIfAloneWithAnnotation;
 
+#[jsonschema::validator(schema = r##"{"if": {"title": "T", "type": "integer"}}"##, draft = Draft7)]
+struct EvaluateIfAloneDraft7;
+
+#[jsonschema::validator(schema = r##"{"if": {"title": "T", "type": "integer"}}"##, draft = Draft201909)]
+struct EvaluateIfAloneDraft201909;
+
+#[jsonschema::validator(schema = r##"{"if": true}"##, draft = Draft202012)]
+struct EvaluateIfAloneTrue;
+
+#[jsonschema::validator(schema = r##"{"if": false}"##, draft = Draft202012)]
+struct EvaluateIfAloneFalse;
+
+#[jsonschema::validator(schema = r##"{"type": "array", "items": {"type": "integer"}, "minItems": 1, "not": {"maxItems": 1}, "if": {"prefixItems": [{"title": "T"}]}, "unevaluatedItems": false, "$ref": "#/$defs/a", "$defs": {"a": {"minItems": 2}}}"##, draft = Draft202012)]
+struct EvaluateIfAloneAmongKeywords;
+
+#[jsonschema::validator(schema = r##"{"if": {"properties": {"a": {"title": "T"}}, "required": ["a"]}, "unevaluatedProperties": {"type": "integer"}}"##, draft = Draft202012)]
+struct EvaluateIfAloneBesideUnevaluatedProperties;
+
+#[jsonschema::validator(schema = r##"{"allOf": [{"if": {"title": "T", "minLength": 2}, "maxLength": 2}], "not": {"if": {"title": "N"}, "const": 5}, "anyOf": [{"if": {"title": "A"}, "type": "string"}, {"if": {"title": "B"}}]}"##, draft = Draft202012)]
+struct EvaluateIfAloneInBranches;
+
+#[jsonschema::validator(schema = r##"{"if": {"title": "T", "if": {"title": "N", "type": "string"}}}"##, draft = Draft202012)]
+struct EvaluateNestedIfAlone;
+
+#[jsonschema::validator(schema = r##"{"if": {"$ref": "#/$defs/a"}, "$defs": {"a": {"title": "T", "anyOf": [{"type": "integer"}, {"$ref": "#/$defs/b"}]}, "b": {"minLength": 2}}}"##, draft = Draft202012)]
+struct EvaluateRefOnlyInIfAlone;
+
+#[jsonschema::validator(schema = r##"{"title": "R", "if": {"$ref": "#"}, "maximum": 1}"##, draft = Draft202012)]
+struct EvaluateRefCycleThroughRootAndIfAlone;
+
+#[jsonschema::validator(schema = r##"{"properties": {"b": {"$ref": "#/$defs/node"}}, "$defs": {"node": {"maximum": 1, "if": {"$ref": "#/$defs/node"}}}}"##, draft = Draft202012)]
+struct EvaluateRefCycleThroughIfAlone;
+
+#[jsonschema::validator(schema = r##"{"properties": {"b": {"$ref": "#/$defs/a"}, "c": {"$ref": "#/$defs/b"}}, "$defs": {"a": {"minimum": 1, "if": {"$ref": "#/$defs/b"}}, "b": {"maximum": 1, "allOf": [{"$ref": "#/$defs/a"}]}}}"##, draft = Draft202012)]
+struct EvaluateMutualRefCycleThroughIfAlone;
+
+#[jsonschema::validator(schema = r##"{"properties": {"b": {"$ref": "#/$defs/a"}, "a": {"$ref": "#/$defs/b"}}, "$defs": {"a": {"minimum": 1, "if": {"$ref": "#/$defs/b"}}, "b": {"maximum": 1, "if": {"$ref": "#/$defs/a"}}}}"##, draft = Draft202012)]
+struct EvaluateMutualRefCycleOnlyThroughIfAlone;
+
+#[jsonschema::validator(schema = r##"{"$ref": "#/$defs/node", "$defs": {"node": {"properties": {"next": {"$ref": "#/$defs/node"}}, "if": {"title": "T", "properties": {"next": {"$ref": "#/$defs/node"}}}}}}"##, draft = Draft202012)]
+struct EvaluateRefCycleBelowThroughIfAlone;
+
+#[jsonschema::validator(schema = r##"{"$ref": "#/$defs/a", "$defs": {"a": {"$dynamicAnchor": "x", "title": "A", "if": {"$dynamicRef": "#x"}}}}"##, draft = Draft202012)]
+struct EvaluateDynamicRefInIfAlone;
+
+#[jsonschema::validator(schema = r##"{"$recursiveAnchor": true, "title": "R", "if": {"$recursiveRef": "#"}}"##, draft = Draft201909)]
+struct EvaluateRecursiveRefInIfAlone;
+
+// Without `if`, the runtime ignores `then` and `else`, leaving these references unresolved.
 #[jsonschema::validator(schema = r##"{"then": {"$ref": "#/$defs/missing"}, "else": {"$ref": "#/$defs/missing"}, "minLength": 1}"##, draft = Draft202012)]
 struct EvaluateBranchesWithoutIf;
 
@@ -10819,7 +10867,7 @@ struct EvaluateCustomContentEncoding;
 )]
 struct EvaluateNoValidationVocabulary;
 #[jsonschema::validator(
-    schema = r#"{"$schema":"json-schema:///meta/no-applicator","type":["array","object"],"items":{"type":"string"},"contains":{"type":"integer"},"properties":{"a":false}}"#,
+    schema = r#"{"$schema":"json-schema:///meta/no-applicator","type":["array","object"],"items":{"type":"string"},"contains":{"type":"integer"},"properties":{"a":false},"if":{"title":"T"}}"#,
     draft = Draft202012,
     resources = { "json-schema:///meta/no-applicator" => { schema = r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"# } }
 )]
@@ -11068,7 +11116,23 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateIfThen::evaluate, serde_json::json!({"if": {"type": "integer"}, "then": {"minimum": 2}}), None, Draft::Draft7 ; "if_then")]
 #[test_case(EvaluateIfElse::evaluate, serde_json::json!({"if": {"type": "integer"}, "else": {"type": "string"}}), None, Draft::Draft202012 ; "if_else")]
 #[test_case(EvaluateIfAlone::evaluate, serde_json::json!({"if": {"type": "integer"}, "minLength": 1}), None, Draft::Draft202012 ; "if_alone")]
-#[test_case(EvaluateIfWithoutBranches::evaluate, serde_json::json!({"if": {"$ref": "#/$defs/missing"}, "minLength": 1}), None, Draft::Draft202012 ; "if_without_branches")]
+#[test_case(EvaluateIfAloneWithAnnotation::evaluate, serde_json::json!({"if": {"title": "T", "type": "integer"}, "type": "integer"}), None, Draft::Draft202012 ; "if_alone_with_annotation")]
+#[test_case(EvaluateIfAloneDraft7::evaluate, serde_json::json!({"if": {"title": "T", "type": "integer"}}), None, Draft::Draft7 ; "if_alone_draft7")]
+#[test_case(EvaluateIfAloneDraft201909::evaluate, serde_json::json!({"if": {"title": "T", "type": "integer"}}), None, Draft::Draft201909 ; "if_alone_draft2019_09")]
+#[test_case(EvaluateIfAloneTrue::evaluate, serde_json::json!({"if": true}), None, Draft::Draft202012 ; "if_alone_true")]
+#[test_case(EvaluateIfAloneFalse::evaluate, serde_json::json!({"if": false}), None, Draft::Draft202012 ; "if_alone_false")]
+#[test_case(EvaluateIfAloneAmongKeywords::evaluate, serde_json::json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "not": {"maxItems": 1}, "if": {"prefixItems": [{"title": "T"}]}, "unevaluatedItems": false, "$ref": "#/$defs/a", "$defs": {"a": {"minItems": 2}}}), None, Draft::Draft202012 ; "if_alone_among_keywords")]
+#[test_case(EvaluateIfAloneBesideUnevaluatedProperties::evaluate, serde_json::json!({"if": {"properties": {"a": {"title": "T"}}, "required": ["a"]}, "unevaluatedProperties": {"type": "integer"}}), None, Draft::Draft202012 ; "if_alone_beside_unevaluated_properties")]
+#[test_case(EvaluateIfAloneInBranches::evaluate, serde_json::json!({"allOf": [{"if": {"title": "T", "minLength": 2}, "maxLength": 2}], "not": {"if": {"title": "N"}, "const": 5}, "anyOf": [{"if": {"title": "A"}, "type": "string"}, {"if": {"title": "B"}}]}), None, Draft::Draft202012 ; "if_alone_in_branches")]
+#[test_case(EvaluateNestedIfAlone::evaluate, serde_json::json!({"if": {"title": "T", "if": {"title": "N", "type": "string"}}}), None, Draft::Draft202012 ; "nested_if_alone")]
+#[test_case(EvaluateRefOnlyInIfAlone::evaluate, serde_json::json!({"if": {"$ref": "#/$defs/a"}, "$defs": {"a": {"title": "T", "anyOf": [{"type": "integer"}, {"$ref": "#/$defs/b"}]}, "b": {"minLength": 2}}}), None, Draft::Draft202012 ; "ref_only_in_if_alone")]
+#[test_case(EvaluateRefCycleThroughRootAndIfAlone::evaluate, serde_json::json!({"title": "R", "if": {"$ref": "#"}, "maximum": 1}), None, Draft::Draft202012 ; "ref_cycle_through_root_and_if_alone")]
+#[test_case(EvaluateRefCycleThroughIfAlone::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/node"}}, "$defs": {"node": {"maximum": 1, "if": {"$ref": "#/$defs/node"}}}}), None, Draft::Draft202012 ; "ref_cycle_through_if_alone")]
+#[test_case(EvaluateMutualRefCycleThroughIfAlone::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/a"}, "c": {"$ref": "#/$defs/b"}}, "$defs": {"a": {"minimum": 1, "if": {"$ref": "#/$defs/b"}}, "b": {"maximum": 1, "allOf": [{"$ref": "#/$defs/a"}]}}}), None, Draft::Draft202012 ; "mutual_ref_cycle_through_if_alone")]
+#[test_case(EvaluateMutualRefCycleOnlyThroughIfAlone::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/a"}, "a": {"$ref": "#/$defs/b"}}, "$defs": {"a": {"minimum": 1, "if": {"$ref": "#/$defs/b"}}, "b": {"maximum": 1, "if": {"$ref": "#/$defs/a"}}}}), None, Draft::Draft202012 ; "mutual_ref_cycle_only_through_if_alone")]
+#[test_case(EvaluateRefCycleBelowThroughIfAlone::evaluate, serde_json::json!({"$ref": "#/$defs/node", "$defs": {"node": {"properties": {"next": {"$ref": "#/$defs/node"}}, "if": {"title": "T", "properties": {"next": {"$ref": "#/$defs/node"}}}}}}), None, Draft::Draft202012 ; "ref_cycle_below_through_if_alone")]
+#[test_case(EvaluateDynamicRefInIfAlone::evaluate, serde_json::json!({"$ref": "#/$defs/a", "$defs": {"a": {"$dynamicAnchor": "x", "title": "A", "if": {"$dynamicRef": "#x"}}}}), None, Draft::Draft202012 ; "dynamic_ref_in_if_alone")]
+#[test_case(EvaluateRecursiveRefInIfAlone::evaluate, serde_json::json!({"$recursiveAnchor": true, "title": "R", "if": {"$recursiveRef": "#"}}), None, Draft::Draft201909 ; "recursive_ref_in_if_alone")]
 #[test_case(EvaluateBranchesWithoutIf::evaluate, serde_json::json!({"then": {"$ref": "#/$defs/missing"}, "else": {"$ref": "#/$defs/missing"}, "minLength": 1}), None, Draft::Draft202012 ; "branches_without_if")]
 #[test_case(EvaluateExternalBranchesWithoutIf::evaluate, serde_json::json!({"then": {"$ref": "https://example.invalid/schema"}, "else": {"$ref": "https://example.invalid/schema"}, "minLength": 1}), None, Draft::Draft202012 ; "external_branches_without_if")]
 #[test_case(EvaluateRecursiveRefOnlyInPropertyNames::evaluate, serde_json::json!({"$recursiveAnchor": true, "propertyNames": {"additionalProperties": {}, "unevaluatedProperties": {"$recursiveRef": "#"}}}), None, Draft::Draft201909 ; "recursive_ref_only_in_property_names")]
@@ -11169,7 +11233,7 @@ fn test_evaluate_matches_runtime(
 #[test_case(EvaluateEmbeddedIdDraft4::evaluate, serde_json::json!({"properties": {"a": {"id": "http://example.com/a.json", "type": "object", "properties": {"b": {"$ref": "#/definitions/s"}}, "definitions": {"s": {"minimum": 3}}}}}), &[], Draft::Draft4 ; "embedded_id_draft4")]
 #[test_case(EvaluateFolderId::evaluate, serde_json::json!({"$id": "http://localhost:1234/scope_change_defs1.json", "type": "object", "properties": {"list": {"$ref": "baseUriChangeFolder/"}}, "$defs": {"baz": {"$id": "baseUriChangeFolder/", "type": "array", "items": {"$ref": "folderInteger.json"}}}}), &[("http://localhost:1234/baseUriChangeFolder/folderInteger.json", r#"{"type": "integer"}"#)], Draft::Draft202012 ; "folder_id")]
 #[test_case(EvaluateNoValidationVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-validation", "properties": {"a": {"minimum": 10, "type": "string"}, "b": false}, "minLength": 2, "required": ["c"]}), &[("json-schema:///meta/no-validation", r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true}}"#)], Draft::Draft202012 ; "no_validation_vocabulary")]
-#[test_case(EvaluateNoApplicatorVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-applicator", "type": ["array", "object"], "items": {"type": "string"}, "contains": {"type": "integer"}, "properties": {"a": false}}), &[("json-schema:///meta/no-applicator", r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "no_applicator_vocabulary")]
+#[test_case(EvaluateNoApplicatorVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-applicator", "type": ["array", "object"], "items": {"type": "string"}, "contains": {"type": "integer"}, "properties": {"a": false}, "if": {"title": "T"}}), &[("json-schema:///meta/no-applicator", r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "no_applicator_vocabulary")]
 #[test_case(EvaluateOptionalUnknownVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/optional", "type": "number", "minimum": 2}), &[("json-schema:///meta/optional", r#"{"$id":"json-schema:///meta/optional","$schema":"https://json-schema.org/draft/2019-09/schema","$vocabulary":{"https://json-schema.org/draft/2019-09/vocab/core":true,"https://json-schema.org/draft/2019-09/vocab/validation":true,"json-schema:///vocab/custom":false}}"#)], Draft::Draft201909 ; "optional_unknown_vocabulary")]
 #[test_case(EvaluateNoValidationVocabularyDraft201909::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-validation-2019", "properties": {"a": {"minimum": 10}}, "unevaluatedProperties": {"type": "string"}}), &[("json-schema:///meta/no-validation-2019", r#"{"$id":"json-schema:///meta/no-validation-2019","$schema":"https://json-schema.org/draft/2019-09/schema","$vocabulary":{"https://json-schema.org/draft/2019-09/vocab/core":true,"https://json-schema.org/draft/2019-09/vocab/applicator":true}}"#)], Draft::Draft201909 ; "no_validation_vocabulary_draft2019_09")]
 #[test_case(EvaluateNoUnevaluatedVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-unevaluated", "properties": {"a": {"type": "string"}, "b": {"unevaluatedProperties": true, "unevaluatedItems": true}}, "unevaluatedProperties": false, "unevaluatedItems": false}), &[("json-schema:///meta/no-unevaluated", r#"{"$id":"json-schema:///meta/no-unevaluated","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "no_unevaluated_vocabulary")]

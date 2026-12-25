@@ -2397,6 +2397,20 @@ pub(crate) fn compile<'a, F: Json>(
     compile_with_internal(&mut ctx, resource, None, Incoming::Written).map(TargetNode::into_node)
 }
 
+/// Compile a subschema that only `evaluate` applies.
+///
+/// Nothing leads to it in the recording, so it has no say in which `$ref` targets keep their
+/// results.
+pub(crate) fn compile_for_evaluation<'a, F: Json>(
+    ctx: &Context<F>,
+    resource: ResourceRef<'a>,
+) -> Result<SchemaNode<F>, ValidationError<'a>> {
+    let mut ctx = ctx.in_subresource(resource)?;
+    let recorded = ctx.shared.recording.borrow_mut().new_node();
+    compile_with_internal(&mut ctx, resource, None, Incoming::Recorded(recorded))
+        .map(TargetNode::into_node)
+}
+
 /// Compile the root as the target of a `$ref` naming it by `#`, so such a reference in it closes a
 /// cycle on the root itself.
 ///
@@ -2604,8 +2618,9 @@ fn compile_without_cache<'a, F: Json>(
                         .and_then(|(keyword, f)| f(ctx, schema, value).map(|v| (keyword, v)))
                 {
                     let entry = (keyword, validator.map_err(ValidationError::to_owned)?);
-                    if matches!(value, Value::Bool(true))
-                        && keywords::accepts_all_when_true(&entry.0)
+                    if keywords::if_::is_without_branches(&entry.0, schema)
+                        || (matches!(value, Value::Bool(true))
+                            && keywords::accepts_all_when_true(&entry.0))
                     {
                         evaluate_only.push(entry);
                     } else {

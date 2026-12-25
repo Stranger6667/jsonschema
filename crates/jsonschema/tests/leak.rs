@@ -106,6 +106,26 @@ fn into_subschema_schema() -> Value {
     json!({"$defs": ref_chain("C", "#/$defs/C0"), "$ref": entry})
 }
 
+/// Definitions applying the next one through `if` without `then` and `else`, the last applying
+/// `last`.
+fn if_chain_schema(last: &str) -> Value {
+    let mut definitions = ref_chain("C", last);
+    for definition in definitions.values_mut() {
+        definition["if"] = definition["properties"]["next"].take();
+        definition["properties"] = json!({});
+    }
+    json!({"$defs": definitions, "$ref": "#/$defs/C0"})
+}
+
+/// Every definition of a cycle refers to its start through `if` without `then` and `else`.
+fn back_through_if_schema() -> Value {
+    let mut definitions = ref_chain("C", "#/$defs/C0");
+    for definition in definitions.values_mut() {
+        definition["if"] = json!({"$ref": "#/$defs/C0"});
+    }
+    json!({"$defs": definitions, "$ref": "#/$defs/C0"})
+}
+
 /// A definition under `unevaluatedProperties` that applies itself through `then`.
 fn unevaluated_through_then_schema() -> Value {
     json!({
@@ -231,6 +251,9 @@ fn long_ref_cycle_releases_tree_on_drop() {
 #[test_case(&through_later_definition_schema(); "through a later definition")]
 #[test_case(&across_chains_schema(); "across chains")]
 #[test_case(&into_subschema_schema(); "into a subschema")]
+#[test_case(&if_chain_schema("#/$defs/C0"); "through if to the start")]
+#[test_case(&if_chain_schema("#/$defs/C32"); "through if into the middle")]
+#[test_case(&back_through_if_schema(); "back through if")]
 fn ref_cycle_through_deferred_target_releases_tree_on_drop(schema: &Value) {
     let probe = Arc::new(DropProbe);
     let weak: Weak<DropProbe> = Arc::downgrade(&probe);
