@@ -769,7 +769,10 @@ RSpec.describe JSONSchema::ValidationError do
       it "is the validated object at #{path.inspect}" do
         expected = path.empty? ? instance : instance.dig(*path)
         expect { JSONSchema.validate!(schema, instance) }
-          .to raise_error(JSONSchema::ValidationError) { |e| expect(e.instance).to equal(expected) }
+          .to raise_error(JSONSchema::ValidationError) { |e|
+            expect(e.instance).to equal(expected)
+            expect(e.instance_path).to eq(path)
+          }
         expect(JSONSchema.each_error(schema, instance).first.instance).to equal(expected)
       end
     end
@@ -2870,11 +2873,11 @@ RSpec.describe "Custom keywords" do
     end
 
     schema = { "type" => "integer", "myKeyword" => 42 }
-    JSONSchema.validator_for(schema, keywords: { "myKeyword" => keyword_class })
+    JSONSchema.validator_for({ "properties" => { "200" => schema } }, keywords: { "myKeyword" => keyword_class })
 
     expect(received[:parent_schema]).to eq(schema)
     expect(received[:value]).to eq(42)
-    expect(received[:schema_path]).to eq(["myKeyword"])
+    expect(received[:schema_path]).to eq(%w[properties 200 myKeyword])
   end
 end
 
@@ -2898,16 +2901,16 @@ RSpec.describe JSONSchema::ValidationError do
     it "returns evaluation path as array and JSON Pointer" do
       schema = {
         "type" => "object",
-        "properties" => { "name" => { "type" => "string" } }
+        "properties" => { "200" => { "$ref" => "#/$defs/1" } },
+        "$defs" => { "1" => { "type" => "string" } }
       }
       begin
-        JSONSchema.validate!(schema, { "name" => 123 })
+        JSONSchema.validate!(schema, { "200" => 123 })
         raise "Expected ValidationError"
       rescue JSONSchema::ValidationError => e
-        expect(e.evaluation_path).to be_an(Array)
-        expect(e.evaluation_path).not_to be_empty
-        expect(e.evaluation_path_pointer).to be_a(String)
-        expect(e.evaluation_path_pointer).not_to be_empty
+        expect(e.schema_path).to eq(["$defs", "1", "type"])
+        expect(e.evaluation_path).to eq(["properties", "200", "$ref", "type"])
+        expect(e.evaluation_path_pointer).to eq("/properties/200/$ref/type")
       end
     end
   end

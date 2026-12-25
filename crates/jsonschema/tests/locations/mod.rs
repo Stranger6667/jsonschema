@@ -8,7 +8,7 @@ use jsonschema::{
     paths::{Location, LocationSegment},
     Draft, Evaluation, OutputUnit, Registry, ValidationError, Validator,
 };
-use referencing::{parse_index, uri, Resolved, Resolver};
+use referencing::{uri, Resolved, Resolver};
 use serde_json::{json, Map, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -21,8 +21,6 @@ pub(crate) enum ProblemKind {
     WrongPath,
     /// The list form of a path names something else than its text form.
     WrongListForm,
-    /// As `WrongListForm`, but only for names that are a number.
-    NameNotListed,
     /// The instance path is not where the keywords of the evaluation path apply.
     WrongInstance,
     /// The location is of another keyword than the reported one.
@@ -62,7 +60,6 @@ impl fmt::Display for Problem {
 pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
     let has = |keyword: &str| problem.schema.get(keyword).is_some();
     match (problem.kind, &*problem.keyword) {
-        (ProblemKind::NameNotListed, _) => Some("a name that is a number is not listed as a name"),
         (ProblemKind::NoUnit, "if") if !has("then") && !has("else") => {
             Some("`if` without `then` and `else` has no unit")
         }
@@ -446,18 +443,12 @@ impl<'r> Checker<'r> {
         let segments: Vec<_> = path.segments().collect();
         if segments != reached.segments {
             let message = format!("`{path}` is listed as {segments:?}");
-            let without_values: Vec<_> = tokens(path.as_str())
-                .map(|token| match parse_index(&token) {
-                    Some(index) => LocationSegment::Index(index),
-                    None => LocationSegment::Property(token.into()),
-                })
-                .collect();
-            let kind = if segments == without_values {
-                ProblemKind::NameNotListed
-            } else {
-                ProblemKind::WrongListForm
-            };
-            self.report(kind, keyword, schema_location, message);
+            self.report(
+                ProblemKind::WrongListForm,
+                keyword,
+                schema_location,
+                message,
+            );
         }
     }
 

@@ -124,6 +124,7 @@
 - Absolute keyword location and `evaluate` output of errors from a Draft 4 boolean `exclusiveMinimum` or `exclusiveMaximum` naming the limit beside it.
 - Absolute keyword location and `evaluate` output of `contentEncoding` errors naming `contentMediaType` in Draft 7 schemas with both.
 - Empty property names dropped, and names such as `01` or `+1` listed as array indices, in `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError` and in the schema path passed to custom keywords.
+- Numeric property names listed as array indices in error paths and in the schema path passed to custom keywords.
 - Wrong or missing `cause` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or when several `each_error` enumerators are read alternately.
 - Errors for values of an unsupported type missing, or raised by another call, when an `each_error` enumerator is left unfinished.
 - Wrong `cause` on validation errors, or a crash, when garbage collection runs while custom keywords report several errors.

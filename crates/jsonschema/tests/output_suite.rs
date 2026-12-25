@@ -144,7 +144,6 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
         .expect("Valid schema")
 }
 
-#[test_case(Draft::Draft202012, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), "a name that is a number is not listed as a name"; "number as name")]
 #[test_case(Draft::Draft202012, &json!({"if": {"title": "T"}}), &json!(1), "`if` without `then` and `else` has no unit"; "lone if")]
 #[test_case(Draft::Draft202012, &json!({"additionalProperties": true}), &json!({"a": 1}), "a keyword with the subschema `true` has no unit"; "true subschema")]
 #[test_case(Draft::Draft202012, &json!({"unevaluatedProperties": {}}), &json!({"a": 1}), "`unevaluatedProperties` and `unevaluatedItems` have no annotation"; "unevaluated properties")]
@@ -170,6 +169,11 @@ fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "maximum": 1, "exclusiveMaximum": true}}}), &json!(2), &[]; "above boolean exclusive maximum")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64", "contentMediaType": "application/json"}}}), &json!("!!!"), &[]; "content encoding beside media type")]
 #[test_case(BASE_URI, &json!({"properties": {"+1": {"properties": {"01": {"type": "string"}}}}}), &json!({"+1": {"01": 1}}), &[]; "names with a leading zero or plus")]
+#[test_case(BASE_URI, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), &[]; "number as name")]
+#[test_case(BASE_URI, &json!({"properties": {"0": {"prefixItems": [{"properties": {"007": {"type": "string"}}}]}}}), &json!({"0": [{"007": 1}]}), &[]; "numbers as names and indices")]
+#[test_case(BASE_URI, &json!({"properties": {"1": {"$ref": "#/$defs/200"}}, "$defs": {"200": {"items": {"$ref": "#/$defs/leaf/properties/0"}}, "leaf": {"properties": {"0": {"type": "string"}}}}}), &json!({"1": [1]}), &[]; "references to numbers as names")]
+#[test_case(BASE_URI, &json!({"$ref": "nested#/properties/0", "$defs": {"200": {"$id": "nested", "properties": {"0": {"properties": {"1": {"type": "string"}}}}}}}), &json!({"1": 1}), &[]; "numbers as names in an embedded resource")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a~", "$defs": {"a~": {"properties": {"1": {"type": "string"}}}}}), &json!({"1": 1}), &[]; "reference with a lone tilde")]
 #[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[ProblemKind::WrongLocation]; "long reference chain into an embedded resource")]
 #[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "unfinished match")]
 #[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under not")]

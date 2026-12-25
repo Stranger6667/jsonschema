@@ -106,7 +106,7 @@ pub(crate) fn compile<E: ValueEmitter>(
             _ => None,
         };
         let compiled = ctx.with_schema_path_segment("oneOf", |ctx| {
-            ctx.with_schema_path_segment(&idx.to_string(), |ctx| {
+            ctx.with_schema_path_index(idx, |ctx| {
                 ctx.in_own_function(|ctx| {
                     if let (Some(plan), Some(reduced_property)) =
                         (&discriminator_plan, reduced_property)

@@ -124,6 +124,7 @@
 - Absolute keyword location and `evaluate` output of errors from a Draft 4 boolean `exclusiveMinimum` or `exclusiveMaximum` naming the limit beside it.
 - Absolute keyword location and `evaluate` output of `contentEncoding` errors naming `contentMediaType` in Draft 7 schemas with both.
 - Empty property names dropped, and names such as `01` or `+1` listed as array indices, by `Location::iter`, `Location::segments` and `IntoIterator` for `&Location`.
+- Numeric property names listed as array indices in error paths and in the schema path passed to custom keywords.
 
 #### `#[jsonschema::validator]`
 

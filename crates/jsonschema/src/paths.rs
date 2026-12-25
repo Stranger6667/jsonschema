@@ -2,7 +2,9 @@
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
+    cmp::Ordering,
     fmt,
+    hash::{Hash, Hasher},
     sync::{Arc, OnceLock},
 };
 
@@ -10,6 +12,7 @@ use referencing::{
     parse_index, unescape_segment, write_escaped_str, write_index, JsonPointerNode,
     JsonPointerSegment,
 };
+use serde_json::Value;
 
 use crate::keywords::Keyword;
 
@@ -71,6 +74,45 @@ fn build_location(capacity: usize, write: impl FnOnce(&mut String)) -> Location 
 }
 
 #[inline]
+fn starts_with_digit(name: &str) -> bool {
+    name.as_bytes().first().is_some_and(u8::is_ascii_digit)
+}
+
+/// Whether a property name also reads as an array index.
+#[inline]
+pub(crate) fn reads_as_index(name: &str) -> bool {
+    starts_with_digit(name) && parse_index(name).is_some()
+}
+
+/// Whether a path in generated code has names that read as an index.
+#[cfg(feature = "macros")]
+fn has_marked_names(path: &str) -> bool {
+    path.ends_with('~') || path.contains("~/")
+}
+
+/// `pointer` up to its first `/`. Segments are short, so a plain loop beats a search for it.
+#[inline]
+fn first_segment(pointer: &str) -> &str {
+    let end = pointer.bytes().position(|byte| byte == b'/');
+    &pointer[..end.unwrap_or(pointer.len())]
+}
+
+/// Where the last segment of `pointer` that reads as an index starts.
+#[inline]
+fn last_index_start(pointer: &str) -> Option<usize> {
+    let starts = pointer.as_bytes().windows(2).enumerate().rev();
+    starts
+        .filter(|(_, bytes)| bytes[0] == b'/' && bytes[1].is_ascii_digit())
+        .map(|(slash, _)| slash + 1)
+        .find(|start| reads_as_index(first_segment(&pointer[*start..])))
+}
+
+/// Where each segment of `pointer` starts.
+fn segment_starts(pointer: &str) -> impl Iterator<Item = usize> + '_ {
+    pointer.match_indices('/').map(|(slash, _)| slash + 1)
+}
+
+#[inline]
 fn get_cached_index_paths() -> &'static [Location; 16] {
     CACHED_INDEX_PATHS.get_or_init(|| {
         std::array::from_fn(|i| {
@@ -113,21 +155,50 @@ impl<'a> From<&'a LazyLocation<'_, '_>> for Location {
         // First pass: count segments and calculate string capacity
         let mut capacity = 0;
         let mut string_capacity = 0;
+        let mut may_have_names = false;
         let mut head = value;
 
         while let Some(next) = head.parent() {
             capacity += 1;
             string_capacity += match head.segment() {
-                JsonPointerSegment::Key(property) => property.len() + 1,
+                JsonPointerSegment::Key(property) => {
+                    may_have_names |= starts_with_digit(property);
+                    property.len() + 1
+                }
                 JsonPointerSegment::Index(idx) => idx.checked_ilog10().unwrap_or(0) as usize + 2,
             };
             head = next;
         }
 
-        build_location(string_capacity, |buffer| {
+        let location = build_location(string_capacity, |buffer| {
             write_segments(value, capacity, buffer);
-        })
+        });
+        if may_have_names {
+            with_names_of(value, &location)
+        } else {
+            location
+        }
     }
+}
+
+/// `rendered`, the pointer of `value`, with the names in `value` that read as an index.
+#[cold]
+fn with_names_of(value: &LazyLocation<'_, '_>, rendered: &Location) -> Location {
+    let starts: Vec<_> = segment_starts(rendered.as_str()).collect();
+    let mut names = Vec::new();
+    let mut head = value;
+    for start in starts.into_iter().rev() {
+        if matches!(head.segment(), JsonPointerSegment::Key(name) if reads_as_index(name)) {
+            names.push(start);
+        }
+        let Some(parent) = head.parent() else { break };
+        head = parent;
+    }
+    if names.is_empty() {
+        return rendered.clone();
+    }
+    names.reverse();
+    Location::with_names(rendered.as_str(), names)
 }
 
 /// Writes `location`'s JSON Pointer to `buffer`.
@@ -290,11 +361,7 @@ impl<'a> RefTracker<'a> {
     /// returns `/type`.
     #[inline]
     pub(crate) fn compute_suffix(&self, location: &Location) -> Location {
-        let suffix = location
-            .as_str()
-            .strip_prefix(self.target_base.as_str())
-            .unwrap_or(location.as_str());
-        Location::from_escaped(suffix)
+        location.suffix(self.below_target(location))
     }
 
     /// Compute the evaluation path for a validator with the given canonical location.
@@ -306,11 +373,16 @@ impl<'a> RefTracker<'a> {
         prefix: &Location,
         location: &Location,
     ) -> Location {
-        let suffix = location
-            .as_str()
+        prefix.join_suffix(location, self.below_target(location))
+    }
+
+    /// The part of `location` below the `target_base`.
+    #[inline]
+    fn below_target<'l>(&self, location: &'l Location) -> &'l str {
+        let location = location.as_str();
+        location
             .strip_prefix(self.target_base.as_str())
-            .unwrap_or(location.as_str());
-        prefix.join_raw_suffix(suffix)
+            .unwrap_or(location)
     }
 
     #[inline]
@@ -325,6 +397,7 @@ impl<'a> RefTracker<'a> {
     }
 
     /// The `$ref` keyword's location below the target its parent entered.
+    #[inline]
     fn suffix(&self) -> &str {
         let base = self.parent.map_or("", |parent| parent.target_base.as_str());
         self.location
@@ -354,23 +427,47 @@ impl<'a> RefTracker<'a> {
             return self.location.clone();
         };
         let mut suffixes = vec![self.suffix()];
-        let mut base = "";
+        let mut base = Location::empty();
+        let mut has_names = self.location.has_names();
         let mut ancestor = Some(parent);
         while let Some(tracker) = ancestor {
             if let Some(prefix) = tracker.cached_prefix.get() {
-                base = prefix.as_str();
+                base = prefix;
+                has_names |= prefix.has_names();
                 break;
             }
             suffixes.push(tracker.suffix());
+            has_names |= tracker.location.has_names();
             ancestor = tracker.parent;
         }
+        let base = base.as_str();
         let capacity = base.len() + suffixes.iter().map(|suffix| suffix.len()).sum::<usize>();
-        build_location(capacity, |buffer| {
+        let mut prefix = build_location(capacity, |buffer| {
             buffer.push_str(base);
             for suffix in suffixes.iter().rev() {
                 buffer.push_str(suffix);
             }
-        })
+        });
+        if has_names {
+            prefix.add_names_of(self.prefix_parts().into_iter().rev());
+        }
+        prefix
+    }
+
+    /// The parts of the prefix, from the last one to the nearest cached prefix.
+    #[cold]
+    fn prefix_parts(&self) -> Vec<(&Location, &str)> {
+        let mut parts = vec![(self.location, self.suffix())];
+        let mut ancestor = self.parent;
+        while let Some(tracker) = ancestor {
+            if let Some(prefix) = tracker.cached_prefix.get() {
+                parts.push((prefix, prefix.as_str()));
+                break;
+            }
+            parts.push((tracker.location, tracker.suffix()));
+            ancestor = tracker.parent;
+        }
+        parts
     }
 
     /// Capture evaluation path state at error creation time.
@@ -444,7 +541,7 @@ pub(crate) enum LazyEvaluationPath {
         prefix: Location,
         /// Path relative to innermost `$ref` target (e.g., `/type`)
         suffix: Location,
-        /// Cached result of `prefix.join_raw_suffix(&suffix)`
+        /// Cached result of `prefix.join_location(&suffix)`
         cached: OnceLock<Location>,
     },
 }
@@ -498,7 +595,7 @@ impl LazyEvaluationPath {
                 prefix,
                 suffix,
                 cached,
-            } => cached.get_or_init(|| prefix.join_raw_suffix(suffix.as_str())),
+            } => cached.get_or_init(|| prefix.join_location(suffix)),
         }
     }
 
@@ -515,7 +612,7 @@ impl LazyEvaluationPath {
                 cached,
             } => cached
                 .into_inner()
-                .unwrap_or_else(|| prefix.join_raw_suffix(suffix.as_str())),
+                .unwrap_or_else(|| prefix.join_location(&suffix)),
         }
     }
 }
@@ -567,18 +664,59 @@ impl<'a> From<LocationSegment<'a>> for JsonPointerSegment<'a> {
 }
 
 /// A cheap to clone JSON pointer that represents location with a JSON value.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+///
+/// The text alone does not tell the name `200` from an index. A pointer with such names is followed
+/// by `~`, where they start, separated by commas, and another `~`. So is a malformed pointer that
+/// ends with `~` itself, and no other text ends with one.
+#[derive(Clone)]
 pub struct Location(Arc<str>);
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 const _: () = assert!(std::mem::size_of::<Location>() == 16);
+
+impl fmt::Debug for Location {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Location").field(&self.as_str()).finish()
+    }
+}
+
+// Locations with the same text are equal, however their segments are listed.
+impl PartialEq for Location {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for Location {}
+
+impl Hash for Location {
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_str().hash(state);
+    }
+}
+
+impl PartialOrd for Location {
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Location {
+    #[inline]
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.as_str().cmp(other.as_str())
+    }
+}
 
 impl serde::Serialize for Location {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.0)
+        serializer.serialize_str(self.as_str())
     }
 }
 
@@ -596,76 +734,226 @@ impl Location {
         EMPTY_LOCATION.get_or_init(|| Self(Arc::from("")))
     }
 
+    /// `pointer` with the names that read as an index, by where they start, in ascending order.
+    #[cold]
+    fn with_names(pointer: &str, names: impl IntoIterator<Item = usize>) -> Self {
+        let mut text = format!("{pointer}~");
+        for name in names {
+            write_index(&mut text, name);
+            text.push(',');
+        }
+        text.push('~');
+        Self(Arc::from(text))
+    }
+
+    /// The pointer, and where the names in it that read as an index start.
+    #[cold]
+    fn split_names(&self) -> (&str, &str) {
+        self.0[..self.0.len() - 1]
+            .rsplit_once('~')
+            .expect("a `~` starts the names")
+    }
+
+    /// Whether both have the same text, and the same segments of it are names.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_same_segments(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+
+    #[inline]
+    fn has_names(&self) -> bool {
+        self.0.as_bytes().last() == Some(&b'~')
+    }
+
+    fn names(&self) -> impl Iterator<Item = usize> + Clone + '_ {
+        let names = if self.has_names() {
+            self.split_names().1
+        } else {
+            ""
+        };
+        names.split_terminator(',').filter_map(parse_index)
+    }
+
+    /// `escaped`, whose segments are all indexes where they read as one.
     pub(crate) fn from_escaped(escaped: &str) -> Self {
+        if escaped.ends_with('~') {
+            return Self::with_names(escaped, []);
+        }
         Self(Arc::from(escaped))
     }
 
-    /// `escaped` followed by the already escaped `suffix`.
+    /// A location that generated code holds, with a `~` after each name that reads as an index.
     #[cfg(feature = "macros")]
-    pub(crate) fn concat(escaped: &str, suffix: &str) -> Self {
-        build_location(escaped.len() + suffix.len(), |buffer| {
-            buffer.push_str(escaped);
+    pub(crate) fn from_generated(path: &str) -> Self {
+        if !has_marked_names(path) {
+            return Self(Arc::from(path));
+        }
+        let mut names = Vec::new();
+        let mut pointer = String::with_capacity(path.len());
+        for segment in path.split('/').skip(1) {
+            pointer.push('/');
+            let name = segment
+                .strip_suffix('~')
+                .filter(|name| reads_as_index(name));
+            if name.is_some() {
+                names.push(pointer.len());
+            }
+            pointer.push_str(name.unwrap_or(segment));
+        }
+        Self::with_names(&pointer, names)
+    }
+
+    /// `suffix`, which ends `location`, below a path that generated code holds.
+    #[cfg(feature = "macros")]
+    pub(crate) fn below_generated(path: &str, location: &Location, suffix: &str) -> Self {
+        if has_marked_names(path) || location.has_names() {
+            return Self::from_generated(path).join_suffix(location, suffix);
+        }
+        build_location(path.len() + suffix.len(), |buffer| {
+            buffer.push_str(path);
             buffer.push_str(suffix);
         })
     }
 
-    /// Append a raw JSON pointer suffix (already escaped).
-    /// This is more efficient than multiple `join` calls when the suffix
-    /// is already a valid JSON pointer path.
+    /// `escaped`, which selects a value in the document. Only the document tells a numeric name
+    /// from an index.
+    pub(crate) fn within<'a>(escaped: &str, document: impl FnOnce() -> Option<&'a Value>) -> Self {
+        let Some(last) = last_index_start(escaped) else {
+            return Self::from_escaped(escaped);
+        };
+        let mut names = Vec::new();
+        let mut node = document();
+        let mut start = 1;
+        while start <= last {
+            let segment = first_segment(&escaped[start..]);
+            node = if let Some(Value::Array(items)) = node {
+                parse_index(segment).and_then(|idx| items.get(idx))
+            } else {
+                if reads_as_index(segment) {
+                    names.push(start);
+                }
+                node.and_then(|node| node.get(unescape_segment(segment).as_ref()))
+            };
+            start += segment.len() + 1;
+        }
+        if names.is_empty() {
+            Self::from_escaped(escaped)
+        } else {
+            Self::with_names(escaped, names)
+        }
+    }
+
+    /// Adds the names of the parts this location is written from, each the end of a location.
+    #[cold]
+    fn add_names_of<'a>(&mut self, parts: impl IntoIterator<Item = (&'a Location, &'a str)>) {
+        let mut names = Vec::new();
+        let mut len = 0;
+        for (location, part) in parts {
+            let start = location.as_str().len() - part.len();
+            let below = location.names().filter(|name| *name >= start);
+            names.extend(below.map(|name| name - start + len));
+            len += part.len();
+        }
+        self.add_names(names);
+    }
+
+    /// `suffix`, which ends this location.
+    #[inline]
+    pub(crate) fn suffix(&self, suffix: &str) -> Self {
+        let mut location = Self(Arc::from(suffix));
+        if self.has_names() {
+            location.add_names_of([(self, suffix)]);
+        }
+        location
+    }
+
+    /// Append `suffix`, which ends `other`.
+    /// This is more efficient than multiple `join` calls.
     #[must_use]
-    pub(crate) fn join_raw_suffix(&self, suffix: &str) -> Self {
+    pub(crate) fn join_suffix(&self, other: &Location, suffix: &str) -> Self {
         if suffix.is_empty() {
             return self.clone();
         }
-        let parent = &self.0;
-        build_location(parent.len() + suffix.len(), |buffer| {
+        let has_names = self.has_names() || other.has_names();
+        let parent = self.as_str();
+        let mut location = build_location(parent.len() + suffix.len(), |buffer| {
             buffer.push_str(parent);
             buffer.push_str(suffix);
-        })
+        });
+        if has_names {
+            location.add_names_of([(self, parent), (other, suffix)]);
+        }
+        location
+    }
+
+    #[must_use]
+    pub(crate) fn join_location(&self, other: &Location) -> Self {
+        self.join_suffix(other, other.as_str())
     }
 
     /// Append a segment taken straight from a [`LazyLocation`] frame.
     #[must_use]
     pub(crate) fn join_pointer_segment(&self, segment: &JsonPointerSegment<'_>) -> Self {
-        let parent = &self.0;
         match segment {
-            JsonPointerSegment::Key(property) => {
-                build_location(parent.len() + property.len() + 1, |buffer| {
-                    buffer.push_str(parent);
-                    buffer.push('/');
-                    write_escaped_str(buffer, property);
-                })
-            }
-            JsonPointerSegment::Index(index) => build_location(parent.len() + 2, |buffer| {
-                buffer.push_str(parent);
-                buffer.push('/');
-                write_index(buffer, *index);
-            }),
+            JsonPointerSegment::Key(property) => self.join_name(property),
+            JsonPointerSegment::Index(index) => self.join_index(*index),
         }
     }
 
     #[must_use]
     pub fn join<'a>(&self, segment: impl Into<LocationSegment<'a>>) -> Self {
-        let parent = &self.0;
         match segment.into() {
-            LocationSegment::Property(property) => {
-                build_location(parent.len() + property.len() + 1, |buffer| {
-                    buffer.push_str(parent);
-                    buffer.push('/');
-                    write_escaped_str(buffer, &property);
-                })
-            }
-            LocationSegment::Index(idx) => {
-                let mut idx_buffer = itoa::Buffer::new();
-                let idx = idx_buffer.format(idx);
-                build_location(parent.len() + idx.len() + 1, |buffer| {
-                    buffer.push_str(parent);
-                    buffer.push('/');
-                    buffer.push_str(idx);
-                })
-            }
+            LocationSegment::Property(property) => self.join_name(&property),
+            LocationSegment::Index(idx) => self.join_index(idx),
         }
     }
+
+    #[inline]
+    fn join_name(&self, name: &str) -> Self {
+        let has_names = self.has_names() || starts_with_digit(name);
+        let parent = self.as_str();
+        let mut location = build_location(parent.len() + name.len() + 1, |buffer| {
+            buffer.push_str(parent);
+            buffer.push('/');
+            write_escaped_str(buffer, name);
+        });
+        if has_names {
+            location.add_names_below(self, reads_as_index(name).then_some(parent.len() + 1));
+        }
+        location
+    }
+
+    #[inline]
+    fn join_index(&self, index: usize) -> Self {
+        let has_names = self.has_names();
+        let parent = self.as_str();
+        let mut buffer = itoa::Buffer::new();
+        let index = buffer.format(index);
+        let mut location = build_location(parent.len() + index.len() + 1, |buffer| {
+            buffer.push_str(parent);
+            buffer.push('/');
+            buffer.push_str(index);
+        });
+        if has_names {
+            location.add_names_below(self, None);
+        }
+        location
+    }
+
+    /// Adds the names of `parent`, which this location is below, and `name`.
+    #[cold]
+    fn add_names_below(&mut self, parent: &Location, name: Option<usize>) {
+        self.add_names(parent.names().chain(name).collect());
+    }
+
+    fn add_names(&mut self, names: Vec<usize>) {
+        // A pointer that ends with a lone `~` is written with its names, even if it has none.
+        if !names.is_empty() || self.0.ends_with('~') {
+            *self = Self::with_names(&self.0, names);
+        }
+    }
+
     /// Address of the backing string, stable while the owner is alive.
     #[must_use]
     pub(crate) fn as_ptr(&self) -> usize {
@@ -674,23 +962,32 @@ impl Location {
 
     #[must_use]
     pub(crate) fn as_arc(&self) -> Arc<str> {
-        Arc::clone(&self.0)
+        if self.has_names() {
+            Arc::from(self.as_str())
+        } else {
+            Arc::clone(&self.0)
+        }
     }
 
     /// Get a string slice representing the location.
     #[must_use]
+    #[inline]
     pub fn as_str(&self) -> &str {
-        &self.0
+        if self.has_names() {
+            self.split_names().0
+        } else {
+            &self.0
+        }
     }
     /// Whether this location points at the root of the document.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.as_str().is_empty()
     }
     /// Get a byte slice representing the location.
     #[must_use]
     pub fn as_bytes(&self) -> &[u8] {
-        self.0.as_bytes()
+        self.as_str().as_bytes()
     }
 
     #[must_use]
@@ -701,9 +998,16 @@ impl Location {
     ///
     /// An empty property name is a segment of its own: `/` has one segment, the property `""`.
     pub fn segments(&self) -> impl Iterator<Item = LocationSegment<'_>> + Clone {
-        self.as_str().split('/').skip(1).map(|p| {
-            parse_index(p).map_or_else(
-                || LocationSegment::Property(unescape_segment(p)),
+        let mut names = self.names().peekable();
+        let mut end = 0;
+        self.as_str().split('/').skip(1).map(move |segment| {
+            let start = end + 1;
+            end = start + segment.len();
+            if names.next_if_eq(&start).is_some() {
+                return LocationSegment::Property(Cow::Borrowed(segment));
+            }
+            parse_index(segment).map_or_else(
+                || LocationSegment::Property(unescape_segment(segment)),
                 LocationSegment::Index,
             )
         })
@@ -869,6 +1173,31 @@ mod tests {
     fn test_into_iter(location: &str, expected_segments: &[LocationSegment]) {
         let loc = Location(Arc::from(location.to_string()));
         assert_eq!(loc.into_iter().collect::<Vec<_>>(), expected_segments);
+    }
+
+    #[test_case(&[LocationSegment::from("200")]; "name")]
+    #[test_case(&[LocationSegment::Index(200)]; "index")]
+    #[test_case(&[LocationSegment::from("0"), LocationSegment::Index(0), LocationSegment::from("007"), LocationSegment::from("1")]; "names and indices")]
+    #[test_case(&[LocationSegment::from("1"), LocationSegment::from("a/b~"), LocationSegment::from("")]; "name before escaped and empty ones")]
+    fn numeric_names_are_not_indices(segments: &[LocationSegment]) {
+        let location = Location::from_iter(segments.to_vec());
+        assert_eq!(location.iter().collect::<Vec<_>>(), segments);
+        assert_eq!(location, Location::from_escaped(location.as_str()));
+    }
+
+    #[test]
+    fn locations_sort_by_their_text() {
+        let mut locations = [
+            Location::new().join("b"),
+            Location::new().join(1).join("a"),
+            Location::new().join("1"),
+            Location::new().join(10),
+        ];
+        locations.sort();
+        assert_eq!(
+            locations.each_ref().map(Location::as_str),
+            ["/1", "/1/a", "/10", "/b"]
+        );
     }
 
     #[test_case(vec![LocationSegment::from("a"), LocationSegment::from("b")], "/a/b"; "properties only")]

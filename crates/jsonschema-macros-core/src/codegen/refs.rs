@@ -1,7 +1,7 @@
 use crate::codegen::emit::ValueEmitter;
 use std::{borrow::Cow, sync::Arc};
 
-use referencing::{unescape_segment, Registry, Resolved, Uri};
+use referencing::{parse_index, unescape_segment, Registry, Resolved, Uri};
 use serde_json::Value;
 
 use super::{draft::DraftExt, helpers::anchor_pointer, CompileContext};
@@ -113,9 +113,9 @@ pub(crate) fn resolve_ref<'cfg, E: ValueEmitter>(
     })
 }
 
-/// Length of the prefix of `pointer`, from the root of `document`, before the resource `resolved`
-/// sits in starts: the pointer may pass through resources embedded in `document`, and keywords
-/// are located from the root of the innermost one.
+/// Length of the prefix of the schema path of `pointer`, from the root of `document`, before the
+/// resource `resolved` sits in starts: the pointer may pass through resources embedded in
+/// `document`, and keywords are located from the root of the innermost one.
 fn resource_start(
     registry: &Registry<'_>,
     document: &Uri<String>,
@@ -140,9 +140,11 @@ fn resource_start(
     let mut start = 0;
     for segment in pointer.split('/').skip(1) {
         offset += 1 + segment.len();
-        node = match node {
-            Value::Array(_) => &node[segment.parse::<usize>().expect("the pointer resolved")],
-            _ => &node[unescape_segment(segment).as_ref()],
+        node = if node.is_array() {
+            &node[segment.parse::<usize>().expect("the pointer resolved")]
+        } else {
+            offset += usize::from(parse_index(segment).is_some());
+            &node[unescape_segment(segment).as_ref()]
         };
         if std::ptr::eq(node, resource) {
             start = offset;

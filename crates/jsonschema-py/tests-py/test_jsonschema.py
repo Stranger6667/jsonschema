@@ -1401,7 +1401,10 @@ def test_error_instance_is_the_validated_object(schema, instance, path):
     with pytest.raises(ValidationError) as exc:
         validate(schema, instance)
     assert exc.value.instance is expected
-    assert next(iter_errors(schema, instance)).instance is expected
+    assert exc.value.instance_path == path
+    error = next(iter_errors(schema, instance))
+    assert error.instance is expected
+    assert error.instance_path == path
 
 
 def test_any_of_context_instance_is_the_validated_object():
@@ -1510,6 +1513,38 @@ def test_iter_err_changing_paths_of_one_error_keeps_the_others(func, instance):
     assert first.evaluation_path == second.evaluation_path == ["items", "$ref", "type", "changed"]
     assert third.schema_path == ["$defs", "item", "type"]
     assert third.evaluation_path == ["items", "$ref", "type"]
+
+
+def test_numeric_names_in_schema_paths():
+    schema = {
+        "properties": {"200": {"prefixItems": [{"$ref": "#/$defs/1"}]}},
+        "$defs": {"1": {"type": "string"}},
+    }
+    with pytest.raises(ValidationError) as exc:
+        validate(schema, {"200": [1]})
+    for error in (exc.value, *iter_errors(schema, {"200": [1]})):
+        assert error.schema_path == ["$defs", "1", "type"]
+        assert error.evaluation_path == ["properties", "200", "prefixItems", 0, "$ref", "type"]
+
+
+# Both references enter a document at the same pointer, through an array in one and an object in the other.
+@pytest.mark.parametrize("names", [["array", "object"], ["object", "array"]], ids="-".join)
+def test_iter_err_paths_of_documents_with_the_same_pointer(names):
+    documents = {"array": {"x": [{"type": "string"}]}, "object": {"x": {"0": {"type": "string"}}}}
+    registry = Registry([(f"https://example.com/{name}", document) for name, document in documents.items()])
+    schema = {"allOf": [{"$ref": f"https://example.com/{name}#/x/0"} for name in names]}
+    segments = {"array": 0, "object": "0"}
+    paths = [error.schema_path for error in iter_errors(schema, 1, registry=registry)]
+    assert paths == [["x", segments[name], "type"] for name in names]
+
+
+def test_evaluation_path_with_the_text_of_the_schema_path():
+    registry = Registry([("https://example.com/object", {"allOf": {"0": {"$ref": {"type": "string"}}}})])
+    schema = {"allOf": [{"$ref": "https://example.com/object#/allOf/0/$ref"}]}
+    with pytest.raises(ValidationError) as exc:
+        validator_for(schema, registry=registry).validate(1)
+    assert exc.value.schema_path == ["allOf", "0", "$ref", "type"]
+    assert exc.value.evaluation_path == ["allOf", 0, "$ref", "type"]
 
 
 class StrEnum(E.Enum):

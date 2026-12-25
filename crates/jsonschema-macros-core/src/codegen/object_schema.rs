@@ -5,7 +5,7 @@ use referencing::{Draft, Uri};
 use serde_json::{Map, Value};
 use std::sync::Arc;
 
-use crate::context::CompileContext;
+use crate::context::{json_pointer, CompileContext};
 
 use super::{
     dispatch::compile_typed,
@@ -130,7 +130,7 @@ fn compile_in_dialect<E: ValueEmitter>(
     let embedded = (schema_base_uri.as_str() != ctx.current_base_uri.as_str()).then(|| {
         (
             super::helpers::located_base(&schema_base_uri),
-            ctx.current_schema_path().len(),
+            json_pointer(ctx.current_schema_path()).len(),
         )
     });
     let mut compiled = ctx.with_base_uri_scope(schema_base_uri, |ctx| {

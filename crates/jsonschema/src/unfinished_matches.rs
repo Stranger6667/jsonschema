@@ -57,11 +57,11 @@ impl MatchSite {
         }
     }
 
-    /// A site in generated code, whose schema path arrives escaped.
+    /// A site in generated code.
     #[cfg(feature = "macros")]
-    pub(crate) fn escaped(schema_path: &str, instance_path: Option<Location>) -> Self {
+    pub(crate) fn generated(schema_path: &str, instance_path: Option<Location>) -> Self {
         MatchSite {
-            schema_location: Location::from_escaped(schema_path),
+            schema_location: Location::from_generated(schema_path),
             evaluation_path: LazyEvaluationPath::SameAsSchemaPath,
             instance_path,
         }
