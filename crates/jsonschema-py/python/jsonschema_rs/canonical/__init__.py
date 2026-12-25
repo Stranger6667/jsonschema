@@ -33,8 +33,10 @@ ReferenceView = _canonical.ReferenceView
 ConstView = _canonical.ConstView
 EnumView = _canonical.EnumView
 RawView = _canonical.RawView
+AlwaysValid = _canonical.AlwaysValid
 Cause = _canonical.Cause
 UnsatisfiableReason = _canonical.UnsatisfiableReason
+find_always_valid = _canonical.find_always_valid
 find_unsatisfiable = _canonical.find_unsatisfiable
 
 CanonicalViewType = (
@@ -99,6 +101,7 @@ class UnsupportedResult(CanonicalizationError):
 
 __all__ = [
     "AllOfView",
+    "AlwaysValid",
     "AnyOfView",
     "ArrayView",
     "CanonicalViewType",
@@ -136,6 +139,7 @@ __all__ = [
     "UnsatisfiableReason",
     "UnsupportedOperand",
     "UnsupportedResult",
+    "find_always_valid",
     "find_unsatisfiable",
     "json",
     "schema",

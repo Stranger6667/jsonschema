@@ -1,14 +1,14 @@
 use std::{
     cmp::Ordering,
-    collections::{hash_map::DefaultHasher, BTreeMap, HashSet},
+    collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashSet},
     hash::{Hash, Hasher},
     ptr, slice,
 };
 
 use jsonschema::{
     canonical::{
-        options, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions, Cause,
-        Containment, Distinctness, EncodedContentView, ObjectViolationView, OperandMismatch,
+        options, AlwaysValid, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions,
+        Cause, Containment, Distinctness, EncodedContentView, ObjectViolationView, OperandMismatch,
         RawReason, Satisfiability, StringView, UnknownContainmentReason,
         UnknownSatisfiabilityReason, UnsatisfiableReason,
     },
@@ -2301,6 +2301,657 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
         .unsatisfiable()
         .expect("reports")
         .contains_key("/$defs/Dead"));
+}
+
+#[test_case(
+    &json!(true),
+    &[""],
+    &[];
+    "a boolean document"
+)]
+#[test_case(
+    &json!(false),
+    &[],
+    &[];
+    "a document accepting nothing"
+)]
+#[test_case(
+    &json!({"title": "T", "description": "D", "$comment": "C", "default": 1, "examples": [], "deprecated": true, "$anchor": "a", "$defs": {}, "unknown": 1}),
+    &[""],
+    &[];
+    "annotations alone"
+)]
+#[test_case(
+    &json!({"minLength": 0, "minItems": 0, "minProperties": 0.0, "required": [], "uniqueItems": false}),
+    &[""],
+    &["/minItems", "/minLength", "/minProperties", "/required", "/uniqueItems"];
+    "zero counts"
+)]
+#[test_case(
+    &json!({"type": "string", "minLength": 0, "maxLength": 5}),
+    &[],
+    &["/minLength"];
+    "one keyword of several"
+)]
+#[test_case(
+    &json!({"type": ["null", "boolean", "number", "string", "array", "object"]}),
+    &[""],
+    &["/type"];
+    "every type"
+)]
+#[test_case(
+    &json!({"type": ["null", "boolean", "integer", "string", "array", "object"]}),
+    &[],
+    &[];
+    "every type but fractional numbers"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minimum": 5}, {"maximum": 10}]}),
+    &[""],
+    &["/anyOf"];
+    "numeric branches that overlap"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minimum": 10}, {"maximum": 5}]}),
+    &[],
+    &[];
+    "numeric branches apart"
+)]
+#[test_case(
+    &json!({"anyOf": [{"type": ["string", "number"]}, {"type": ["null", "boolean", "array", "object"]}]}),
+    &[""],
+    &["/anyOf"];
+    "branches of every type between them"
+)]
+#[test_case(
+    &json!({"anyOf": [{"type": "object", "required": ["a"]}, {"not": {"type": "object", "required": ["a"]}}]}),
+    &[""],
+    &["/anyOf"];
+    "anyOf of a schema and its negation"
+)]
+#[test_case(
+    &json!({"oneOf": [{"pattern": "^a"}, {"not": {"pattern": "^a"}}]}),
+    &[""],
+    &["/oneOf"];
+    "oneOf of a schema and its negation"
+)]
+#[test_case(
+    &json!({"oneOf": [{}, false]}),
+    &["", "/oneOf/0"],
+    &["/oneOf"];
+    "oneOf with one branch accepting everything"
+)]
+#[test_case(
+    &json!({"oneOf": [{}, true]}),
+    &["/oneOf/0", "/oneOf/1"],
+    &[];
+    "oneOf with two branches accepting everything"
+)]
+#[test_case(
+    &json!({"oneOf": [{"minimum": 5}, {"maximum": 10}]}),
+    &[],
+    &[];
+    "oneOf over numbers accepted twice"
+)]
+#[test_case(
+    &json!({"not": false}),
+    &[""],
+    &["/not"];
+    "a negated literal false"
+)]
+#[test_case(
+    &json!({"not": {}}),
+    &["/not"],
+    &[];
+    "a negated schema accepting everything"
+)]
+#[test_case(
+    &json!({"not": {"type": "integer", "minimum": 5, "maximum": 3}}),
+    &[""],
+    &["/not"];
+    "a negated conflict of keywords"
+)]
+#[test_case(
+    &json!({"propertyNames": {"type": "string"}}),
+    &[""],
+    &["/propertyNames"];
+    "property names of a string type"
+)]
+#[test_case(
+    &json!({"propertyNames": {"minLength": 1}}),
+    &[],
+    &[];
+    "property names of a length"
+)]
+#[test_case(
+    &json!({"properties": {"a": {}, "b": {"minLength": 0}}}),
+    &["", "/properties/a", "/properties/b"],
+    &["/properties", "/properties/b/minLength"];
+    "properties accepting everything"
+)]
+#[test_case(
+    &json!({"properties": {"a": {}, "b": {"type": "string"}}}),
+    &["/properties/a"],
+    &[];
+    "a property accepting less"
+)]
+#[test_case(
+    &json!({"pattern": ".*"}),
+    &[""],
+    &["/pattern"];
+    "a pattern matching every string"
+)]
+#[test_case(
+    &json!({"pattern": "^[\\s\\S]*$"}),
+    &[""],
+    &["/pattern"];
+    "an anchored pattern matching every string"
+)]
+#[test_case(
+    &json!({"pattern": "^.*$"}),
+    &[],
+    &[];
+    "an anchored pattern stopping at a line break"
+)]
+#[test_case(
+    &json!({"patternProperties": {"": {"type": "string"}}, "additionalProperties": false}),
+    &[],
+    &["/additionalProperties"];
+    "additional properties beside a pattern of every name"
+)]
+#[test_case(
+    &json!({"patternProperties": {"^a": {}}, "additionalProperties": false}),
+    &["/patternProperties/^a"],
+    &["/patternProperties"];
+    "additional properties beside a pattern of some names"
+)]
+#[test_case(
+    &json!({"contains": {}}),
+    &["/contains"],
+    &[];
+    "contains matching everything"
+)]
+#[test_case(
+    &json!({"contains": {"type": "string"}, "minContains": 0}),
+    &[""],
+    &["/contains", "/minContains"];
+    "contains without a minimum"
+)]
+#[test_case(
+    &json!({"contains": false, "maxContains": 1}),
+    &[],
+    &["/maxContains"];
+    "a maximum of items that never match"
+)]
+#[test_case(
+    &json!({"contains": {"type": "string"}, "maxContains": 1}),
+    &[],
+    &[];
+    "a maximum of items that match"
+)]
+#[test_case(
+    &json!({"then": false, "else": {"type": "string"}, "minContains": 1, "maxContains": 1}),
+    &[""],
+    &["/else", "/maxContains", "/minContains", "/then"];
+    "keywords without the one they depend on"
+)]
+#[test_case(
+    &json!({"if": {"minimum": 5}, "then": {"minimum": 3}, "else": {"maximum": 4}}),
+    &[],
+    &["/then"];
+    "a consequent wider than its condition"
+)]
+#[test_case(
+    &json!({"if": false, "then": false, "else": {"type": "string"}}),
+    &[],
+    &["/then"];
+    "branches of a condition that never holds"
+)]
+#[test_case(
+    &json!({"if": {"type": "string"}}),
+    &[""],
+    &[];
+    "a condition alone"
+)]
+#[test_case(
+    &json!({"dependentRequired": {"a": ["a"], "b": []}, "dependentSchemas": {"a": {"type": "object"}}}),
+    &[""],
+    &["/dependentRequired", "/dependentSchemas"];
+    "dependencies on nothing new"
+)]
+#[test_case(
+    &json!({"dependentRequired": {"a": ["b"]}, "dependentSchemas": {"a": {"required": ["b"]}}}),
+    &[],
+    &[];
+    "dependencies on another property"
+)]
+#[test_case(
+    &json!({"prefixItems": [{}, true], "items": {}, "unevaluatedItems": true, "unevaluatedProperties": {}}),
+    &["", "/items", "/prefixItems/0", "/prefixItems/1", "/unevaluatedItems", "/unevaluatedProperties"],
+    &["/items", "/prefixItems", "/unevaluatedItems", "/unevaluatedProperties"];
+    "tuples accepting everything"
+)]
+#[test_case(
+    &json!({"allOf": [{}, {"minItems": 0}]}),
+    &["", "/allOf/0", "/allOf/1"],
+    &["/allOf", "/allOf/1/minItems"];
+    "allOf of branches accepting everything"
+)]
+#[test_case(
+    &json!({"$defs": {"Any": {"title": "Any"}, "Text": {"type": "string"}}, "properties": {"a": {"$ref": "#/$defs/Any"}, "b": {"$ref": "#/$defs/Text"}}}),
+    &["/$defs/Any", "/properties/a"],
+    &["/properties/a/$ref"];
+    "a reference to a schema accepting everything"
+)]
+#[test_case(
+    &json!({"$defs": {"Any": {}}, "$ref": "#/$defs/Any", "type": "string"}),
+    &["/$defs/Any"],
+    &["/$ref"];
+    "a reference beside a constraint"
+)]
+#[test_case(
+    &json!({"$ref": "#/components/Any", "components": {"Any": {"minLength": 0}, "Unread": {"minLength": 0}}}),
+    &["", "/components/Any"],
+    &["/$ref", "/components/Any/minLength"];
+    "a reference to a schema under an unknown keyword"
+)]
+#[test_case(
+    &json!({"properties": {"next": {"$ref": "#"}}, "items": {"$ref": "#"}}),
+    &["", "/items", "/properties/next"],
+    &["/items", "/items/$ref", "/properties", "/properties/next/$ref"];
+    "a recursive schema accepting everything"
+)]
+#[test_case(
+    &json!({"$defs": {"Node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/Node"}, "name": {}}}}, "$ref": "#/$defs/Node"}),
+    &["/$defs/Node/properties/name"],
+    &[];
+    "a recursive schema of one type"
+)]
+#[test_case(
+    &json!({"$defs": {"A": {"properties": {"b": {"$ref": "#/$defs/B"}}}, "B": {"properties": {"a": {"$ref": "#/$defs/A"}, "c": {"$ref": "#/$defs/C"}}}, "C": {"type": "null"}}}),
+    &[""],
+    &[];
+    "definitions leading to each other through properties"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"not": {"$ref": "#"}}}}),
+    &[],
+    &[];
+    "a schema containing its own negation in a property"
+)]
+#[test_case(
+    &json!({"$defs": {"A": {"not": {"$ref": "#/$defs/A"}, "minLength": 0}}}),
+    &[""],
+    &["/$defs/A/minLength"];
+    "a schema that is its own negation"
+)]
+#[test_case(
+    &json!({"$defs": {"A": {"anyOf": [{"$ref": "#/$defs/A"}, {"type": "integer"}]}}}),
+    &[""],
+    &[];
+    "a branch leading back to its own schema"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "#/$defs/Missing"}, "b": {}}}),
+    &["/properties/b"],
+    &[];
+    "a reference that leads nowhere"
+)]
+#[test_case(
+    &json!({"$defs": {"List": {"$id": "https://example.com/list", "items": {"$dynamicRef": "#item"}, "$defs": {"Item": {"$dynamicAnchor": "item"}}}}}),
+    &["", "/$defs/List/$defs/Item"],
+    &[];
+    "a dynamic reference another resource may redirect"
+)]
+#[test_case(
+    &json!({"$defs": {"Any": {}}, "$dynamicRef": "#/$defs/Any"}),
+    &["", "/$defs/Any"],
+    &["/$dynamicRef"];
+    "a dynamic reference to a pointer"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "properties": {"next": {"$recursiveRef": "#"}}}),
+    &["", "/properties/next"],
+    &["/properties", "/properties/next/$recursiveRef"];
+    "a recursive reference"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "properties": {"next": {"$recursiveRef": "#"}}}),
+    &[],
+    &[];
+    "a recursive reference another resource may redirect"
+)]
+#[test_case(
+    &json!({"$id": "https://example.com/root", "$defs": {"Any": {"type": "string"}, "Inner": {"$id": "inner", "$defs": {"Any": {}}, "properties": {"a": {"$ref": "#/$defs/Any"}}}}}),
+    &["", "/$defs/Inner", "/$defs/Inner/$defs/Any", "/$defs/Inner/properties/a"],
+    &["/$defs/Inner/properties", "/$defs/Inner/properties/a/$ref"];
+    "references inside an embedded resource"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"Text": {"type": "string"}, "Any": {}}, "properties": {"a": {"$ref": "#/definitions/Text", "minLength": 0, "not": {}}, "b": {"$ref": "#/definitions/Any", "type": "string"}}}),
+    &["/definitions/Any", "/properties/b"],
+    &["/properties/b/$ref"];
+    "keywords beside a reference in draft 7"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$ref": "#/definitions/Text", "definitions": {"Text": {"type": "string", "minLength": 0}}}),
+    &[],
+    &["/definitions/Text/minLength"];
+    "definitions beside a reference in draft 7"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": false, "then": false, "prefixItems": [false], "minContains": 0, "contains": {}}),
+    &["/contains"],
+    &[];
+    "keywords a draft does not define"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": false, "maximum": 5, "exclusiveMaximum": true}),
+    &[],
+    &["/exclusiveMinimum"];
+    "exclusive bounds in draft 4"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{}], "additionalItems": {}}),
+    &["", "/additionalItems", "/items/0"],
+    &["/additionalItems", "/items"];
+    "a tuple in draft 7"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"type": "string"}, "additionalItems": false}),
+    &[],
+    &["/additionalItems"];
+    "additional items without a tuple"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64"}),
+    &[],
+    &[];
+    "encoded content in draft 7"
+)]
+#[test_case(
+    &json!({"contentEncoding": "base64"}),
+    &[""],
+    &[];
+    "encoded content in draft 2020-12"
+)]
+#[test_case(
+    &json!({"$defs": {"Integer": {"id": "https://example.com/integer", "$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}}, "anyOf": [{"$ref": "https://example.com/integer"}, {"not": {"type": "integer"}}]}),
+    &[],
+    &[];
+    "an integer and its negation in different drafts"
+)]
+#[test_case(
+    &json!({"$defs": {"Integer": {"type": "integer"}}, "anyOf": [{"$ref": "#/$defs/Integer"}, {"not": {"type": "integer"}}]}),
+    &[""],
+    &["/anyOf"];
+    "an integer and its negation in one draft"
+)]
+#[test_case(
+    &json!({"anyOf": [{"enum": [null, true, false]}, {"type": ["number", "string", "array", "object"]}]}),
+    &[""],
+    &["/anyOf"];
+    "an enum of the only null and booleans"
+)]
+#[test_case(
+    &json!({"anyOf": [{"enum": [null, true]}, {"type": ["number", "string", "array", "object"]}]}),
+    &[],
+    &[];
+    "an enum without one boolean"
+)]
+#[test_case(
+    &json!({"const": {"minLength": 0}, "enum": [{}], "default": {"minLength": 0}, "examples": [{}]}),
+    &[],
+    &[];
+    "values that look like schemas"
+)]
+#[test_case(
+    &json!({"properties": {"minLength": {"type": "string"}, "a/b~c": {}}}),
+    &["/properties/a~1b~0c"],
+    &[];
+    "properties named after keywords"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"Integer": {
+            "id": "https://example.com/integer",
+            "$schema": "http://json-schema.org/draft-04/schema#",
+            "type": "integer"
+        }},
+        "anyOf": [
+            {"$ref": "https://example.com/integer", "minimum": 5},
+            {"not": {"type": "integer", "minimum": 5}}
+        ]
+    }),
+    &[],
+    &[];
+    "a bounded integer and its negation in different drafts"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"A": {"not": {"$ref": "#/$defs/A"}}},
+        "anyOf": [{"$ref": "#/$defs/A"}, {"not": {"$ref": "#/$defs/A"}}]
+    }),
+    &[],
+    &[];
+    "a schema that is its own negation beside its negation"
+)]
+#[test_case(
+    &json!({"anyOf": [{"pattern": "("}, {"type": "string"}], "items": {}}),
+    &["/items"],
+    &["/items"];
+    "an invalid pattern"
+)]
+#[test_case(
+    &json!({"propertyNames": {"type": "string"}, "patternProperties": {"(": {}}}),
+    &["/patternProperties/("],
+    &["/propertyNames"];
+    "an invalid pattern of property names"
+)]
+#[test_case(
+    &json!({"additionalItems": {"$id": "http://[", "minLength": 0}, "minItems": 0}),
+    &[""],
+    &["/minItems"];
+    "an identifier that is not a URI under a keyword the draft ignores"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minLength": 1}, {"maxLength": 0}, {"enum": [1, 2, 3]}]}),
+    &[""],
+    &["/anyOf"];
+    "branches that accept every value together"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minLength": 1}, {"maxLength": 0}, {"enum": Vec::from_iter(0..300)}]}),
+    &[],
+    &[];
+    "branches too large to compare"
+)]
+fn always_valid_lists_what_accepts_every_value(
+    document: &Value,
+    subschemas: &[&str],
+    keywords: &[&str],
+) {
+    let found = options()
+        .prepare(document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(Vec::from_iter(&found.subschemas), subschemas);
+    assert_eq!(Vec::from_iter(&found.keywords), keywords);
+}
+
+#[test_case(Draft::Draft7, None, "date", false, &[]; "a known format in draft 7")]
+#[test_case(Draft::Draft202012, None, "date", false, &["/format"]; "a known format in draft 2020-12")]
+#[test_case(Draft::Draft202012, Some(true), "date", false, &[]; "an asserted known format")]
+#[test_case(Draft::Draft7, Some(false), "date", false, &["/format"]; "a known format left as an annotation")]
+#[test_case(Draft::Draft7, None, "only-ok", false, &[]; "a format without a checker")]
+#[test_case(Draft::Draft7, None, "only-ok", true, &["/format"]; "an ignored format without a checker")]
+#[test_case(Draft::Draft7, None, "date", true, &[]; "a known format where the others are ignored")]
+fn always_valid_reads_formats_as_told(
+    draft: Draft,
+    validate_formats: Option<bool>,
+    format: &str,
+    ignore_unknown_formats: bool,
+    expected: &[&str],
+) {
+    let document = json!({"format": format});
+    let mut options = options()
+        .with_draft(draft)
+        .should_ignore_unknown_formats(ignore_unknown_formats);
+    if let Some(validate_formats) = validate_formats {
+        options = options.should_validate_formats(validate_formats);
+    }
+    let found = options.prepare(&document).expect("prepares").always_valid();
+    assert_eq!(Vec::from_iter(&found.keywords), expected);
+}
+
+// Draft 7 asserts formats and Draft 2020-12 does not, whichever of them the document is in.
+#[test]
+fn always_valid_reads_formats_by_the_draft_of_each_resource() {
+    let document = json!({
+        "properties": {
+            "a": {"$schema": "http://json-schema.org/draft-07/schema#", "format": "date"},
+            "b": {"format": "date"}
+        }
+    });
+    let found = options()
+        .prepare(&document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(Vec::from_iter(&found.keywords), ["/properties/b/format"]);
+}
+
+#[test]
+fn always_valid_reads_the_registry() {
+    let any = json!({"minLength": 0});
+    let registry = Registry::new()
+        .add("https://example.com/any", &any)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"items": {"$ref": "https://example.com/any"}});
+    let found = options()
+        .with_registry(&registry)
+        .prepare(&document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(Vec::from_iter(&found.subschemas), ["", "/items"]);
+    assert_eq!(Vec::from_iter(&found.keywords), ["/items", "/items/$ref"]);
+}
+
+// The meta-schema turns the validation vocabulary off, so its keywords are not read as the draft
+// defines them.
+#[test]
+fn always_valid_lists_nothing_under_a_custom_vocabulary() {
+    let meta = json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://example.com/meta",
+        "$vocabulary": {
+            "https://json-schema.org/draft/2020-12/vocab/core": true,
+            "https://json-schema.org/draft/2020-12/vocab/applicator": true
+        }
+    });
+    let registry = Registry::new()
+        .add("https://example.com/meta", &meta)
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+    let document = json!({"$schema": "https://example.com/meta", "minLength": 0, "items": {}});
+    let found = options()
+        .with_registry(&registry)
+        .prepare(&document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(found, AlwaysValid::default());
+}
+
+#[test]
+fn always_valid_lists_nothing_in_an_unknown_draft() {
+    let registry = Registry::new().prepare().expect("registry prepares");
+    let document = json!({"$schema": "https://example.com/not-a-dialect", "minLength": 0});
+    let found = options()
+        .with_registry(&registry)
+        .prepare(&document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(found, AlwaysValid::default());
+}
+
+#[test]
+fn always_valid_lists_schema_objects_of_an_openapi_document() {
+    let document = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "T", "version": "1", "minLength": 0},
+        "paths": {"/a": {"get": {
+            "parameters": [{"name": "q", "in": "query", "schema": {"type": "string", "minLength": 0}}],
+            "responses": {"200": {"description": "OK", "content": {
+                "application/json": {"schema": {"$ref": "#/components/schemas/Any"}, "example": {}}
+            }}}
+        }}},
+        "components": {"schemas": {
+            "Any": {},
+            "Boolean": true,
+            "Broken": {"minLength": "0", "exclusiveMinimum": false, "minItems": 0}
+        }}
+    });
+    let found = options()
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .always_valid();
+    let response = "/paths/~1a/get/responses/200/content/application~1json/schema";
+    assert_eq!(
+        found,
+        AlwaysValid {
+            subschemas: BTreeSet::from([
+                "/components/schemas/Any".to_string(),
+                "/components/schemas/Boolean".to_string(),
+                response.to_string(),
+            ]),
+            keywords: BTreeSet::from([
+                "/components/schemas/Broken/minItems".to_string(),
+                "/paths/~1a/get/parameters/0/schema/minLength".to_string(),
+                format!("{response}/$ref"),
+            ]),
+        }
+    );
+}
+
+// The Schema Objects of an Open API document are not validated.
+#[test_case(&json!({"type": "text", "minLength": 0}), &[], &["/minLength"]; "an unknown type")]
+#[test_case(&json!({"allOf": {"a": {}}, "minLength": 0}), &[], &["/minLength"]; "branches in an object")]
+#[test_case(&json!({"properties": [{}], "minLength": 0}), &[], &["/minLength"]; "properties in an array")]
+#[test_case(
+    &json!({"contains": {}, "minContains": "0", "minItems": 0}),
+    &["/contains"],
+    &["/minItems"];
+    "a count in a string"
+)]
+fn always_valid_leaves_out_malformed_keywords_of_schema_objects(
+    schema: &Value,
+    subschemas: &[&str],
+    keywords: &[&str],
+) {
+    let document = json!({
+        "openapi": "3.1.0",
+        "info": {"title": "T", "version": "1"},
+        "components": {"schemas": {"A": schema}}
+    });
+    let found = options()
+        .prepare_openapi(&document)
+        .expect("prepares")
+        .always_valid();
+    let in_schema = |pointers: &[&str]| {
+        pointers
+            .iter()
+            .map(|pointer| format!("/components/schemas/A{pointer}"))
+            .collect()
+    };
+    assert_eq!(
+        found,
+        AlwaysValid {
+            subschemas: in_schema(subschemas),
+            keywords: in_schema(keywords),
+        }
+    );
 }
 
 #[test]
@@ -14401,6 +15052,52 @@ fn deeply_nested_schema_emits_on_small_stack(nesting: Nesting, draft: Draft) {
         .expect("the thread starts")
         .join()
         .expect("the thread finishes");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn always_valid_on_small_stack(document: &Value) -> AlwaysValid {
+    let prepared = options()
+        .with_draft(Draft::Draft202012)
+        .prepare(document)
+        .expect("prepares");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .stack_size(SMALL_STACK_SIZE)
+            .spawn_scoped(scope, || prepared.always_valid())
+            .expect("the thread starts")
+            .join()
+            .expect("the thread finishes")
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case(Nesting::Properties; "properties")]
+#[test_case(Nesting::Items; "items")]
+#[test_case(Nesting::Not; "not")]
+#[test_case(Nesting::AnyOf; "any of")]
+fn always_valid_reads_deeply_nested_schema_on_small_stack(nesting: Nesting) {
+    std::thread::Builder::new()
+        .stack_size(LARGE_STACK_SIZE)
+        .spawn(move || {
+            let mut schema = nested_schema(nesting);
+            schema["minLength"] = json!(0);
+            let found = always_valid_on_small_stack(&schema);
+            assert_eq!(Vec::from_iter(&found.subschemas), [""; 0]);
+            assert_eq!(Vec::from_iter(&found.keywords), ["/minLength"]);
+        })
+        .expect("the thread starts")
+        .join()
+        .expect("the thread finishes");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn always_valid_follows_long_reference_chain_on_small_stack() {
+    let mut document = reference_chain(ChainLink::Bare);
+    document["$defs"][format!("L{}", CHAIN_LENGTH - 1)] = json!({});
+    let found = always_valid_on_small_stack(&document);
+    assert_eq!(found.subschemas.len(), CHAIN_LENGTH + 1);
+    assert_eq!(found.keywords.len(), CHAIN_LENGTH);
 }
 
 // Once ignored, a format without a checker restricts nothing, while one with a checker still does.

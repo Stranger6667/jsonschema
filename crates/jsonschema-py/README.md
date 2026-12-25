@@ -576,6 +576,26 @@ assert "/properties/name" not in reasons
 
 A reason is `Literal` (written as `false`), `Empty` (one part accepts nothing by itself) or `Conflict` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `RAW` document reports nothing.
 
+### Finding what accepts every value
+
+`find_always_valid` walks a whole document and collects the pointers of the subschemas and of the keywords that reject no value:
+
+```python
+from jsonschema_rs.canonical import find_always_valid
+
+found = find_always_valid({
+    "properties": {
+        "name": {"type": "string", "minLength": 0},
+        "extra": {"description": "Anything"},
+    }
+})
+
+assert found.keywords == {"/properties/name/minLength"}
+assert found.subschemas == {"/properties/extra"}
+```
+
+Each keyword is read by itself, with only the keywords it depends on, such as `if` for `then`. A missing pointer does not prove that the subschema or keyword rejects a value.
+
 ## Meta-Schema Validation
 
 `jsonschema_rs.meta` checks a schema against the meta-schema of its draft:

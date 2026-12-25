@@ -54,6 +54,37 @@ fn run_case(case: CanonicalCase) {
         }
     }
 
+    // Every subschema listed as accepting every value must agree with its canonical form, and the
+    // root with the tests.
+    for input in &inputs {
+        let Ok(prepared) = case.options().prepare(input) else {
+            continue;
+        };
+        let listed = prepared.always_valid().subschemas;
+        for pointer in &listed {
+            let subschema = prepared.canonicalize_at(pointer).expect("canonicalizes");
+            assert_ne!(
+                subschema.satisfiability(),
+                Satisfiability::No,
+                "case `{}`: `{pointer}` listed as always valid for {input}",
+                case.description
+            );
+            if let Ok(negation) = subschema.negate() {
+                assert_ne!(
+                    negation.satisfiability(),
+                    Satisfiability::Yes,
+                    "case `{}`: `{pointer}` listed as always valid for {input}",
+                    case.description
+                );
+            }
+        }
+        assert!(
+            !listed.contains("") || case.tests.iter().all(|test| test.valid != Some(false)),
+            "case `{}`: the root is listed as always valid for {input}",
+            case.description
+        );
+    }
+
     let raw_draft = case
         .draft()
         .unwrap_or_else(|| Draft::default().detect(inputs[0]));

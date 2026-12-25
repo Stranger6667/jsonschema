@@ -203,6 +203,7 @@
 pub mod json;
 
 pub(crate) mod algebra;
+mod always_valid;
 mod candidates;
 pub(crate) mod containment;
 pub(crate) mod context;
@@ -220,6 +221,7 @@ pub(crate) mod rename;
 pub(crate) mod schema;
 pub(crate) mod view;
 
+pub use always_valid::AlwaysValid;
 pub use error::{CanonicalizationError, OperandMismatch};
 pub use options::{
     options, CanonicalizeOptions, Cause, PreparedDocument, PreparedOpenApi, UnsatisfiableReason,

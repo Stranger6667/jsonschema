@@ -382,6 +382,36 @@ module JSONSchema
     # Why a subschema accepts no value.
     type unsatisfiable_reason = LiteralReason | EmptyReason | ConflictReason
 
+    # The subschemas and keywords of a document that accept every value, by JSON Pointer.
+    #
+    # The pointer of a keyword holding one subschema names both: in `{ "not" => false }` the keyword
+    # `/not` accepts every value and the subschema `/not` none.
+    class AlwaysValid
+      # Subschemas, each read with all its keywords.
+      def subschemas: () -> Array[String]
+      # Keywords, each read without the ones beside it except those it depends on.
+      #
+      # Only keywords that can reject a value count: `title`, `$defs` and `if` do not.
+      def keywords: () -> Array[String]
+      def ==: (untyped other) -> bool
+      def inspect: () -> String
+      def deconstruct_keys: (untyped keys) -> Hash[Symbol, untyped]
+    end
+
+    # The subschemas and keywords that accept every value.
+    #
+    # A pointer left out is not proven to reject a value.
+    def self.find_always_valid: (
+      untyped schema,
+      ?draft: JSONSchema::draft?,
+      ?validate_formats: bool?,
+      ?ignore_unknown_formats: bool?,
+      ?pattern_options: (RegexOptions | FancyRegexOptions)?,
+      ?retriever: (^(String) -> untyped)?,
+      ?registry: Registry?,
+      ?base_uri: String?
+    ) -> AlwaysValid
+
     # The subschemas that accept no value, keyed by JSON Pointer, with the reason for each.
     #
     # A pointer left out is not proven satisfiable: a document the canonical form does not model

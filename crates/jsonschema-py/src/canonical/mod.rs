@@ -11,7 +11,10 @@ use jsonschema::canonical::{
     UnknownSatisfiabilityReason, UnsatisfiableReason,
 };
 
-use pyo3::{prelude::*, types::PyTuple};
+use pyo3::{
+    prelude::*,
+    types::{PyFrozenSet, PyTuple},
+};
 
 /// A Python enum mirroring a core one: the same variants, converting both ways, exposing the
 /// core's `snake_case` label as `.value`.
@@ -113,13 +116,14 @@ macro_rules! decided_enum {
 }
 
 /// A frozen Python class whose attributes are its fields, listed in `__match_args__` in the order
-/// they are declared.
+/// they are declared. Methods may follow the fields.
 macro_rules! view_class {
     (
         $(#[$attr:meta])*
         struct $name:ident {
             $($field:ident: $ty:ty),+ $(,)?
         }
+        $($method:tt)*
     ) => {
         $(#[$attr])*
         #[pyclass(frozen, get_all, module = "jsonschema_rs.canonical")]
@@ -133,6 +137,8 @@ macro_rules! view_class {
             fn __match_args__(py: Python<'_>) -> PyResult<Bound<'_, PyTuple>> {
                 PyTuple::new(py, [$(stringify!($field)),+])
             }
+
+            $($method)*
         }
     };
 }
@@ -911,6 +917,26 @@ impl From<UnsatisfiableReason> for PyUnsatisfiableReason {
     }
 }
 
+view_class! {
+    /// The subschemas and keywords of a document that accept every value, by JSON Pointer. A
+    /// subschema is read with all its keywords, a keyword only with the ones it depends on.
+    struct AlwaysValid {
+        subschemas: Py<PyFrozenSet>,
+        keywords: Py<PyFrozenSet>,
+    }
+
+    fn __eq__(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
+        Ok(self.subschemas.bind(py).eq(&other.subschemas)?
+            && self.keywords.bind(py).eq(&other.keywords)?)
+    }
+
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let subschemas = self.subschemas.bind(py).repr()?;
+        let keywords = self.keywords.bind(py).repr()?;
+        Ok(format!("AlwaysValid(subschemas={subschemas}, keywords={keywords})"))
+    }
+}
+
 /// Read the keyword arguments every canonicalization entry point takes.
 fn build_options<'r>(
     py: Python<'_>,
@@ -1019,6 +1045,50 @@ pub(crate) fn find_unsatisfiable(
         .map_err(|error| canonicalization_error(schema.py(), error))
 }
 
+/// find_always_valid(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+///
+/// Find the subschemas and keywords that accept every value.
+///
+/// A pointer left out is not proven to reject a value.
+///
+/// Raises :class:`ValidationError` when the schema fails meta-schema validation and
+/// :class:`CanonicalizationError` when the root is not a boolean or an object.
+#[pyfunction]
+#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+pub(crate) fn find_always_valid(
+    schema: &Bound<'_, PyAny>,
+    draft: Option<u8>,
+    validate_formats: Option<bool>,
+    ignore_unknown_formats: Option<bool>,
+    pattern_options: Option<&Bound<'_, PyAny>>,
+    retriever: Option<&Bound<'_, PyAny>>,
+    registry: Option<&crate::registry::Registry>,
+    base_uri: Option<String>,
+    offline: Option<bool>,
+) -> PyResult<AlwaysValid> {
+    let py = schema.py();
+    let schema_value = crate::ser::to_value(schema)?;
+    let options = build_options(
+        py,
+        draft,
+        validate_formats,
+        ignore_unknown_formats,
+        pattern_options,
+        retriever,
+        registry,
+        base_uri,
+        offline,
+    )?;
+    let found = options
+        .prepare(&schema_value)
+        .map_err(|error| canonicalization_error(py, error))?
+        .always_valid();
+    Ok(AlwaysValid {
+        subschemas: PyFrozenSet::new(py, found.subschemas)?.unbind(),
+        keywords: PyFrozenSet::new(py, found.keywords)?.unbind(),
+    })
+}
+
 /// canonicalize(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Parse and normalize a JSON Schema to its canonical form.
@@ -1119,8 +1189,13 @@ pub(crate) fn init_module(py: Python<'_>, module: &Bound<'_, PyModule>) -> PyRes
     canonical_module.add_class::<PyDistinctness>()?;
     canonical_module.add_class::<PyRawReason>()?;
     canonical_module.add_class::<PyCanonicalKind>()?;
+    canonical_module.add_class::<AlwaysValid>()?;
     canonical_module.add_class::<PyCause>()?;
     canonical_module.add_class::<PyUnsatisfiableReason>()?;
+    canonical_module.add_function(pyo3::wrap_pyfunction!(
+        find_always_valid,
+        &canonical_module
+    )?)?;
     canonical_module.add_function(pyo3::wrap_pyfunction!(
         find_unsatisfiable,
         &canonical_module

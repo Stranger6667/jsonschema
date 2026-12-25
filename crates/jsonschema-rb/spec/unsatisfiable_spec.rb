@@ -153,3 +153,49 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
       )
   end
 end
+
+RSpec.describe "JSONSchema::Canonical.find_always_valid" do
+  [
+    ["a boolean schema", true, [""], []],
+    ["a keyword beside others", { "type" => "string", "minLength" => 0 }, [], ["/minLength"]],
+    ["a property", { "properties" => { "a" => {}, "b" => { "type" => "null" } } }, ["/properties/a"], []],
+    ["a keyword over a subschema", { "not" => false }, [""], ["/not"]],
+    ["a subschema under a keyword", { "not" => {} }, ["/not"], []]
+  ].each do |description, schema, subschemas, keywords|
+    it "finds #{description}" do
+      found = JSONSchema::Canonical.find_always_valid(schema)
+      expect([found.subschemas, found.keywords]).to eq([subschemas, keywords])
+    end
+  end
+
+  it "takes options" do
+    registry = JSONSchema::Registry.new([["https://example.com/any", { "title" => "Any" }]])
+
+    found = JSONSchema::Canonical.find_always_valid(
+      { "properties" => { "a" => { "$ref" => "https://example.com/any" }, "b" => { "format" => "only-ok" } } },
+      draft: :draft7,
+      validate_formats: true,
+      ignore_unknown_formats: true,
+      registry: registry
+    )
+
+    expect(found.keywords).to eq(["/properties", "/properties/a/$ref", "/properties/b/format"])
+  end
+
+  it "compares by value and matches by pattern" do
+    found = JSONSchema::Canonical.find_always_valid({ "minLength" => 0 })
+
+    expect(found).to eq(JSONSchema::Canonical.find_always_valid({ "minLength" => 0 }))
+    expect(found).not_to eq(JSONSchema::Canonical.find_always_valid({ "minItems" => 0 }))
+    expect(found.inspect).to eq('#<JSONSchema::Canonical::AlwaysValid subschemas=[""] keywords=["/minLength"]>')
+    case found
+    in JSONSchema::Canonical::AlwaysValid[subschemas:, keywords:]
+      expect([subschemas, keywords]).to eq([[""], ["/minLength"]])
+    end
+  end
+
+  it "reports a schema that fails meta-validation" do
+    expect { JSONSchema::Canonical.find_always_valid({ "minLength" => -1 }) }
+      .to raise_error(JSONSchema::ValidationError)
+  end
+end

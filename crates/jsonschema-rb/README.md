@@ -451,6 +451,28 @@ reasons.key?("/properties/name")
 
 A reason is a `LiteralReason` (written as `false`), an `EmptyReason` (one part accepts nothing by itself) or a `ConflictReason` (each part accepts values, together they accept none). A missing pointer does not prove that subschema satisfiable, and a `:raw` document reports nothing.
 
+### Finding what accepts every value
+
+`JSONSchema::Canonical.find_always_valid` walks a whole document and collects the pointers of the subschemas and of the keywords that reject no value:
+
+```ruby
+found = JSONSchema::Canonical.find_always_valid(
+  {
+    "properties" => {
+      "name" => { "type" => "string", "minLength" => 0 },
+      "extra" => { "description" => "Anything" }
+    }
+  }
+)
+
+found.keywords
+# => ["/properties/name/minLength"]
+found.subschemas
+# => ["/properties/extra"]
+```
+
+Each keyword is read by itself, with only the keywords it depends on, such as `if` for `then`. A missing pointer does not prove that the subschema or keyword rejects a value.
+
 ## Schema Bundling and Dereferencing
 
 Produce a Compound Schema Document ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)) by embedding all external `$ref` targets into a draft-appropriate container. The bundle accepts the same values as the original.

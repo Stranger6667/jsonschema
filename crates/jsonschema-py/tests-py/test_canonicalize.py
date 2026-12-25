@@ -13,6 +13,7 @@ from jsonschema_rs.canonical import (
     UnknownContainmentReason,
     UnknownSatisfiabilityReason,
     UnsatisfiableReason,
+    find_always_valid,
     find_unsatisfiable,
 )
 
@@ -1245,20 +1246,68 @@ def test_find_unsatisfiable_reads_the_registry():
     assert reason_data(reasons[""]) == ("conflict", [("/allOf/0", []), ("/allOf/1", ["type"])])
 
 
-def test_find_unsatisfiable_rejects_offline_with_a_retriever():
+@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable])
+def test_find_rejects_offline_with_a_retriever(find):
     def retrieve(uri: str):
         return {}
 
     with pytest.raises(ValueError, match="`offline` cannot be used together with `retriever`"):
-        find_unsatisfiable({"$ref": "https://example.com/schema.json"}, offline=True, retriever=retrieve)
+        find({"$ref": "https://example.com/schema.json"}, offline=True, retriever=retrieve)
 
 
-def test_find_unsatisfiable_reports_a_schema_that_fails_meta_validation():
+@pytest.mark.parametrize("find", [find_always_valid, find_unsatisfiable])
+def test_find_reports_a_schema_that_fails_meta_validation(find):
     with pytest.raises(ValidationError):
-        find_unsatisfiable({"type": 1})
+        find({"type": 1})
 
 
 def test_find_unsatisfiable_reports_an_invalid_pattern():
     with pytest.raises(canonical.InvalidPattern) as exc:
         find_unsatisfiable({"properties": {"a": {"pattern": "("}}})
     assert str(exc.value) == 'invalid regular expression: "("'
+
+
+@pytest.mark.parametrize(
+    ("schema", "subschemas", "keywords"),
+    [
+        (True, {""}, set()),
+        ({"type": "string", "minLength": 0}, set(), {"/minLength"}),
+        ({"properties": {"a": {}, "b": {"type": "null"}}}, {"/properties/a"}, set()),
+        ({"not": False}, {""}, {"/not"}),
+        ({"not": {}}, {"/not"}, set()),
+    ],
+    ids=[
+        "a boolean schema",
+        "a keyword beside others",
+        "a property",
+        "a keyword over a subschema",
+        "a subschema under a keyword",
+    ],
+)
+def test_find_always_valid(schema, subschemas, keywords):
+    found = find_always_valid(schema)
+
+    assert (found.subschemas, found.keywords) == (subschemas, keywords)
+
+
+def test_find_always_valid_takes_options():
+    registry = jsonschema_rs.Registry([("https://example.com/any", {"title": "Any"})])
+    schema = {"properties": {"a": {"$ref": "https://example.com/any"}, "b": {"format": "only-ok"}}}
+
+    found = find_always_valid(
+        schema,
+        draft=jsonschema_rs.Draft7,
+        validate_formats=True,
+        ignore_unknown_formats=True,
+        registry=registry,
+    )
+
+    assert found.keywords == {"/properties", "/properties/a/$ref", "/properties/b/format"}
+
+
+def test_always_valid_compares_and_reads_as_itself():
+    found = find_always_valid({"minLength": 0})
+
+    assert found == find_always_valid({"minLength": 0})
+    assert found != find_always_valid({"minItems": 0})
+    assert repr(found) == "AlwaysValid(subschemas=frozenset({''}), keywords=frozenset({'/minLength'}))"

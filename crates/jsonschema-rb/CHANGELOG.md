@@ -5,6 +5,7 @@
 ### Added
 
 - `JSONSchema::Canonical::StringView#encoded_contents` for the media types a string must have once decoded from its `contentEncoding`.
+- `JSONSchema::Canonical.find_always_valid` for finding the subschemas and keywords of a document that accept every value.
 - `registry` argument in `JSONSchema.validator_cls_for`.
 
 ### Changed

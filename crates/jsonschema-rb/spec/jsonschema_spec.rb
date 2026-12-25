@@ -3614,6 +3614,7 @@ RSpec.describe "A retriever that leaves its callback without a StandardError" do
     "dereference" => ->(retriever) { JSONSchema.dereference(schema, retriever: retriever) },
     "Registry.new" => ->(retriever) { JSONSchema::Registry.new([["https://example.com/root", schema]], retriever: retriever) },
     "canonicalize" => ->(retriever) { JSONSchema.canonicalize(schema, retriever: retriever) },
+    "find_always_valid" => ->(retriever) { JSONSchema::Canonical.find_always_valid(schema, retriever: retriever) },
     "find_unsatisfiable" => ->(retriever) { JSONSchema::Canonical.find_unsatisfiable(schema, retriever: retriever) }
   }.each do |target_name, call|
     it "passes throw through #{target_name}" do

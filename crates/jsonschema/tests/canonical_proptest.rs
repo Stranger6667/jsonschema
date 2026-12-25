@@ -2,7 +2,7 @@
 use hegel::{extras::serde_json as json_gs, generators as gs, generators::Generator, TestCase};
 use jsonschema::{
     canonical::{CanonicalSchema, CanonicalView, Containment, Satisfiability},
-    Draft, JsonType,
+    Draft, JsonType, Registry,
 };
 use serde_json::{json, Map, Value};
 
@@ -752,6 +752,211 @@ fn canonical_form_preserves_validation(tc: TestCase) {
             canonical.is_valid(instance),
             "{schema} vs {emitted} on {instance}"
         );
+    }
+}
+
+// A schema most of whose keywords accept every value, or nearly so.
+fn draw_loose_schema(tc: &TestCase, depth: u32) -> Value {
+    if depth == 0 {
+        return tc.draw(gs::sampled_from(vec![
+            json!(true),
+            json!(false),
+            json!({}),
+            json!({"type": "string"}),
+            json!({"type": ["null", "boolean", "integer"]}),
+            json!({"type": ["number", "string", "array", "object"]}),
+            json!({"enum": [null, true, false]}),
+            json!({"minimum": 1}),
+            json!({"maximum": 1}),
+            json!({"minLength": 1}),
+            json!({"maxLength": 1}),
+            json!({"pattern": "^[\\s\\S]*$"}),
+            json!({"pattern": "^.*$"}),
+            json!({"type": "object", "required": ["a"]}),
+            json!({"$ref": "#/$defs/recursive_target"}),
+            json!({"$ref": "#/$defs/integer_target"}),
+            json!({"$ref": "#"}),
+        ]));
+    }
+    let schema = || draw_loose_schema(tc, depth - 1);
+    let count = || tc.draw(gs::integers::<u8>().min_value(0).max_value(1));
+    let mut object = Map::new();
+    for _ in 0..tc.draw(gs::integers::<u8>().min_value(1).max_value(3)) {
+        let (keyword, value) = match tc.draw(gs::integers::<u8>().min_value(0).max_value(28)) {
+            0 => ("anyOf", json!([schema(), schema()])),
+            1 => ("oneOf", json!([schema(), schema()])),
+            2 => {
+                let schema = schema();
+                ("anyOf", json!([schema, {"not": schema}]))
+            }
+            3 => {
+                let schema = schema();
+                ("oneOf", json!([schema, {"not": schema}]))
+            }
+            4 => ("allOf", json!([schema(), schema()])),
+            5 => ("not", schema()),
+            6 => ("not", json!({"not": schema()})),
+            7 => ("if", schema()),
+            8 => ("then", schema()),
+            9 => ("else", schema()),
+            10 => ("properties", json!({"a": schema(), "b": schema()})),
+            11 => ("patternProperties", json!({"": schema()})),
+            12 => ("patternProperties", json!({"^a": schema()})),
+            13 => ("additionalProperties", schema()),
+            14 => ("propertyNames", schema()),
+            15 => ("dependentSchemas", json!({"a": schema()})),
+            16 => ("dependencies", json!({"a": schema(), "b": ["b"]})),
+            17 => ("items", schema()),
+            18 => ("additionalItems", schema()),
+            19 => ("prefixItems", json!([schema(), schema()])),
+            20 => ("contains", schema()),
+            21 => ("minContains", json!(count())),
+            22 => ("maxContains", json!(count())),
+            23 => ("unevaluatedItems", schema()),
+            24 => ("unevaluatedProperties", schema()),
+            25 => ("minLength", json!(count())),
+            26 => ("minItems", json!(count())),
+            27 => ("minProperties", json!(count())),
+            _ => ("uniqueItems", json!(tc.draw(gs::booleans()))),
+        };
+        object.insert(keyword.into(), value);
+    }
+    Value::Object(object)
+}
+
+/// `document` with a schema holding `keyword` alone, and what the keyword depends on, added under
+/// the schema at `parent`, beside the pointer of the added schema.
+fn isolate_keyword(document: &Value, parent: &str, keyword: &str) -> (Value, String) {
+    let mut document = document.clone();
+    let schema = document
+        .pointer_mut(parent)
+        .and_then(Value::as_object_mut)
+        .expect("a keyword is listed under its schema object");
+    let mut isolated = Map::new();
+    let depends_on: &[&str] = match keyword {
+        "additionalProperties" => &["properties", "patternProperties"],
+        "additionalItems" => &["items"],
+        "items" => &["prefixItems"],
+        "contains" => &["minContains"],
+        "minContains" | "maxContains" => &["contains"],
+        "then" | "else" => &["if"],
+        _ => &[],
+    };
+    for key in depends_on.iter().chain([&keyword]) {
+        if let Some(value) = schema.get(*key) {
+            isolated.insert((*key).to_string(), value.clone());
+        }
+    }
+    // Neither is about the keyword: what these reject is on the ones it depends on.
+    match keyword {
+        "maxContains" => {
+            isolated.insert("minContains".into(), json!(0));
+        }
+        // Draft 4 has it as a flag beside the bound.
+        "exclusiveMinimum" => {
+            isolated.insert("minimum".into(), json!(f64::MIN));
+        }
+        "exclusiveMaximum" => {
+            isolated.insert("maximum".into(), json!(f64::MAX));
+        }
+        "additionalProperties" => {
+            for key in ["properties", "patternProperties"] {
+                if let Some(Value::Object(entries)) = isolated.get_mut(key) {
+                    entries.values_mut().for_each(|entry| *entry = json!({}));
+                }
+            }
+        }
+        "items" => isolated
+            .get_mut("prefixItems")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .for_each(|entry| *entry = json!({})),
+        "additionalItems" => isolated
+            .get_mut("items")
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+            .for_each(|entry| *entry = json!({})),
+        _ => {}
+    }
+    if keyword == "additionalItems" && isolated.get("items").is_some_and(|items| !items.is_array())
+    {
+        isolated.remove("items");
+    }
+    schema.insert(
+        "definitions".into(),
+        json!({"isolated": Value::Object(isolated)}),
+    );
+    (document, format!("{parent}/definitions/isolated"))
+}
+
+// What is listed as accepting every value rejects none, each keyword checked by itself.
+#[hegel::test(test_cases = 5_000)]
+fn always_valid_lists_nothing_that_rejects_a_value(tc: TestCase) {
+    const URI: &str = "https://example.com/document";
+    let (draft, schema) = match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
+        0 => (draw_draft(&tc), draw_schema(&tc, 3)),
+        1 => (
+            Draft::Draft202012,
+            tc.draw(definition_graph(WELL_FOUNDED_LINKS)),
+        ),
+        _ => {
+            let depth = tc.draw(gs::integers::<u32>().min_value(1).max_value(3));
+            let schema = draw_loose_schema(&tc, depth);
+            (
+                draw_draft(&tc),
+                attach_root_definitions(schema, Some(shared_defs())),
+            )
+        }
+    };
+    let validate_formats = tc.draw(gs::booleans());
+    let Ok(prepared) = jsonschema::canonical::options()
+        .with_draft(draft)
+        .should_validate_formats(validate_formats)
+        .prepare(&schema)
+    else {
+        return;
+    };
+    let found = prepared.always_valid();
+    let mut instances = instance_pool();
+    named_values(&schema, &mut instances);
+    instances.push(json!("a\nb"));
+    instances.push(tc.draw(arbitrary_instance()));
+    let check = |document: &Value, pointer: &str, listed: &str| {
+        let registry = Registry::new()
+            .add(URI, draft.create_resource_ref(document))
+            .expect("the document URI is valid")
+            .prepare()
+            .expect("the registry prepares");
+        // Before 2019-09 `$defs` holds no resources, so a reference inside `scoped_target` leads
+        // nowhere.
+        let Ok(validator) = jsonschema::options()
+            .with_draft(draft)
+            .with_registry(&registry)
+            .should_validate_formats(validate_formats)
+            .build_at(URI, pointer)
+        else {
+            assert!(
+                draft < Draft::Draft201909,
+                "`{listed}` does not build\n  schema = {schema}"
+            );
+            return;
+        };
+        for instance in &instances {
+            assert!(
+                validator.is_valid(instance),
+                "`{listed}` is listed but rejects {instance}\n  schema = {schema}"
+            );
+        }
+    };
+    for pointer in &found.subschemas {
+        check(&schema, pointer, pointer);
+    }
+    for pointer in &found.keywords {
+        let (parent, keyword) = pointer.rsplit_once('/').expect("a keyword has a parent");
+        let (document, isolated) = isolate_keyword(&schema, parent, keyword);
+        check(&document, &isolated, pointer);
     }
 }
 
