@@ -12,7 +12,7 @@
 ### Changed
 
 - **BREAKING**: `canonical::StringView` to carry `encoded_contents`, the media types a string must have once decoded from its `contentEncoding`. Patterns that list its fields need the new one or `..`.
-- **BREAKING**: `ReferencingError` to have a `DereferencedSchemaTooLarge` variant. Exhaustive matches on it need the new variant or `_`.
+- **BREAKING**: `ReferencingError` to have `DereferencedSchemaTooLarge` and `DereferencedSchemaTooDeep` variants. Exhaustive matches on it need the new variants or `_`.
 
 ### Fixed
 
@@ -99,6 +99,7 @@
 
 #### `dereference`
 
+- Returning a schema nested too deep to use, instead of an error, when each of many definitions nests the next one.
 - Leaving references beside a circular `$ref` in place.
 - Leaving a non-circular `$ref` in place when the referenced schema has its own `$id` and a definition at the pointer in that `$ref`.
 - Inlining a circular schema one extra time when references to it are written differently.

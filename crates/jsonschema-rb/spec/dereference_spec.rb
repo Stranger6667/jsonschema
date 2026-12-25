@@ -125,4 +125,11 @@ RSpec.describe "JSONSchema.dereference" do
     expect { JSONSchema.dereference({ "$ref" => "#/$defs/missing" }) }
       .to raise_error(RuntimeError, "Pointer '/$defs/missing' does not exist")
   end
+
+  it "raises RuntimeError for deeply nested output" do
+    components = (0...100_000).to_h { |index| [index.to_s, { "not" => { "$ref" => "#/components/#{index + 1}" } }] }
+    components["100000"] = { "type" => "string" }
+    expect { JSONSchema.dereference({ "$ref" => "#/components/0", "components" => components }) }
+      .to raise_error(RuntimeError, "Dereferenced schema is nested deeper than the limit of 500 levels")
+  end
 end

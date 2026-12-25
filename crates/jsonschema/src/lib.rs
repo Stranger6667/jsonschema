@@ -1570,7 +1570,7 @@ pub fn bundle(schema: &Value) -> Result<Value, ReferencingError> {
 ///
 /// Returns an error if any `$ref` cannot be resolved (e.g. points to an
 /// external URI not present in the schema and no retriever is available),
-/// or if the output is too large.
+/// or if the output is too large or nested too deep.
 ///
 /// # Example
 ///
@@ -1610,7 +1610,7 @@ pub async fn async_bundle(schema: &Value) -> Result<Value, ReferencingError> {
 ///
 /// # Errors
 ///
-/// Returns an error if any `$ref` cannot be resolved, or if the output is too large.
+/// Returns an error if any `$ref` cannot be resolved, or if the output is too large or nested too deep.
 #[cfg(feature = "resolve-async")]
 pub async fn async_dereference(schema: &Value) -> Result<Value, ReferencingError> {
     async_options().dereference(schema).await

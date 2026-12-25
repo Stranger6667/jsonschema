@@ -1492,7 +1492,7 @@ fn test_dereference_long_reference_chain(siblings: &Value, expected: &Value) {
 #[test_case(|schema| json!({"properties": {"a": schema}}); "in_properties")]
 #[test_case(|schema| json!({"allOf": [schema]}); "in_all_of")]
 fn test_dereference_long_chain_of_nested_references(nest: fn(Value) -> Value) {
-    let length = 300;
+    let length = 200;
     // Definitions under `$defs` would each hold the rest of the chain
     let mut components = Map::new();
     let mut expected = json!({"type": "string"});
@@ -1509,6 +1509,26 @@ fn test_dereference_long_chain_of_nested_references(nest: fn(Value) -> Value) {
     assert_eq!(
         output.expect("dereferencing should succeed"),
         json!({"not": expected, "components": components})
+    );
+}
+
+// Each reference nests the output one level deeper, below the root.
+#[test_case(499, None; "at_the_limit")]
+#[test_case(500, Some("Dereferenced schema is nested deeper than the limit of 500 levels"); "past_the_limit")]
+#[test_case(100_000, Some("Dereferenced schema is nested deeper than the limit of 500 levels"); "far_past_the_limit")]
+fn test_dereference_deeply_nested_output(length: usize, expected: Option<&str>) {
+    let mut components = Map::new();
+    for index in 0..length {
+        let reference = json!({"$ref": format!("#/components/{}", index + 1)});
+        components.insert(index.to_string(), json!({"not": reference}));
+    }
+    components.insert(length.to_string(), json!({"type": "string"}));
+    let result = jsonschema::dereference(
+        &json!({"not": {"$ref": "#/components/0"}, "components": components}),
+    );
+    assert_eq!(
+        result.err().map(|error| error.to_string()).as_deref(),
+        expected
     );
 }
 

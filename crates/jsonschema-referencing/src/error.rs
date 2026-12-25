@@ -39,6 +39,8 @@ pub enum Error {
     OutsideSchemaObjects { pointer: String },
     /// Dereferencing would write more than `limit` JSON values.
     DereferencedSchemaTooLarge { limit: usize },
+    /// Dereferencing would nest objects and arrays more than `limit` levels deep.
+    DereferencedSchemaTooDeep { limit: usize },
 }
 
 impl Error {
@@ -176,6 +178,12 @@ impl fmt::Display for Error {
                 write!(
                     f,
                     "Dereferenced schema is larger than the limit of {limit} JSON values"
+                )
+            }
+            Error::DereferencedSchemaTooDeep { limit } => {
+                write!(
+                    f,
+                    "Dereferenced schema is nested deeper than the limit of {limit} levels"
                 )
             }
         }

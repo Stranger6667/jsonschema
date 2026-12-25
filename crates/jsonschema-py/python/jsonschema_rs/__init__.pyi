@@ -901,7 +901,7 @@ def dereference(
     :param draft: Optional draft version (e.g. ``jsonschema_rs.Draft202012``).
     :param base_uri: Optional base URI for the root schema.
     :raises ReferencingError: if a referenced document cannot be retrieved.
-    :raises ValueError: for any other `$ref` that cannot be resolved, or if the output is too large.
+    :raises ValueError: for any other `$ref` that cannot be resolved, or if the output is too large or nested too deep.
 
         >>> result = dereference({"$defs": {"t": {"type": "string"}}, "properties": {"x": {"$ref": "#/$defs/t"}}})
     """
