@@ -126,6 +126,7 @@
 - Stack overflow or wrong results when the root schema or a `$ref` target has its own `$id`.
 - Wrong results from `unevaluatedProperties` and `unevaluatedItems` when a subschema beside them has another `$schema`.
 - Applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
+- `evaluate` accepting values that a custom keyword with `/` or `~` in its name rejects.
 - Ignoring `format` when `propertyNames` has a `$ref` into a schema with another `$schema`.
 - `const`, `enum`, `uniqueItems` and numeric keywords in `Pyo3` validators giving wrong results for integers longer than `sys.get_int_max_str_digits()`.
 - Values of unsupported types accepted by `minLength` and `maxLength`, and rejected as another type by `type: number`, instead of raising an error in `Pyo3` and `Magnus` validators.
