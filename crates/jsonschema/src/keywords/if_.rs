@@ -3,11 +3,11 @@ use crate::{
     evaluation::{ChildList, InstancePosition},
     keywords::{
         helpers::{unit_over, SchemaSite},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult, Keyword,
     },
     node::SchemaNode,
     paths::{LazyLocation, RefTracker},
-    validator::{Validate, ValidationContext},
+    validator::{EvaluationResult, Validate, ValidationContext},
     Json, SerdeJson, ValidationError,
 };
 use serde_json::{Map, Value};
@@ -368,6 +368,67 @@ impl<F: Json> Validate<F> for IfThenElseValidator<F> {
     }
 }
 
+/// An `if` without `then` and `else`, which accepts every instance.
+struct IfValidator<F: Json> {
+    schema: SchemaNode<F>,
+}
+
+impl IfValidator<SerdeJson> {
+    fn compile<'a, F: Json>(
+        ctx: &compiler::Context<F>,
+        schema: &'a Value,
+    ) -> CompilationResult<'a, F> {
+        let ctx = ctx.new_at_location("if");
+        Ok(Box::new(IfValidator {
+            schema: compiler::compile_for_evaluation(&ctx, ctx.as_resource_ref(schema))?,
+        }))
+    }
+}
+
+impl<F: Json> Validate<F> for IfValidator<F> {
+    fn is_valid(&self, _: &F::Node<'_>, _: &mut ValidationContext) -> bool {
+        true
+    }
+
+    fn validate<'i>(
+        &self,
+        _: &F::Node<'i>,
+        _: &LazyLocation,
+        _: Option<&RefTracker>,
+        _: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        Ok(())
+    }
+
+    fn evaluate_with_location(
+        &self,
+        instance: &F::Node<'_>,
+        location: &LazyLocation,
+        instance_location: InstancePosition,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> EvaluationResult {
+        let node =
+            self.schema
+                .evaluate_instance_at(instance, location, instance_location, tracker, ctx);
+        EvaluationResult::Valid {
+            annotations: None,
+            children: if node.valid {
+                ChildList::of(ctx.arena(), node)
+            } else {
+                ChildList::default()
+            },
+        }
+    }
+}
+
+/// Whether `keyword` is the built-in `if` and `parent` has neither `then` nor `else`.
+pub(crate) fn is_without_branches(keyword: &Keyword, parent: &Map<String, Value>) -> bool {
+    matches!(keyword, Keyword::Builtin(BuiltinKeyword::If))
+        && !parent.contains_key("then")
+        && !parent.contains_key("else")
+}
+
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
@@ -385,13 +446,13 @@ pub(crate) fn compile<'a, F: Json>(
         )),
         (None, Some(else_schema)) => Some(IfElseValidator::compile(ctx, schema, else_schema)),
         (Some(then_schema), None) => Some(IfThenValidator::compile(ctx, schema, then_schema)),
-        (None, None) => None,
+        (None, None) => Some(IfValidator::compile(ctx, schema)),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
+    use crate::{tests_util, Keyword, Registry, ValidationError, Validator};
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -444,6 +505,85 @@ mod tests {
         &json!(1),
         &[" @ ok", "  /if @ ok", "    /if @ ok", "      /if/type @ ok"] ; "no then"
     )]
+    #[test_case(
+        &json!({"if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone, passes"
+    )]
+    #[test_case(
+        &json!({"if": {"title": "T", "type": "string"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok"] ; "alone, fails"
+    )]
+    #[test_case(&json!({"if": true}), &json!(1), &[" @ ok", "  /if @ ok", "    /if @ ok"] ; "alone, true")]
+    #[test_case(&json!({"if": false}), &json!(1), &[" @ ok", "  /if @ ok"] ; "alone, false")]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone in draft 7"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone in draft 2019-09"
+    )]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok ann={\"if\":{\"title\":\"T\"}}"] ; "unknown in draft 6"
+    )]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$ref": "#/definitions/a", "if": {"title": "T"}, "definitions": {"a": {}}}),
+        &json!(1),
+        &[" @ ok", "  /$ref @ ok"] ; "alone beside a draft 7 reference"
+    )]
+    #[test_case(
+        &json!({"then": {"title": "T"}, "else": {"title": "E"}}),
+        &json!(1),
+        &[" @ ok"] ; "branches without if"
+    )]
+    #[test_case(
+        &json!({"type": "string", "if": {"title": "T"}}),
+        &json!(1),
+        &[
+            " @ FAIL",
+            "  /type @ FAIL err=type",
+            "  /if @ ok",
+            "    /if @ ok ann={\"title\":\"T\"}",
+        ] ; "alone in a failing schema"
+    )]
+    #[test_case(
+        &json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "not": {"maxItems": 1}, "if": {"title": "T"}, "unevaluatedItems": false, "$ref": "#/$defs/a", "$defs": {"a": {}}}),
+        &json!([1, 2]),
+        &[
+            " @ ok",
+            "  /type @ ok",
+            "  /minItems @ ok",
+            "  /items @ ok ann=true",
+            "    /items @/0 ok",
+            "      /items/type @/0 ok",
+            "    /items @/1 ok",
+            "      /items/type @/1 ok",
+            "  /not @ ok",
+            "  /if @ ok",
+            "    /if @ ok ann={\"title\":\"T\"}",
+            "  /unevaluatedItems @ ok",
+            "  /$ref @ ok",
+        ] ; "alone among other keywords"
+    )]
+    #[test_case(
+        &json!({"title": "R", "if": {"$ref": "#"}}),
+        &json!(1),
+        &[
+            " @ ok ann={\"title\":\"R\"}",
+            "  /if @ ok",
+            "    /if @ ok",
+            "      /if/$ref @ ok ann={\"title\":\"R\"}",
+            "        /if/$ref/if @ ok",
+            "          /if/$ref/if @ ok",
+            "            /if/$ref/if/$ref @ ok",
+        ] ; "alone, referring to its own schema"
+    )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
@@ -456,12 +596,76 @@ mod tests {
         tests_util::assert_schema_location(schema, instance, expected);
     }
 
+    #[test_case(&json!({"if": 5, "then": {}}), "5 is not of types \"boolean\", \"object\"", "/if" ; "not a schema")]
+    #[test_case(&json!({"if": 5}), "5 is not of types \"boolean\", \"object\"", "/if" ; "alone, not a schema")]
+    #[test_case(&json!({"if": {"pattern": "["}}), "\"[\" is not a \"regex\"", "/if/pattern" ; "alone, invalid pattern")]
+    fn malformed(schema: &Value, message: &str, location: &str) {
+        tests_util::assert_compile_error(schema, message, location);
+    }
+
+    #[test_case(&json!({"if": {"$ref": "#/$defs/missing"}}) ; "alone")]
+    #[test_case(&json!({"if": {"$ref": "#/$defs/missing"}, "then": {}}) ; "beside then")]
+    fn unresolvable_reference(schema: &Value) {
+        let error = crate::validator_for(schema).expect_err("Should fail to compile");
+        assert_eq!(error.to_string(), "Pointer '/$defs/missing' does not exist");
+    }
+
+    #[test_case("applicator", &["/if", "/if"] ; "read")]
+    #[test_case("validation", &[] ; "switched off")]
+    fn alone_under_vocabulary(vocabulary: &str, expected: &[&str]) {
+        let meta_uri = "json-schema:///meta/one-vocabulary";
+        let meta = json!({
+            "$id": meta_uri,
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$vocabulary": {
+                "https://json-schema.org/draft/2020-12/vocab/core": true,
+                format!("https://json-schema.org/draft/2020-12/vocab/{vocabulary}"): true
+            }
+        });
+        let registry = Registry::new()
+            .add(meta_uri, &meta)
+            .expect("meta-schema registers")
+            .prepare()
+            .expect("registry prepares");
+        let validator = crate::options()
+            .with_registry(&registry)
+            .build(&json!({"$schema": meta_uri, "if": {"title": "T"}}))
+            .expect("valid schema");
+        assert_eq!(evaluation_paths(&validator, &json!(1)), expected);
+    }
+
     #[test]
-    fn malformed() {
-        tests_util::assert_compile_error(
-            &json!({"if": 5, "then": {}}),
-            "5 is not of types \"boolean\", \"object\"",
-            "/if",
-        );
+    fn alone_replaced_by_a_custom_keyword() {
+        let validator = crate::options()
+            .with_keyword("if", |_, _, _| Ok(Box::new(RejectsAll)))
+            .build(&json!({"if": {"$ref": "#/$defs/missing"}}))
+            .expect("valid schema");
+        assert!(!validator.is_valid(&json!(1)));
+        assert_eq!(evaluation_paths(&validator, &json!(1)), ["/if"]);
+    }
+
+    struct RejectsAll;
+
+    impl<'i> Keyword<'i> for RejectsAll {
+        fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+            Err(ValidationError::custom("rejected"))
+        }
+
+        fn is_valid(&self, _: &'i Value) -> bool {
+            false
+        }
+    }
+
+    // The evaluation path of every unit below the root.
+    fn evaluation_paths(validator: &Validator, instance: &Value) -> Vec<String> {
+        let evaluation = validator.evaluate(instance);
+        let list = serde_json::to_value(evaluation.list()).expect("list output");
+        list["details"]
+            .as_array()
+            .expect("units")
+            .iter()
+            .skip(1)
+            .map(|unit| unit["evaluationPath"].as_str().expect("path").to_string())
+            .collect()
     }
 }

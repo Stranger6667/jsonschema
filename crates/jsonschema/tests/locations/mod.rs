@@ -41,8 +41,6 @@ pub(crate) struct Problem {
     pub(crate) kind: ProblemKind,
     pub(crate) keyword: String,
     pub(crate) schema_location: String,
-    /// The schema that has the keyword; `null` when the location leads nowhere.
-    pub(crate) schema: Value,
     pub(crate) message: String,
 }
 
@@ -58,11 +56,7 @@ impl fmt::Display for Problem {
 
 /// Why a problem is expected for now. `None` for any other problem.
 pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
-    let has = |keyword: &str| problem.schema.get(keyword).is_some();
     match (problem.kind, &*problem.keyword) {
-        (ProblemKind::NoUnit, "if") if !has("then") && !has("else") => {
-            Some("`if` without `then` and `else` has no unit")
-        }
         (
             ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             "minContains" | "maxContains",
@@ -317,17 +311,10 @@ impl<'r> Checker<'r> {
         schema_location: &str,
         message: impl Into<String>,
     ) {
-        let schema = match (kind, schema_location.rsplit_once('/')) {
-            (ProblemKind::NoUnit, _) => self.at(schema_location),
-            (_, Some((parent, _))) => self.at(parent),
-            (_, None) => Err(String::new()),
-        }
-        .map_or(Value::Null, |place| place.value.clone());
         self.problems.push(Problem {
             kind,
             keyword: keyword.to_owned(),
             schema_location: schema_location.to_owned(),
-            schema,
             message: message.into(),
         });
     }

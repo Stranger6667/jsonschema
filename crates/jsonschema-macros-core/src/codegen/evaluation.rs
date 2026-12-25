@@ -681,11 +681,9 @@ impl Tree {
                 }
                 units.push(TreeUnit::Leaf(unit));
             }
-            // `if` without `then` or `else` checks nothing.
             if let Some(condition) = keywords
                 .get("if")
                 .filter(|_| ctx.draft.is_known_keyword("if"))
-                .filter(|_| keywords.contains_key("then") || keywords.contains_key("else"))
             {
                 let location = format!("{pointer}/if");
                 let schema = self.add(ctx, condition, location.clone())?;
