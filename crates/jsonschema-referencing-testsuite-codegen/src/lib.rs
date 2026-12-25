@@ -27,7 +27,7 @@ pub fn suite(args: TokenStream, input: TokenStream) -> TokenStream {
                 });
             }
         };
-        let modules = generator::generate_modules(&suite, &config.xfail, draft, idx);
+        let modules = generator::generate_modules(&suite, draft, idx);
         let draft = format_ident!("{}", draft.replace('-', "_"));
         output = quote! {
             #output

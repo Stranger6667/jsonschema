@@ -33,8 +33,7 @@ pub fn suite(args: TokenStream, input: TokenStream) -> TokenStream {
             Ok(tree) => tree,
             Err(e) => return compile_error_ts(e.to_string()),
         };
-        let modules =
-            generator::generate_modules(&suite_tree, &mut functions, &config.xfail, draft);
+        let modules = generator::generate_modules(&suite_tree, &mut functions, draft);
         let module_ident = format_ident!("{}", &draft.replace('-', "_"));
         output = quote! {
             #output
@@ -89,7 +88,6 @@ pub fn output_suite(args: TokenStream, input: TokenStream) -> TokenStream {
         let modules = output_generator::generate_modules(
             &suite_tree,
             &mut functions,
-            &config.xfail,
             version,
             &remotes_ident,
         );

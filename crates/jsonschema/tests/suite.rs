@@ -3,7 +3,7 @@
 mod locations;
 
 mod tests {
-    use crate::locations::{self, ProblemKind};
+    use crate::locations;
     #[cfg(feature = "json-text")]
     use jsonschema::json::JsonText;
     #[cfg(feature = "jsonb")]
@@ -169,10 +169,6 @@ mod tests {
                 pretty_json(&test.data),
                 unexpected,
             );
-            // Generated code has the right absolute location where the runtime has a wrong one.
-            let is_mislocated = problems
-                .iter()
-                .any(|problem| problem.kind == ProblemKind::WrongPath);
 
             // Canonicalization must not change what a schema accepts. A `Raw` document round-trips
             // verbatim, so only the modeled subset is worth comparing.
@@ -435,8 +431,7 @@ mod tests {
                         pretty_json(&test.schema), pretty_json(&test.data),
                     );
                     assert_eq!(
-                        codegen_parts.absolute_keyword_location == error_parts.absolute_keyword_location,
-                        !is_mislocated,
+                        codegen_parts.absolute_keyword_location, error_parts.absolute_keyword_location,
                         "codegen validate() absolute_keyword_location mismatch:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}",
                         test.case, test.description,
                         pretty_json(&test.schema), pretty_json(&test.data),
@@ -449,7 +444,7 @@ mod tests {
                     );
 
                     // Compare codegen iter_errors() against runtime iter_errors()
-                    let mut runtime_iter: Vec<ErrorReport> = validator
+                    let runtime_iter: Vec<ErrorReport> = validator
                         .iter_errors(&test.data)
                         .map(|e| ErrorReport {
                             message: e.to_string(),
@@ -462,12 +457,7 @@ mod tests {
                             instance_path: e.instance_path().to_string(),
                         })
                         .collect();
-                    let mut codegen_iter = codegen_validator.iter_errors(&test.data);
-                    if is_mislocated {
-                        for report in runtime_iter.iter_mut().chain(&mut codegen_iter) {
-                            report.absolute_keyword_location = None;
-                        }
-                    }
+                    let codegen_iter = codegen_validator.iter_errors(&test.data);
                     assert_eq!(
                         codegen_iter,
                         runtime_iter,

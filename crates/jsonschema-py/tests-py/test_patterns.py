@@ -4,18 +4,16 @@ import jsonschema_rs
 from jsonschema_rs import FancyRegexOptions, RegexOptions
 
 
-@pytest.mark.xfail(reason="fancy-regex 0.16 no longer fails for this test case")
-def test_fancy_regex_backtrack_limit_exceeded():
-    schema = {"pattern": "(?i)(a|b|ab)*(?=c)"}
+@pytest.mark.parametrize(
+    ("limit", "expected"),
+    [(1, ["Error executing regex: Max limit for backtracking count exceeded"]), (1000, [])],
+)
+def test_fancy_regex_backtrack_limit(limit, expected):
+    validator = jsonschema_rs.validator_for(
+        {"pattern": "(?<=ab)c"}, pattern_options=FancyRegexOptions(backtrack_limit=limit)
+    )
 
-    validator = jsonschema_rs.validator_for(schema, pattern_options=FancyRegexOptions(backtrack_limit=1))
-
-    instance = "abababababababababababababababababababababababababababab"
-
-    with pytest.raises(jsonschema_rs.ValidationError) as excinfo:
-        validator.validate(instance)
-
-    assert "Max limit for backtracking count exceeded" in str(excinfo.value)
+    assert [error.message for error in validator.iter_errors("abc")] == expected
 
 
 def test_regex_engine_validation():
