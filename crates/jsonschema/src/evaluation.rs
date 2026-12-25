@@ -2395,7 +2395,7 @@ pub mod generated {
         Json, Node, ValidationError,
     };
     use ahash::AHashMap;
-    use referencing::{uri, Uri};
+    use referencing::{uri, write_escaped_str, Uri};
     use serde::Deserialize;
     use serde_json::Value;
     use std::{
@@ -2727,6 +2727,8 @@ pub mod generated {
                         },
                     ),
                 };
+                let mut below = String::from("/");
+                write_escaped_str(&mut below, &keyword);
                 units[index] = Some(UnitLocation {
                     aliases: aliases
                         .iter()
@@ -2735,8 +2737,8 @@ pub mod generated {
                     reference,
                     ..locate(
                         base,
-                        &format!("{pointer}/{keyword}"),
-                        &format!("{at}/{keyword}"),
+                        &format!("{pointer}{below}"),
+                        &format!("{at}{below}"),
                         strings,
                     )
                 });

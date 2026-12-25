@@ -10525,6 +10525,8 @@ struct EvaluateCustomKeyword;
 struct EvaluateCustomKeywordErrors;
 #[jsonschema::validator(schema = r#"{"description":"strings-bad","title":"t"}"#, keywords = { "description" => crate::string_gate_factory })]
 struct EvaluateCustomKeywordKnownName;
+#[jsonschema::validator(schema = r#"{"$id":"http://example.com/root","properties":{"a":{"$id":"inner","multi/a~b":true}},"multi/a~b":true}"#, keywords = { "multi/a~b" => crate::multi_error_factory })]
+struct EvaluateCustomKeywordEscapedName;
 #[jsonschema::validator(schema = r#"{"type":"string","format":"currency"}"#, draft = Draft7, formats = { "currency" => crate::is_currency_format })]
 struct EvaluateCustomFormat;
 #[jsonschema::validator(schema = r#"{"format":"even","items":{"format":"even"}}"#, draft = Draft7, formats = { "even" => number(crate::is_even_number) })]
@@ -10925,6 +10927,7 @@ fn test_evaluate_with_resources_matches_runtime(
 #[test_case(EvaluateCustomKeyword::evaluate, serde_json::json!({"type": "integer", "even": true, "minimum": 2, "title": "t"}), |options| options.with_keyword("even", even_factory) ; "custom_keyword")]
 #[test_case(EvaluateCustomKeywordErrors::evaluate, serde_json::json!({"properties": {"a": {"multi": true}}, "multi": true}), |options| options.with_keyword("multi", multi_error_factory) ; "custom_keyword_errors")]
 #[test_case(EvaluateCustomKeywordKnownName::evaluate, serde_json::json!({"description": "strings-bad", "title": "t"}), |options| options.with_keyword("description", string_gate_factory) ; "custom_keyword_known_name")]
+#[test_case(EvaluateCustomKeywordEscapedName::evaluate, serde_json::json!({"$id": "http://example.com/root", "properties": {"a": {"$id": "inner", "multi/a~b": true}}, "multi/a~b": true}), |options| options.with_keyword("multi/a~b", multi_error_factory) ; "custom_keyword_escaped_name")]
 #[test_case(EvaluateCustomFormat::evaluate, serde_json::json!({"type": "string", "format": "currency"}), |options| options.with_draft(Draft::Draft7).with_format("currency", is_currency_format) ; "custom_format")]
 #[test_case(EvaluateNumberFormat::evaluate, serde_json::json!({"format": "even", "items": {"format": "even"}}), |options| options.with_draft(Draft::Draft7).with_number_format("even", is_even_number) ; "number_format")]
 #[test_case(EvaluateIntegerNumberFormat::evaluate, serde_json::json!({"type": "integer", "format": "even"}), |options| options.with_draft(Draft::Draft7).with_number_format("even", is_even_number) ; "integer_number_format")]
