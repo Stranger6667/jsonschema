@@ -73,6 +73,7 @@
 - `CanonicalSchema.subtract()` between a Draft 7 and an earlier schema losing `contentEncoding` and `contentMediaType`.
 - `unevaluatedProperties` and `unevaluatedItems` counting what a keyword evaluates when the draft of its subschema ignores that keyword, such as `properties` beside `$ref` in Draft 7.
 - `canonicalize()` keeping a `pattern` that another `pattern` of the same schema implies.
+- `canonicalize()` writing two definitions for a referenced schema that refers to itself with `#`.
 - `canonicalize()` keeping an `anyOf` branch whose `pattern` matches only strings another branch's `pattern` matches.
 - `canonicalize()` keeping an `anyOf` branch whose `pattern` under `not` matches every string another branch's `pattern` under `not` matches.
 - `CanonicalSchema.negate()` returning a wrong schema for a union of strings when two drafts check their `format` differently.

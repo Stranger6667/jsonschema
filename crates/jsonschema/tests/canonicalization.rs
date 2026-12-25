@@ -2012,6 +2012,63 @@ fn external_registry_reference_emits_a_self_contained_definition() {
     assert!(!validator.is_valid(&json!(1)));
 }
 
+#[test_case("http://e.invalid/x", "$ref", "", "https://json-schema.org/draft/2020-12/schema"; "empty")]
+#[test_case("http://e.invalid/x", "$ref", "#", "https://json-schema.org/draft/2020-12/schema"; "empty fragment")]
+#[test_case("http://e.invalid/x", "$ref", "x", "https://json-schema.org/draft/2020-12/schema"; "relative")]
+#[test_case("http://e.invalid/x", "$ref", "x#", "https://json-schema.org/draft/2020-12/schema"; "relative with an empty fragment")]
+#[test_case("http://e.invalid/x", "$ref", "http://e.invalid/x", "https://json-schema.org/draft/2020-12/schema"; "absolute")]
+#[test_case("http://e.invalid/x", "$ref", "http://e.invalid/x#", "https://json-schema.org/draft/2020-12/schema"; "absolute with an empty fragment")]
+#[test_case("http://e.invalid/x#", "$ref", "", "https://json-schema.org/draft/2020-12/schema"; "root with an empty fragment")]
+#[test_case("http://e.invalid/x", "$dynamicRef", "#", "https://json-schema.org/draft/2020-12/schema"; "dynamic")]
+#[test_case("http://e.invalid/x", "$recursiveRef", "#", "https://json-schema.org/draft/2019-09/schema"; "recursive")]
+fn a_resource_referring_to_itself_emits_one_definition(
+    root: &str,
+    keyword: &str,
+    reference: &str,
+    meta_schema: &str,
+) {
+    let registry = Registry::new()
+        .add(
+            "http://e.invalid/x",
+            json!({
+                "$schema": meta_schema,
+                "type": "object",
+                "properties": {"c": {keyword: reference}}
+            }),
+        )
+        .expect("resource URI is valid")
+        .prepare()
+        .expect("registry prepares");
+
+    let canonical = options()
+        .with_registry(&registry)
+        .canonicalize(&json!({"$schema": meta_schema, "$ref": root}))
+        .expect("canonicalizes")
+        .to_json_schema();
+
+    assert_eq!(
+        canonical,
+        json!({
+            "$schema": meta_schema,
+            "$ref": "#/$defs/urn:jsonschema:canonical:http%253A%252F%252Fe.invalid%252Fx",
+            "$defs": {
+                "urn:jsonschema:canonical:http%3A%2F%2Fe.invalid%2Fx": {
+                    "type": "object",
+                    "properties": {
+                        "c": {"$ref": "#/$defs/urn:jsonschema:canonical:http%253A%252F%252Fe.invalid%252Fx"}
+                    }
+                }
+            }
+        })
+    );
+    assert_eq!(
+        canonicalize(&canonical)
+            .expect("canonicalizes again")
+            .to_json_schema(),
+        canonical
+    );
+}
+
 // The root has no dynamic reference, so only the registered resource forces the dynamic scope.
 #[test]
 fn dynamic_reference_only_in_an_external_resource_is_modeled() {
