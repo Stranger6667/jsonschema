@@ -6,7 +6,6 @@ A Rust proc macro for generating test suites from the official JSON Schema Test 
 
 - Automatically generates tests for multiple JSON Schema drafts
 - Supports selective draft inclusion
-- Allows marking specific tests as expected failures
 
 ## Usage
 
@@ -15,8 +14,7 @@ use jsonschema_testsuite::{suite, Test};
 
 #[suite(
     path = "path/to/test/suite",
-    drafts = ["draft7", "draft2020-12"],
-    xfail = ["draft7::some::failing::test"]
+    drafts = ["draft7", "draft2020-12"]
 )]
 fn test_suite(test: Test) {
     // Your test implementation here

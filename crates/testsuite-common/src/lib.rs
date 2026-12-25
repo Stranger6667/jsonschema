@@ -27,14 +27,12 @@ pub fn sanitize_name(s: String) -> String {
 pub struct SuiteConfig {
     pub path: String,
     pub drafts: Vec<String>,
-    pub xfail: Vec<String>,
 }
 
 impl Parse for SuiteConfig {
     fn parse(input: ParseStream) -> syn::Result<Self> {
         let mut path = None;
         let mut drafts = Vec::new();
-        let mut xfail = Vec::new();
 
         for meta in Punctuated::<Meta, Token![,]>::parse_terminated(input)? {
             match meta {
@@ -66,28 +64,6 @@ impl Parse for SuiteConfig {
                         ));
                     }
                 }
-                Meta::NameValue(nv) if nv.path.is_ident("xfail") => {
-                    if let Expr::Array(ExprArray { elems, .. }) = nv.value {
-                        for elem in elems {
-                            if let Expr::Lit(ExprLit {
-                                lit: Lit::Str(lit), ..
-                            }) = elem
-                            {
-                                xfail.push(lit.value());
-                            } else {
-                                return Err(syn::Error::new_spanned(
-                                    elem,
-                                    "XFail item should be a string literal",
-                                ));
-                            }
-                        }
-                    } else {
-                        return Err(syn::Error::new_spanned(
-                            nv.value,
-                            "XFail should be an array of string literals",
-                        ));
-                    }
-                }
                 _ => return Err(syn::Error::new_spanned(meta, "Unexpected attribute")),
             }
         }
@@ -98,11 +74,7 @@ impl Parse for SuiteConfig {
             return Err(syn::Error::new(input.span(), "Drafts are missing"));
         }
 
-        Ok(SuiteConfig {
-            path,
-            drafts,
-            xfail,
-        })
+        Ok(SuiteConfig { path, drafts })
     }
 }
 

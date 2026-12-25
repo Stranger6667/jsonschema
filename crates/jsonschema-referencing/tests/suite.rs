@@ -11,29 +11,6 @@ use referencing_testsuite::{suite, Test};
         "json-schema-draft-2019-09",
         "json-schema-draft-2020-12",
     ],
-    xfail = [
-        // `fluent-uri` does not normalize 80 port
-        "json-schema-draft-04::rfc3986_normalization_on_insertion::test_5",
-        "json-schema-draft-04::rfc3986_normalization_on_insertion::test_11",
-        "json-schema-draft-04::rfc3986_normalization_on_retrieval::test_5",
-        "json-schema-draft-04::rfc3986_normalization_on_retrieval::test_11",
-        "json-schema-draft-06::rfc3986_normalization_on_insertion::test_5",
-        "json-schema-draft-06::rfc3986_normalization_on_insertion::test_11",
-        "json-schema-draft-06::rfc3986_normalization_on_retrieval::test_5",
-        "json-schema-draft-06::rfc3986_normalization_on_retrieval::test_11",
-        "json-schema-draft-07::rfc3986_normalization_on_insertion::test_5",
-        "json-schema-draft-07::rfc3986_normalization_on_insertion::test_11",
-        "json-schema-draft-07::rfc3986_normalization_on_retrieval::test_5",
-        "json-schema-draft-07::rfc3986_normalization_on_retrieval::test_11",
-        "json-schema-draft-2019-09::rfc3986_normalization_on_insertion::test_5",
-        "json-schema-draft-2019-09::rfc3986_normalization_on_insertion::test_11",
-        "json-schema-draft-2019-09::rfc3986_normalization_on_retrieval::test_5",
-        "json-schema-draft-2019-09::rfc3986_normalization_on_retrieval::test_11",
-        "json-schema-draft-2020-12::rfc3986_normalization_on_insertion::test_5",
-        "json-schema-draft-2020-12::rfc3986_normalization_on_insertion::test_11",
-        "json-schema-draft-2020-12::rfc3986_normalization_on_retrieval::test_5",
-        "json-schema-draft-2020-12::rfc3986_normalization_on_retrieval::test_11",
-    ]
 )]
 fn test_suite(draft: &'static str, test: Test) {
     let draft = match draft {

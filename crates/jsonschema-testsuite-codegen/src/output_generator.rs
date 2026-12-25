@@ -7,35 +7,18 @@ use std::collections::HashSet;
 pub(crate) fn generate_modules(
     tree: &output_loader::OutputCaseTree,
     functions: &mut HashSet<String>,
-    xfail: &[String],
-    version: &str,
-    remotes_ident: &Ident,
-) -> TokenStream {
-    let root_path = vec![version.to_string()];
-    generate_nested_structure(tree, functions, &root_path, xfail, version, remotes_ident)
-}
-
-fn generate_nested_structure(
-    tree: &output_loader::OutputCaseTree,
-    functions: &mut HashSet<String>,
-    current_path: &[String],
-    xfail: &[String],
     version: &str,
     remotes_ident: &Ident,
 ) -> TokenStream {
     let modules = tree.iter().map(|(name, node)| {
         let module_name = testsuite::sanitize_name(name.to_snake_case());
         let module_ident = format_ident!("{}", module_name);
-        let mut new_path = current_path.to_owned();
-        new_path.push(module_name.clone());
 
         match node {
             output_loader::OutputCaseNode::Submodule(subtree) => {
-                let submodules = generate_nested_structure(
+                let submodules = generate_modules(
                     subtree,
                     functions,
-                    &new_path,
-                    xfail,
                     version,
                     remotes_ident,
                 );
@@ -55,8 +38,6 @@ fn generate_nested_structure(
                         testsuite::sanitize_name(case.description.to_snake_case());
                     let module_name = idents::get_unique(&base_module_name, &mut modules);
                     let module_ident = format_ident!("{}", module_name);
-                    let mut case_path = new_path.clone();
-                    case_path.push(module_name.clone());
 
                     let schema =
                         serde_json::to_string(&case.schema).expect("Can't serialize JSON");
@@ -68,16 +49,6 @@ fn generate_nested_structure(
                             testsuite::sanitize_name(test.description.to_snake_case());
                         let test_name = idents::get_unique(&base_test_name, functions);
                         let test_ident = format_ident!("test_{}", test_name);
-                        case_path.push(test_name.clone());
-
-                        let full_test_path = case_path.join("::");
-                        let should_ignore = xfail.iter().any(|x| full_test_path.starts_with(x));
-                        let ignore_attr = if should_ignore {
-                            quote! { #[ignore] }
-                        } else {
-                            quote! {}
-                        };
-                        case_path.pop().expect("Empty path");
 
                         let test_description = &test.description;
                         let data =
@@ -95,7 +66,6 @@ fn generate_nested_structure(
                         });
 
                         quote! {
-                            #ignore_attr
                             #[cfg_attr(not(all(target_arch = "wasm32", target_os = "unknown")), test)]
                             #[cfg_attr(all(target_arch = "wasm32", target_os = "unknown"), wasm_bindgen_test::wasm_bindgen_test)]
                             fn #test_ident() {
