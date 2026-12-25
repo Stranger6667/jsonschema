@@ -1655,6 +1655,67 @@ fn test_dereference_target_with_id(schema: Value, expected: Value) {
     });
     "draft4"
 )]
+#[test_case(
+    &json!({
+        "https://example.com/dir/node.json": {
+            "properties": {
+                "value": {"type": "integer"},
+                "next": {"properties": {"value": {"type": "integer"}}}
+            },
+            "then": {"$id": "nested/item.json", "$ref": "value.json"}
+        },
+        "https://example.com/dir/nested/value.json": {"type": "integer"}
+    }),
+    &json!({
+        "properties": {
+            "value": {"type": "integer"},
+            "next": {"properties": {"value": {"type": "integer"}}}
+        },
+        "then": {"$id": "https://example.com/dir/nested/item.json", "$ref": "value.json"}
+    });
+    "then_without_if"
+)]
+#[test_case(
+    &json!({"https://example.com/dir/node.json": {
+        "properties": {
+            "value": {"type": "integer"},
+            "next": {"properties": {"value": {"type": "integer"}}}
+        },
+        "else": {"$id": "nested/item.json", "type": "integer"}
+    }}),
+    &json!({
+        "properties": {
+            "value": {"type": "integer"},
+            "next": {"properties": {"value": {"type": "integer"}}}
+        },
+        "else": {"$id": "https://example.com/dir/nested/item.json", "type": "integer"}
+    });
+    "else_without_if"
+)]
+#[test_case(
+    &json!({"https://example.com/dir/node.json": {
+        "properties": {
+            "value": {"type": "integer"},
+            "next": {"properties": {"value": {"type": "integer"}}}
+        },
+        "then": {"else": {"properties": {
+            "outer": {"$id": "nested/", "properties": {"inner": {"$id": "item.json", "$ref": "#"}}}
+        }}}
+    }}),
+    &json!({
+        "properties": {
+            "value": {"type": "integer"},
+            "next": {"properties": {"value": {"type": "integer"}}}
+        },
+        "then": {"else": {"properties": {
+            "outer": {
+                "$id": "https://example.com/dir/nested/",
+                "properties": {"inner": {"$id": "item.json", "$ref": "#"}}
+            }
+        }}}
+    });
+    "below_then_without_if"
+)]
 fn test_dereference_target_with_relative_id_under_urn(documents: &Value, expected: &Value) {
     let schema = json!({
         "$id": "urn:example:root",
@@ -1681,6 +1742,50 @@ fn test_dereference_target_with_relative_id_under_urn(documents: &Value, expecte
         assert_eq!(original.is_valid(&instance), is_valid, "{instance}");
         assert_eq!(validator.is_valid(&instance), is_valid, "{instance}");
     }
+}
+
+// Draft 7 ignores the keywords beside `$ref`, but their identifiers still have to resolve.
+#[test]
+fn test_dereference_relative_id_beside_circular_reference_under_urn() {
+    let schema = json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "urn:example:root",
+        "properties": {"node": {"$ref": "https://example.com/dir/node.json"}}
+    });
+    let registry = Registry::new()
+        .add(
+            "https://example.com/dir/node.json",
+            json!({
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "properties": {
+                    "next": {
+                        "$ref": "#",
+                        "properties": {"name": {"$id": "name.json", "items": {"$ref": "#"}}}
+                    }
+                }
+            }),
+        )
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let options = jsonschema::options().with_registry(&registry);
+    let dereferenced = options.dereference(&schema).expect("dereferences");
+    assert_eq!(
+        dereferenced["properties"]["node"]["properties"]["next"],
+        json!({
+            "$ref": "https://example.com/dir/node.json#",
+            "properties": {
+                "name": {"$id": "https://example.com/dir/name.json", "items": {"$ref": "#"}}
+            }
+        })
+    );
+    // The circular reference still needs the registry
+    let validator = options
+        .build(&dereferenced)
+        .expect("dereferenced schema builds");
+    assert!(validator.is_valid(&json!({"node": {"next": {"next": {}}}})));
+    assert!(!validator.is_valid(&json!({"node": {"next": {"next": 1}}})));
 }
 
 #[test_case(
@@ -2066,6 +2171,27 @@ fn test_dereference_target_with_relative_id_under_urn(documents: &Value, expecte
     &json!({"a": "abcd"});
     "document_with_embedded_resource"
 )]
+#[test_case(
+    &json!({
+        "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 2}},
+        "properties": {"a": {"$dynamicRef": "#name"}, "b": {"$ref": "other.json#/$defs/b"}}
+    }),
+    &json!({
+        "other.json": {
+            "$defs": {
+                "b": {"then": {"$dynamicAnchor": "name", "items": {"$dynamicRef": "#item"}}},
+                "item": {"$dynamicAnchor": "item"}
+            }
+        }
+    }),
+    &json!({
+        "$defs": {"name": {"$dynamicAnchor": "name", "maxLength": 2}},
+        "properties": {"a": {"$dynamicRef": "#name"}, "b": {"then": {"items": {"$dynamicRef": "#item"}}}}
+    }),
+    &json!({"a": "ab"}),
+    &json!({"a": "abc"});
+    "dynamic_anchor_in_then_without_if"
+)]
 fn test_dereference_dynamic_reference(
     schema: &Value,
     documents: &Value,
@@ -2279,6 +2405,29 @@ fn test_dereference_drops_the_anchor_of_another_document(
     &json!({"tree": {"next": {"next": {}}}}),
     &json!({"tree": {"next": {"tree": {}}}});
     "recursive_anchor"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"node": {"$anchor": "name", "type": "object", "properties": {"next": {"$ref": "#name"}}}},
+        "properties": {"node": {"$ref": "#name"}, "text": {"$ref": "types.json"}}
+    }),
+    &json!({"types.json": {"then": {"$defs": {"text": {"$anchor": "name", "type": "string"}}}}}),
+    &json!({
+        "$defs": {
+            "node": {
+                "$anchor": "name",
+                "type": "object",
+                "properties": {"next": {"type": "object", "properties": {"next": {"$ref": "#name"}}}}
+            }
+        },
+        "properties": {
+            "node": {"type": "object", "properties": {"next": {"$ref": "#name"}}},
+            "text": {"then": {"$defs": {"text": {"type": "string"}}}}
+        }
+    }),
+    &json!({"node": {"next": {"next": {}}}}),
+    &json!({"node": {"next": {"next": 1}}});
+    "then_without_if"
 )]
 fn test_dereference_anchor_of_a_copy(
     schema: &Value,
