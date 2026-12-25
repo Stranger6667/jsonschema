@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, mem, ptr, sync::Arc};
+use std::{collections::VecDeque, iter, mem, ptr, sync::Arc};
 
 use crate::{
     canonical::{emit::schema_uri, parse::resource_uri},
@@ -154,6 +154,11 @@ fn definitions_keyword(draft: Draft) -> &'static str {
     }
 }
 
+/// `name` and the names to try after it when definitions already have it.
+fn candidate_names(name: &str) -> impl Iterator<Item = String> + '_ {
+    iter::once(name.to_owned()).chain((2..).map(move |suffix| format!("{name}_{suffix}")))
+}
+
 fn merge_entries(
     target: &mut Map<String, Value>,
     defs: Map<String, Value>,
@@ -170,22 +175,15 @@ fn merge_entries(
     }
     // Every resource with a free URI is in `target` by now, so none of them loses its name here
     for (uri, resource) in unnamed {
-        let mut name = uri.clone();
-        let mut suffix = 2;
-        let is_embedded = loop {
+        for name in candidate_names(&uri) {
             match target.get(&name) {
-                None => break false,
-                Some(definition) if is_resource(definition, &uri, root_draft, resolver)? => {
-                    break true
+                None => {
+                    target.insert(name, resource);
+                    break;
                 }
-                Some(_) => {
-                    name = format!("{uri}_{suffix}");
-                    suffix += 1;
-                }
+                Some(definition) if is_resource(definition, &uri, root_draft, resolver)? => break,
+                Some(_) => {}
             }
-        };
-        if !is_embedded {
-            target.insert(name, resource);
         }
     }
     Ok(())
@@ -330,9 +328,13 @@ fn keep_anchor(obj: &mut Map<String, Value>, uri: &str, anchor: &str, draft: Dra
         .entry(definitions_keyword(draft))
         .or_insert_with(|| Value::Object(Map::new()));
     if let Value::Object(definitions) = definitions {
-        definitions
-            .entry(format!("{uri}{anchor}"))
-            .or_insert_with(|| json!({draft.id_keyword(): anchor, "allOf": [{"$ref": "#"}]}));
+        let name = candidate_names(&format!("{uri}{anchor}"))
+            .find(|name| !definitions.contains_key(name))
+            .expect("There is always a free name");
+        definitions.insert(
+            name,
+            json!({draft.id_keyword(): anchor, "allOf": [{"$ref": "#"}]}),
+        );
     }
 }
 
