@@ -2988,6 +2988,33 @@ struct UppercaseContentEncodingValidator;
 )]
 struct Base64JsonContentValidator;
 
+const DRAFT4_EXCLUSIVE_MINIMUM: &str = r#"{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/bounds","minimum":3,"exclusiveMinimum":true,"maximum":2.5}"#;
+
+#[jsonschema::validator(
+    schema = r#"{"$schema":"http://json-schema.org/draft-04/schema#","id":"https://example.com/bounds","minimum":3,"exclusiveMinimum":true,"maximum":2.5}"#
+)]
+struct Draft4ExclusiveMinimumValidator;
+
+#[test_case(2 ; "below minimum")]
+#[test_case(3 ; "at minimum and above maximum")]
+#[test_case(4 ; "above maximum")]
+fn test_draft4_exclusive_minimum_matches_runtime(instance: i64) {
+    let instance = serde_json::json!(instance);
+    let schema = serde_json::from_str(DRAFT4_EXCLUSIVE_MINIMUM).expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_validate_parity(
+        Draft4ExclusiveMinimumValidator::is_valid(&instance),
+        Draft4ExclusiveMinimumValidator::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        Draft4ExclusiveMinimumValidator::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+}
+
 // `"abcd"` decodes to bytes that are not UTF-8.
 #[test_case(serde_json::json!("abcd") ; "not_utf8")]
 #[test_case(serde_json::json!("!!") ; "not_base64")]
@@ -10120,6 +10147,18 @@ struct EvaluateNumbers;
 )]
 struct EvaluateDraft4Bounds;
 
+#[jsonschema::validator(
+    schema = r#"{"type": "number", "maximum": 1, "minimum": 1, "exclusiveMinimum": true, "exclusiveMaximum": false}"#,
+    draft = Draft4
+)]
+struct EvaluateDraft4ExclusiveMinimumOnly;
+
+#[jsonschema::validator(
+    schema = r#"{"items": {"maximum": 2, "exclusiveMaximum": true, "minimum": 1}, "dependencies": {"a": ["b"]}}"#,
+    draft = Draft4
+)]
+struct EvaluateDraft4ItemBounds;
+
 #[jsonschema::validator(schema = r#"{"enum": [1, 2, "a"], "const": 1}"#)]
 struct EvaluateValues;
 
@@ -10789,6 +10828,8 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateOnly::evaluate, serde_json::json!({"maxLength": 3, "minLength": 2, "type": "string"}), None, Draft::Draft202012 ; "evaluate_only")]
 #[test_case(EvaluateNumbers::evaluate, serde_json::json!({"exclusiveMaximum": 5, "minimum": 1, "multipleOf": 2}), None, Draft::Draft202012 ; "numbers")]
 #[test_case(EvaluateDraft4Bounds::evaluate, serde_json::json!({"maximum": 5, "exclusiveMaximum": true, "minimum": 1, "exclusiveMinimum": true}), None, Draft::Draft4 ; "draft4_bounds")]
+#[test_case(EvaluateDraft4ExclusiveMinimumOnly::evaluate, serde_json::json!({"type": "number", "maximum": 1, "minimum": 1, "exclusiveMinimum": true, "exclusiveMaximum": false}), None, Draft::Draft4 ; "draft4_exclusive_minimum_only")]
+#[test_case(EvaluateDraft4ItemBounds::evaluate, serde_json::json!({"items": {"maximum": 2, "exclusiveMaximum": true, "minimum": 1}, "dependencies": {"a": ["b"]}}), None, Draft::Draft4 ; "draft4_item_bounds")]
 #[test_case(EvaluateValues::evaluate, serde_json::json!({"enum": [1, 2, "a"], "const": 1}), None, Draft::Draft202012 ; "values")]
 #[test_case(EvaluateItemCounts::evaluate, serde_json::json!({"maxItems": 2, "minItems": 1, "uniqueItems": true}), None, Draft::Draft202012 ; "item_counts")]
 #[test_case(EvaluateUniqueItemsFalse::evaluate, serde_json::json!({"uniqueItems": false, "minItems": 1}), None, Draft::Draft202012 ; "unique_items_false")]

@@ -2592,8 +2592,9 @@ fn compile_without_cache<'a, F: Json>(
                     );
                     let validator: BoxedValidator<F> = Box::new(validator);
                     validators.push((Keyword::custom(keyword), validator));
-                } else if let Some((keyword, validator)) = keywords::get_for_draft(ctx, keyword)
-                    .and_then(|(keyword, f)| f(ctx, schema, value).map(|v| (keyword, v)))
+                } else if let Some((keyword, validator)) =
+                    keywords::get_for_draft(ctx, schema, keyword)
+                        .and_then(|(keyword, f)| f(ctx, schema, value).map(|v| (keyword, v)))
                 {
                     validators.push((keyword, validator.map_err(ValidationError::to_owned)?));
                 } else if !ctx.is_known_keyword(keyword) {

@@ -5940,6 +5940,76 @@ pub(crate) mod tests_util {
         }
     }
 
+    /// Asserts the errors and the output units that the keywords at the root of `schema` report:
+    /// the message of each failing keyword, or `None`, in the order of the units.
+    #[track_caller]
+    pub(crate) fn assert_keyword_outputs(
+        draft: crate::Draft,
+        schema: &Value,
+        instance: &Value,
+        expected: &[(&str, Option<&str>)],
+    ) {
+        const BASE: &str = "https://example.com/s.json";
+        let validator = crate::options()
+            .with_draft(draft)
+            .with_base_uri(BASE)
+            .build(schema)
+            .expect("Invalid schema");
+        let errors: Vec<ErrorLocations> = expected
+            .iter()
+            .filter_map(|(keyword, message)| {
+                Some((
+                    (*message)?.to_owned(),
+                    String::new(),
+                    format!("/{keyword}"),
+                    Some(format!("{BASE}#/{keyword}")),
+                ))
+            })
+            .collect();
+        let actual: Vec<ErrorLocations> = validator
+            .iter_errors(instance)
+            .map(|error| error_locations(&error))
+            .collect();
+        assert_eq!(actual, errors);
+        let first = validator.validate(instance).err();
+        assert_eq!(first.as_ref().map(error_locations), errors.first().cloned());
+        assert_eq!(validator.is_valid(instance), errors.is_empty());
+
+        let units: Vec<Value> = expected
+            .iter()
+            .map(|(keyword, message)| {
+                let mut unit = json!({
+                    "valid": message.is_none(),
+                    "evaluationPath": format!("/{keyword}"),
+                    "schemaLocation": format!("{BASE}#/{keyword}"),
+                    "instanceLocation": "",
+                });
+                if let Some(message) = message {
+                    unit["errors"] = json!({ *keyword: message });
+                }
+                unit
+            })
+            .collect();
+        let mut root = json!({
+            "valid": errors.is_empty(),
+            "evaluationPath": "",
+            "schemaLocation": format!("{BASE}#"),
+            "instanceLocation": "",
+            "details": units,
+        });
+        let evaluation = validator.evaluate(instance);
+        assert_eq!(
+            serde_json::to_value(evaluation.hierarchical()).expect("hierarchical output"),
+            root
+        );
+        root.as_object_mut().expect("an object").remove("details");
+        let details: Vec<Value> = std::iter::once(root).chain(units).collect();
+        assert_eq!(
+            serde_json::to_value(evaluation.list()).expect("list output"),
+            json!({"valid": errors.is_empty(), "details": details})
+        );
+    }
+
     #[track_caller]
     pub(crate) fn assert_locations(schema: &Value, instance: &Value, expected: &[&str]) {
         let validator = crate::validator_for(schema).unwrap();

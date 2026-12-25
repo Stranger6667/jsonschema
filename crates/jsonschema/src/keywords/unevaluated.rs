@@ -183,7 +183,7 @@ pub(crate) fn keyword<'a, F: Json>(
     if keyword != "$ref" && !ctx.supports_adjacent_validation() && parent.contains_key("$ref") {
         return None;
     }
-    get_for_draft(ctx, keyword).map(|_| value)
+    get_for_draft(ctx, parent, keyword).map(|_| value)
 }
 
 /// The reference keyword `keyword` of `parent` alone, which validates its target.

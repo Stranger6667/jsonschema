@@ -573,6 +573,7 @@ mod tests {
     use crate::tests_util;
     #[cfg(feature = "arbitrary-precision")]
     use crate::tests_util::parse_json;
+    use referencing::Draft;
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -606,6 +607,26 @@ mod tests {
     #[test_case(&json!({"exclusiveMaximum": -1.0}), &json!(7), "/exclusiveMaximum")]
     fn location(schema: &Value, instance: &Value, expected: &str) {
         tests_util::assert_schema_location(schema, instance, expected);
+    }
+
+    // In Draft 4 `exclusiveMinimum` and `exclusiveMaximum` are flags beside the limit. The pair has
+    // one result, at the flag when it is `true`.
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": true}"#, "2", &[("exclusiveMinimum", None)]; "above minimum")]
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": true}"#, "1", &[("exclusiveMinimum", Some("1 is less than or equal to the minimum of 1"))]; "at minimum")]
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": true}"#, "0", &[("exclusiveMinimum", Some("0 is less than or equal to the minimum of 1"))]; "below minimum")]
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": true}"#, r#""a""#, &[("exclusiveMinimum", None)]; "not a number")]
+    #[test_case(r#"{"maximum": 1, "exclusiveMaximum": true}"#, "0", &[("exclusiveMaximum", None)]; "below maximum")]
+    #[test_case(r#"{"maximum": 1, "exclusiveMaximum": true}"#, "1", &[("exclusiveMaximum", Some("1 is greater than or equal to the maximum of 1"))]; "at maximum")]
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": false}"#, "0", &[("minimum", Some("0 is less than the minimum of 1"))]; "false flag below minimum")]
+    #[test_case(r#"{"maximum": 1, "exclusiveMaximum": false}"#, "2", &[("maximum", Some("2 is greater than the maximum of 1"))]; "false flag above maximum")]
+    #[test_case(r#"{"minimum": 1, "exclusiveMinimum": true, "maximum": 5}"#, "6", &[("maximum", Some("6 is greater than the maximum of 5")), ("exclusiveMinimum", None)]; "one flag of two limits")]
+    fn draft4_flag_outputs(schema: &str, instance: &str, expected: &[(&str, Option<&str>)]) {
+        tests_util::assert_keyword_outputs(
+            Draft::Draft4,
+            &serde_json::from_str(schema).expect("valid JSON"),
+            &serde_json::from_str(instance).expect("valid JSON"),
+            expected,
+        );
     }
 
     // Tests for arbitrary-precision feature - valid cases

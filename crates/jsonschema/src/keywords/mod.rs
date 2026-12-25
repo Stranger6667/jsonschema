@@ -281,8 +281,10 @@ pub(crate) fn keyword_is_leaf(keyword: &Keyword) -> bool {
 
 pub(crate) fn get_for_draft<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
+    parent: &Map<String, Value>,
     keyword: &'a str,
 ) -> Option<(Keyword, CompileFunc<'a, F>)> {
+    let is_exclusive = |flag: &str| ctx.built_in_keyword(parent, flag) == Some(&Value::Bool(true));
     match (ctx.draft(), keyword) {
         // Keywords common to all drafts
         (_, "$ref") => Some((BuiltinKeyword::Ref.into(), ref_::compile_ref)),
@@ -363,13 +365,21 @@ pub(crate) fn get_for_draft<'a, F: Json>(
         (_, "uniqueItems") if ctx.has_vocabulary(&Vocabulary::Validation) => {
             Some((BuiltinKeyword::UniqueItems.into(), unique_items::compile))
         }
-        // Draft 4 specific
+        // Draft 4 specific; a limit's errors name the flag that makes it exclusive
         (Draft::Draft4, "maximum") => Some((
-            BuiltinKeyword::Maximum.into(),
+            if is_exclusive("exclusiveMaximum") {
+                BuiltinKeyword::ExclusiveMaximum.into()
+            } else {
+                BuiltinKeyword::Maximum.into()
+            },
             legacy::maximum_draft_4::compile,
         )),
         (Draft::Draft4, "minimum") => Some((
-            BuiltinKeyword::Minimum.into(),
+            if is_exclusive("exclusiveMinimum") {
+                BuiltinKeyword::ExclusiveMinimum.into()
+            } else {
+                BuiltinKeyword::Minimum.into()
+            },
             legacy::minimum_draft_4::compile,
         )),
         (Draft::Draft4, "type") => {

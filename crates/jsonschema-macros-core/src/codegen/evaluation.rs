@@ -65,13 +65,17 @@ const LEAF_KEYWORDS: [&str; 22] = [
 /// A keyword's unit that checks the instance alone.
 struct Unit {
     keyword: String,
-    /// Another keyword its errors are reported at.
-    alias: Option<&'static str>,
+    /// The Draft 4 limit it makes exclusive, which its check reads.
+    limit: Option<&'static str>,
+    /// `contentEncoding` or `contentMediaType` beside the other: one check covers both, and only
+    /// the one that decides it is reported.
+    paired_content: bool,
     /// Its annotation of an instance of the type it reads.
     annotation: Option<Value>,
     /// The annotation goes to numbers rather than strings.
     annotates_numbers: bool,
-    /// A schema of its keyword alone, checked directly when `evaluate` skips the errors run.
+    /// A schema of its keyword and its `limit` alone, checked directly when `evaluate` skips the
+    /// errors run.
     check: Option<LeafCheck>,
     /// Index of its generated check, which reports its errors without the errors run.
     direct: Option<usize>,
@@ -102,7 +106,8 @@ impl Unit {
     fn new(keyword: &str) -> Self {
         Unit {
             keyword: keyword.to_string(),
-            alias: None,
+            limit: None,
+            paired_content: false,
             annotation: None,
             annotates_numbers: false,
             check: None,
@@ -110,8 +115,13 @@ impl Unit {
         }
     }
 
-    fn with_alias(mut self, alias: &'static str) -> Self {
-        self.alias = Some(alias);
+    fn with_limit(mut self, limit: &'static str) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    fn with_paired_content(mut self) -> Self {
+        self.paired_content = true;
         self
     }
 
@@ -457,15 +467,12 @@ impl Tree {
                 .filter_map(|keyword| unit(ctx, keyword, keywords.get(*keyword)?, keywords))
                 .collect();
             for mut leaf in leaves {
-                if leaf.alias.is_none() {
-                    let value = keywords
-                        .get(&leaf.keyword)
-                        .expect("a leaf unit's keyword is in its schema");
+                if !leaf.paired_content {
+                    let checked = std::iter::once(leaf.keyword.as_str())
+                        .chain(leaf.limit)
+                        .map(|keyword| (keyword.to_string(), keywords[keyword].clone()));
                     leaf.check = Some(LeafCheck {
-                        schema: Value::Object(Map::from_iter([(
-                            leaf.keyword.clone(),
-                            value.clone(),
-                        )])),
+                        schema: Value::Object(checked.collect()),
                         draft: ctx.draft,
                         vocabularies: ctx.vocabularies.clone(),
                     });
@@ -1125,8 +1132,8 @@ pub(super) fn compile<E: ValueEmitter>(
             entry
         })
         .collect();
-    // Every unit's location is its keyword below its schema's; a leaf unit may also report the
-    // errors of other keywords and annotate strings, and a reference names its static target.
+    // Every unit's location is its keyword below its schema's; `contains` also reports the errors
+    // of its bounds, a leaf unit may annotate strings, and a reference names its static target.
     let units: Vec<Value> = tree
         .units
         .iter()
@@ -1146,11 +1153,9 @@ pub(super) fn compile<E: ValueEmitter>(
                 return entry;
             }
             let (keyword, aliases, strings) = match unit {
-                TreeUnit::Leaf(unit) => (
-                    unit.keyword.as_str(),
-                    unit.alias.map(|alias| vec![alias]).unwrap_or_default(),
-                    unit.annotation.as_ref(),
-                ),
+                TreeUnit::Leaf(unit) => {
+                    (unit.keyword.as_str(), Vec::new(), unit.annotation.as_ref())
+                }
                 // The errors run reports the count errors at the bound keywords.
                 TreeUnit::Contains { .. } => ("contains", vec!["minContains", "maxContains"], None),
                 TreeUnit::Properties { .. } => ("properties", Vec::new(), None),
@@ -1796,6 +1801,22 @@ impl Code<'_> {
             let __position = __e.position_below(__position, __path);
         };
         match &self.tree.units[index] {
+            // Reported with the `contentMediaType` unit, which follows it.
+            TreeUnit::Leaf(unit) if unit.paired_content && unit.keyword == "contentEncoding" => {
+                TokenStream::new()
+            }
+            TreeUnit::Leaf(unit) if unit.paired_content => {
+                let encoding = index - 1;
+                quote! {
+                    __units = __e.reported_content::<__J>(
+                        __units,
+                        #encoding,
+                        &instance,
+                        __path,
+                        __position,
+                    );
+                }
+            }
             TreeUnit::Leaf(unit) => {
                 let annotated = match (&unit.annotation, unit.annotates_numbers) {
                     (Some(_), false) => E::instance_is_string(),
@@ -2855,17 +2876,25 @@ fn unit<E: ValueEmitter>(
         return None;
     }
     let unit = Unit::new(keyword);
+    let is_true = |keyword: &str| keywords.get(keyword) == Some(&Value::Bool(true));
     match (ctx.draft, keyword) {
-        // Draft 4's boolean flags make a bound exclusive; the bound's unit reports their errors.
-        (Draft::Draft4, "exclusiveMinimum" | "exclusiveMaximum") => None,
-        (Draft::Draft4, "minimum") => Some(unit.with_alias("exclusiveMinimum")),
-        (Draft::Draft4, "maximum") => Some(unit.with_alias("exclusiveMaximum")),
+        // Draft 4's boolean flags make a limit exclusive; the pair is reported at a `true` flag.
+        (Draft::Draft4, "minimum") if is_true("exclusiveMinimum") => None,
+        (Draft::Draft4, "maximum") if is_true("exclusiveMaximum") => None,
+        (Draft::Draft4, "exclusiveMinimum" | "exclusiveMaximum") => {
+            let limit = if keyword == "exclusiveMinimum" {
+                "minimum"
+            } else {
+                "maximum"
+            };
+            (is_true(keyword) && keywords.contains_key(limit)).then(|| unit.with_limit(limit))
+        }
         (_, "uniqueItems") if value == &Value::Bool(false) => None,
         // With format validation on, the runtime gives an ignored unknown format no unit.
         (_, "format") if ctx.validates_formats() && !format_emits_assertion(ctx, value) => None,
         (_, "format") => Some(unit.annotating(value, reads_numbers(ctx, value))),
         // Draft 7 asserts content: the runtime skips an unsupported media type or encoding, and
-        // reports both keywords in the unit of a supported media type.
+        // checks a supported media type on the decoded content.
         (Draft::Draft7, "contentMediaType")
             if !checks_media_type(ctx, value)
                 || keywords
@@ -2874,16 +2903,16 @@ fn unit<E: ValueEmitter>(
         {
             None
         }
-        (Draft::Draft7, "contentEncoding")
-            if !checks_encoding(ctx, value)
-                || keywords
-                    .get("contentMediaType")
-                    .is_some_and(|media_type| checks_media_type(ctx, media_type)) =>
-        {
-            None
-        }
+        (Draft::Draft7, "contentEncoding") if !checks_encoding(ctx, value) => None,
         (Draft::Draft7, "contentMediaType") if keywords.contains_key("contentEncoding") => {
-            Some(unit.with_alias("contentEncoding"))
+            Some(unit.with_paired_content())
+        }
+        (Draft::Draft7, "contentEncoding")
+            if keywords
+                .get("contentMediaType")
+                .is_some_and(|media_type| checks_media_type(ctx, media_type)) =>
+        {
+            Some(unit.with_paired_content())
         }
         (Draft::Draft7, _) => Some(unit),
         (_, "contentSchema") if !keywords.contains_key("contentMediaType") => None,

@@ -120,6 +120,8 @@
 #### Errors
 
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.
+- Absolute keyword location and `evaluate` output of errors from a Draft 4 boolean `exclusiveMinimum` or `exclusiveMaximum` naming the limit beside it.
+- Absolute keyword location and `evaluate` output of `contentEncoding` errors naming `contentMediaType` in Draft 7 schemas with both.
 - Empty property names dropped, and names such as `01` or `+1` listed as array indices, in `instance_path`, `schema_path` and `evaluation_path` of `ValidationError` and in the schema path passed to custom keywords.
 - Wrong or missing `__cause__` on custom keyword errors that follow a failed `anyOf` or `oneOf`, or are listed in the `context` of another error.
 - Reads of freed memory, or missing errors for values of an unsupported type, when a custom keyword, format or `Enum` value switches greenlets.

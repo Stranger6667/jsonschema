@@ -3138,6 +3138,25 @@ pub mod generated {
             self.leaf(units, unit, errors, annotated, position)
         }
 
+        /// `units` with one node added for the `contentEncoding` unit at `encoding` and the
+        /// `contentMediaType` unit after it: the former when the content cannot be decoded.
+        #[must_use]
+        pub fn reported_content<F: Json>(
+            &mut self,
+            units: ChildList,
+            encoding: usize,
+            instance: &F::Node<'_>,
+            location: &LazyLocation,
+            position: InstancePosition,
+        ) -> ChildList {
+            let errors = self.unit_errors::<F>(encoding, instance, location);
+            if errors.is_empty() {
+                self.reported::<F>(units, encoding + 1, instance, location, false, position)
+            } else {
+                self.leaf(units, encoding, errors, false, position)
+            }
+        }
+
         /// `units` with the node of the unit at `unit`, over `children`, added.
         #[cfg_attr(debug_assertions, inline)]
         #[must_use]
