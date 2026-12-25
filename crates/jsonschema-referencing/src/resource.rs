@@ -2,7 +2,10 @@ use std::borrow::Cow;
 
 use serde_json::Value;
 
-use crate::{pointer::parse_index, Draft, Error, Resolved, Resolver, Segments};
+use crate::{
+    pointer::parse_index, registry::declared_meta_schema, Draft, Error, Resolved, Resolver,
+    Segments,
+};
 
 /// An owned document with a concrete interpretation under a JSON Schema specification.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,6 +100,7 @@ impl<'r> ResourceRef<'r> {
         // schema is reached from the root.
         let mut draft = self.draft;
         let mut segments = Segments::new();
+        let mut in_subschema = true;
         let original_pointer = pointer;
         let pointer = &pointer[1..];
         let pointer = if pointer.contains('%') {
@@ -120,7 +124,7 @@ impl<'r> ResourceRef<'r> {
                 } else {
                     return Err(Error::pointer_to_nowhere(original_pointer));
                 }
-                segments.push(idx);
+                segments.push(idx, contents);
             } else {
                 let segment = unescape_segment(segment);
                 if let Some(next) = contents.get(segment.as_ref()) {
@@ -128,9 +132,10 @@ impl<'r> ResourceRef<'r> {
                 } else {
                     return Err(Error::pointer_to_nowhere(original_pointer));
                 }
-                segments.push(segment);
+                segments.push(segment, contents);
             }
-            if draft.is_subschema(&segments) {
+            in_subschema = draft.is_subschema(&segments);
+            if in_subschema {
                 let own = resolver.detect_draft(draft, contents);
                 let new_resolver = resolver.in_subresource(ResourceRef::new(contents, own))?;
                 // Keyword positions count from the innermost resource or `$schema`, in its draft.
@@ -141,8 +146,25 @@ impl<'r> ResourceRef<'r> {
                 draft = own;
             }
         }
+        if !in_subschema {
+            draft =
+                draft_outside_keywords(&segments, |schema| resolver.detect_draft(draft, schema))
+                    .unwrap_or(draft);
+        }
         Ok(Resolved::new(contents, resolver, draft))
     }
+}
+
+/// The draft declared for the value at `segments`, where no keyword leads: that of the innermost
+/// `$schema` on the way, when its keywords lead on to the value.
+#[cold]
+pub(crate) fn draft_outside_keywords(
+    segments: &Segments,
+    detect: impl Fn(&Value) -> Draft,
+) -> Option<Draft> {
+    let (schema, below) = segments.split_at_last(|value| declared_meta_schema(value).is_some())?;
+    let draft = detect(schema);
+    draft.is_subschema(&below).then_some(draft)
 }
 
 /// Unescape JSON Pointer path segments by converting `~1` to `/` and `~0` to `~`.

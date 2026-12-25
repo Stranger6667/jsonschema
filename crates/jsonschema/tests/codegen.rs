@@ -800,6 +800,7 @@ const SUBSCHEMA_IN_DRAFT_7_BESIDE_REF: &str = r##"{"properties":{"a":{"$schema":
 const EMBEDDED_RESOURCE_IN_DRAFT_7: &str = r#"{"properties":{"a":{"$id":"http://example.com/a","$schema":"http://json-schema.org/draft-07/schema#","dependentRequired":{"x":["y"]},"minimum":2}}}"#;
 const EMBEDDED_RESOURCE_IN_DRAFT_4: &str = r#"{"properties":{"a":{"$id":"http://example.com/a","$schema":"http://json-schema.org/draft-04/schema#","type":"integer"}}}"#;
 const SUBSCHEMA_IN_DRAFT_4_BELOW_REF_TARGET: &str = r##"{"$ref":"#a","$defs":{"a":{"$anchor":"a","properties":{"b":{"$schema":"http://json-schema.org/draft-04/schema#","type":"integer"}}}}}"##;
+const TARGET_IN_DRAFT_4_UNDER_UNKNOWN_KEYWORD: &str = r##"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"a":{"$ref":"#/x/a"},"b":{"$ref":"#/x/a/definitions/b"}},"x":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","minimum":0,"exclusiveMinimum":true,"definitions":{"b":{"type":"integer"}}}}}"##;
 const SUBSCHEMA_WITH_META_SCHEMA: &str =
     r#"{"properties":{"a":{"$schema":"json-schema:///meta/no-validation","minimum":5}}}"#;
 const EMBEDDED_RESOURCE_WITH_META_SCHEMA: &str = r#"{"properties":{"a":{"$id":"http://example.com/a","$schema":"json-schema:///meta/no-validation","minimum":5}}}"#;
@@ -854,6 +855,11 @@ struct EmbeddedResourceInDraft4;
     schema = r##"{"$ref":"#a","$defs":{"a":{"$anchor":"a","properties":{"b":{"$schema":"http://json-schema.org/draft-04/schema#","type":"integer"}}}}}"##
 )]
 struct SubschemaInDraft4BelowRefTarget;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"http://json-schema.org/draft-07/schema#","properties":{"a":{"$ref":"#/x/a"},"b":{"$ref":"#/x/a/definitions/b"}},"x":{"a":{"$schema":"http://json-schema.org/draft-04/schema#","minimum":0,"exclusiveMinimum":true,"definitions":{"b":{"type":"integer"}}}}}"##
+)]
+struct TargetInDraft4UnderUnknownKeyword;
 
 #[jsonschema::validator(
     schema = r##"{"anyOf":[{"$ref":"https://example.com/openapi.json#pet"},{"$ref":"https://example.com/api/openapi#/components/schemas/Name"}]}"##,
@@ -1535,6 +1541,8 @@ struct UnevaluatedItemsBeside201909Branch;
 #[test_case(EmbeddedResourceInDraft7::is_valid, EmbeddedResourceInDraft7::validate, EmbeddedResourceInDraft7::iter_errors, EmbeddedResourceInDraft7::evaluate, EMBEDDED_RESOURCE_IN_DRAFT_7, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "draft7_resource_error")]
 #[test_case(EmbeddedResourceInDraft4::is_valid, EmbeddedResourceInDraft4::validate, EmbeddedResourceInDraft4::iter_errors, EmbeddedResourceInDraft4::evaluate, EMBEDDED_RESOURCE_IN_DRAFT_4, referencing::Draft::Draft202012, serde_json::json!({"a": 1.0}) ; "draft4_resource_float")]
 #[test_case(SubschemaInDraft4BelowRefTarget::is_valid, SubschemaInDraft4BelowRefTarget::validate, SubschemaInDraft4BelowRefTarget::iter_errors, SubschemaInDraft4BelowRefTarget::evaluate, SUBSCHEMA_IN_DRAFT_4_BELOW_REF_TARGET, referencing::Draft::Draft202012, serde_json::json!({"b": 1.0}) ; "draft4_subschema_below_ref_target")]
+#[test_case(TargetInDraft4UnderUnknownKeyword::is_valid, TargetInDraft4UnderUnknownKeyword::validate, TargetInDraft4UnderUnknownKeyword::iter_errors, TargetInDraft4UnderUnknownKeyword::evaluate, TARGET_IN_DRAFT_4_UNDER_UNKNOWN_KEYWORD, referencing::Draft::Draft7, serde_json::json!({"a": 0, "b": 1.0}) ; "draft4_target_under_unknown_keyword")]
+#[test_case(TargetInDraft4UnderUnknownKeyword::is_valid, TargetInDraft4UnderUnknownKeyword::validate, TargetInDraft4UnderUnknownKeyword::iter_errors, TargetInDraft4UnderUnknownKeyword::evaluate, TARGET_IN_DRAFT_4_UNDER_UNKNOWN_KEYWORD, referencing::Draft::Draft7, serde_json::json!({"a": 1, "b": 1}) ; "draft4_target_under_unknown_keyword_valid")]
 #[test_case(SubschemaWithMetaSchema::is_valid, SubschemaWithMetaSchema::validate, SubschemaWithMetaSchema::iter_errors, SubschemaWithMetaSchema::evaluate, SUBSCHEMA_WITH_META_SCHEMA, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "meta_schema_subschema")]
 #[test_case(EmbeddedResourceWithMetaSchema::is_valid, EmbeddedResourceWithMetaSchema::validate, EmbeddedResourceWithMetaSchema::iter_errors, EmbeddedResourceWithMetaSchema::evaluate, EMBEDDED_RESOURCE_WITH_META_SCHEMA, referencing::Draft::Draft202012, serde_json::json!({"a": 1}) ; "meta_schema_resource")]
 #[test_case(SubschemaWithMetaSchemaThroughRef::is_valid, SubschemaWithMetaSchemaThroughRef::validate, SubschemaWithMetaSchemaThroughRef::iter_errors, SubschemaWithMetaSchemaThroughRef::evaluate, SUBSCHEMA_WITH_META_SCHEMA_THROUGH_REF, referencing::Draft::Draft202012, serde_json::json!({"inline": 1}) ; "meta_schema_subschema_inline_beside_refs")]

@@ -6078,6 +6078,13 @@ mod tests {
     // Draft 4 names a resource with `id`, so the pointer enters it and its `$ref`s resolve there.
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$schema": DRAFT4, "id": "https://example.com/x", "properties": {"n": {"$ref": "#/definitions/y"}}, "definitions": {"y": {"type": "integer"}}}}}), &json!({"a": {"n": 1.0}}), false ; "draft 4 id through ref")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/definitions/y"}}, "$defs": {"x": {"$schema": DRAFT4, "definitions": {"y": {"id": "https://example.com/y", "properties": {"n": {"$ref": "#/definitions/z"}}, "definitions": {"z": {"type": "integer"}}}}}}}), &json!({"a": {"n": 1.0}}), false ; "draft 4 id below a draft 4 subschema through ref")]
+    // Where no keyword leads, `$schema` counts for what keywords lead to from it.
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &json!({"a": 0}), false ; "under an unknown keyword")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/y/0/a"}}, "x": {"y": [{"a": {"$schema": DRAFT4, "type": "integer"}}]}}), &json!({"a": 1.0}), false ; "deep under an unknown keyword")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/y/a"}}, "$defs": {"x": {"$schema": DRAFT7, "y": {"a": {"$schema": DRAFT4, "type": "integer"}}}}}), &json!({"a": 1.0}), false ; "under an unknown keyword of another draft")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": DRAFT4, "allOf": [{"$ref": "#/x/a/definitions/b"}], "definitions": {"b": {"type": "integer"}}}}}), &json!({"a": 1.0}), false ; "child through ref under an unknown keyword")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a/properties/b"}}, "x": {"a": {"$schema": DRAFT4, "properties": {"b": {"$schema": DRAFT202012, "type": "integer"}}}}}), &json!({"a": 1.0}), true ; "innermost of two under an unknown keyword")]
+    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"$schema": DRAFT4, "a": {"type": "integer"}}}), &json!({"a": 1.0}), true ; "sibling of schemas under an unknown keyword")]
     fn nested_schema_draft_through_ref(schema: &Value, instance: &Value, expected: bool) {
         let validator = validator_for(schema).expect("Should build validator");
         assert_eq!(validator.is_valid(instance), expected);
@@ -6093,6 +6100,7 @@ mod tests {
     #[test_case(&json!({"properties": {"a": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom inline")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom through ref")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom child through ref")]
+    #[test_case(&json!({"$schema": DRAFT7, "properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom through ref under an unknown keyword")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT201909, "allOf": [{"minimum": 5}]}}}), false ; "standard under custom inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT202012, "allOf": [{"minimum": 5}]}}}), false ; "standard of the same draft under custom inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "$ref": "#/$defs/x", "$defs": {"x": {"properties": {"a": {"$schema": DRAFT202012, "minimum": 5}}}}}), false ; "standard of the same draft under custom below ref")]
@@ -8682,12 +8690,19 @@ mod tests {
                 "https://example.com/draft4.json" => Ok(json!({
                     "x-schemas": {"Positive": {"minimum": 0, "exclusiveMinimum": true}}
                 })),
+                "https://example.com/mixed.json" => Ok(json!({
+                    "$schema": DRAFT7,
+                    "x-schemas": {"Positive": {
+                        "$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true
+                    }}
+                })),
                 _ => Err(format!("No resource at {uri}").into()),
             }
         }
     }
 
     #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1, "name": "Alice"}), &json!({"id": "1"}) ; "location no keyword leads to")]
+    #[test_case("https://example.com/mixed.json", "/x-schemas/Positive", &json!(1), &json!(0) ; "schema in another draft at a location no keyword leads to")]
     #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1}), &json!({"id": 1, "name": 1}) ; "absolute reference to another resource")]
     #[test_case("https://example.com/api.json", "/paths/~1users~1{id}/schema", &json!({"id": 1}), &json!({}) ; "templated path with a local reference")]
     #[test_case("https://example.com/common.json", "/$defs/Id", &json!(1), &json!("1") ; "keyword location")]
@@ -9184,6 +9199,7 @@ mod tests {
 
     #[test_case(|subschema| json!({"unevaluatedProperties": false, "allOf": [subschema]}); "in a branch")]
     #[test_case(|subschema| json!({"unevaluatedProperties": false, "$ref": "#/$defs/a", "$defs": {"a": subschema}}); "behind a reference")]
+    #[test_case(|subschema| json!({"unevaluatedProperties": false, "$ref": "#/x/a", "x": {"a": subschema}}); "behind a reference under an unknown keyword")]
     #[test_case(|subschema| json!({"unevaluatedProperties": false, "if": subschema}); "in a condition")]
     fn unevaluated_properties_read_the_draft_of_a_custom_meta_schema(place: fn(Value) -> Value) {
         // `properties` beside `$ref` does not count in Draft 7
@@ -9203,6 +9219,7 @@ mod tests {
     }
 
     #[test_case(|subschema| json!({"unevaluatedItems": false, "allOf": [subschema]}); "in a branch")]
+    #[test_case(|subschema| json!({"unevaluatedItems": false, "$ref": "#/x/a", "x": {"a": subschema}}); "behind a reference under an unknown keyword")]
     #[test_case(|subschema| json!({"unevaluatedItems": false, "if": subschema}); "in a condition")]
     fn unevaluated_items_read_the_draft_of_a_custom_meta_schema(place: fn(Value) -> Value) {
         // Before Draft 2020-12, an array in `items` covers only the items it lists

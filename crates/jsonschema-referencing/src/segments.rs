@@ -1,19 +1,40 @@
 use std::borrow::Cow;
 
+use serde_json::Value;
+
 /// JSON Pointer segments walked since the last subresource boundary.
-pub(crate) struct Segments<'a>(Vec<Segment<'a>>);
+pub(crate) struct Segments<'a>(Vec<Step<'a>>);
+
+#[derive(Clone)]
+struct Step<'a> {
+    segment: Segment<'a>,
+    /// What the segment leads to.
+    value: &'a Value,
+}
 
 impl<'a> Segments<'a> {
     pub(crate) fn new() -> Self {
         Self(Vec::new())
     }
 
-    pub(crate) fn push(&mut self, segment: impl Into<Segment<'a>>) {
-        self.0.push(segment.into());
+    pub(crate) fn push(&mut self, segment: impl Into<Segment<'a>>, value: &'a Value) {
+        self.0.push(Step {
+            segment: segment.into(),
+            value,
+        });
     }
 
     pub(crate) fn iter(&self) -> impl Iterator<Item = &Segment<'a>> {
-        self.0.iter()
+        self.0.iter().map(|step| &step.segment)
+    }
+
+    /// The last value `matches` accepts, with the segments after it.
+    pub(crate) fn split_at_last(
+        &self,
+        matches: impl Fn(&Value) -> bool,
+    ) -> Option<(&'a Value, Self)> {
+        let index = self.0.iter().rposition(|step| matches(step.value))?;
+        Some((self.0[index].value, Self(self.0[index + 1..].to_vec())))
     }
 }
 

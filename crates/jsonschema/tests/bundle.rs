@@ -2272,6 +2272,27 @@ fn test_bundle_keeps_the_draft_of_a_subschema_with_an_identifier() {
     assert_bundle_parity(&root, &resources, &[json!([1])], &[json!(["a"])]);
 }
 
+// Draft 7 has no `prefixItems`, so only the draft of the target leads to the reference
+#[test]
+fn test_bundle_reads_a_target_under_a_keyword_without_subschemas_in_its_own_draft() {
+    let root = json!({
+        "$schema": DRAFT_7,
+        "allOf": [{"$ref": "#/components/total"}],
+        "components": {
+            "total": {"$schema": DRAFT_202012, "prefixItems": [{"$ref": COUNT_URI}]}
+        }
+    });
+    let count = json!({"$schema": DRAFT_7, "$id": COUNT_URI, "type": "integer"});
+    let resources = [(COUNT_URI, count.clone())];
+
+    let bundled = try_bundle_with_resources(&root, &resources).expect("bundle failed");
+
+    let mut expected = root.clone();
+    expected["definitions"] = json!({COUNT_URI: count});
+    assert_eq!(bundled, expected);
+    assert_bundle_parity(&root, &resources, &[json!([1])], &[json!(["a"])]);
+}
+
 const SIZE_URI: &str = "https://example.com/schemas/size";
 const RECORD_URI: &str = "https://example.com/schemas/record";
 const BASE_URI: &str = "https://example.com/schemas/root";

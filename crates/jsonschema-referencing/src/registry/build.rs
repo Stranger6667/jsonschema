@@ -19,8 +19,8 @@ use crate::{
     meta::{bundled_meta_schema_draft, metas_for_draft, META_SCHEMAS_ALL},
     path::JsonPointerSegment,
     pointer::{parse_index, pointer, ParsedPointer, ParsedPointerSegment},
-    resource::unescape_segment,
-    segments::Segments,
+    resource::{draft_outside_keywords, unescape_segment},
+    segments::{Segment, Segments},
     spec::{
         self,
         openapi::{self, Untracked},
@@ -851,7 +851,7 @@ pub(super) fn meta_schema_uri(declared: &str) -> Option<Uri<String>> {
     Some(uri)
 }
 
-pub(super) fn declared_meta_schema(schema: &Value) -> Option<&str> {
+pub(crate) fn declared_meta_schema(schema: &Value) -> Option<&str> {
     schema.get("$schema").and_then(Value::as_str)
 }
 
@@ -2710,7 +2710,7 @@ fn record_local_ref_visit<'a>(
 }
 
 /// Find the target of a JSON Pointer with the base URI and draft `Resolver::lookup` gives it: an
-/// `$id` or `$schema` counts only in a subschema.
+/// `$id` counts only in a subschema, a `$schema` also for what its keywords lead to.
 fn resolve_deferred_target<'a>(
     document_root_uri: &Arc<Uri<String>>,
     document_root: &'a Value,
@@ -2763,26 +2763,24 @@ fn follow_pointer<'a>(
         mut contents,
     } = start;
     let mut segments = Segments::new();
+    let mut in_subschema = true;
     for token in rest.into_iter().flat_map(|rest| rest.split('/')) {
         let token = unescape_segment(token);
-        let next = match contents {
-            Value::Object(object) => {
-                let next = object.get(&*token);
-                segments.push(token);
-                next
+        let step: Option<(Segment, _)> = match contents {
+            Value::Object(object) => object.get(&*token).map(|next| (token.into(), next)),
+            Value::Array(items) => {
+                parse_index(&token).and_then(|index| Some((index.into(), items.get(index)?)))
             }
-            Value::Array(items) => parse_index(&token).and_then(|index| {
-                segments.push(index);
-                items.get(index)
-            }),
             _ => None,
         };
-        let Some(next) = next else {
+        let Some((segment, next)) = step else {
             return Ok(None);
         };
         contents = next;
+        segments.push(segment, contents);
         enclosing_base = Arc::clone(&base);
-        if draft.is_subschema(&segments) {
+        in_subschema = draft.is_subschema(&segments);
+        if in_subschema {
             let own = drafts.detect(draft, contents);
             let own_base = enter_id(&base, own, contents, resolution_cache)?;
             // Keyword positions count from the innermost resource or `$schema`, in its draft.
@@ -2792,6 +2790,10 @@ fn follow_pointer<'a>(
             base = own_base;
             draft = own;
         }
+    }
+    if !in_subschema {
+        draft = draft_outside_keywords(&segments, |schema| drafts.detect(draft, schema))
+            .unwrap_or(draft);
     }
 
     Ok(Some(DeferredTarget {
@@ -3486,13 +3488,17 @@ mod tests {
         assert_eq!(owned, expected);
     }
 
-    // `$id` and `$schema` count only where a keyword leads to a schema
+    // `$id` counts only where a keyword leads to a schema, `$schema` also for what its keywords
+    // lead to
     #[test_case(json!({"components": {"$id": "nested/", "a": {"$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "id under an unknown keyword")]
     #[test_case(json!({"$defs": {"$id": "nested/", "a": {"$ref": "remote.json"}}}), "#/$defs/a", "http://a/remote.json"; "id among definitions")]
     #[test_case(json!({"properties": {"p": {"$id": "nested/", "parts": {"$id": "deeper/", "a": {"$ref": "remote.json"}}}}}), "#/properties/p/parts/a", "http://a/nested/remote.json"; "id under an unknown keyword of an embedded resource")]
     #[test_case(json!({"components": {"$id": "nested/", "a": {"$id": "own/", "$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "id of the target under an unknown keyword")]
     #[test_case(json!({"$defs": {"a": {"$id": "own/", "$ref": "remote.json"}}}), "#/$defs/a", "http://a/own/remote.json"; "id of the target among definitions")]
     #[test_case(json!({"components": {"$schema": "http://json-schema.org/draft-04/schema#", "a": {"id": "nested/", "allOf": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://a/remote.json"; "draft under an unknown keyword")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "components": {"a": {"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"$ref": "remote.json"}]}}}), "#/components/a", "http://a/remote.json"; "draft of the target under an unknown keyword")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "components": [{"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"a": {"prefixItems": [{"$ref": "remote.json"}]}}}]}), "#/components/0/$defs/a", "http://a/remote.json"; "draft around the target under an unknown keyword")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"p": {"$id": "nested/", "parts": {"a": {"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"$ref": "remote.json"}]}}}}}), "#/definitions/p/parts/a", "http://a/nested/remote.json"; "draft of the target under an unknown keyword of an embedded resource")]
     #[test_case(json!({"openapi": "3.1.0", "components": {"$id": "nested/", "schemas": {"a": {"$ref": "remote.json"}}}}), "#/components/schemas/a", "http://a/remote.json"; "id outside of Open API schema objects")]
     #[test_case(json!({"components": {"a": {"$id": "urn:example:own", "$ref": "remote.json"}}}), "#/components/a", "http://a/remote.json"; "URN of the target under an unknown keyword")]
     #[test_case(json!({"$id": "http://b/dir/root.json", "components": {"a": {"$ref": "remote.json"}}}), "#/components/a", "http://b/dir/remote.json"; "absolute id of the document")]
