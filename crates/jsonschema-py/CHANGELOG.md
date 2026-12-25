@@ -54,6 +54,7 @@
 - `dereference` failing when the base URI is a URN and a referenced schema has a relative `$id`.
 - `$ref` failing to build when several references point into one retrieved document and a target outside schema keywords contains the `$anchor` or `$id` that one of them names.
 - `CanonicalSchema.subtract()` between two drafts misreading a `format` they check differently, such as `hostname`.
+- `$ref` failing to build when its target is outside schema keywords and contains the `$anchor` or `$id` that a reference in it names.
 - `$ref` to an anchor such as `#name` before Draft 2019-09 resolving to a schema that has a `$ref` beside its `id` or `$id`, when another schema has the same anchor.
 - `dereference` making a `$dynamicRef` or `$recursiveRef` in a referenced schema lead to another schema, or to none.
 - `dereference` making a circular `$ref`, a `$dynamicRef` or a `$recursiveRef` lead to another schema when a referenced schema has an anchor.

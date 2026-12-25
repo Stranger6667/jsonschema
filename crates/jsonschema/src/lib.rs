@@ -10706,6 +10706,92 @@ mod async_tests {
         }
     }
 
+    // What the target of a reference identifies is found, whatever leads to the target
+    #[test_case(json!({"$ref": "https://example.com/document.json#/x/local"}); "local reference in another document")]
+    #[test_case(json!({"allOf": [{"$ref": "https://example.com/document.json#/x/a"}, {"$ref": "https://example.com/document.json#/x/b"}]}); "two references into another document")]
+    #[test_case(json!({"$ref": "https://example.com/document.json#/x/id"}); "id of an embedded resource")]
+    #[test_case(json!({"$ref": "https://example.com/document.json#/x/ignored"}); "anchor in an ignored branch")]
+    #[test_case(json!({"$ref": "https://example.com/document.json#/x/dynamic"}); "dynamic anchor")]
+    #[test_case(json!({"$ref": "https://example.com/document.json#/$defs/embedded"}); "local reference in a resource embedded in another document")]
+    #[test_case(json!({"$ref": "https://example.com/document.json#/$defs/embedded/x/b"}); "target inside a resource embedded in another document")]
+    #[test_case(json!({"$ref": "#/x/a", "x": {"a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}}}}); "local reference in the schema")]
+    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/x/a"}], "x": {"a": {"allOf": [{"$ref": "#a"}, {"$id": "#a", "type": "integer"}]}}}); "local reference in a draft 7 schema")]
+    #[test_case(json!({"$ref": "#/x/a", "x": {"a": {"$ref": "#a", "then": {"$anchor": "a", "$ref": "https://example.com/integer.json"}}}}); "anchor in an ignored branch of the schema")]
+    #[test_case(json!({"allOf": [{"$id": "https://example.com/embedded.json", "$ref": "#/x/a", "x": {"a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}}}}]}); "local reference in an embedded resource")]
+    #[tokio::test]
+    async fn test_what_reference_targets_identify(schema: Value) {
+        let documents = HashMap::from([
+            (
+                "https://example.com/document.json".to_string(),
+                json!({
+                    "$id": "https://example.com/own/document.json",
+                    "$defs": {
+                        "embedded": {
+                            "$id": "https://example.com/embedded.json",
+                            "$ref": "#/x/a",
+                            "x": {
+                                "a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}},
+                                "b": {"$ref": "#/x/c"},
+                                "c": {"$ref": "#c", "$defs": {"c": {"$anchor": "c", "type": "integer"}}}
+                            }
+                        }
+                    },
+                    "x": {
+                        "local": {"$ref": "#/x/a"},
+                        "a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}},
+                        "b": {"$ref": "#b", "$defs": {"b": {"$anchor": "b", "type": "integer"}}},
+                        "id": {
+                            "$ref": "https://example.com/id.json",
+                            "$defs": {"id": {"$id": "https://example.com/id.json", "type": "integer"}}
+                        },
+                        "ignored": {"$ref": "#then", "then": {"$anchor": "then", "$ref": "../integer.json"}},
+                        "dynamic": {
+                            "$dynamicRef": "#dynamic",
+                            "$defs": {"dynamic": {"$dynamicAnchor": "dynamic", "type": "integer"}}
+                        }
+                    }
+                }),
+            ),
+            (
+                "https://example.com/integer.json".to_string(),
+                json!({"type": "integer"}),
+            ),
+        ]);
+        let registry = Registry::new()
+            .extend(documents.clone())
+            .expect("Should accept the resources")
+            .prepare()
+            .expect("Should create registry");
+        let retriever = TestRetriever { schemas: documents };
+        let missing = TestRetriever {
+            schemas: HashMap::new(),
+        };
+
+        let validators = [
+            crate::options()
+                .with_retriever(retriever.clone())
+                .build(&schema),
+            crate::async_options()
+                .with_retriever(retriever)
+                .build(&schema)
+                .await,
+            crate::options()
+                .with_registry(&registry)
+                .with_retriever(missing.clone())
+                .build(&schema),
+            crate::async_options()
+                .with_registry(&registry)
+                .with_retriever(missing)
+                .build(&schema)
+                .await,
+        ];
+        for validator in validators {
+            let validator = validator.expect("Should build validator");
+            assert!(validator.is_valid(&json!(1)));
+            assert!(!validator.is_valid(&json!("string")));
+        }
+    }
+
     #[tokio::test]
     async fn test_async_meta_schema_formats_follow_the_build() {
         let schema = json!({"definitions": {"x": {"pattern": "["}}});

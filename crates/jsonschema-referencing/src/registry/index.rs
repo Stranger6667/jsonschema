@@ -7,7 +7,8 @@ use fluent_uri::Uri;
 use serde_json::Value;
 
 use crate::{
-    anchor::Anchor, draft::Draft, pointer::ParsedPointer, small_map::SmallMap, ResourceRef,
+    anchor::Anchor, draft::Draft, pointer::ParsedPointer, small_map::SmallMap, Registry,
+    ResourceRef,
 };
 
 use super::build::{schema_ptr, StoredResource};
@@ -37,7 +38,38 @@ fn is_beside_overriding_ref(contents: &Value, draft: Draft) -> bool {
     matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7) && contents.get("$ref").is_some()
 }
 
+/// What to do with the entries that already have the names of a schema being indexed.
+#[derive(Clone, Copy)]
+pub(super) enum Existing<'b> {
+    Replace,
+    /// Keep them, and those of the registry being extended. Only a reference leads to the schema,
+    /// and keywords lead to the others.
+    Keep(Option<&'b Registry<'b>>),
+}
+
 impl<'a> Index<'a> {
+    pub(super) fn keeps_resource(&self, existing: Existing<'_>, uri: &Uri<String>) -> bool {
+        match existing {
+            Existing::Replace => false,
+            Existing::Keep(baseline) => {
+                self.resources.get(uri).is_some()
+                    || baseline.is_some_and(|baseline| baseline.resource_by_uri(uri).is_some())
+            }
+        }
+    }
+
+    /// The registry being extended, when its anchors at `uri` stay.
+    fn baseline_keeping_anchors<'b>(
+        &self,
+        existing: Existing<'b>,
+        uri: &Uri<String>,
+    ) -> Option<&'b Registry<'b>> {
+        match existing {
+            Existing::Replace => None,
+            Existing::Keep(baseline) => baseline.filter(|_| self.resources.get(uri).is_none()),
+        }
+    }
+
     /// Register a document: its resource entry and the anchors on its root object.
     pub(super) fn register_document(
         &mut self,
@@ -46,7 +78,13 @@ impl<'a> Index<'a> {
     ) {
         self.insert_document(key, document);
         if let Some(contents) = document.borrowed_contents() {
-            self.register_borrowed_subresource(key, document.draft(), false, contents);
+            self.register_borrowed_subresource(
+                key,
+                document.draft(),
+                false,
+                contents,
+                Existing::Replace,
+            );
         } else {
             let pointer = ParsedPointer::default();
             self.register_owned_subresource(
@@ -56,6 +94,7 @@ impl<'a> Index<'a> {
                 document.draft(),
                 false,
                 document.contents(),
+                Existing::Replace,
             );
         }
     }
@@ -99,6 +138,7 @@ impl<'a> Index<'a> {
         draft: Draft,
         has_id: bool,
         contents: &'a Value,
+        existing: Existing<'_>,
     ) {
         if has_id && !self.is_anchor_in_known_resource(key, draft, contents) {
             self.resources.insert(
@@ -109,9 +149,15 @@ impl<'a> Index<'a> {
                 },
             );
         }
+        let baseline = self.baseline_keeping_anchors(existing, key);
         let anchors = self.anchors.get_or_insert_default(Arc::clone(key));
         for anchor in draft.anchors(contents) {
-            if is_beside_overriding_ref(contents, draft) && anchors.get(anchor.name()).is_some() {
+            let keeps = matches!(existing, Existing::Keep(_));
+            if (keeps || is_beside_overriding_ref(contents, draft))
+                && anchors.get(anchor.name()).is_some()
+                || baseline
+                    .is_some_and(|baseline| baseline.anchor_exact(key, anchor.name()).is_some())
+            {
                 continue;
             }
             anchors.insert(
@@ -141,6 +187,7 @@ impl<'a> Index<'a> {
         draft: Draft,
         has_id: bool,
         contents: &Value,
+        existing: Existing<'_>,
     ) {
         if has_id && !self.is_anchor_in_known_resource(key, draft, contents) {
             self.resources.insert(
@@ -153,9 +200,15 @@ impl<'a> Index<'a> {
                 },
             );
         }
+        let baseline = self.baseline_keeping_anchors(existing, key);
         let anchors = self.anchors.get_or_insert_default(Arc::clone(key));
         for anchor in draft.anchors(contents) {
-            if is_beside_overriding_ref(contents, draft) && anchors.get(anchor.name()).is_some() {
+            let keeps = matches!(existing, Existing::Keep(_));
+            if (keeps || is_beside_overriding_ref(contents, draft))
+                && anchors.get(anchor.name()).is_some()
+                || baseline
+                    .is_some_and(|baseline| baseline.anchor_exact(key, anchor.name()).is_some())
+            {
                 continue;
             }
             let (name, kind) = match anchor {
