@@ -1,11 +1,11 @@
-use std::{borrow::Cow, ptr, sync::Arc};
+use std::{borrow::Cow, mem, ops::Index, ptr, slice, sync::Arc};
 
-use ahash::AHashSet;
+use ahash::AHashMap;
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
 use referencing::{Draft, Resolved, Resolver, ResourceRef, Retrieve, Uri};
-use serde_json::{json, map::Entry, Map, Value};
+use serde_json::{Map, Value};
 
 use crate::{
     bundler::is_ignored_conditional_branch, canonical::emit::schema_uri, compiler,
@@ -21,8 +21,15 @@ fn dereference_from_registry(
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let output = registry.resolver(base_uri.clone());
     let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
-    let mut visited = Visited::default();
-    walk(schema, draft, false, &resolver, &output, &mut visited)
+    let mut dereferencer = Dereferencer::default();
+    let root = Place {
+        value: schema,
+        draft,
+        is_ignored: false,
+        resolver: dereferencer.resolvers.add(resolver),
+        output: dereferencer.resolvers.add(output),
+    };
+    dereferencer.run(root)
 }
 
 pub(crate) fn dereference_with_options<F: Json>(
@@ -107,29 +114,63 @@ fn meta_schema_uri<'a>(
         .or_else(|| schema_uri(draft))
 }
 
+/// The resolvers in use, by index. Those of an inner schema come after those around it.
+#[derive(Default)]
+struct Resolvers<'a>(Vec<Resolver<'a>>);
+
+impl<'a> Resolvers<'a> {
+    fn add(&mut self, resolver: Resolver<'a>) -> usize {
+        self.0.push(resolver);
+        self.0.len() - 1
+    }
+
+    /// The resolver inside `resource`; most subschemas have no identifier and share the one around
+    /// them.
+    fn descend(
+        &mut self,
+        resolver: usize,
+        resource: ResourceRef<'_>,
+    ) -> Result<usize, referencing::Error> {
+        if resource.id().is_none() {
+            return Ok(resolver);
+        }
+        let inner = self[resolver].descend_into(resource)?;
+        Ok(self.add(inner))
+    }
+}
+
+impl<'a> Index<usize> for Resolvers<'a> {
+    type Output = Resolver<'a>;
+
+    fn index(&self, index: usize) -> &Resolver<'a> {
+        &self.0[index]
+    }
+}
+
 /// A reference and the schema it leads to.
-struct Reference<'r, 'a> {
+struct Reference<'a> {
     keyword: &'static str,
     /// The base URI that `uri` resolves against
     base_uri: Arc<Uri<String>>,
     uri: Cow<'a, str>,
-    target: &'r Value,
-    resolver: Resolver<'r>,
+    target: &'a Value,
+    /// Has the base URI inside the target.
+    resolver: usize,
     draft: Draft,
 }
 
-impl<'r, 'a> Reference<'r, 'a> {
+impl<'a> Reference<'a> {
     /// The `$dynamicRef` or `$recursiveRef` of `obj`, if it leads elsewhere when it stays as written
-    /// where `output` is.
+    /// where the output goes.
     fn moved(
         obj: &'a Map<String, Value>,
-        draft: Draft,
-        resolver: &Resolver<'r>,
-        output: &Resolver<'r>,
+        place: &Place<'a>,
+        resolvers: &mut Resolvers<'a>,
     ) -> Option<Self> {
-        let keyword = dynamic_keywords(draft)?.reference;
+        let resolver = &resolvers[place.resolver];
+        let keyword = dynamic_keywords(place.draft)?.reference;
         let uri = obj.get(keyword)?.as_str()?;
-        let lookup = |resolver: &Resolver<'r>| {
+        let lookup = |resolver: &Resolver<'a>| {
             if keyword == "$recursiveRef" {
                 resolver.lookup_recursive_ref()
             } else {
@@ -139,7 +180,7 @@ impl<'r, 'a> Reference<'r, 'a> {
         // Building the schema reports one that does not resolve
         let (target, inner_resolver, inner_draft) = lookup(resolver).ok()?.into_inner();
         let is_target = |found: Resolved<'_>| ptr::eq(found.contents(), target);
-        if lookup(output).is_ok_and(is_target) {
+        if lookup(&resolvers[place.output]).is_ok_and(is_target) {
             return None;
         }
         let (base_uri, uri) = if resolver.lookup(uri).is_ok_and(is_target) {
@@ -157,7 +198,7 @@ impl<'r, 'a> Reference<'r, 'a> {
             base_uri,
             uri,
             target,
-            resolver: inner_resolver,
+            resolver: resolvers.add(inner_resolver),
             draft: inner_draft,
         })
     }
@@ -173,16 +214,15 @@ impl<'r, 'a> Reference<'r, 'a> {
 
     /// Whether the target is a document whose identifier is also that of a different one, or one
     /// without an identifier that a `$dynamicRef` or `$recursiveRef` may need to name.
-    fn needs_identifier(&self, output: &Resolver<'_>) -> bool {
+    fn needs_identifier(&self, resolver: &Resolver<'_>, output: &Resolver<'_>) -> bool {
         if self.draft.create_resource_ref(self.target).id().is_some() {
-            return self.resolver.has_shared_id();
+            return resolver.has_shared_id();
         }
         // A JSON Pointer leads into a document
         !self.uri.contains("#/")
-            && output.base_uri() != self.resolver.base_uri()
-            && has_dynamic_keyword(self.target, self.draft, &self.resolver)
-            && self
-                .resolver
+            && output.base_uri() != resolver.base_uri()
+            && has_dynamic_keyword(self.target, self.draft, resolver)
+            && resolver
                 .lookup("#")
                 .is_ok_and(|root| ptr::eq(root.contents(), self.target))
     }
@@ -234,71 +274,329 @@ fn has_dynamic_keyword(value: &Value, draft: Draft, resolver: &Resolver<'_>) -> 
         })
 }
 
-// The resolver inside `resource`; most subschemas have no identifier and share the one around them
-fn descend<'a, 'r>(
-    resolver: &'a Resolver<'r>,
-    resource: ResourceRef<'_>,
-) -> Result<Cow<'a, Resolver<'r>>, referencing::Error> {
-    if resource.id().is_none() {
-        return Ok(Cow::Borrowed(resolver));
-    }
-    resolver.descend_into(resource).map(Cow::Owned)
-}
-
-// `resolver` has the base URI inside `value`, `output` the base URI where its dereferenced form is
-// placed; they differ inside an inlined target. References stay as written if `is_ignored`: `value`
-// never applies, and the registry may not hold their targets.
-fn walk<'r>(
-    value: &Value,
-    draft: Draft,
-    is_ignored: bool,
-    resolver: &Resolver<'r>,
-    output: &Resolver<'r>,
-    visited: &mut Visited,
-) -> Result<Value, referencing::Error> {
-    // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
-    // against a base URI such as a URN, so it becomes absolute.
-    match descend(output, draft.create_resource_ref(value)) {
-        Ok(output) => walk_in(value, draft, is_ignored, resolver, &output, visited),
-        Err(_) => walk_identified(value, draft, is_ignored, resolver, output, visited),
+fn count_values(value: &Value) -> usize {
+    match value {
+        Value::Object(object) => 1 + object.values().map(count_values).sum::<usize>(),
+        Value::Array(array) => 1 + array.iter().map(count_values).sum::<usize>(),
+        _ => 1,
     }
 }
 
-// Dereferences `value` as a resource with the base URI of `resolver` as its identifier
-fn walk_identified<'r>(
-    value: &Value,
+fn written_keywords(object: &Map<String, Value>) -> impl Iterator<Item = (&str, Output<'_>)> {
+    object
+        .iter()
+        .map(|(keyword, value)| (keyword.as_str(), Output::Written(value)))
+}
+
+/// A part of the dereferenced schema.
+#[derive(Clone, Copy)]
+enum Output<'a> {
+    /// The same as in the schema.
+    Written(&'a Value),
+    /// An index in [`Dereferencer::built`]. References to one target can share it.
+    Built(usize),
+}
+
+impl Output<'_> {
+    fn is_same(self, other: Self) -> bool {
+        matches!((self, other), (Output::Written(left), Output::Written(right)) if ptr::eq(left, right))
+    }
+}
+
+/// A value that differs from the schema. An index instead of the nested value keeps dropping it
+/// from overflowing the stack.
+enum Built<'a> {
+    Object(Vec<(&'a str, Output<'a>)>),
+    Array(Vec<Output<'a>>),
+    Text(String),
+}
+
+/// A value where a schema can be, and where its dereferenced form goes.
+struct Place<'a> {
+    value: &'a Value,
     draft: Draft,
+    /// The value never applies, and the registry may not hold its targets, so its references stay
+    /// as written.
     is_ignored: bool,
-    resolver: &Resolver<'r>,
-    output: &Resolver<'r>,
-    visited: &mut Visited,
-) -> Result<Value, referencing::Error> {
-    let id = resolver.base_uri();
-    let output = output
-        .lookup(id.as_str())
-        .map_or_else(|_| resolver.clone(), |entered| entered.into_inner().1);
-    let mut walked = walk_in(value, draft, is_ignored, resolver, &output, visited)?;
-    if let Value::Object(walked) = &mut walked {
-        let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
-        let replaced = walked.insert(keyword.to_string(), Value::String(id.to_string()));
-        if replaced.is_none() {
-            visited.count(1)?;
+    /// Has the base URI inside `value`.
+    resolver: usize,
+    /// Has the base URI around the dereferenced form. It differs from the one of `resolver` inside
+    /// an inlined target.
+    output: usize,
+}
+
+/// The addresses of the subschemas of a schema, sorted.
+struct Subschemas(Vec<*const Value>);
+
+impl Subschemas {
+    fn new(schema: &Value, draft: Draft) -> Self {
+        let mut addresses: Vec<_> = draft.subresources_of(schema).map(ptr::from_ref).collect();
+        addresses.sort_unstable();
+        Subschemas(addresses)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    fn contains(&self, value: &Value) -> bool {
+        self.0.binary_search(&ptr::from_ref(value)).is_ok()
+    }
+}
+
+/// The members of a keyword value that holds schemas.
+struct Members<'a> {
+    /// The names, if the keyword value is an object.
+    names: Option<&'a Map<String, Value>>,
+    values: Vec<Output<'a>>,
+    /// The first of `values` that is not dereferenced.
+    position: usize,
+    is_changed: bool,
+}
+
+impl<'a> Members<'a> {
+    /// The members of `value`, if one of them is in `subschemas`.
+    fn new(value: &'a Value, subschemas: &Subschemas) -> Option<Self> {
+        let is_subschema = |value: &Value| subschemas.contains(value);
+        let (names, values) = match value {
+            Value::Object(object) if object.values().any(is_subschema) => {
+                (Some(object), object.values().map(Output::Written).collect())
+            }
+            Value::Array(array) if array.iter().any(is_subschema) => {
+                (None, array.iter().map(Output::Written).collect())
+            }
+            _ => return None,
+        };
+        Some(Members {
+            names,
+            values,
+            position: 0,
+            is_changed: false,
+        })
+    }
+
+    fn into_built(self) -> Built<'a> {
+        match self.names {
+            Some(object) => {
+                Built::Object(object.keys().map(String::as_str).zip(self.values).collect())
+            }
+            None => Built::Array(self.values),
         }
     }
-    Ok(walked)
 }
 
-/// The targets that are being inlined around a schema, and the size of the output.
-#[derive(Default)]
-struct Visited {
-    targets: AHashSet<*const Value>,
-    /// The base URI where the reference to the innermost one is.
+/// A schema object that is being dereferenced.
+struct Schema<'a> {
+    place: Place<'a>,
+    object: &'a Map<String, Value>,
+    /// Only these are schemas; every other keyword value is data, even if it holds `$ref`.
+    subschemas: Subschemas,
+    /// The `$dynamicRef` or `$recursiveRef` that does not stay.
+    moved_keyword: Option<&'static str>,
+    drops_anchor: bool,
+    /// The keywords of the dereferenced form.
+    keywords: Vec<(&'a str, Output<'a>)>,
+    /// The first of `keywords` that is not dereferenced.
+    position: usize,
+    /// The value of the keyword at `position`, if it holds schemas.
+    members: Option<Members<'a>>,
+    /// Whether the dereferenced form differs from the schema.
+    is_changed: bool,
+    /// The target of the reference, if it goes under `allOf`.
+    target: Option<Output<'a>>,
+    /// The `$dynamicRef` or `$recursiveRef` beside `$ref`, until it is being inlined.
+    dynamic: Option<Box<Reference<'a>>>,
+    are_siblings_dereferenced: bool,
+    /// The number of [`Resolvers`] in use where the schemas inside it start.
+    resolvers: usize,
+}
+
+impl<'a> Schema<'a> {
+    fn stays(&self, keyword: &str) -> bool {
+        Some(keyword) != self.moved_keyword
+            && !(self.drops_anchor && is_anchor(keyword, self.object, self.place.draft))
+    }
+
+    // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
+    fn ignores_siblings(&self) -> bool {
+        self.place.draft < Draft::Draft201909
+    }
+
+    // Earlier drafts keep only siblings that neither validate nor set the base URI
+    fn keeps_beside(&self, reference: &Reference<'_>, keyword: &str) -> bool {
+        keyword != reference.keyword
+            && self.stays(keyword)
+            && (!self.ignores_siblings()
+                || (MERGEABLE_SIBLINGS.contains(&keyword) && keyword != "$id"))
+    }
+
+    /// The next of `keywords`, or of their members, that is a schema.
+    fn next_subschema(
+        &mut self,
+        dereferencer: &mut Dereferencer<'a>,
+    ) -> Result<Option<&'a Value>, referencing::Error> {
+        loop {
+            if let Some(mut members) = self.members.take() {
+                while let Some(&mut Output::Written(value)) =
+                    members.values.get_mut(members.position)
+                {
+                    if self.subschemas.contains(value) {
+                        self.members = Some(members);
+                        return Ok(Some(value));
+                    }
+                    dereferencer.count(count_values(value))?;
+                    members.position += 1;
+                }
+                if members.is_changed {
+                    self.keywords[self.position].1 = dereferencer.build(members.into_built());
+                    self.is_changed = true;
+                }
+                self.position += 1;
+            }
+            let Some((_, output)) = self.keywords.get(self.position) else {
+                return Ok(None);
+            };
+            if let Output::Written(value) = *output {
+                if self.subschemas.contains(value) {
+                    return Ok(Some(value));
+                }
+                if let Some(members) = Members::new(value, &self.subschemas) {
+                    dereferencer.count(1)?;
+                    self.members = Some(members);
+                    continue;
+                }
+                dereferencer.count(count_values(value))?;
+            }
+            self.position += 1;
+        }
+    }
+
+    /// Puts the dereferenced form of the value that `next_subschema` found in its place.
+    fn replace_next(&mut self, output: Output<'a>) {
+        let (value, is_changed) = if let Some(members) = &mut self.members {
+            members.position += 1;
+            (
+                members.values.get_mut(members.position - 1),
+                &mut members.is_changed,
+            )
+        } else {
+            self.position += 1;
+            let keyword = self.keywords.get_mut(self.position - 1);
+            (keyword.map(|(_, value)| value), &mut self.is_changed)
+        };
+        *is_changed |= value.is_some_and(|value| !mem::replace(value, output).is_same(output));
+    }
+}
+
+/// A target that is being inlined, and the state around it.
+struct Target<'a> {
+    /// The schema with the reference to it.
+    schema: Box<Schema<'a>>,
+    reference: Reference<'a>,
+    /// The number of targets around it, with itself.
+    depth: usize,
+    values: usize,
     reference_uri: Option<Arc<Uri<String>>>,
-    /// The JSON values written to the output.
+    outermost: usize,
+    /// The number of [`Resolvers`] in use around it.
+    resolvers: usize,
+}
+
+/// A schema or target that waits until the value inside it is dereferenced.
+enum Pending<'a> {
+    Schema(Box<Schema<'a>>),
+    Target(Target<'a>),
+    /// Takes the URI as its identifier.
+    Identified(Arc<Uri<String>>, Draft),
+}
+
+enum Step<'a> {
+    Enter(Place<'a>),
+    /// The dereferenced form takes the base URI of the resolver as its identifier.
+    EnterIdentified(Place<'a>),
+    /// The value that the innermost [`Pending`] waits for.
+    Finished(Output<'a>),
+}
+
+/// What stands where a reference was.
+enum Inlined<'a> {
+    /// The target is being inlined around the reference, so its URI stays.
+    Circular(String),
+    Target {
+        schema: Output<'a>,
+        is_other_draft: bool,
+    },
+}
+
+/// A target that references led to.
+struct Entered {
+    base_uri: Arc<Uri<String>>,
+    draft: Draft,
+    /// The number of targets around it, with itself, while it is being inlined.
+    depth: Option<usize>,
+}
+
+/// An inlined target and its size.
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    schema: Output<'a>,
     values: usize,
 }
 
-impl Visited {
+/// Dereferences a schema with a stack on the heap, as references can nest schemas deeper than the
+/// call stack allows.
+#[derive(Default)]
+struct Dereferencer<'a> {
+    pending: Vec<Pending<'a>>,
+    resolvers: Resolvers<'a>,
+    /// Finished schemas, whose memory the next ones take. The boxes move to and from `pending`.
+    #[allow(clippy::vec_box)]
+    spare: Vec<Box<Schema<'a>>>,
+    built: Vec<Built<'a>>,
+    /// Every reference to a schema finds it at the same address in the registry.
+    targets: AHashMap<*const Value, Entered>,
+    /// The inlined targets by the base URI where their references are.
+    shared: AHashMap<(*const Value, Arc<Uri<String>>), Shared<'a>>,
+    /// Whether some target has different base URIs or drafts, so what it leads to differs too.
+    has_ambiguous_target: bool,
+    /// The number of targets being inlined.
+    depth: usize,
+    /// The base URI where the reference to the innermost one is.
+    reference_uri: Option<Arc<Uri<String>>>,
+    /// The depth of the outermost target that decides how the innermost one is inlined: there a
+    /// reference to it is circular, elsewhere it is inlined. A target that only refers to itself is
+    /// not one, because it is circular everywhere.
+    outermost: usize,
+    /// The JSON values in the output.
+    values: usize,
+}
+
+impl<'a> Dereferencer<'a> {
+    fn run(mut self, root: Place<'a>) -> Result<Value, referencing::Error> {
+        let mut step = Step::Enter(root);
+        loop {
+            step = match step {
+                Step::Enter(place) => self.enter(place)?,
+                Step::EnterIdentified(place) => self.enter_identified(place)?,
+                Step::Finished(output) => match self.pending.pop() {
+                    Some(Pending::Schema(mut schema)) => {
+                        self.resolvers.0.truncate(schema.resolvers);
+                        schema.replace_next(output);
+                        self.dereference_next(schema)?
+                    }
+                    Some(Pending::Target(target)) => {
+                        self.resolvers.0.truncate(target.resolvers);
+                        self.leave_target(target, output)?
+                    }
+                    Some(Pending::Identified(uri, draft)) => {
+                        Step::Finished(self.identify(output, &uri, draft)?)
+                    }
+                    None => return Ok(self.write(output)),
+                },
+            }
+        }
+    }
+
     fn count(&mut self, values: usize) -> Result<(), referencing::Error> {
         self.values += values;
         if self.values > MAX_OUTPUT_VALUES {
@@ -308,284 +606,595 @@ impl Visited {
         }
         Ok(())
     }
+
+    fn build(&mut self, value: Built<'a>) -> Output<'a> {
+        self.built.push(value);
+        Output::Built(self.built.len() - 1)
+    }
+
+    fn enter(&mut self, mut place: Place<'a>) -> Result<Step<'a>, referencing::Error> {
+        // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
+        // against a base URI such as a URN, so it becomes absolute.
+        let resource = place.draft.create_resource_ref(place.value);
+        match self.resolvers.descend(place.output, resource) {
+            Ok(output) => {
+                place.output = output;
+                self.enter_schema(place)
+            }
+            Err(_) => self.enter_identified(place),
+        }
+    }
+
+    fn enter_identified(&mut self, mut place: Place<'a>) -> Result<Step<'a>, referencing::Error> {
+        let uri = self.resolvers[place.resolver].base_uri();
+        let (_, resolver, _) = self.resolvers[place.output]
+            .enter_resource(&uri)?
+            .into_inner();
+        place.output = self.resolvers.add(resolver);
+        self.pending.push(Pending::Identified(uri, place.draft));
+        self.enter_schema(place)
+    }
+
+    fn identify(
+        &mut self,
+        output: Output<'a>,
+        uri: &Uri<String>,
+        draft: Draft,
+    ) -> Result<Output<'a>, referencing::Error> {
+        let Some(mut keywords) = self.keywords(output) else {
+            return Ok(output);
+        };
+        let keyword = if draft == Draft::Draft4 { "id" } else { "$id" };
+        let id = self.build(Built::Text(uri.to_string()));
+        if let Some((_, replaced)) = keywords.iter_mut().find(|(name, _)| *name == keyword) {
+            *replaced = id;
+        } else {
+            self.count(1)?;
+            keywords.push((keyword, id));
+        }
+        Ok(self.build(Built::Object(keywords)))
+    }
+
+    // Dereferences the value of `place`, whose own identifier its resolvers already follow
+    fn enter_schema(&mut self, place: Place<'a>) -> Result<Step<'a>, referencing::Error> {
+        let value = place.value;
+        let Value::Object(object) = value else {
+            // Not a schema object, so it is copied as it is
+            self.count(count_values(value))?;
+            return Ok(Step::Finished(Output::Written(value)));
+        };
+        let mut dynamic = None;
+        let mut static_reference = None;
+        if !place.is_ignored {
+            if dynamic_keywords(place.draft)
+                .is_some_and(|keywords| object.contains_key(keywords.reference))
+            {
+                dynamic = Reference::moved(object, &place, &mut self.resolvers).map(Box::new);
+                // Where it leads depends on every schema around it
+                self.outermost = 0;
+            }
+            static_reference = object.get("$ref").and_then(Value::as_str);
+        }
+        // The original keeps its anchor. References and dynamic scopes that use it could lead to a
+        // copy that has it too. Before 2019-09 the original in the same resource may be below a
+        // keyword that `$ref` overrides, so the output may hold only copies of it.
+        let base_uri = self.resolvers[place.output].base_uri();
+        let drops_anchor = self.reference_uri.as_ref() == Some(&base_uri)
+            && (place.draft >= Draft::Draft201909
+                || base_uri != self.resolvers[place.resolver].base_uri());
+        let subschemas = Subschemas::new(value, place.draft);
+        let has_reference = static_reference.is_some() || dynamic.is_some();
+        if !has_reference && !drops_anchor && subschemas.is_empty() {
+            self.count(count_values(value))?;
+            return Ok(Step::Finished(Output::Written(value)));
+        }
+
+        let schema = Schema {
+            object,
+            subschemas,
+            moved_keyword: dynamic.as_ref().map(|reference| reference.keyword),
+            drops_anchor,
+            keywords: Vec::new(),
+            position: 0,
+            members: None,
+            is_changed: has_reference,
+            target: None,
+            dynamic,
+            are_siblings_dereferenced: false,
+            resolvers: 0,
+            place,
+        };
+        let mut schema = match self.spare.pop() {
+            Some(mut spare) => {
+                *spare = schema;
+                spare
+            }
+            None => Box::new(schema),
+        };
+        let reference = if let Some(uri) = static_reference {
+            let resolver = &self.resolvers[schema.place.resolver];
+            let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
+            Some(Reference {
+                keyword: "$ref",
+                base_uri: resolver.base_uri(),
+                uri: Cow::Borrowed(uri),
+                target,
+                resolver: self.resolvers.add(inner_resolver),
+                draft: inner_draft,
+            })
+        } else {
+            schema.dynamic.take().map(|reference| *reference)
+        };
+        if let Some(reference) = reference {
+            return self.inline(schema, reference);
+        }
+        self.count(1)?;
+        schema.keywords = written_keywords(object)
+            .filter(|(k, _)| schema.stays(k))
+            .collect();
+        schema.is_changed = schema.keywords.len() < object.len();
+        self.dereference_next(schema)
+    }
+
+    fn finish(&mut self, schema: Box<Schema<'a>>, output: Output<'a>) -> Step<'a> {
+        self.spare.push(schema);
+        Step::Finished(output)
+    }
+
+    // Dereferences the next schema inside `schema`
+    fn dereference_next(
+        &mut self,
+        mut schema: Box<Schema<'a>>,
+    ) -> Result<Step<'a>, referencing::Error> {
+        if let Some(value) = schema.next_subschema(self)? {
+            let place = &schema.place;
+            // A `$schema` below the root switches the draft
+            let draft = self.resolvers[place.resolver].detect_draft(place.draft, value);
+            schema.resolvers = self.resolvers.0.len();
+            let place = Place {
+                value,
+                draft,
+                is_ignored: place.is_ignored || is_ignored_conditional_branch(schema.object, value),
+                resolver: self
+                    .resolvers
+                    .descend(place.resolver, draft.create_resource_ref(value))?,
+                output: place.output,
+            };
+            self.pending.push(Pending::Schema(schema));
+            return Ok(Step::Enter(place));
+        }
+        if !schema.is_changed {
+            let output = Output::Written(schema.place.value);
+            return Ok(self.finish(schema, output));
+        }
+        schema.are_siblings_dereferenced = true;
+        if let Some(target) = schema.target.take() {
+            self.push_branch(&mut schema.keywords, target)?;
+        }
+        if let Some(reference) = schema.dynamic.take() {
+            return self.inline(schema, *reference);
+        }
+        let output = self.build(Built::Object(mem::take(&mut schema.keywords)));
+        Ok(self.finish(schema, output))
+    }
+
+    // Dereferences the target of a reference in `schema`
+    fn inline(
+        &mut self,
+        schema: Box<Schema<'a>>,
+        reference: Reference<'a>,
+    ) -> Result<Step<'a>, referencing::Error> {
+        let output = &self.resolvers[schema.place.output];
+        let resolver = &self.resolvers[reference.resolver];
+        let address = ptr::from_ref(reference.target);
+        let base_uri = resolver.base_uri();
+        let entered = self.targets.entry(address).or_insert_with(|| Entered {
+            base_uri: Arc::clone(&base_uri),
+            draft: reference.draft,
+            depth: None,
+        });
+        self.has_ambiguous_target |=
+            entered.base_uri != base_uri || entered.draft != reference.draft;
+        if let Some(depth) = entered.depth {
+            if depth < self.depth {
+                self.outermost = self.outermost.min(depth);
+            }
+            let uri = reference.uri_in(output)?;
+            return self.replace_reference(schema, &reference, Inlined::Circular(uri));
+        }
+        let reference_uri = output.base_uri();
+        if !self.has_ambiguous_target {
+            if let Some(shared) = self.shared.get(&(address, Arc::clone(&reference_uri))) {
+                let Shared {
+                    schema: target,
+                    values,
+                } = *shared;
+                self.count(values)?;
+                return self.inline_target(schema, &reference, target);
+            }
+        }
+        let needs_identifier = reference.needs_identifier(resolver, output);
+        self.depth += 1;
+        entered.depth = Some(self.depth);
+        let place = Place {
+            value: reference.target,
+            draft: reference.draft,
+            is_ignored: false,
+            resolver: reference.resolver,
+            output: schema.place.output,
+        };
+        self.pending.push(Pending::Target(Target {
+            schema,
+            reference,
+            depth: self.depth,
+            values: self.values,
+            reference_uri: self.reference_uri.replace(reference_uri),
+            outermost: mem::replace(&mut self.outermost, usize::MAX),
+            resolvers: self.resolvers.0.len(),
+        }));
+        Ok(if needs_identifier {
+            Step::EnterIdentified(place)
+        } else {
+            Step::Enter(place)
+        })
+    }
+
+    fn leave_target(
+        &mut self,
+        target: Target<'a>,
+        output: Output<'a>,
+    ) -> Result<Step<'a>, referencing::Error> {
+        let address = ptr::from_ref(target.reference.target);
+        self.depth -= 1;
+        self.targets
+            .entry(address)
+            .and_modify(|entered| entered.depth = None);
+        let reference_uri = mem::replace(&mut self.reference_uri, target.reference_uri);
+        let outermost = mem::replace(&mut self.outermost, target.outermost);
+        if outermost < target.depth {
+            self.outermost = self.outermost.min(outermost);
+        }
+        if let (true, Some(uri)) = (outermost > target.depth, reference_uri) {
+            let shared = Shared {
+                schema: output,
+                values: self.values - target.values,
+            };
+            self.shared.insert((address, uri), shared);
+        }
+        self.inline_target(target.schema, &target.reference, output)
+    }
+
+    // Puts `target`, dereferenced, where `reference` is
+    fn inline_target(
+        &mut self,
+        schema: Box<Schema<'a>>,
+        reference: &Reference<'a>,
+        mut target: Output<'a>,
+    ) -> Result<Step<'a>, referencing::Error> {
+        let Place { value, draft, .. } = schema.place;
+        let resolver = &self.resolvers[schema.place.resolver];
+        // The target keeps its draft where another one applies
+        let mut is_other_draft = false;
+        // In the same draft, only a custom meta-schema tells them apart
+        if reference.draft != draft
+            || resolver.has_nested_dialects()
+            || value.get("$schema").is_some()
+        {
+            let target_resolver = &self.resolvers[reference.resolver];
+            let uri = meta_schema_uri(reference.draft, target_resolver, reference.target)
+                .map(ToString::to_string);
+            is_other_draft = uri.as_deref() != meta_schema_uri(draft, resolver, value);
+            if let (true, Some(uri), Some(mut keywords)) =
+                (is_other_draft, uri, self.keywords(target))
+            {
+                if self.get(target, "$schema").is_none() {
+                    self.count(1)?;
+                    keywords.push(("$schema", self.build(Built::Text(uri))));
+                    target = self.build(Built::Object(keywords));
+                }
+            }
+        }
+        let inlined = Inlined::Target {
+            schema: target,
+            is_other_draft,
+        };
+        self.replace_reference(schema, reference, inlined)
+    }
+
+    fn replace_reference(
+        &mut self,
+        mut schema: Box<Schema<'a>>,
+        reference: &Reference<'a>,
+        inlined: Inlined<'a>,
+    ) -> Result<Step<'a>, referencing::Error> {
+        if schema.are_siblings_dereferenced {
+            let branch = match inlined {
+                Inlined::Circular(uri) => {
+                    self.count(2)?;
+                    let uri = self.build(Built::Text(uri));
+                    self.build(Built::Object(vec![("$ref", uri)]))
+                }
+                Inlined::Target { schema, .. } => schema,
+            };
+            self.push_branch(&mut schema.keywords, branch)?;
+            let output = self.build(Built::Object(mem::take(&mut schema.keywords)));
+            return Ok(self.finish(schema, output));
+        }
+        let object = schema.object;
+        match inlined {
+            Inlined::Target { schema: target, .. } if object.len() == 1 => {
+                return Ok(self.finish(schema, target));
+            }
+            Inlined::Circular(uri) => {
+                self.count(2)?;
+                let uri = self.build(Built::Text(uri));
+                let ignores_siblings = schema.ignores_siblings();
+                schema.keywords = object
+                    .iter()
+                    .filter_map(|(k, v)| {
+                        if k == reference.keyword {
+                            Some(("$ref", uri))
+                        } else {
+                            (ignores_siblings || schema.stays(k))
+                                .then_some((k.as_str(), Output::Written(v)))
+                        }
+                    })
+                    .collect();
+                if ignores_siblings {
+                    // What stays beside the reference never applies
+                    schema.place.is_ignored = true;
+                    if !schema.subschemas.is_empty() {
+                        // `definitions` are dereferenced where the reference is not circular
+                        self.outermost = 0;
+                    }
+                }
+            }
+            Inlined::Target {
+                schema: target,
+                is_other_draft,
+            } => {
+                let is_kept = |keyword: &str| schema.keeps_beside(reference, keyword);
+                let keep_siblings = !schema.ignores_siblings() && object.len() > 1;
+                let is_object = self.is_object(target);
+                if !keep_siblings && !is_object {
+                    return Ok(self.finish(schema, target));
+                }
+                let is_other_resource =
+                    || is_other_draft || self.is_other_resource(target, schema.place.draft);
+                let is_merged = is_object
+                    && schema.dynamic.is_none()
+                    && object.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
+                        let is_free = || {
+                            self.get(target, k)
+                                .is_none_or(|keyword| self.is_equal(keyword, v))
+                        };
+                        if RESOURCE_SIBLINGS.contains(&k.as_str()) {
+                            // Merged into a target with its own identifier or draft, these would be
+                            // read as part of it
+                            is_free() && !is_other_resource()
+                        } else {
+                            !keep_siblings
+                                || (MERGEABLE_SIBLINGS.contains(&k.as_str()) && is_free())
+                        }
+                    });
+                let is_skipped = |keyword: &str| is_merged && self.get(target, keyword).is_some();
+                let skips_definitions = !schema.subschemas.is_empty()
+                    && object.keys().any(|k| is_kept(k) && is_skipped(k));
+                let siblings: Vec<_> = written_keywords(object)
+                    .filter(|(k, _)| is_kept(k) && !is_skipped(k))
+                    .collect();
+                if skips_definitions {
+                    // They are dereferenced where the reference is circular
+                    self.outermost = 0;
+                }
+                if !is_merged {
+                    // Merging could lose a sibling or change what it accepts, so the target goes
+                    // under `allOf`
+                    self.count(1)?;
+                    schema.keywords = siblings;
+                    schema.target = Some(target);
+                } else if siblings.is_empty() {
+                    return Ok(self.finish(schema, target));
+                } else {
+                    schema.keywords = self.keywords(target).unwrap_or_default();
+                    schema.position = schema.keywords.len();
+                    schema.keywords.extend(siblings);
+                }
+            }
+        }
+        self.dereference_next(schema)
+    }
+
+    // Adds `branch` to `allOf`, last, so that references to the other branches still find them
+    fn push_branch(
+        &mut self,
+        keywords: &mut Vec<(&'a str, Output<'a>)>,
+        branch: Output<'a>,
+    ) -> Result<(), referencing::Error> {
+        let position = keywords.iter().position(|(name, _)| *name == "allOf");
+        let branches = position.and_then(|position| match keywords[position].1 {
+            Output::Written(value) => Some(value.as_array()?.iter().map(Output::Written).collect()),
+            Output::Built(index) => match &self.built[index] {
+                Built::Array(branches) => Some(branches.clone()),
+                _ => None,
+            },
+        });
+        if branches.is_none() {
+            self.count(1)?;
+        }
+        let mut branches = branches.unwrap_or_default();
+        branches.push(branch);
+        let branches = self.build(Built::Array(branches));
+        if let Some(position) = position {
+            keywords[position].1 = branches;
+        } else {
+            keywords.push(("allOf", branches));
+        }
+        Ok(())
+    }
+
+    fn is_object(&self, output: Output<'a>) -> bool {
+        match output {
+            Output::Written(value) => value.is_object(),
+            Output::Built(index) => matches!(self.built[index], Built::Object(_)),
+        }
+    }
+
+    fn built_keywords(&self, index: usize) -> &[(&'a str, Output<'a>)] {
+        match &self.built[index] {
+            Built::Object(keywords) => keywords,
+            Built::Array(_) | Built::Text(_) => &[],
+        }
+    }
+
+    /// The keywords of an object.
+    fn keywords(&self, output: Output<'a>) -> Option<Vec<(&'a str, Output<'a>)>> {
+        match output {
+            Output::Written(Value::Object(object)) => Some(written_keywords(object).collect()),
+            Output::Written(_) => None,
+            Output::Built(index) => Some(self.built_keywords(index).to_vec()),
+        }
+    }
+
+    fn get(&self, output: Output<'a>, keyword: &str) -> Option<Output<'a>> {
+        match output {
+            Output::Written(value) => value.get(keyword).map(Output::Written),
+            Output::Built(index) => self
+                .built_keywords(index)
+                .iter()
+                .find(|(name, _)| *name == keyword)
+                .map(|(_, output)| *output),
+        }
+    }
+
+    fn is_equal(&self, output: Output<'a>, value: &Value) -> bool {
+        let mut pairs = vec![(output, value)];
+        while let Some((output, value)) = pairs.pop() {
+            let is_equal = match output {
+                Output::Written(written) => written == value,
+                Output::Built(index) => match (&self.built[index], value) {
+                    (Built::Object(keywords), Value::Object(object)) => {
+                        keywords.len() == object.len()
+                            && keywords.iter().all(|(keyword, output)| {
+                                object
+                                    .get(*keyword)
+                                    .map(|value| pairs.push((*output, value)))
+                                    .is_some()
+                            })
+                    }
+                    (Built::Array(items), Value::Array(array)) => {
+                        pairs.extend(items.iter().copied().zip(array));
+                        items.len() == array.len()
+                    }
+                    (Built::Text(text), Value::String(string)) => text == string,
+                    _ => false,
+                },
+            };
+            if !is_equal {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Whether keywords beside `target` would be read by its identifier or draft instead of `draft`.
+    fn is_other_resource(&self, target: Output<'a>, draft: Draft) -> bool {
+        let value = match target {
+            Output::Written(value) => Cow::Borrowed(value),
+            Output::Built(_) => Cow::Owned(
+                ["$schema", "$id", "id", "$ref"]
+                    .into_iter()
+                    .filter_map(|keyword| {
+                        let value = self.get(target, keyword)?;
+                        Some((keyword.to_string(), self.write(value)))
+                    })
+                    .collect(),
+            ),
+        };
+        draft.detect(&value) != draft || draft.create_resource_ref(&value).id().is_some()
+    }
+
+    fn write(&self, mut output: Output<'a>) -> Value {
+        let mut unfinished: Vec<Unfinished<'_, 'a>> = Vec::new();
+        loop {
+            let mut finished = match output {
+                Output::Written(value) => Some(value.clone()),
+                Output::Built(index) => match &self.built[index] {
+                    Built::Object(keywords) => {
+                        unfinished.push(Unfinished::Object {
+                            object: Map::with_capacity(keywords.len()),
+                            keyword: "",
+                            rest: keywords.iter(),
+                        });
+                        None
+                    }
+                    Built::Array(items) => {
+                        unfinished.push(Unfinished::Array {
+                            array: Vec::with_capacity(items.len()),
+                            rest: items.iter(),
+                        });
+                        None
+                    }
+                    Built::Text(text) => Some(Value::String(text.clone())),
+                },
+            };
+            output = loop {
+                if let Some(value) = finished.take() {
+                    match unfinished.last_mut() {
+                        Some(container) => container.insert(value),
+                        None => return value,
+                    }
+                }
+                match unfinished.last_mut().and_then(Unfinished::next) {
+                    Some(next) => break next,
+                    None => finished = unfinished.pop().map(Unfinished::finish),
+                }
+            };
+        }
+    }
 }
 
-/// What stands where a reference was.
-enum Inlined {
-    /// The target is being inlined around the reference, so its URI stays.
-    Circular(String),
-    Target {
-        schema: Value,
-        is_other_draft: bool,
+/// An object or array that is being written, and what is not in it yet.
+enum Unfinished<'b, 'a> {
+    Object {
+        object: Map<String, Value>,
+        /// The keyword of the next value.
+        keyword: &'a str,
+        rest: slice::Iter<'b, (&'a str, Output<'a>)>,
+    },
+    Array {
+        array: Vec<Value>,
+        rest: slice::Iter<'b, Output<'a>>,
     },
 }
 
-// Dereferences the target of a reference in `value`
-fn inline<'r>(
-    reference: &Reference<'r, '_>,
-    value: &Value,
-    draft: Draft,
-    resolver: &Resolver<'r>,
-    output: &Resolver<'r>,
-    visited: &mut Visited,
-) -> Result<Inlined, referencing::Error> {
-    let (contents, inner_draft) = (reference.target, reference.draft);
-    let inner_resolver = &reference.resolver;
-    // Every reference to a schema finds it at the same address in the registry
-    let target = ptr::from_ref(contents);
-    if !visited.targets.insert(target) {
-        return Ok(Inlined::Circular(reference.uri_in(output)?));
-    }
-    let outer_uri = visited.reference_uri.replace(output.base_uri());
-    let mut inlined = if reference.needs_identifier(output) {
-        walk_identified(
-            contents,
-            inner_draft,
-            false,
-            inner_resolver,
-            output,
-            visited,
-        )?
-    } else {
-        walk(
-            contents,
-            inner_draft,
-            false,
-            inner_resolver,
-            output,
-            visited,
-        )?
-    };
-    visited.reference_uri = outer_uri;
-    visited.targets.remove(&target);
-    // The target keeps its draft where another one applies
-    let mut is_other_draft = false;
-    // In the same draft, only a custom meta-schema tells them apart
-    if inner_draft != draft || resolver.has_nested_dialects() || value.get("$schema").is_some() {
-        let uri = meta_schema_uri(inner_draft, inner_resolver, contents);
-        is_other_draft = uri != meta_schema_uri(draft, resolver, value);
-        if let (true, Some(uri), Value::Object(inlined)) = (is_other_draft, uri, &mut inlined) {
-            if let Entry::Vacant(entry) = inlined.entry("$schema") {
-                visited.count(1)?;
-                entry.insert(Value::String(uri.to_string()));
+impl<'a> Unfinished<'_, 'a> {
+    fn next(&mut self) -> Option<Output<'a>> {
+        match self {
+            Unfinished::Object { keyword, rest, .. } => {
+                let (next, output) = rest.next()?;
+                *keyword = next;
+                Some(*output)
             }
+            Unfinished::Array { rest, .. } => rest.next().copied(),
         }
     }
-    Ok(Inlined::Target {
-        schema: inlined,
-        is_other_draft,
-    })
-}
 
-// Dereferences `value`, whose own identifier `resolver` and `output` already follow
-fn walk_in<'r>(
-    value: &Value,
-    draft: Draft,
-    is_ignored: bool,
-    resolver: &Resolver<'r>,
-    output: &Resolver<'r>,
-    visited: &mut Visited,
-) -> Result<Value, referencing::Error> {
-    let Value::Object(obj) = value else {
-        // Not a schema object, so it is copied as it is
-        let subschemas = AHashSet::default();
-        return walk_keyword(
-            value,
-            &subschemas,
-            draft,
-            is_ignored,
-            resolver,
-            output,
-            visited,
-        );
-    };
-    // Only subresources are schemas; every other keyword value is data, even if it holds `$ref`
-    let subschemas: AHashSet<*const Value> =
-        draft.subresources_of(value).map(ptr::from_ref).collect();
-    let walk_sibling = |sibling: &Value, visited: &mut Visited| {
-        let is_ignored = is_ignored || is_ignored_conditional_branch(obj, sibling);
-        walk_keyword(
-            sibling,
-            &subschemas,
-            draft,
-            is_ignored,
-            resolver,
-            output,
-            visited,
-        )
-    };
-
-    let mut dynamic = if is_ignored {
-        None
-    } else {
-        Reference::moved(obj, draft, resolver, output)
-    };
-    let moved_keyword = dynamic.as_ref().map(|reference| reference.keyword);
-    // The original keeps its anchor. References and dynamic scopes that use it could lead to a copy
-    // that has it too. Before 2019-09 the original in the same resource may be below a keyword that
-    // `$ref` overrides, so the output may hold only copies of it.
-    let drops_anchor = visited.reference_uri.as_ref() == Some(&output.base_uri())
-        && (draft >= Draft::Draft201909 || output.base_uri() != resolver.base_uri());
-    let stays = |keyword: &str| {
-        Some(keyword) != moved_keyword && !(drops_anchor && is_anchor(keyword, obj, draft))
-    };
-
-    let static_reference = obj.get("$ref").filter(|_| !is_ignored);
-    let reference = if let Some(Value::String(uri)) = static_reference {
-        let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
-        Some(Reference {
-            keyword: "$ref",
-            base_uri: resolver.base_uri(),
-            uri: Cow::Borrowed(uri),
-            target,
-            resolver: inner_resolver,
-            draft: inner_draft,
-        })
-    } else {
-        dynamic.take()
-    };
-    let Some(reference) = reference else {
-        visited.count(1)?;
-        let mut walked = Map::with_capacity(obj.len());
-        for (k, v) in obj.iter().filter(|(k, _)| stays(k)) {
-            walked.insert(k.clone(), walk_sibling(v, visited)?);
-        }
-        return Ok(Value::Object(walked));
-    };
-
-    // Since 2019-09 `$ref` applies next to its siblings; earlier drafts ignore them
-    let ignores_siblings = draft < Draft::Draft201909;
-    let mut dereferenced = match inline(&reference, value, draft, resolver, output, visited)? {
-        Inlined::Circular(uri) => {
-            visited.count(2)?;
-            let mut back_edge = Map::with_capacity(obj.len());
-            for (k, v) in obj {
-                if k == reference.keyword {
-                    back_edge.insert("$ref".to_string(), Value::String(uri.clone()));
-                } else if ignores_siblings {
-                    let sibling =
-                        walk_keyword(v, &subschemas, draft, true, resolver, output, visited)?;
-                    back_edge.insert(k.clone(), sibling);
-                } else if stays(k) {
-                    back_edge.insert(k.clone(), walk_sibling(v, visited)?);
-                }
+    fn insert(&mut self, value: Value) {
+        match self {
+            Unfinished::Object {
+                object, keyword, ..
+            } => {
+                object.insert((*keyword).to_string(), value);
             }
-            back_edge
+            Unfinished::Array { array, .. } => array.push(value),
         }
-        Inlined::Target {
-            schema: inlined,
-            is_other_draft,
-        } => {
-            let is_other_resource = obj.len() > 1
-                && (is_other_draft
-                    || draft.detect(&inlined) != draft
-                    || draft.create_resource_ref(&inlined).id().is_some());
-
-            let keep_siblings = !ignores_siblings && obj.len() > 1;
-            // Earlier drafts keep only siblings that neither validate nor set the base URI
-            let is_kept = |keyword: &str| {
-                keyword != reference.keyword
-                    && stays(keyword)
-                    && (!ignores_siblings
-                        || (MERGEABLE_SIBLINGS.contains(&keyword) && keyword != "$id"))
-            };
-            match inlined {
-                Value::Object(mut merged)
-                    if dynamic.is_none()
-                        && obj.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
-                            let is_free = || merged.get(k.as_str()).is_none_or(|t| t == v);
-                            if RESOURCE_SIBLINGS.contains(&k.as_str()) {
-                                // Merged into a target with its own identifier or draft, these
-                                // would be read as part of it
-                                !is_other_resource && is_free()
-                            } else {
-                                !keep_siblings
-                                    || (MERGEABLE_SIBLINGS.contains(&k.as_str()) && is_free())
-                            }
-                        }) =>
-                {
-                    for (k, v) in obj {
-                        if is_kept(k) && !merged.contains_key(k.as_str()) {
-                            // walk sibling values so nested $refs within siblings are also resolved
-                            merged.insert(k.clone(), walk_sibling(v, visited)?);
-                        }
-                    }
-                    merged
-                }
-                target if !keep_siblings && !target.is_object() => return Ok(target),
-                // Merging could lose a sibling or change what it accepts, so the target goes under `allOf`
-                target => {
-                    visited.count(1)?;
-                    let mut siblings = Map::new();
-                    for (k, v) in obj.iter().filter(|(k, _)| is_kept(k)) {
-                        siblings.insert(k.clone(), walk_sibling(v, visited)?);
-                    }
-                    push_branch(&mut siblings, target, visited)?;
-                    siblings
-                }
-            }
-        }
-    };
-    if let Some(reference) = dynamic {
-        let branch = match inline(&reference, value, draft, resolver, output, visited)? {
-            Inlined::Circular(uri) => {
-                visited.count(2)?;
-                json!({"$ref": uri})
-            }
-            Inlined::Target { schema, .. } => schema,
-        };
-        push_branch(&mut dereferenced, branch, visited)?;
     }
-    Ok(Value::Object(dereferenced))
-}
 
-// Adds `branch` to `allOf`, last, so that references to the other branches still find them
-fn push_branch(
-    schema: &mut Map<String, Value>,
-    branch: Value,
-    visited: &mut Visited,
-) -> Result<(), referencing::Error> {
-    if let Some(Value::Array(branches)) = schema.get_mut("allOf") {
-        branches.push(branch);
-    } else {
-        visited.count(1)?;
-        schema.insert("allOf".to_string(), Value::Array(vec![branch]));
-    }
-    Ok(())
-}
-
-/// Rebuild a keyword value, walking only the subschemas found in it.
-fn walk_keyword<'r>(
-    value: &Value,
-    subschemas: &AHashSet<*const Value>,
-    draft: Draft,
-    is_ignored: bool,
-    resolver: &Resolver<'r>,
-    output: &Resolver<'r>,
-    visited: &mut Visited,
-) -> Result<Value, referencing::Error> {
-    if subschemas.contains(&ptr::from_ref(value)) {
-        // A `$schema` below the root switches the draft
-        let draft = resolver.detect_draft(draft, value);
-        let resolver = descend(resolver, draft.create_resource_ref(value))?;
-        return walk(value, draft, is_ignored, &resolver, output, visited);
-    }
-    visited.count(1)?;
-    match value {
-        Value::Object(obj) => {
-            let mut result = Map::with_capacity(obj.len());
-            for (k, v) in obj {
-                result.insert(
-                    k.clone(),
-                    walk_keyword(v, subschemas, draft, is_ignored, resolver, output, visited)?,
-                );
-            }
-            Ok(Value::Object(result))
+    fn finish(self) -> Value {
+        match self {
+            Unfinished::Object { object, .. } => Value::Object(object),
+            Unfinished::Array { array, .. } => Value::Array(array),
         }
-        Value::Array(arr) => arr
-            .iter()
-            .map(|v| walk_keyword(v, subschemas, draft, is_ignored, resolver, output, visited))
-            .collect(),
-        _ => Ok(value.clone()),
     }
 }

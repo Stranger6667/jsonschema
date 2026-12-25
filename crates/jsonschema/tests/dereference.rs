@@ -930,9 +930,273 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "anchor_beside_reference_that_leads_to_another_draft"
 )]
+#[test_case(
+    json!({
+        "$defs": {
+            "a": {"properties": {"b": {"$ref": "#/$defs/b"}}},
+            "b": {"items": {"$ref": "#/$defs/a"}}
+        }
+    }),
+    json!({
+        "$defs": {
+            "a": {"properties": {"b": {"items": {"properties": {"b": {"$ref": "#/$defs/b"}}}}}},
+            "b": {"items": {"properties": {"b": {"items": {"$ref": "#/$defs/a"}}}}}
+        }
+    });
+    "definitions_that_refer_to_each_other"
+)]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": {"$ref": "#/definitions/other"},
+        "definitions": {
+            "list": {"items": {"$ref": "#/definitions/item"}},
+            "item": {
+                "$ref": "#/definitions/list",
+                "definitions": {"other": {"$ref": "#/definitions/other"}}
+            },
+            "other": {"not": {"$ref": "#/definitions/list"}}
+        }
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "additionalProperties": {
+            "not": {
+                "items": {
+                    "$ref": "#/definitions/list",
+                    "definitions": {"other": {"$ref": "#/definitions/other"}}
+                }
+            }
+        },
+        "definitions": {
+            "list": {
+                "items": {
+                    "definitions": {"other": {"not": {"items": {"$ref": "#/definitions/item"}}}},
+                    "items": {"$ref": "#/definitions/item"}
+                }
+            },
+            "item": {
+                "definitions": {
+                    "other": {
+                        "not": {
+                            "items": {
+                                "$ref": "#/definitions/list",
+                                "definitions": {"other": {"$ref": "#/definitions/other"}}
+                            }
+                        }
+                    }
+                },
+                "items": {
+                    "$ref": "#/definitions/list",
+                    "definitions": {"other": {"$ref": "#/definitions/other"}}
+                }
+            },
+            "other": {
+                "not": {
+                    "items": {
+                        "$ref": "#/definitions/list",
+                        "definitions": {"other": {"$ref": "#/definitions/other"}}
+                    }
+                }
+            }
+        }
+    });
+    "definitions_beside_draft7_reference_in_a_cycle"
+)]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root.json",
+        "additionalProperties": {"$ref": "item.json#/$defs/a"},
+        "not": {"$ref": "#/$defs/list"},
+        "$defs": {
+            "a": {"items": {"$ref": "item.json#/$defs/b"}},
+            "list": {"$defs": {"a": {"$ref": "#/$defs/a"}}},
+            "item": {
+                "$id": "item.json",
+                "$defs": {
+                    "a": {"not": {"$ref": "root.json#/$defs/a"}},
+                    "b": {"$ref": "root.json#/$defs/list", "$defs": {"a": {"$ref": "#/$defs/a"}}}
+                }
+            }
+        }
+    }),
+    json!({
+        "$id": "https://example.com/root.json",
+        "additionalProperties": {"not": {"items": {"$defs": {"a": {"$ref": "#/$defs/a"}}}}},
+        "not": {
+            "$defs": {
+                "a": {
+                    "items": {
+                        "$defs": {"a": {"not": {"$ref": "https://example.com/root.json#/$defs/a"}}},
+                        "$ref": "https://example.com/root.json#/$defs/list"
+                    }
+                }
+            }
+        },
+        "$defs": {
+            "a": {
+                "items": {
+                    "$defs": {"a": {"not": {"items": {"$ref": "item.json#/$defs/b"}}}},
+                    "allOf": [{"$defs": {"a": {"items": {"$ref": "item.json#/$defs/b"}}}}]
+                }
+            },
+            "list": {"$defs": {"a": {"items": {"$defs": {"a": {"$ref": "#/$defs/a"}}}}}},
+            "item": {
+                "$id": "item.json",
+                "$defs": {
+                    "a": {
+                        "not": {
+                            "items": {
+                                "$defs": {"a": {"not": {"$ref": "root.json#/$defs/a"}}},
+                                "allOf": [
+                                    {
+                                        "$defs": {
+                                            "a": {
+                                                "$ref": "https://example.com/root.json#/$defs/a"
+                                            }
+                                        }
+                                    }
+                                ]
+                            }
+                        }
+                    },
+                    "b": {
+                        "$defs": {
+                            "a": {
+                                "not": {
+                                    "items": {
+                                        "$defs": {"a": {"$ref": "#/$defs/a"}},
+                                        "allOf": [
+                                            {
+                                                "$defs": {
+                                                    "a": {
+                                                        "$ref": "https://example.com/root.json#/$defs/a"
+                                                    }
+                                                }
+                                            }
+                                        ]
+                                    }
+                                }
+                            }
+                        },
+                        "allOf": [
+                            {
+                                "$defs": {
+                                    "a": {
+                                        "items": {
+                                            "$defs": {"a": {"not": {"$ref": "root.json#/$defs/a"}}},
+                                            "$ref": "root.json#/$defs/list"
+                                        }
+                                    }
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+    });
+    "same_definitions_beside_references_in_a_cycle"
+)]
+#[test_case(
+    json!({
+        "$id": "https://example.com/root.json",
+        "items": {"$ref": "tree.json#/$defs/a"},
+        "$defs": {
+            "tree": {
+                "$id": "tree.json",
+                "$defs": {
+                    "a": {"items": {"$dynamicRef": "#"}, "not": {"$ref": "#/$defs/b"}},
+                    "b": {"$dynamicRef": "#"}
+                }
+            }
+        }
+    }),
+    json!({
+        "$id": "https://example.com/root.json",
+        "items": {
+            "items": {
+                "$defs": {
+                    "a": {"items": {"$dynamicRef": "#"}, "not": {"$dynamicRef": "#"}},
+                    "b": {"$dynamicRef": "#"}
+                },
+                "$id": "tree.json"
+            },
+            "not": {
+                "$defs": {
+                    "a": {"items": {"$dynamicRef": "#"}, "not": {"$ref": "#/$defs/b"}},
+                    "b": {"$dynamicRef": "#"}
+                },
+                "$id": "tree.json"
+            }
+        },
+        "$defs": {
+            "tree": {
+                "$id": "tree.json",
+                "$defs": {
+                    "a": {"items": {"$dynamicRef": "#"}, "not": {"$dynamicRef": "#"}},
+                    "b": {"$dynamicRef": "#"}
+                }
+            }
+        }
+    });
+    "target_with_dynamic_reference_below_its_resource"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
+}
+
+// The same definitions stay once, others with the same name keep the target apart
+#[test_case(
+    json!({"x": {"anyOf": [{"type": "integer"}]}}),
+    json!({"$defs": {"x": {"anyOf": [{"type": "integer"}]}}, "minimum": 1});
+    "same"
+)]
+#[test_case(
+    json!({"x": true}),
+    json!({
+        "$defs": {"x": true},
+        "allOf": [{"$defs": {"x": {"anyOf": [{"type": "integer"}]}}, "minimum": 1}]
+    });
+    "boolean"
+)]
+#[test_case(
+    json!({"x": {"anyOf": [{"type": "integer"}, true]}}),
+    json!({
+        "$defs": {"x": {"anyOf": [{"type": "integer"}, true]}},
+        "allOf": [{"$defs": {"x": {"anyOf": [{"type": "integer"}]}}, "minimum": 1}]
+    });
+    "more_branches"
+)]
+#[allow(clippy::needless_pass_by_value)]
+fn test_dereference_beside_definitions_of_the_target(definitions: Value, expected: Value) {
+    let registry = Registry::new()
+        .add(
+            "https://example.com/types.json",
+            json!({
+                "$defs": {
+                    "integer": {"type": "integer"},
+                    "target": {
+                        "$defs": {"x": {"anyOf": [{"$ref": "#/$defs/integer"}]}},
+                        "minimum": 1
+                    }
+                }
+            }),
+        )
+        .expect("resource should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let dereferenced = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(&json!({
+            "items": {
+                "$ref": "https://example.com/types.json#/$defs/target",
+                "$defs": definitions
+            }
+        }))
+        .expect("dereferences");
+    assert_eq!(dereferenced, json!({"items": expected}));
 }
 
 // Merging these would let a sibling change what the target accepts, or the reverse
@@ -976,6 +1240,40 @@ fn test_dereference_with_registry() {
                 "city": {"type": "string"}
             },
             "required": ["street", "city"]
+        })
+    );
+}
+
+#[test]
+fn test_dereference_document_with_two_addresses() {
+    // Its relative reference leads to `a/item.json` or to `b/item.json`
+    let list = json!({"items": {"$ref": "item.json"}});
+    let item = json!({"not": {"$ref": "../b/list.json"}});
+    let text = json!({"type": "string"});
+    let registry = Registry::new()
+        .extend([
+            ("https://example.com/a/list.json", &list),
+            ("https://example.com/b/list.json", &list),
+            ("https://example.com/a/item.json", &item),
+            ("https://example.com/b/item.json", &text),
+        ])
+        .expect("resources should be accepted")
+        .prepare()
+        .expect("registry build failed");
+    let result = jsonschema::options()
+        .with_registry(&registry)
+        .dereference(&json!({
+            "$id": "https://example.com/root.json",
+            "additionalProperties": {"$ref": "a/item.json"},
+            "not": {"$ref": "a/list.json"}
+        }))
+        .expect("dereference failed");
+    assert_eq!(
+        result,
+        json!({
+            "$id": "https://example.com/root.json",
+            "additionalProperties": {"not": {"items": {"type": "string"}}},
+            "not": {"items": {"not": {"$ref": "https://example.com/b/list.json"}}}
         })
     );
 }
@@ -1151,6 +1449,76 @@ fn test_dereference_too_large_output(shared: Value) {
     assert_eq!(
         result.err().map(|error| error.to_string()).as_deref(),
         Some("Dereferenced schema is larger than the limit of 5000000 JSON values")
+    );
+}
+
+// Spawning a thread with a set stack size is unsupported on wasm targets.
+#[cfg(not(target_arch = "wasm32"))]
+fn dereference_on_small_stack(schema: Value) -> Result<Value, ReferencingError> {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(move || jsonschema::dereference(&schema))
+        .expect("thread should start")
+        .join()
+        .expect("thread should finish")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case(&json!({}), &json!({"type": "string"}); "only_references")]
+#[test_case(&json!({"title": "a"}), &json!({"type": "string", "title": "a"}); "references_beside_a_title")]
+fn test_dereference_long_reference_chain(siblings: &Value, expected: &Value) {
+    let length = 10_000;
+    let mut definitions = Map::new();
+    let mut dereferenced = Map::new();
+    for index in 0..length {
+        let mut definition = siblings.clone();
+        definition["$ref"] = json!(format!("#/$defs/{}", index + 1));
+        definitions.insert(index.to_string(), definition);
+        dereferenced.insert(index.to_string(), expected.clone());
+    }
+    definitions.insert(length.to_string(), json!({"type": "string"}));
+    dereferenced.insert(length.to_string(), json!({"type": "string"}));
+    let output = dereference_on_small_stack(json!({
+        "properties": {"a": {"$ref": "#/$defs/0"}},
+        "$defs": definitions
+    }));
+    assert_eq!(
+        output.expect("dereferencing should succeed"),
+        json!({"properties": {"a": expected}, "$defs": dereferenced})
+    );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test_case(|schema| json!({"properties": {"a": schema}}); "in_properties")]
+#[test_case(|schema| json!({"allOf": [schema]}); "in_all_of")]
+fn test_dereference_long_chain_of_nested_references(nest: fn(Value) -> Value) {
+    let length = 300;
+    // Definitions under `$defs` would each hold the rest of the chain
+    let mut components = Map::new();
+    let mut expected = json!({"type": "string"});
+    for index in 0..length {
+        let reference = json!({"$ref": format!("#/components/{}", index + 1)});
+        components.insert(index.to_string(), nest(reference));
+        expected = nest(expected);
+    }
+    components.insert(length.to_string(), json!({"type": "string"}));
+    let output = dereference_on_small_stack(json!({
+        "not": {"$ref": "#/components/0"},
+        "components": components
+    }));
+    assert_eq!(
+        output.expect("dereferencing should succeed"),
+        json!({"not": expected, "components": components})
+    );
+}
+
+#[test]
+fn test_dereference_many_references_to_one_definition() {
+    let definitions = json!({"0": {"enum": vec![0; 3000]}, "1": {"type": "string"}});
+    let schema = json!({"$defs": definitions, "allOf": vec![json!({"$ref": "#/$defs/1"}); 2000]});
+    assert_eq!(
+        jsonschema::dereference(&schema).expect("dereferencing should succeed"),
+        json!({"$defs": definitions, "allOf": vec![json!({"type": "string"}); 2000]})
     );
 }
 
@@ -1994,6 +2362,59 @@ fn test_dereference_relative_id_beside_circular_reference_under_urn() {
     &json!({"a": "ab"}),
     &json!({"a": "abc"});
     "dynamic_reference_beside_reference"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "types.json#/$defs/name"}}}),
+    &json!({
+        "types.json": {
+            "$defs": {
+                "b": {"minProperties": 1},
+                "name": {
+                    "$dynamicAnchor": "name",
+                    "type": "object",
+                    "properties": {"x": {"$ref": "#/$defs/b", "$dynamicRef": "#name"}}
+                }
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "type": "object",
+                "properties": {
+                    "x": {
+                        "allOf": [
+                            {"minProperties": 1},
+                            {"$ref": "https://example.com/types.json#name"}
+                        ]
+                    }
+                }
+            }
+        }
+    }),
+    &json!({"a": {"x": {"x": {"y": 1}}}}),
+    &json!({"a": {"x": {"x": {}}}});
+    "circular_dynamic_reference_beside_reference"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "dir/a.json"}}}),
+    &json!({
+        "dir/a.json": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "$ref": "b.json",
+            "definitions": {
+                "name": {
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$dynamicAnchor": "name"
+                }
+            }
+        },
+        "dir/b.json": false
+    }),
+    &json!({"properties": {"a": false}}),
+    &json!({}),
+    &json!({"a": 1});
+    "document_with_dynamic_anchor_that_refers_to_false"
 )]
 #[test_case(
     &json!({
