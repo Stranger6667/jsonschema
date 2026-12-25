@@ -13,9 +13,9 @@ use crate::{
     options::PatternEngineOptions,
     paths::{LazyLocation, Location, RefTracker},
     properties::{
-        are_properties_valid, compile_big_map, compile_dynamic_prop_map_validator,
-        compile_fancy_regex_patterns, compile_regex_patterns, compile_small_map, BigValidatorsMap,
-        PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap, HASHMAP_THRESHOLD,
+        are_properties_valid, compile_big_map, compile_property_patterns, compile_small_map,
+        BigValidatorsMap, PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap,
+        HASHMAP_THRESHOLD,
     },
     regex::RegexEngine,
     types::JsonType,
@@ -386,122 +386,65 @@ impl<F: Json> Validate<F> for AdditionalPropertiesFalseValidator {
     }
 }
 
-/// `additionalProperties: false` beside `properties`.
-pub(crate) struct AdditionalPropertiesNotEmptyFalseValidator<M> {
+/// `additionalProperties` as a schema or `false`: a type parameter of the validators, so their loops
+/// over members do not branch on it.
+trait AdditionalSchema<F: Json>: Send + Sync {
+    /// The schema, or `None` for `false`.
+    fn node(&self) -> Option<&SchemaNode<F>>;
+}
+
+impl<F: Json> AdditionalSchema<F> for SchemaNode<F> {
+    #[inline]
+    fn node(&self) -> Option<&SchemaNode<F>> {
+        Some(self)
+    }
+}
+
+/// `additionalProperties: false`.
+struct FalseSchema;
+
+impl<F: Json> AdditionalSchema<F> for FalseSchema {
+    #[inline]
+    fn node(&self) -> Option<&SchemaNode<F>> {
+        None
+    }
+}
+
+/// `additionalProperties` beside `properties`.
+struct AdditionalPropertiesNotEmptyValidator<A, M> {
+    additional: A,
     properties: M,
-    location: Location,
     sites: ObjectSites,
 }
-impl<M> AdditionalPropertiesNotEmptyFalseValidator<M> {
-    fn new<F: Json>(properties: M, ctx: &compiler::Context<F>) -> Self {
-        AdditionalPropertiesNotEmptyFalseValidator {
+
+impl<A, M> AdditionalPropertiesNotEmptyValidator<A, M> {
+    fn new<F: Json>(additional: A, properties: M, ctx: &compiler::Context<F>) -> Self {
+        AdditionalPropertiesNotEmptyValidator {
+            additional,
             properties,
-            location: ctx.location().join("additionalProperties"),
             sites: ObjectSites::new(ctx, true, false),
         }
     }
 }
-impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<SmallValidatorsMap<F>> {
-    #[inline]
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator::new(
-            compile_small_map(ctx, map)?,
-            ctx,
-        )))
-    }
-}
-impl<F: Json> AdditionalPropertiesNotEmptyFalseValidator<BigValidatorsMap<F>> {
-    #[inline]
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-    ) -> CompilationResult<'a, F> {
-        Ok(Box::new(AdditionalPropertiesNotEmptyFalseValidator::new(
-            compile_big_map(ctx, map)?,
-            ctx,
-        )))
-    }
-}
 
-/// A closed object whose walk also checks `required` names for `is_valid`; see
-/// `required::checked_by_closed_object`. The other modes report as the plain closed object.
-pub(crate) struct AdditionalPropertiesNotEmptyFalseWithRequiredValidator<M> {
-    closed: AdditionalPropertiesNotEmptyFalseValidator<M>,
-    /// A bit per `required` name, by the position of its entry in the properties map.
-    by_entry: Box<[u64]>,
-    all: u64,
-}
-
-/// A bit per `required` name for each declared name, in entry order.
-fn required_bits<'n>(names: impl Iterator<Item = &'n str>, required: &[Value]) -> Box<[u64]> {
-    names
-        .map(|name| {
-            required
-                .iter()
-                .position(|item| item.as_str() == Some(name))
-                .map_or(0, |position| 1 << position)
-        })
-        .collect()
-}
-
-impl<M> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<M> {
-    fn new(closed: AdditionalPropertiesNotEmptyFalseValidator<M>, by_entry: Box<[u64]>) -> Self {
-        let all = by_entry.iter().fold(0, |all, bits| all | bits);
-        AdditionalPropertiesNotEmptyFalseWithRequiredValidator {
-            closed,
-            by_entry,
-            all,
-        }
-    }
-}
-
-impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<SmallValidatorsMap<F>> {
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-        required: &[Value],
-    ) -> CompilationResult<'a, F> {
-        let closed =
-            AdditionalPropertiesNotEmptyFalseValidator::new(compile_small_map(ctx, map)?, ctx);
-        let by_entry = required_bits(
-            closed.properties.iter().map(|(name, _)| name.as_str()),
-            required,
-        );
-        Ok(Box::new(Self::new(closed, by_entry)))
-    }
-}
-
-impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<BigValidatorsMap<F>> {
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-        required: &[Value],
-    ) -> CompilationResult<'a, F> {
-        let closed =
-            AdditionalPropertiesNotEmptyFalseValidator::new(compile_big_map(ctx, map)?, ctx);
-        let by_entry = required_bits(
-            closed
-                .properties
-                .entries
-                .iter()
-                .map(|(name, _)| name.as_str()),
-            required,
-        );
-        Ok(Box::new(Self::new(closed, by_entry)))
-    }
-}
-
-impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
-    for AdditionalPropertiesNotEmptyFalseValidator<M>
+impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
+    for AdditionalPropertiesNotEmptyValidator<A, M>
 {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        if let Some(object) = instance.as_object() {
-            are_properties_valid(&self.properties, &object, ctx, |_, _| false)
+        let Some(object) = instance.as_object() else {
+            return true;
+        };
+        let Some(node) = self.additional.node() else {
+            return are_properties_valid(&self.properties, &object, ctx, |_, _| false);
+        };
+        if let Some(validator) = node.single_validator() {
+            are_properties_valid(&self.properties, &object, ctx, |instance, ctx| {
+                validator.is_valid(instance, ctx)
+            })
         } else {
-            true
+            are_properties_valid(&self.properties, &object, ctx, |instance, ctx| {
+                node.is_valid(instance, ctx)
+            })
         }
     }
 
@@ -516,10 +459,15 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
             for (property, value) in object.members() {
                 if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
                     node.validate(&value, &location.push(name), tracker, ctx)?;
+                } else if let Some(node) = self.additional.node() {
+                    node.validate(&value, &location.push(property.as_ref()), tracker, ctx)?;
                 } else {
                     return Err(ValidationError::additional_properties(
-                        self.location.clone(),
-                        crate::paths::capture_evaluation_path(tracker, &self.location),
+                        self.sites.additional.location.clone(),
+                        crate::paths::capture_evaluation_path(
+                            tracker,
+                            &self.sites.additional.location,
+                        ),
                         location.into(),
                         instance.lazy_value(),
                         vec![property.as_ref().to_owned()],
@@ -545,14 +493,22 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
         for (property, value) in object.members() {
             if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
                 node.collect_errors(&value, &location.push(name), tracker, ctx, errors);
+            } else if let Some(node) = self.additional.node() {
+                node.collect_errors(
+                    &value,
+                    &location.push(property.as_ref()),
+                    tracker,
+                    ctx,
+                    errors,
+                );
             } else {
                 unexpected.push(property.as_ref().to_owned());
             }
         }
         if !unexpected.is_empty() {
             errors.push(ValidationError::additional_properties(
-                self.location.clone(),
-                crate::paths::capture_evaluation_path(tracker, &self.location),
+                self.sites.additional.location.clone(),
+                crate::paths::capture_evaluation_path(tracker, &self.sites.additional.location),
                 location.into(),
                 instance.lazy_value(),
                 unexpected,
@@ -585,11 +541,98 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
             if let Some((_, node)) = self.properties.get_key_validator(name) {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                 units.property(ctx, name, child);
+            } else if let Some(node) = self.additional.node() {
+                let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
+                units.additional(ctx, name, child);
             } else {
                 units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
             }
         }
-        units.report(&self.sites, true, instance_location, tracker, ctx, children)
+        units.report(
+            &self.sites,
+            self.additional.node().is_none(),
+            instance_location,
+            tracker,
+            ctx,
+            children,
+        )
+    }
+}
+
+/// A closed object whose walk also checks `required` names for `is_valid`; see
+/// `required::checked_by_closed_object`. The other modes report as the plain closed object.
+pub(crate) struct AdditionalPropertiesNotEmptyFalseWithRequiredValidator<M> {
+    closed: AdditionalPropertiesNotEmptyValidator<FalseSchema, M>,
+    /// A bit per `required` name, by the position of its entry in the properties map.
+    by_entry: Box<[u64]>,
+    all: u64,
+}
+
+/// A bit per `required` name for each declared name, in entry order.
+fn required_bits<'n>(names: impl Iterator<Item = &'n str>, required: &[Value]) -> Box<[u64]> {
+    names
+        .map(|name| {
+            required
+                .iter()
+                .position(|item| item.as_str() == Some(name))
+                .map_or(0, |position| 1 << position)
+        })
+        .collect()
+}
+
+impl<M> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<M> {
+    fn new(
+        closed: AdditionalPropertiesNotEmptyValidator<FalseSchema, M>,
+        by_entry: Box<[u64]>,
+    ) -> Self {
+        let all = by_entry.iter().fold(0, |all, bits| all | bits);
+        AdditionalPropertiesNotEmptyFalseWithRequiredValidator {
+            closed,
+            by_entry,
+            all,
+        }
+    }
+}
+
+impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<SmallValidatorsMap<F>> {
+    pub(crate) fn compile<'a>(
+        map: &'a Map<String, Value>,
+        ctx: &compiler::Context<F>,
+        required: &[Value],
+    ) -> CompilationResult<'a, F> {
+        let closed = AdditionalPropertiesNotEmptyValidator::new(
+            FalseSchema,
+            compile_small_map(ctx, map)?,
+            ctx,
+        );
+        let by_entry = required_bits(
+            closed.properties.iter().map(|(name, _)| name.as_str()),
+            required,
+        );
+        Ok(Box::new(Self::new(closed, by_entry)))
+    }
+}
+
+impl<F: Json> AdditionalPropertiesNotEmptyFalseWithRequiredValidator<BigValidatorsMap<F>> {
+    pub(crate) fn compile<'a>(
+        map: &'a Map<String, Value>,
+        ctx: &compiler::Context<F>,
+        required: &[Value],
+    ) -> CompilationResult<'a, F> {
+        let closed = AdditionalPropertiesNotEmptyValidator::new(
+            FalseSchema,
+            compile_big_map(ctx, map)?,
+            ctx,
+        );
+        let by_entry = required_bits(
+            closed
+                .properties
+                .entries
+                .iter()
+                .map(|(name, _)| name.as_str()),
+            required,
+        );
+        Ok(Box::new(Self::new(closed, by_entry)))
     }
 }
 
@@ -670,14 +713,14 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
 /// `properties` with `additionalProperties: false` and one `required` name, which `is_valid`
 /// checks in its walk.
 pub(crate) struct AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
-    closed: AdditionalPropertiesNotEmptyFalseValidator<M>,
+    closed: AdditionalPropertiesNotEmptyValidator<FalseSchema, M>,
     /// Checked by `is_valid` only; the `required` validator beside this one reports it.
     required: String,
 }
 impl<M> AdditionalPropertiesNotEmptyFalseWithRequired1Validator<M> {
     fn new<F: Json>(properties: M, ctx: &compiler::Context<F>, required: String) -> Self {
         AdditionalPropertiesNotEmptyFalseWithRequired1Validator {
-            closed: AdditionalPropertiesNotEmptyFalseValidator::new(properties, ctx),
+            closed: AdditionalPropertiesNotEmptyValidator::new(FalseSchema, properties, ctx),
             required,
         }
     }
@@ -794,183 +837,6 @@ impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
             ctx,
             children,
         )
-    }
-}
-
-/// `additionalProperties` as a schema beside `properties`.
-pub(crate) struct AdditionalPropertiesNotEmptyValidator<M, F: Json = SerdeJson> {
-    node: SchemaNode<F>,
-    properties: M,
-    sites: ObjectSites,
-}
-impl<F: Json> AdditionalPropertiesNotEmptyValidator<SmallValidatorsMap<F>> {
-    #[inline]
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-        schema: &'a Value,
-    ) -> CompilationResult<'a, F> {
-        let kctx = ctx.new_at_location("additionalProperties");
-        Ok(Box::new(AdditionalPropertiesNotEmptyValidator {
-            properties: compile_small_map(ctx, map)?,
-            node: compiler::compile(&kctx, kctx.as_resource_ref(schema))?,
-            sites: ObjectSites::new(ctx, true, false),
-        }))
-    }
-}
-impl<F: Json> AdditionalPropertiesNotEmptyValidator<BigValidatorsMap<F>> {
-    #[inline]
-    pub(crate) fn compile<'a>(
-        map: &'a Map<String, Value>,
-        ctx: &compiler::Context<F>,
-        schema: &'a Value,
-    ) -> CompilationResult<'a, F> {
-        let kctx = ctx.new_at_location("additionalProperties");
-        Ok(Box::new(AdditionalPropertiesNotEmptyValidator {
-            properties: compile_big_map(ctx, map)?,
-            node: compiler::compile(&kctx, kctx.as_resource_ref(schema))?,
-            sites: ObjectSites::new(ctx, true, false),
-        }))
-    }
-}
-impl<F: Json, M: PropertiesValidatorsMap<F>> Validate<F>
-    for AdditionalPropertiesNotEmptyValidator<M, F>
-{
-    fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
-        if let Some(object) = instance.as_object() {
-            if let Some(validator) = self.node.single_validator() {
-                are_properties_valid(&self.properties, &object, ctx, |instance, ctx| {
-                    validator.is_valid(instance, ctx)
-                })
-            } else {
-                are_properties_valid(&self.properties, &object, ctx, |instance, ctx| {
-                    self.node.is_valid(instance, ctx)
-                })
-            }
-        } else {
-            true
-        }
-    }
-
-    fn validate<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
-                let property_location = location.push(property.as_ref());
-                if let Some(validator) = self.properties.get_validator(property.as_ref()) {
-                    validator.validate(&value, &property_location, tracker, ctx)?;
-                } else {
-                    self.node
-                        .validate(&value, &property_location, tracker, ctx)?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    fn collect_errors<'i>(
-        &self,
-        instance: &F::Node<'i>,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        errors: &mut Vec<ValidationError<'i>>,
-    ) {
-        let Some(object) = instance.as_object() else {
-            return;
-        };
-        for (property, value) in object.members() {
-            if let Some((name, property_validators)) =
-                self.properties.get_key_validator(property.as_ref())
-            {
-                property_validators.collect_errors(
-                    &value,
-                    &location.push(name),
-                    tracker,
-                    ctx,
-                    errors,
-                );
-            } else {
-                self.node.collect_errors(
-                    &value,
-                    &location.push(property.as_ref()),
-                    tracker,
-                    ctx,
-                    errors,
-                );
-            }
-        }
-    }
-
-    fn reports_units(&self) -> bool {
-        true
-    }
-
-    fn evaluate_units(
-        &self,
-        instance: &F::Node<'_>,
-        location: &LazyLocation,
-        instance_location: InstancePosition,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-        children: &mut ChildList,
-    ) -> bool {
-        let Some(object) = instance.as_object() else {
-            return self
-                .sites
-                .report_non_object(instance_location, tracker, ctx, children);
-        };
-        let mut units = ObjectUnits::new(object.len());
-        for (property, value) in object.members() {
-            let name = property.as_ref();
-            let path = location.push(name);
-            if let Some((_, node)) = self.properties.get_key_validator(name) {
-                let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.property(ctx, name, child);
-            } else {
-                let child = self
-                    .node
-                    .evaluate_instance_below(&value, &path, tracker, ctx);
-                units.additional(ctx, name, child);
-            }
-        }
-        units.report(
-            &self.sites,
-            false,
-            instance_location,
-            tracker,
-            ctx,
-            children,
-        )
-    }
-}
-
-/// `additionalProperties` as a schema or `false`: a type parameter of the validators, so their loops
-/// over members do not branch on it.
-trait AdditionalSchema<F: Json>: Send + Sync {
-    /// The schema, or `None` for `false`.
-    fn node(&self) -> Option<&SchemaNode<F>>;
-}
-
-impl<F: Json> AdditionalSchema<F> for SchemaNode<F> {
-    #[inline]
-    fn node(&self) -> Option<&SchemaNode<F>> {
-        Some(self)
-    }
-}
-
-/// `additionalProperties: false`.
-struct FalseSchema;
-
-impl<F: Json> AdditionalSchema<F> for FalseSchema {
-    #[inline]
-    fn node(&self) -> Option<&SchemaNode<F>> {
-        None
     }
 }
 
@@ -1511,6 +1377,51 @@ fn precompute_property_pattern_indices<R: RegexEngine, F: Json>(
     result
 }
 
+/// Compiles `additionalProperties` beside `properties` alone.
+fn compile_with_properties<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    properties: &'a Value,
+    schema: &'a Value,
+) -> CompilationResult<'a, F> {
+    let Value::Object(map) = properties else {
+        let location = ctx.location().clone();
+        return Err(ValidationError::compile_error(
+            location.clone(),
+            location,
+            Location::new(),
+            LazyInstance::Ready(Cow::Borrowed(properties)),
+            "Unexpected type",
+        ));
+    };
+    if map.len() < HASHMAP_THRESHOLD {
+        build_with_properties(ctx, compile_small_map(ctx, map)?, schema)
+    } else {
+        build_with_properties(ctx, compile_big_map(ctx, map)?, schema)
+    }
+}
+
+fn build_with_properties<'a, M, F: Json>(
+    ctx: &compiler::Context<F>,
+    properties: M,
+    schema: &'a Value,
+) -> CompilationResult<'a, F>
+where
+    M: PropertiesValidatorsMap<F> + 'static,
+{
+    if let Value::Bool(false) = schema {
+        return Ok(Box::new(AdditionalPropertiesNotEmptyValidator::new(
+            FalseSchema,
+            properties,
+            ctx,
+        )));
+    }
+    let kctx = ctx.new_at_location("additionalProperties");
+    let node = compiler::compile(&kctx, kctx.as_resource_ref(schema))?;
+    Ok(Box::new(AdditionalPropertiesNotEmptyValidator::new(
+        node, properties, ctx,
+    )))
+}
+
 /// The validator for the keywords the schema has beside `patternProperties`.
 fn build_with_patterns<'a, A, R, F: Json>(
     ctx: &compiler::Context<F>,
@@ -1602,12 +1513,16 @@ pub(crate) fn compile<'a, F: Json>(
             // `patternProperties` steps aside here, so this validator compiles its patterns
             match ctx.config().pattern_options() {
                 PatternEngineOptions::FancyRegex { .. } => {
-                    let patterns = try_compile!(compile_fancy_regex_patterns(ctx, obj));
-                    compile_with_patterns(ctx, properties, patterns, schema)
+                    let patterns = compile_property_patterns(ctx, obj, |pattern| {
+                        ctx.get_or_compile_regex(pattern)
+                    });
+                    compile_with_patterns(ctx, properties, try_compile!(patterns), schema)
                 }
                 PatternEngineOptions::Regex { .. } => {
-                    let patterns = try_compile!(compile_regex_patterns(ctx, obj));
-                    compile_with_patterns(ctx, properties, patterns, schema)
+                    let patterns = compile_property_patterns(ctx, obj, |pattern| {
+                        ctx.get_or_compile_standard_regex(pattern)
+                    });
+                    compile_with_patterns(ctx, properties, try_compile!(patterns), schema)
                 }
             }
         } else {
@@ -1667,11 +1582,7 @@ pub(crate) fn compile<'a, F: Json>(
                             >::compile(map, ctx, required)
                         });
                     }
-                    compile_dynamic_prop_map_validator!(
-                        AdditionalPropertiesNotEmptyFalseValidator,
-                        properties,
-                        ctx,
-                    )
+                    Some(compile_with_properties(ctx, properties, schema))
                 } else {
                     let location = ctx.location().join("additionalProperties");
                     Some(AdditionalPropertiesFalseValidator::compile(ctx, location))
@@ -1679,12 +1590,7 @@ pub(crate) fn compile<'a, F: Json>(
             }
             _ => {
                 if let Some(properties) = properties {
-                    compile_dynamic_prop_map_validator!(
-                        AdditionalPropertiesNotEmptyValidator,
-                        properties,
-                        ctx,
-                        schema,
-                    )
+                    Some(compile_with_properties(ctx, properties, schema))
                 } else {
                     Some(AdditionalPropertiesValidator::compile(schema, ctx))
                 }
@@ -1913,7 +1819,7 @@ mod tests {
     }
 
     fn schema_3() -> Value {
-        // For `AdditionalPropertiesNotEmptyFalseValidator`
+        // For `AdditionalPropertiesNotEmptyValidator` with `FalseSchema`
         json!({
             "additionalProperties": false,
             "properties": {
