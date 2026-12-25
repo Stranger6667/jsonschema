@@ -13,6 +13,7 @@
 
 ### Fixed
 
+- Missing `contains` annotation in Draft 2020-12 for valid arrays without a matching item.
 - `JsonTextValidator` reserving up to 8 times as much memory as a large instance takes.
 - Running out of memory on a `BigDecimal` with a huge exponent in an instance or a schema.
 

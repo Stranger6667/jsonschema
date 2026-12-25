@@ -141,12 +141,13 @@ enum TreeUnit {
         schema: usize,
         closed: bool,
     },
-    /// `contains`, with its subschema's index in `Tree::valid`, and its `minContains` and
-    /// `maxContains`.
+    /// `contains`, with its subschema's index in `Tree::valid`, its `minContains` and
+    /// `maxContains`, and whether an array without a match has an annotation.
     Contains {
         schema: usize,
         valid: usize,
         bounds: ContainsBounds,
+        annotates_no_match: bool,
     },
     /// `allOf`, `anyOf` or `oneOf`, with a range of `Tree::tuples` and, unless every branch
     /// applies, where their checks start in `Tree::valid`.
@@ -592,11 +593,16 @@ impl Tree {
                         .filter(|_| ctx.draft.supports_contains_bounds_keyword())
                         .and_then(|value| parse_nonnegative_integer_keyword(ctx.draft, value).ok())
                 };
+                let min = bound("minContains");
                 units.push(TreeUnit::Contains {
                     schema,
                     valid: self.valid.len(),
+                    // Only `minContains: 0` accepts an array without a match, and before 2020-12
+                    // the specification defines no annotation for `contains`.
+                    annotates_no_match: min == Some(0)
+                        && matches!(ctx.draft, Draft::Draft202012 | Draft::Unknown),
                     bounds: ContainsBounds {
-                        min: bound("minContains"),
+                        min,
                         max: bound("maxContains"),
                     },
                 });
@@ -2209,6 +2215,7 @@ impl Code<'_> {
                 schema: subschema,
                 valid,
                 bounds: ContainsBounds { min, max },
+                annotates_no_match,
             } => {
                 let items = E::array_iter(quote! { arr });
                 let check = self.validity(*valid);
@@ -2226,6 +2233,17 @@ impl Code<'_> {
                         }
                     }
                 };
+                let annotations = if *annotates_no_match {
+                    quote! { Some(__eval::indices(__indices)) }
+                } else {
+                    quote! {
+                        if __indices.is_empty() {
+                            None
+                        } else {
+                            Some(__eval::indices(__indices))
+                        }
+                    }
+                };
                 let body = quote! {
                     let mut __indices = Vec::new();
                     let mut __children = __eval::ChildList::default();
@@ -2239,11 +2257,7 @@ impl Code<'_> {
                         __children = __e.push(__children, __child);
                     }
                     let __errors = #errors;
-                    let __annotations = if __indices.is_empty() {
-                        None
-                    } else {
-                        Some(__eval::indices(__indices))
-                    };
+                    let __annotations = #annotations;
                     __units = __e.unit(
                         __units,
                         #index,
