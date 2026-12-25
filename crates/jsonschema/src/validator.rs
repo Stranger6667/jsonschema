@@ -2193,6 +2193,13 @@ mod tests {
         r#"{"properties": {"a": {"type": "integer"}}, "additionalProperties": {"type": "string"}}"#;
     const PATTERN_PROPERTIES_CLOSED: &str =
         r#"{"patternProperties": {"^a": {"type": "integer"}}, "additionalProperties": false}"#;
+    const EXCLUSIVE_BOUNDS: &str = r#"{"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": true, "maximum": 3, "exclusiveMaximum": true}"#;
+    const ENCODED_JSON: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "contentMediaType": "application/json", "contentEncoding": "base64"}"#;
+    const CONTAINS_TWO: &str =
+        r#"{"contains": {"type": "integer"}, "minContains": 2, "maxContains": 2}"#;
+    const CONTAINS_OPTIONAL: &str = r#"{"contains": {"type": "integer"}, "minContains": 0}"#;
+    const CONDITIONAL: &str =
+        r#"{"if": {"type": "integer"}, "then": {"minimum": 2}, "else": {"minLength": 2}}"#;
 
     #[test_case(ARRAY_SHAPE, "type", &json!("abc"), true; "array shape: custom type replaces the type check")]
     #[test_case(ARRAY_SHAPE, "minItems", &json!([1]), true; "array shape: custom minItems replaces the lower bound")]
@@ -2216,6 +2223,24 @@ mod tests {
     #[test_case(PROPERTIES_ADDITIONAL_SCHEMA, "additionalProperties", &json!({"a": "x"}), false; "additionalProperties schema: custom additionalProperties keeps properties")]
     #[test_case(PATTERN_PROPERTIES_CLOSED, "additionalProperties", &json!({"zz": 1}), true; "closed patterns: custom additionalProperties accepts unmatched keys")]
     #[test_case(PATTERN_PROPERTIES_CLOSED, "additionalProperties", &json!({"ab": "x"}), false; "closed patterns: custom additionalProperties keeps patternProperties")]
+    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(1), true; "exclusive bounds: custom exclusiveMinimum accepts the lower bound")]
+    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(0), false; "exclusive bounds: custom exclusiveMinimum keeps minimum")]
+    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(3), false; "exclusive bounds: custom exclusiveMinimum keeps exclusiveMaximum")]
+    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMaximum", &json!(3), true; "exclusive bounds: custom exclusiveMaximum accepts the upper bound")]
+    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMaximum", &json!(4), false; "exclusive bounds: custom exclusiveMaximum keeps maximum")]
+    #[test_case(ENCODED_JSON, "contentEncoding", &json!("{}"), true; "encoded JSON: custom contentEncoding replaces the decoding")]
+    #[test_case(ENCODED_JSON, "contentEncoding", &json!("{"), false; "encoded JSON: custom contentEncoding keeps contentMediaType")]
+    #[test_case(ENCODED_JSON, "contentMediaType", &json!("ew=="), true; "encoded JSON: custom contentMediaType replaces the JSON check")]
+    #[test_case(ENCODED_JSON, "contentMediaType", &json!("{"), false; "encoded JSON: custom contentMediaType keeps contentEncoding")]
+    #[test_case(CONTAINS_TWO, "minContains", &json!([1]), true; "contains: custom minContains replaces the lower bound")]
+    #[test_case(CONTAINS_TWO, "minContains", &json!([1, 2, 3]), false; "contains: custom minContains keeps maxContains")]
+    #[test_case(CONTAINS_TWO, "maxContains", &json!([1, 2, 3]), true; "contains: custom maxContains replaces the upper bound")]
+    #[test_case(CONTAINS_TWO, "maxContains", &json!([1]), false; "contains: custom maxContains keeps minContains")]
+    #[test_case(CONTAINS_OPTIONAL, "minContains", &json!([]), false; "contains: custom minContains keeps contains")]
+    #[test_case(CONDITIONAL, "then", &json!(1), true; "conditional: custom then replaces the subschema")]
+    #[test_case(CONDITIONAL, "then", &json!("a"), false; "conditional: custom then keeps else")]
+    #[test_case(CONDITIONAL, "else", &json!("a"), true; "conditional: custom else replaces the subschema")]
+    #[test_case(CONDITIONAL, "else", &json!(1), false; "conditional: custom else keeps then")]
     fn fused_validators_yield_to_custom_keywords(
         schema: &str,
         keyword: &str,

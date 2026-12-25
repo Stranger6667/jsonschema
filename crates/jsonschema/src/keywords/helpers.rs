@@ -95,7 +95,7 @@ pub(crate) fn map_get_u64<'a, F: Json>(
     ctx: &compiler::Context<F>,
     keyword: &str,
 ) -> Option<Result<u64, ValidationError<'a>>> {
-    let schema_value = m.get(keyword)?;
+    let schema_value = ctx.built_in_keyword(m, keyword)?;
     Some(match size_limit(ctx, schema_value) {
         Some(limit) => Ok(limit),
         None => Err(fail_on_non_positive_integer(

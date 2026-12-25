@@ -374,8 +374,8 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let then = parent.get("then");
-    let else_ = parent.get("else");
+    let then = ctx.built_in_keyword(parent, "then");
+    let else_ = ctx.built_in_keyword(parent, "else");
     match (then, else_) {
         (Some(then_schema), Some(else_schema)) => Some(IfThenElseValidator::compile(
             ctx,

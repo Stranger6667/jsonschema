@@ -12,7 +12,7 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    match parent.get("exclusiveMaximum") {
+    match ctx.built_in_keyword(parent, "exclusiveMaximum") {
         Some(Value::Bool(true)) => minmax::compile_exclusive_maximum(ctx, parent, schema),
         Some(Value::Bool(false)) | None => minmax::compile_maximum(ctx, parent, schema),
         Some(value) => Some(Err(keyword_type_error(
