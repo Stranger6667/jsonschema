@@ -1111,7 +1111,7 @@ pub(crate) struct PyCause {
     /// JSON Pointer of the schema object holding `keywords`, or of the subschema itself.
     #[pyo3(get)]
     pointer: String,
-    /// Keywords of one family present at `pointer`; empty for a whole subschema.
+    /// Keywords of one family that constrain values at `pointer`; empty for a whole subschema.
     #[pyo3(get)]
     keywords: Vec<String>,
 }

@@ -1196,10 +1196,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
 )]
 #[test_case(
     &json!({"properties": {"a": {"type": "object", "required": ["x"], "unevaluatedProperties": false}}}),
-    &[("/properties/a", UnsatisfiableReason::Conflict(vec![
-        cause("/properties/a", &["type"]),
-        cause("/properties/a", &["required", "unevaluatedProperties"]),
-    ]))];
+    &[
+        ("/properties/a", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/a", &["type"]),
+            cause("/properties/a", &["required", "unevaluatedProperties"]),
+        ])),
+        ("/properties/a/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a required key nothing evaluates"
 )]
 #[test_case(
@@ -1212,10 +1215,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
 )]
 #[test_case(
     &json!({"allOf": [{"type": "string"}, {"type": "integer"}], "unevaluatedProperties": false}),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("/allOf/0", &["type"]),
-        cause("/allOf/1", &["type"]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("/allOf/0", &["type"]),
+            cause("/allOf/1", &["type"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "two branches whose types collide beside unevaluatedProperties"
 )]
 #[test_case(
@@ -1373,6 +1379,7 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     &[
         ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
         ("/$defs/n", UnsatisfiableReason::Literal),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
     ];
     "an empty reference beside a conditional branch and unevaluatedProperties"
 )]
@@ -1387,6 +1394,7 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     &[
         ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
         ("/$defs/n", UnsatisfiableReason::Literal),
+        ("/unevaluatedItems", UnsatisfiableReason::Literal),
     ];
     "an empty reference beside a conditional and unevaluatedItems"
 )]
@@ -1400,6 +1408,7 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     &[
         ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
         ("/$defs/n", UnsatisfiableReason::Literal),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
     ];
     "an empty reference beside a union that accepts values"
 )]
@@ -1412,10 +1421,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         "then": {"properties": {"y": {}}},
         "unevaluatedProperties": false
     }),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("/$defs/I", &["type"]),
-        cause("", &["type"]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/I", &["type"]),
+            cause("", &["type"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a reference against its sibling keyword beside a conditional and unevaluatedProperties"
 )]
 #[test_case(
@@ -1439,10 +1451,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         "then": {"properties": {"y": {}}},
         "unevaluatedProperties": false
     }),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("", &["type"]),
-        cause("/allOf/0", &["type"]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("/allOf/0", &["type"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a keyword against a branch beside a conditional and unevaluatedProperties"
 )]
 #[test_case(
@@ -1454,10 +1469,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         "else": {"properties": {"z": {}}},
         "unevaluatedProperties": false
     }),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("", &["type"]),
-        cause("", &["required", "unevaluatedProperties"]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["required", "unevaluatedProperties"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a required key neither side of a conditional evaluates"
 )]
 #[test_case(
@@ -1468,10 +1486,13 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         "else": {"type": "integer"},
         "unevaluatedProperties": false
     }),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("", &["type"]),
-        cause("", &["if", "then", "else"]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["if", "then", "else"]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a keyword against both sides of a conditional beside unevaluatedProperties"
 )]
 #[test_case(
@@ -1482,12 +1503,15 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         "then": {"type": "string", "additionalProperties": true},
         "unevaluatedProperties": false
     }),
-    &[("", UnsatisfiableReason::Conflict(vec![
-        cause("", &["type"]),
-        cause("", &["unevaluatedProperties"]),
-        cause("", &["if", "then"]),
-        cause("/allOf/0", &[]),
-    ]))];
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["unevaluatedProperties"]),
+            cause("", &["if", "then"]),
+            cause("/allOf/0", &[]),
+        ])),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
     "a conditional failing on one side and leaving a key unevaluated on the other"
 )]
 #[test_case(
@@ -1638,6 +1662,329 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         cause("", &["dependentSchemas"]),
     ]))];
     "two dependencies that only fail together beside unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "allOf": [
+            {
+                "if": {"properties": {"t": {"const": "a"}}, "required": ["t"]},
+                "then": false
+            },
+            {
+                "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+                "then": {"required": ["x"]}
+            }
+        ]
+    }),
+    &[("/allOf/0/then", UnsatisfiableReason::Literal)];
+    "a consequent accepting nothing among conditionals on one key"
+)]
+#[test_case(
+    &json!({
+        "type": "object",
+        "allOf": [
+            {
+                "if": {"properties": {"t": {"const": "a"}}, "required": ["t"]},
+                "then": {"required": ["x"]}
+            },
+            {
+                "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+                "then": {"allOf": [{"type": "string"}, {"type": "integer"}]}
+            },
+            {"properties": {"x": false}}
+        ]
+    }),
+    &[
+        ("/allOf/1/then", UnsatisfiableReason::Conflict(vec![
+            cause("/allOf/1/then/allOf/0", &["type"]),
+            cause("/allOf/1/then/allOf/1", &["type"]),
+        ])),
+        ("/allOf/2/properties/x", UnsatisfiableReason::Literal),
+    ];
+    "colliding branches in a consequent among conditionals on one key"
+)]
+#[test_case(
+    &json!({
+        "allOf": [
+            {"if": {"properties": {"t": {"const": "a"}}}, "then": false},
+            {"if": {"properties": {"t": {"const": "b"}}}, "then": {"required": ["x"]}}
+        ]
+    }),
+    &[("/allOf/0/then", UnsatisfiableReason::Literal)];
+    "a consequent accepting nothing among conditionals not requiring their key"
+)]
+#[test_case(
+    &json!({
+        "if": {"required": ["x"]},
+        "then": {"properties": {"y": {}}},
+        "else": false,
+        "unevaluatedProperties": {"type": "string"}
+    }),
+    &[("/else", UnsatisfiableReason::Literal)];
+    "an alternative accepting nothing beside unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"S": {"minProperties": 1}},
+        "$ref": "#/$defs/S",
+        "properties": {"a": {"allOf": [{"type": "string"}, {"type": "integer"}]}}
+    }),
+    &[
+        ("/properties/a", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/a/allOf/0", &["type"]),
+            cause("/properties/a/allOf/1", &["type"]),
+        ])),
+    ];
+    "a property beside a reference"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"S": {"type": "string"}},
+        "properties": {"a": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}},
+        "unevaluatedProperties": {"type": "string"}
+    }),
+    &[
+        ("/properties/a", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/S", &["type"]),
+            cause("/properties/a/allOf/1", &["type"]),
+        ])),
+    ];
+    "a property empty only once its references resolve beside unevaluatedProperties"
+)]
+#[test_case(
+    &json!({
+        "properties": {
+            "a": {
+                "properties": {"b": {"allOf": [{"type": "string"}, {"type": "integer"}]}},
+                "unevaluatedProperties": {"type": "string"}
+            }
+        },
+        "unevaluatedProperties": {"type": "integer"}
+    }),
+    &[
+        ("/properties/a/properties/b", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/a/properties/b/allOf/0", &["type"]),
+            cause("/properties/a/properties/b/allOf/1", &["type"]),
+        ])),
+    ];
+    "a property of a property beside unevaluatedProperties at both levels"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "required": ["x"],
+        "maxProperties": 0,
+        "unevaluatedProperties": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["required", "maxProperties"]),
+        ])),
+    ];
+    "unevaluatedProperties in a draft without it"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 1,
+        "prefixItems": [{}],
+        "contains": {},
+        "minContains": 1,
+        "unevaluatedItems": false
+    }),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["contains", "minItems", "maxItems"]),
+        ])),
+    ];
+    "array keywords in a draft without them"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "string",
+        "enum": [1],
+        "const": "a"
+    }),
+    &[("", UnsatisfiableReason::Empty(cause("", &["type", "enum"])))];
+    "const in a draft without it"
+)]
+#[test_case(
+    &json!({
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 1,
+        "additionalItems": false,
+        "minContains": 1
+    }),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["minItems", "maxItems"]),
+        ])),
+    ];
+    "array keywords that need another keyword to apply"
+)]
+#[test_case(
+    &json!({
+        "type": "string",
+        "minLength": 2,
+        "maxLength": 1,
+        "format": "date",
+        "contentEncoding": "base64"
+    }),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![
+            cause("", &["type"]),
+            cause("", &["minLength", "maxLength"]),
+        ])),
+    ];
+    "string keywords that are annotations"
+)]
+#[test_case(
+    &json!({"$defs": {"E": false}, "$ref": "#/$defs/E", "$recursiveRef": "#"}),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/E", UnsatisfiableReason::Literal),
+    ];
+    "a recursive reference in a draft without it"
+)]
+#[test_case(
+    &json!({
+        "properties": {
+            "a": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "type": "object",
+                "required": ["x"],
+                "maxProperties": 0,
+                "unevaluatedProperties": false
+            }
+        }
+    }),
+    &[
+        ("/properties/a", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/a", &["type"]),
+            cause("/properties/a", &["required", "maxProperties"]),
+        ])),
+    ];
+    "unevaluatedProperties in a subschema of a draft without it"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "dependencies": {"x": false},
+        "allOf": [
+            {
+                "if": {"properties": {"t": {"const": "a"}}, "required": ["t"]},
+                "then": {"required": ["y"]}
+            },
+            {
+                "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+                "then": {"required": ["z"]}
+            }
+        ]
+    }),
+    &[("/dependencies/x", UnsatisfiableReason::Literal)];
+    "a dependency written as false among conditionals on one key"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"unread": false},
+        "properties": {"a": false},
+        "unevaluatedProperties": {"type": "string"}
+    }),
+    &[("/properties/a", UnsatisfiableReason::Literal)];
+    "a definition nothing reads beside unevaluatedProperties"
+)]
+// `additionalProperties` leaves nothing for `unevaluatedProperties` in the rows below, so the form
+// of the document does not depend on it. This one has an `allOf` without an exact form.
+#[test_case(
+    &json!({
+        "$defs": {"S": {"type": "string"}},
+        "properties": {"a": false},
+        "additionalProperties": true,
+        "unevaluatedProperties": {
+            "allOf": [
+                {
+                    "type": "object",
+                    "patternProperties": {"^a": {"type": "string"}},
+                    "additionalProperties": {"type": "integer"}
+                },
+                {
+                    "type": "object",
+                    "patternProperties": {"^b": {"type": "string"}},
+                    "additionalProperties": {"type": "integer"}
+                }
+            ],
+            "properties": {
+                "x": false,
+                "y": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}
+            }
+        }
+    }),
+    &[("/properties/a", UnsatisfiableReason::Literal)];
+    "an unevaluatedProperties without an exact form that changes nothing"
+)]
+// The form of this `allOf` rejects `{"ab": "x"}`, which the `allOf` accepts.
+#[test_case(
+    &json!({
+        "$defs": {"N": {
+            "allOf": [
+                {
+                    "type": "object",
+                    "properties": {"ab": {"type": "string"}},
+                    "additionalProperties": {"type": "integer"}
+                },
+                {"type": "object", "patternProperties": {"^a": {"type": "string"}}}
+            ]
+        }},
+        "properties": {"a": false},
+        "additionalProperties": true,
+        "items": {"minimum": 1},
+        "unevaluatedItems": {"$ref": "#/$defs/N"},
+        "unevaluatedProperties": {"$ref": "#/$defs/N", "type": "object", "required": ["ab"]}
+    }),
+    &[("/properties/a", UnsatisfiableReason::Literal)];
+    "a definition without an exact form named twice in keywords that change nothing"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"R": {"type": "object", "required": ["ab"]}},
+        "properties": {"a": false, "r": {"$ref": "#/$defs/R"}},
+        "additionalProperties": true,
+        "unevaluatedProperties": {
+            "$ref": "#/$defs/R",
+            "allOf": [
+                {
+                    "type": "object",
+                    "properties": {"ab": {"type": "string"}},
+                    "additionalProperties": {"type": "integer"}
+                },
+                {"type": "object", "patternProperties": {"^a": {"type": "string"}}}
+            ]
+        }
+    }),
+    &[("/properties/a", UnsatisfiableReason::Literal)];
+    "a reference beside an allOf without an exact form in a keyword that changes nothing"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"D": {"properties": {"x": {"$ref": "#/$defs/missing"}}}},
+        "properties": {"a": false},
+        "additionalProperties": true,
+        "unevaluatedProperties": {"$ref": "#/$defs/D"},
+        "items": {"minimum": 1},
+        "unevaluatedItems": {"$ref": "#/$defs/D", "type": "null"}
+    }),
+    &[("/properties/a", UnsatisfiableReason::Literal)];
+    "references leading nowhere in keywords that change nothing"
 )]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
@@ -1848,6 +2195,61 @@ fn unsatisfiable_keeps_a_branch_whole_when_its_target_is_outside_the_document() 
     },
     "properties": {"x": {"$ref": "#/$defs/c"}, "y": {"$ref": "#/$defs/c"}, "z": {"$ref": "#/$defs/b"}}
 }) ; "references that share a chain to a document root that accepts nothing")]
+#[test_case(&json!({
+    "type": "object",
+    "allOf": [
+        {"if": {"properties": {"t": {"const": "a"}}, "required": ["t"]}, "then": false},
+        {
+            "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+            "then": {"required": ["x"]}
+        }
+    ]
+}) ; "a consequent accepting nothing among conditionals on one key")]
+#[test_case(&json!({
+    "type": "object",
+    "allOf": [
+        {
+            "if": {"properties": {"t": {"const": "a"}}, "required": ["t"]},
+            "then": {"required": ["x"]}
+        },
+        {
+            "if": {"properties": {"t": {"const": "b"}}, "required": ["t"]},
+            "then": {"allOf": [{"type": "string"}, {"type": "integer"}]}
+        },
+        {"properties": {"x": false}}
+    ]
+}) ; "colliding branches in a consequent among conditionals on one key")]
+#[test_case(&json!({
+    "allOf": [
+        {"if": {"properties": {"t": {"const": "a"}}}, "then": false},
+        {"if": {"properties": {"t": {"const": "b"}}}, "then": {"required": ["x"]}}
+    ]
+}) ; "a consequent accepting nothing among conditionals not requiring their key")]
+#[test_case(&json!({
+    "if": {"required": ["x"]},
+    "then": {"properties": {"y": {}}},
+    "else": false,
+    "unevaluatedProperties": {"type": "string"}
+}) ; "an alternative accepting nothing beside unevaluatedProperties")]
+#[test_case(&json!({
+    "$defs": {"S": {"minProperties": 1}},
+    "$ref": "#/$defs/S",
+    "properties": {"a": {"allOf": [{"type": "string"}, {"type": "integer"}]}}
+}) ; "a property beside a reference")]
+#[test_case(&json!({
+    "$defs": {"S": {"type": "string"}},
+    "properties": {"a": {"allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]}},
+    "unevaluatedProperties": {"type": "string"}
+}) ; "a property empty only once its references resolve beside unevaluatedProperties")]
+#[test_case(&json!({
+    "properties": {
+        "a": {
+            "properties": {"b": {"allOf": [{"type": "string"}, {"type": "integer"}]}},
+            "unevaluatedProperties": {"type": "string"}
+        }
+    },
+    "unevaluatedProperties": {"type": "integer"}
+}) ; "a property of a property beside unevaluatedProperties at both levels")]
 fn unsatisfiable_agrees_with_selecting_each_pointer(document: &Value) {
     let prepared = options().prepare(document).expect("prepares");
     let reported = prepared.unsatisfiable().expect("reports");

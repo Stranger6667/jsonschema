@@ -386,7 +386,7 @@ class Cause:
         ...
     @property
     def keywords(self) -> list[str]:
-        """Keywords of one family present at ``pointer``; empty for a whole subschema."""
+        """Keywords of one family that constrain values at ``pointer``; empty for a whole subschema."""
         ...
 
 class UnsatisfiableReason:

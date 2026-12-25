@@ -21,7 +21,6 @@ use crate::{
         negate, rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
     },
-    compiler::formats_are_assertions_by_default,
     options::PatternSyntax,
     JsonType, JsonTypeSet,
 };
@@ -316,7 +315,6 @@ impl PartKind {
                 "format",
                 "contentEncoding",
                 "contentMediaType",
-                "contentSchema",
             ],
             PartKind::Number => &[
                 "minimum",
@@ -357,6 +355,26 @@ impl PartKind {
             PartKind::Reference => &["$ref", "$dynamicRef", "$recursiveRef"],
             PartKind::Branch => &["allOf"],
         }
+    }
+
+    /// The keywords of the family that constrain values in `map`, a schema object of `dialect`.
+    pub(crate) fn keywords_of(self, map: &Map<String, Value>, dialect: Dialect) -> Vec<String> {
+        let draft = dialect.draft;
+        let constrains = |keyword: &str| match keyword {
+            "additionalItems" => map.get("items").is_some_and(Value::is_array),
+            "minContains" | "maxContains" => {
+                draft.is_known_keyword(keyword) && map.contains_key("contains")
+            }
+            "contentEncoding" | "contentMediaType" => draft == Draft::Draft7,
+            "format" => dialect.asserts_formats,
+            "$recursiveRef" => draft == Draft::Draft201909,
+            _ => draft.is_known_keyword(keyword),
+        };
+        self.keywords()
+            .iter()
+            .filter(|keyword| map.contains_key(**keyword) && constrains(keyword))
+            .map(|keyword| (*keyword).to_string())
+            .collect()
     }
 }
 
@@ -666,6 +684,9 @@ fn parse_once<'a>(
         });
     }
     state.note_parsed_node(value, Some(&root));
+    if !state.copied.is_empty() {
+        ctx.speculate(|| state.note_subschemas_of_copied(value, ctx));
+    }
     let needs_dynamic_scope = state.dynamic_scope.needs_tracking();
     let read_definitions = if recording == Recording::Record {
         state.definitions.clone()
@@ -732,6 +753,8 @@ struct ParseState<'a, 'b> {
     rewriting: Vec<Option<Map<String, Value>>>,
     /// The alternatives of rewritten nodes whose parts explain the node.
     explaining: AHashSet<usize>,
+    /// The nodes parsed through a copy, whose subschemas were noted at the addresses of the copy.
+    copied: AHashMap<usize, Scope<'a>>,
 }
 
 /// Facts set anywhere in the document and read after the whole parse.
@@ -812,6 +835,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             with_reference: Vec::new(),
             rewriting: Vec::new(),
             explaining: AHashSet::default(),
+            copied: AHashMap::default(),
         }
     }
 
@@ -898,6 +922,68 @@ impl<'a, 'b> ParseState<'a, 'b> {
         }
         if let Some(parts) = self.kept_parts.remove(&from) {
             self.kept_parts.insert(to, parts);
+        }
+    }
+
+    /// Note the subschemas of the nodes parsed through a copy, each parsed once more on its own.
+    fn note_subschemas_of_copied(&mut self, document: &'a Value, ctx: &CanonicalizationContext) {
+        let mut seen: AHashSet<usize> = AHashSet::default();
+        let mut exact_definitions = self.definitions.clone();
+        // Parsing one may go through a copy of a node below it.
+        while !self.copied.is_empty() {
+            let copied = std::mem::take(&mut self.copied);
+            let mut pending = vec![document];
+            while let Some(value) = pending.pop() {
+                if let Some(scope) = copied.get(&address(value)) {
+                    if seen.insert(address(value)) {
+                        for subschema in applied_subschemas(value, scope.draft()) {
+                            self.note_subschema(subschema, scope, &mut exact_definitions, ctx);
+                        }
+                    }
+                }
+                match value {
+                    Value::Object(map) => pending.extend(map.values()),
+                    Value::Array(items) => pending.extend(items),
+                    Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+                }
+            }
+        }
+    }
+
+    /// Parse `value`, a subschema of the node `scope` is at, on its own and note what is inside.
+    /// Where its form is not exact, nothing is noted and `definitions`, the bodies known before,
+    /// are put back.
+    fn note_subschema(
+        &mut self,
+        value: &Value,
+        scope: &Scope<'a>,
+        definitions: &mut DefinitionMap,
+        ctx: &CanonicalizationContext,
+    ) {
+        let noted = std::mem::take(&mut self.parsed_nodes);
+        let with_reference = self.with_reference.len();
+        let (parsed, inexact) = ctx.probe(|| {
+            let scope = scope.descend_into(value)?;
+            parse_to_end(value, ctx, &scope, self)
+        });
+        // It fails on a reference that leads nowhere, under a keyword the document form does not need.
+        if let Ok(parsed) = parsed {
+            self.note_parsed_node(value, parsed.as_ref());
+        }
+        let noted_inside = std::mem::replace(&mut self.parsed_nodes, noted);
+        let has_new_definitions = self.definitions.len() > definitions.len();
+        if inexact {
+            self.with_reference.truncate(with_reference);
+            if has_new_definitions {
+                self.definitions.clone_from(definitions);
+                self.parsed_definitions
+                    .retain(|key, _| definitions.contains_key(key));
+            }
+        } else {
+            self.parsed_nodes.extend(noted_inside);
+            if has_new_definitions {
+                definitions.clone_from(&self.definitions);
+            }
         }
     }
 
@@ -1107,6 +1193,27 @@ impl<'a, 'b> ParseState<'a, 'b> {
             _ => unmerged_union(vec![Schema::truthy(), Schema::falsy()]),
         }
     }
+}
+
+/// The subschemas `value` holds, but for its definitions, which are read where a reference names
+/// them.
+fn applied_subschemas(value: &Value, draft: Draft) -> impl Iterator<Item = &Value> {
+    let held_by = |keyword: &str| {
+        value
+            .get(keyword)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(Map::values)
+    };
+    let definitions: AHashSet<usize> = held_by("$defs")
+        .chain(held_by("definitions"))
+        .map(address)
+        .collect();
+    // `subresources_of` passes over the boolean schemas of `dependencies`.
+    draft
+        .subresources_of(value)
+        .filter(move |subschema| !definitions.contains(&address(subschema)))
+        .chain(held_by("dependencies").filter(|subschema| subschema.is_boolean()))
 }
 
 /// What `drill` reads: the parts kept for the nodes it may look into, and the target each
@@ -1405,19 +1512,9 @@ impl<'a> Scope<'a> {
 
     /// The scope a resolver reached from this one is at, in a resource written in `draft`.
     fn at(&self, resolver: Resolver<'a>, draft: Draft) -> Self {
-        let dialect = if draft == self.document.draft {
-            self.document
-        } else {
-            Dialect {
-                draft,
-                asserts_formats: self
-                    .format_assertion
-                    .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
-            }
-        };
         Self {
             resolver,
-            dialect,
+            dialect: self.document.of_resource(draft, self.format_assertion),
             document: self.document,
             format_assertion: self.format_assertion,
         }
@@ -3023,6 +3120,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         ctx.leave_rewritten(declined);
         if state.recording == Recording::Record {
+            state.copied.insert(address(self.value), self.scope.clone());
             state.move_recorded(address(rewritten), address(self.value));
             // A node is noted after everything inside it, so its entry is the last one.
             if let Some((node, _)) = state.with_reference.last_mut() {
@@ -3181,6 +3279,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         let result = algebra::intersect(combined.clone(), parsed, ctx);
         if state.recording == Recording::Record {
+            state.copied.insert(address(self.value), self.scope.clone());
             state.record_reference_siblings(
                 address(self.value),
                 self.map(),
