@@ -4,7 +4,7 @@ use crate::{
     compiler,
     keywords::pattern_properties::invalid_regex,
     node::SchemaNode,
-    regex::{contains_ecma_whitespace, Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
+    regex::{contains_ecma_whitespace, LazyRegex, PatternOptimization, SequenceMatcher},
     Json, Object, SerdeJson, ValidationContext,
 };
 use serde_json::{Map, Value};
@@ -77,10 +77,7 @@ impl<R: crate::regex::RegexEngine> PropertyPattern for CompiledPattern<R> {
     }
 }
 
-pub(crate) type FancyRegexValidators<F = SerdeJson> =
-    Vec<(CompiledPattern<Compiled<fancy_regex::Regex>>, SchemaNode<F>)>;
-pub(crate) type RegexValidators<F = SerdeJson> =
-    Vec<(CompiledPattern<Compiled<regex::Regex>>, SchemaNode<F>)>;
+pub(crate) type PatternValidators<R, F = SerdeJson> = Vec<(CompiledPattern<R>, SchemaNode<F>)>;
 
 /// A value that can look up property validators by name.
 pub(crate) trait PropertiesValidatorsMap<F: Json = SerdeJson>: Send + Sync {
@@ -426,12 +423,13 @@ where
     true
 }
 
-/// Compile `patternProperties`, using `fancy-regex` only for patterns no cheaper matcher decides.
+/// Compiles `patternProperties`, calling `compile_regex` only for patterns no cheaper matcher decides.
 #[inline]
-pub(crate) fn compile_fancy_regex_patterns<'a, F: Json>(
+pub(crate) fn compile_property_patterns<'a, F: Json, R: Clone>(
     ctx: &compiler::Context<F>,
     obj: &'a Map<String, Value>,
-) -> Result<FancyRegexValidators<F>, ValidationError<'a>> {
+    compile_regex: impl Fn(&str) -> Result<Arc<R>, ()>,
+) -> Result<PatternValidators<R, F>, ValidationError<'a>> {
     let kctx = ctx.new_at_location("patternProperties");
     let mut compiled_patterns = Vec::with_capacity(obj.len());
     for (pattern, subschema) in obj {
@@ -447,9 +445,8 @@ pub(crate) fn compile_fancy_regex_patterns<'a, F: Json>(
                 if let Some(sequence) = ctx.sequence_without_limits(pattern) {
                     CompiledPattern::Sequence(sequence)
                 } else {
-                    let regex = ctx
-                        .get_or_compile_regex(pattern)
-                        .map_err(|()| invalid_regex(&pctx, pattern))?;
+                    let regex =
+                        compile_regex(pattern).map_err(|()| invalid_regex(&pctx, pattern))?;
                     CompiledPattern::Regex((*regex).clone())
                 }
             }
@@ -459,64 +456,3 @@ pub(crate) fn compile_fancy_regex_patterns<'a, F: Json>(
     }
     Ok(compiled_patterns)
 }
-
-/// Compile `patternProperties`, using `regex` only for patterns no cheaper matcher decides.
-#[inline]
-pub(crate) fn compile_regex_patterns<'a, F: Json>(
-    ctx: &compiler::Context<F>,
-    obj: &'a Map<String, Value>,
-) -> Result<RegexValidators<F>, ValidationError<'a>> {
-    let kctx = ctx.new_at_location("patternProperties");
-    let mut compiled_patterns = Vec::with_capacity(obj.len());
-    for (pattern, subschema) in obj {
-        let pctx = kctx.new_at_location(pattern.as_str());
-        let compiled_pattern = match ctx.analyze_pattern(pattern) {
-            Some(PatternOptimization::Prefix(prefix)) => CompiledPattern::Prefix(Arc::from(prefix)),
-            Some(PatternOptimization::Exact(exact)) => CompiledPattern::Exact(Arc::from(exact)),
-            Some(PatternOptimization::Alternation(alts)) => {
-                CompiledPattern::Alternation(Arc::from(alts.into_boxed_slice()))
-            }
-            Some(PatternOptimization::NoWhitespace) => CompiledPattern::NoWhitespace,
-            None => {
-                if let Some(sequence) = ctx.sequence_without_limits(pattern) {
-                    CompiledPattern::Sequence(sequence)
-                } else {
-                    let regex = ctx
-                        .get_or_compile_standard_regex(pattern)
-                        .map_err(|()| invalid_regex(&pctx, pattern))?;
-                    CompiledPattern::Regex((*regex).clone())
-                }
-            }
-        };
-        let node = compiler::compile(&pctx, pctx.as_resource_ref(subschema))?;
-        compiled_patterns.push((compiled_pattern, node));
-    }
-    Ok(compiled_patterns)
-}
-
-macro_rules! compile_dynamic_prop_map_validator {
-    ($validator:tt, $properties:ident, $ctx:expr, $( $arg:expr ),* $(,)*) => {{
-        if let Value::Object(map) = $properties {
-            if map.len() < HASHMAP_THRESHOLD {
-                Some($validator::<SmallValidatorsMap<F>>::compile(
-                    map, $ctx, $($arg, )*
-                ))
-            } else {
-                Some($validator::<BigValidatorsMap<F>>::compile(
-                    map, $ctx, $($arg, )*
-                ))
-            }
-        } else {
-            let location = $ctx.location().clone();
-            Some(Err(ValidationError::compile_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(std::borrow::Cow::Borrowed($properties)),
-                "Unexpected type",
-            )))
-        }
-    }};
-}
-
-pub(crate) use compile_dynamic_prop_map_validator;
