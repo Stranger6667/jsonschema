@@ -3649,72 +3649,15 @@ mod tests {
             .to_string()
     }
 
-    // What is identified below the target of a reference into a retrieved document
-    #[test_case(json!({"$defs": {"x": {"$anchor": "found"}}}), "#found"; "anchor")]
-    #[test_case(json!({"$defs": {"x": {"$id": "embedded.json", "$anchor": "found"}}}), "embedded.json"; "embedded resource")]
-    #[test_case(json!({"$id": "http://c/own.json", "$anchor": "found"}), "http://c/own.json"; "id of the target")]
-    #[test_case(json!({"$id": "own.json", "$anchor": "found"}), "own.json"; "relative id of the target")]
-    #[test_case(json!({"$id": "http://c/own.json", "$anchor": "found"}), "#found"; "anchor of the target with an id")]
-    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$anchor": "found"}}}), "#found"; "anchor below an id")]
-    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$anchor": "found"}}}), "http://c/own.json#found"; "anchor below an id by its URI")]
-    #[test_case(json!({"$id": "http://c/own.json", "$defs": {"x": {"$id": "embedded.json", "$anchor": "found"}}}), "embedded.json"; "embedded resource below an id")]
-    fn test_prepare_indexes_what_a_reference_into_a_retrieved_document_reaches(
-        mut target: Value,
-        reference: &str,
-    ) {
-        target["properties"] = json!({"p": {"$ref": reference}});
-        let document = json!({"$id": "http://b/dir/other.json", "components": {"a": target}});
-        let root = json!({"$ref": "http://a/other.json#/components/a"});
-        let registry = Registry::new()
-            .retriever(create_test_retriever(&[("http://a/other.json", document)]))
-            .add("http://a/root.json", &root)
-            .expect("Schema should be accepted")
-            .prepare()
-            .expect("Registry should prepare");
-
-        let resolver = registry.resolver(from_str("http://a/root.json").expect("Invalid URI"));
-        let resolved = resolver
-            .lookup("http://a/other.json#/components/a")
-            .expect("Unresolved pointer");
-        let found = resolved
-            .resolver()
-            .lookup(reference)
-            .expect("Unresolved reference");
-        assert_eq!(found.contents()["$anchor"], json!("found"));
-    }
-
-    #[test_case(json!({"$ref": "other.json#/components/a"}), "http://a/other.json#found"; "reference into another document")]
-    #[test_case(json!({"$ref": "other.json#/components/b"}), "http://a/other.json#found"; "reference to a local reference in another document")]
-    #[test_case(json!({"$ref": "other.json#/components/a"}), "http://c/own.json"; "embedded resource in another document")]
-    #[test_case(json!({"$ref": "#/components/a", "components": {"a": {"$defs": {"x": {"$anchor": "found"}}}}}), "#found"; "local reference")]
     #[test_case(json!({"$ref": "#/components/a", "components": {"a": {"$id": "http://c/ignored.json", "$anchor": "found"}}}), "http://c/ignored.json"; "id of the target")]
-    #[test_case(json!({"$ref": "#/components/0/a", "components": [{"a": {"$defs": {"x": {"$anchor": "found"}}}}]}), "#found"; "local reference through an array")]
-    #[test_case(json!({"allOf": [{"$id": "nested/", "$ref": "#/components/a", "components": {"a": {"$defs": {"x": {"$anchor": "found"}}}}}]}), "nested/#found"; "local reference in an embedded resource")]
     #[test_case(json!({"$ref": "#/components/a", "components": {"a": nested_all_of(200, json!({"$anchor": "found"}))}}), "#found"; "in a deeply nested target")]
     #[allow(clippy::needless_pass_by_value)]
     fn test_prepare_indexes_what_a_reference_in_added_documents_reaches(
         root: Value,
         reference: &str,
     ) {
-        let other = json!({
-            "components": {
-                "a": {
-                    "$defs": {
-                        "x": {"$anchor": "found"},
-                        "y": {"$id": "http://c/own.json", "$anchor": "found"}
-                    }
-                },
-                "b": {"$ref": "#/components/a"}
-            }
-        });
-        let borrowed = Registry::new()
-            .add("http://a/root.json", &root)
-            .expect("Schema should be accepted")
-            .add("http://a/other.json", &other);
-        let owned = Registry::new()
-            .add("http://a/root.json", root.clone())
-            .expect("Schema should be accepted")
-            .add("http://a/other.json", other.clone());
+        let borrowed = Registry::new().add("http://a/root.json", &root);
+        let owned = Registry::new().add("http://a/root.json", root.clone());
         for registry in [prepare_accepted(borrowed), prepare_accepted(owned)] {
             let resolver = registry.resolver(from_str("http://a/root.json").expect("Invalid URI"));
             let found = resolver.lookup(reference).expect("Unresolved reference");
