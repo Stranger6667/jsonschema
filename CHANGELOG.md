@@ -102,6 +102,7 @@
 - `JsonText::parse` reserving up to 8 times the size of a large document, such as 1.6 GB for a 200 MB string.
 - `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
 - `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.
+- `iter_errors` and `evaluate` repeating the errors of a schema whose `$recursiveRef` leads to the schema itself.
 - `CanonicalSchema::covers` answering `Unknown` instead of `No` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 - `Location::iter`, `Location::segments` and `IntoIterator` for `&Location` dropping empty property names.
 

@@ -103,6 +103,7 @@
 - `NoMemoryError` instead of `ArgumentError` for a `BigDecimal` with a huge exponent in a schema.
 - `$recursiveRef` in a `$ref` cycle resolving as on the first pass through the cycle, ignoring a resource with `$recursiveAnchor: true` that a later pass brings into the dynamic scope.
 - `$recursiveRef` landing on a resource in another draft than 2019-09 that has `$recursiveAnchor: true`, a keyword that draft does not define.
+- `iter_errors` and `evaluate` repeating the errors of a schema whose `$recursiveRef` leads to the schema itself.
 - `CanonicalSchema#covers` answering `:unknown` instead of `:no` for a schema reading its own root through `"$ref": "#"` or a `$dynamicRef`, compared with one that does not.
 - `instance_path`, `schema_path` and `evaluation_path` of `JSONSchema::ValidationError`, and the schema path passed to custom keywords, leaving out empty property names.
 - Memory leak when `Timeout.timeout`, `Thread#raise`, `Thread#kill` or `Interrupt` ends a call that retrieves a document without a `retriever`.
