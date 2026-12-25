@@ -532,6 +532,37 @@ fn test_bundle_embeds_resource_with_relative_id_under_its_absolute_uri(
     assert_bundle_parity(&root, &resources, &[json!(1)], &[json!("a")]);
 }
 
+#[test_case("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-04/schema#", "id", &json!(5); "draft 4")]
+#[test_case("http://json-schema.org/draft-06/schema#", "http://json-schema.org/draft-06/schema#", "$id", &json!(5); "draft 6")]
+#[test_case("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-07/schema#", "$id", &json!(5); "draft 7")]
+#[test_case("https://json-schema.org/draft/2019-09/schema", "https://json-schema.org/draft/2019-09/schema", "$id", &json!(5); "draft 2019-09")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "https://json-schema.org/draft/2020-12/schema", "$id", &json!(5); "draft 2020-12")]
+#[test_case("https://json-schema.org/draft/2020-12/schema", "https://json-schema.org/draft/2020-12/schema", "$id", &json!(null); "null")]
+#[test_case("http://json-schema.org/draft-07/schema#", "http://json-schema.org/draft-04/schema#", "id", &json!(5); "draft 4 in draft 7")]
+#[test_case("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-07/schema#", "$id", &json!(5); "draft 7 in draft 4")]
+fn test_bundle_embeds_resource_whose_id_is_not_a_string(
+    root_dialect: &str,
+    dialect: &str,
+    id_keyword: &str,
+    id: &Value,
+) {
+    let resources = [(
+        "https://example.com/count",
+        json!({"$schema": dialect, id_keyword: id, "type": "integer"}),
+    )];
+    let root = json!({
+        "$schema": root_dialect,
+        "properties": {"count": {"$ref": "https://example.com/count"}}
+    });
+
+    assert_bundle_parity(
+        &root,
+        &resources,
+        &[json!({"count": 1})],
+        &[json!({"count": "a"})],
+    );
+}
+
 // In Drafts 4-7 an identifier that is only a fragment names an anchor, and the resource has no URI.
 #[test_case("http://json-schema.org/draft-04/schema#", "http://json-schema.org/draft-04/schema#", "id"; "draft 4")]
 #[test_case("http://json-schema.org/draft-06/schema#", "http://json-schema.org/draft-06/schema#", "$id"; "draft 6")]

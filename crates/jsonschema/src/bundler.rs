@@ -310,8 +310,7 @@ fn ensure_embedded_ids(
                 keep_anchor(obj, uri, &id, embedded_draft);
             }
         }
-        Some(_) => {}
-        None => {
+        _ => {
             obj.insert(embedded_keyword.to_string(), uri_value.clone());
         }
     }

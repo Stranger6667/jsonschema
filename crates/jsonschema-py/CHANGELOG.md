@@ -60,6 +60,7 @@
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO` for a `contains` widened beside its `maxContains`.
 - `CanonicalSchema.covers()` answering `UNKNOWN` instead of `YES` for a `maxContains` over a narrower `contains`, or a `minContains` over a wider one.
 - `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is only a fragment, such as `#name`.
+- `bundle` output failing to build when a `$ref` names a resource whose `id` or `$id` is not a string.
 - `anyOf` and `oneOf` giving wrong results when a branch has another `$schema` than the schema around it, such as `const` applied in a Draft 4 branch.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `minLength` and `maxLength` accepting a value of an unsupported Python type, and `type: number` rejecting it as a value of another type.
