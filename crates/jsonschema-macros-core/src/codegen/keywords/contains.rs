@@ -17,16 +17,11 @@ pub(crate) fn compile<E: ValueEmitter>(
     let predicate = item_predicate(&schema_is_valid);
     let min = proc_macro2::Literal::u64_unsuffixed(min_contains.unwrap_or(1));
 
-    let contains_path = ctx.schema_path_for_keyword("contains");
-    // maxContains present without minContains: the runtime reports both the "too many" and
-    // "too few" errors at the maxContains path.
-    let min_path = if min_contains.is_some() {
-        ctx.schema_path_for_keyword("minContains")
-    } else if max_contains.is_some() {
-        ctx.schema_path_for_keyword("maxContains")
+    let min_path = ctx.schema_path_for_keyword(if min_contains.is_some() {
+        "minContains"
     } else {
-        contains_path.clone()
-    };
+        "contains"
+    });
     let max_path = ctx.schema_path_for_keyword("maxContains");
 
     let max_check_is_valid = if let Some(max) = max_contains {

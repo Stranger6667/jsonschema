@@ -14,16 +14,14 @@ use std::sync::Arc;
 
 use super::helpers::map_get_u64;
 
-/// How many items a `contains` failure needed.
+/// How many items `contains` had to match.
 #[derive(Clone, Copy)]
 enum Bound {
-    /// At least one, without `minContains`.
-    Any,
     Min(u64),
     Max(u64),
 }
 
-/// The keyword a `contains` failure is reported at.
+/// The keyword a failed bound is reported at.
 struct Site {
     location: Location,
     absolute_location: Option<Arc<Uri<String>>>,
@@ -52,9 +50,6 @@ impl Site {
         let instance_path = location.into();
         let instance = instance.lazy_value();
         match bound {
-            Bound::Any => {
-                ValidationError::contains(schema_path, evaluation_path, instance_path, instance)
-            }
             Bound::Min(limit) => ValidationError::min_contains(
                 schema_path,
                 evaluation_path,
@@ -72,6 +67,24 @@ impl Site {
         }
         .with_absolute_keyword_location(self.absolute_location.clone())
     }
+}
+
+/// The error of an array without an item matching the `contains` subschema `node`.
+#[cold]
+#[inline(never)]
+fn no_match<'i, F: Json>(
+    node: &SchemaNode<F>,
+    instance: &F::Node<'i>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+) -> ValidationError<'i> {
+    let schema_path = node.location();
+    ValidationError::contains(
+        schema_path.clone(),
+        crate::paths::capture_evaluation_path(tracker, schema_path),
+        location.into(),
+        instance.lazy_value(),
+    )
 }
 
 pub(crate) struct ContainsValidator<F: Json = SerdeJson> {
@@ -113,13 +126,7 @@ impl<F: Json> Validate<F> for ContainsValidator<F> {
             if array.elements().any(|item| self.node.is_valid(&item, ctx)) {
                 return Ok(());
             }
-            let loc = self.node.location();
-            Err(ValidationError::contains(
-                loc.clone(),
-                crate::paths::capture_evaluation_path(tracker, loc),
-                location.into(),
-                instance.lazy_value(),
-            ))
+            Err(no_match(&self.node, instance, location, tracker))
         } else {
             Ok(())
         }
@@ -146,17 +153,9 @@ impl<F: Json> Validate<F> for ContainsValidator<F> {
                 }
             }
             if indices.is_empty() {
-                let loc = self.node.location();
-                let eval_path = crate::paths::capture_evaluation_path(tracker, loc);
+                let error = no_match(&self.node, instance, location, tracker);
                 EvaluationResult::Invalid {
-                    errors: vec![ErrorDescription::from_validation_error(
-                        &ValidationError::contains(
-                            loc.clone(),
-                            eval_path,
-                            location.into(),
-                            instance.lazy_value(),
-                        ),
-                    )],
+                    errors: vec![ErrorDescription::from_validation_error(&error)],
                     children: ChildList::default(),
                     annotations: None,
                 }
@@ -377,7 +376,7 @@ impl<F: Json> Validate<F> for MaxContainsValidator<F> {
             if matches > 0 {
                 Ok(())
             } else {
-                Err(self.max.error::<F>(instance, location, tracker, Bound::Any))
+                Err(no_match(&self.node, instance, location, tracker))
             }
         } else {
             Ok(())
@@ -658,7 +657,7 @@ mod tests {
     #[test_case(&json!({}), &json!([2]), "/contains", "None of [2] are valid under the given schema", "contains"; "contains")]
     #[test_case(&json!({"minContains": 2}), &json!([1]), "/minContains", "[1] has less than 2 items valid under the given schema", "minContains"; "minContains")]
     #[test_case(&json!({"maxContains": 1}), &json!([1, 1]), "/maxContains", "[1,1] has more than 1 item valid under the given schema", "maxContains"; "maxContains")]
-    #[test_case(&json!({"maxContains": 1}), &json!([2]), "/maxContains", "None of [2] are valid under the given schema", "contains"; "maxContains without a match")]
+    #[test_case(&json!({"maxContains": 1}), &json!([2]), "/contains", "None of [2] are valid under the given schema", "contains"; "maxContains without a match")]
     #[test_case(&json!({"minContains": 2, "maxContains": 3}), &json!([1]), "/minContains", "[1] has less than 2 items valid under the given schema", "minContains"; "min of both")]
     #[test_case(
         &json!({"minContains": 2, "maxContains": 3}),
