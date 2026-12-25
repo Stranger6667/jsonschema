@@ -5753,6 +5753,29 @@ pub(crate) mod tests_util {
         is_valid_with(&validator, instance);
     }
 
+    pub(crate) fn parse_json(text: &str) -> Value {
+        serde_json::from_str(text).expect("Invalid JSON")
+    }
+
+    /// Checks that `schema` accepts `instance` when `expected` is `true` and rejects it otherwise.
+    #[track_caller]
+    pub(crate) fn assert_validity(schema: &Value, instance: &Value, expected: bool) {
+        if expected {
+            is_valid(schema, instance);
+        } else {
+            is_not_valid(schema, instance);
+        }
+    }
+
+    #[track_caller]
+    pub(crate) fn assert_validity_with_draft4(schema: &Value, instance: &Value, expected: bool) {
+        if expected {
+            is_valid_with_draft4(schema, instance);
+        } else {
+            is_not_valid_with_draft4(schema, instance);
+        }
+    }
+
     #[track_caller]
     pub(crate) fn validate(schema: &Value, instance: &Value) -> ValidationError<'static> {
         let validator = crate::options()

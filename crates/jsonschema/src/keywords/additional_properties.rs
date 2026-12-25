@@ -2909,11 +2909,7 @@ mod tests {
     #[test_case(&with_many_properties(json!({"additionalProperties": false, "required": ["p1", "p2"]})), &json!({"p1": 1, "p2": 2}), true; "big, required present")]
     #[test_case(&with_many_properties(json!({"additionalProperties": false, "required": ["p1", "p2"]})), &json!({"p1": 1, "p3": 2}), false; "big, required missing")]
     fn closed_object_checks_required(schema: &Value, instance: &Value, valid: bool) {
-        if valid {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
+        tests_util::assert_validity(schema, instance, valid);
     }
 
     // Past 64 `required` names the walk has no bit for each, so `required` checks them itself.
@@ -2930,11 +2926,7 @@ mod tests {
                 .map(|idx| (format!("p{idx}"), json!(1)))
                 .collect(),
         );
-        if valid {
-            tests_util::is_valid(&schema, &instance);
-        } else {
-            tests_util::is_not_valid(&schema, &instance);
-        }
+        tests_util::assert_validity(&schema, &instance, valid);
     }
 
     #[test]
@@ -2959,11 +2951,7 @@ mod tests {
     #[test_case(&json!({"additionalProperties": {"type": "integer"}}), &json!({"a": 1.5}), false; "integer rejected")]
     #[test_case(&json!({"additionalProperties": {"type": "string"}}), &json!([1]), true; "not an object")]
     fn additional_values_checking_only_type(schema: &Value, instance: &Value, valid: bool) {
-        if valid {
-            tests_util::is_valid(schema, instance);
-        } else {
-            tests_util::is_not_valid(schema, instance);
-        }
+        tests_util::assert_validity(schema, instance, valid);
     }
 
     /// Adds enough integer `properties` for them to be looked up in buckets.

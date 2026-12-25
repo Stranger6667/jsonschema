@@ -807,11 +807,7 @@ mod tests {
         #[test_case(&json!({"multipleOf": 0.5}), &digits(30000), true)]
         #[test_case(&json!({"maximum": digits(30000)}), &number("0.5"), true)]
         fn exact_answer(schema: &Value, instance: &Value, expected: bool) {
-            if expected {
-                tests_util::is_valid(schema, instance);
-            } else {
-                tests_util::is_not_valid(schema, instance);
-            }
+            tests_util::assert_validity(schema, instance, expected);
         }
 
         // Exponents too far out for exact arithmetic to materialise the number.

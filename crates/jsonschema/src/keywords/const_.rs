@@ -311,13 +311,8 @@ mod tests {
 
     #[cfg(feature = "arbitrary-precision")]
     mod arbitrary_precision {
-        use crate::tests_util;
-        use serde_json::Value;
+        use crate::tests_util::{self, parse_json};
         use test_case::test_case;
-
-        fn parse_json(json: &str) -> Value {
-            serde_json::from_str(json).unwrap()
-        }
 
         #[test_case(r#"{"const": 18446744073709551617}"#, "18446744073709551617", true; "large int exact match")]
         #[test_case(r#"{"const": 18446744073709551617}"#, "18446744073709551616", false; "large int different by one")]
@@ -329,11 +324,7 @@ mod tests {
         fn const_arbitrary_precision(schema_json: &str, instance_json: &str, expected_valid: bool) {
             let schema = parse_json(schema_json);
             let instance = parse_json(instance_json);
-            if expected_valid {
-                tests_util::is_valid(&schema, &instance);
-            } else {
-                tests_util::is_not_valid(&schema, &instance);
-            }
+            tests_util::assert_validity(&schema, &instance, expected_valid);
         }
     }
 }
