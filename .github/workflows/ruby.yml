@@ -1,0 +1,298 @@
+name: Ruby
+
+on:
+  pull_request:
+    paths-ignore:
+      - "crates/jsonschema-py/**"
+  push:
+    branches:
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# Line tables keep panic locations; full debug info inflates `target/` and every cache built from it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+
+  test-ruby-coverage:
+    name: Test Ruby coverage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      BUNDLE_WITHOUT: "lint:benchmark"
+      JSONSCHEMA_RB_LIFETIME_STRESS_ITERATIONS: "10"
+      JSONSCHEMA_RB_LIFETIME_GC_ROUNDS: "3"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Install cargo-llvm-cov and just
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cargo-llvm-cov,just
+
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.4'
+          bundler-cache: true
+          working-directory: crates/jsonschema-rb
+
+      # The extensions are built instrumented, so the binding, the `backend = Magnus` macro
+      # expansions and the validators Ruby calls into all count toward coverage. Rake names its own
+      # target directory, so it is pointed at the instrumented one too.
+      - name: Run tests
+        run: |
+          source <(cargo llvm-cov show-env --sh)
+          export CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
+          export RB_SYS_CARGO_TARGET_DIR="$CARGO_LLVM_COV_TARGET_DIR"
+          cargo llvm-cov clean --workspace
+          just test-rb-coverage
+          cargo llvm-cov report --lcov --output-path lcov.info
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          name: ruby
+          files: lcov.info
+          fail_ci_if_error: true
+
+  test-ruby:
+    env:
+      BUNDLE_WITHOUT: "lint:benchmark"
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        ruby-version: ["3.2", "3.4", "4.0"]
+
+    name: Test Ruby ${{ matrix.ruby-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # One cache per OS: only the crates linking libruby differ between Ruby versions.
+          save-if: ${{ github.ref == 'refs/heads/master' && matrix.ruby-version == '4.0' }}
+          cache-all-crates: "true"
+          key: ruby-${{ matrix.os }}
+
+      - name: Install Ruby ${{ matrix.ruby-version }}
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ matrix.ruby-version }}
+          bundler-cache: true
+          working-directory: crates/jsonschema-rb
+
+      - name: Compile extension
+        run: bundle exec rake compile
+        env:
+          RB_SYS_CARGO_PROFILE: dev
+          JSONSCHEMA_RB_CODEGEN_SUITE: "1"
+        working-directory: crates/jsonschema-rb
+
+      # The test binary links libruby, which `setup-ruby` installs outside the loader's search path.
+      - name: Test jsonschema-value with Magnus
+        run: |
+          libdir="$(ruby -e 'print RbConfig::CONFIG["libdir"]')"
+          export LD_LIBRARY_PATH="$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export DYLD_FALLBACK_LIBRARY_PATH="$libdir${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}"
+          # rb-sys reruns its build script only when `RUBY` changes; the cache is shared across Ruby versions
+          export RUBY="$(ruby -e 'print RbConfig.ruby')"
+          cargo test --no-fail-fast -p jsonschema-value --features "magnus-tests,conformance,arbitrary-precision,macros"
+
+      - name: Run specs
+        run: bundle exec rspec --tag '~compaction'
+        env:
+          JSONSCHEMA_RB_LIFETIME_STRESS_ITERATIONS: "10"
+          JSONSCHEMA_RB_LIFETIME_GC_ROUNDS: "3"
+        working-directory: crates/jsonschema-rb
+
+      # Forcing every object to move is proportional to heap size, so these run against a fresh one.
+      - name: Run GC compaction specs
+        run: bundle exec rspec spec/jsonschema_spec.rb --tag compaction
+        working-directory: crates/jsonschema-rb
+
+  test-ruby-gem-install:
+    name: Ruby Gem Install ${{ matrix.ruby-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        ruby-version: ["3.2", "3.4", "4.0"]
+
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' && matrix.ruby-version == '4.0' }}
+          cache-all-crates: "true"
+          key: ruby-gem-install-${{ matrix.os }}
+
+      - name: Install Ruby ${{ matrix.ruby-version }}
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: ${{ matrix.ruby-version }}
+          bundler-cache: false
+
+      - name: Build gem
+        run: gem build jsonschema.gemspec
+        working-directory: crates/jsonschema-rb
+
+      - name: Install rb_sys
+        run: gem install rb_sys -v '~> 0.9' --no-document
+
+      - name: Install gem
+        run: |
+          GEM_FILE=$(ls jsonschema_rs-*.gem | head -1)
+          gem install "./$GEM_FILE" --local --no-document
+        working-directory: crates/jsonschema-rb
+        shell: bash
+
+      - name: Smoke test
+        run: |
+          ruby -e "
+            require 'jsonschema_rs'
+            raise 'valid? failed' unless JSONSchema.valid?({'type' => 'string'}, 'hello')
+            raise 'valid? false positive' if JSONSchema.valid?({'type' => 'string'}, 42)
+            puts 'Gem installation OK'
+          "
+
+  test-ruby-gem-install-musl:
+    name: Ruby Gem Install (Alpine/musl)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      # ECR Public rate-limits anonymous pulls per source IP, and shared
+      # GitHub-runner IPs intermittently hit `toomanyrequests`. Retry the pull
+      # with backoff so the run step below works from the local cache.
+      - name: Pull Ruby Alpine image
+        run: |
+          image=public.ecr.aws/docker/library/ruby:3.4-alpine3.21
+          for attempt in 1 2 3 4 5; do
+            if docker pull "$image"; then
+              exit 0
+            fi
+            delay=$((attempt * 15))
+            echo "::warning::docker pull failed (attempt $attempt/5), retrying in ${delay}s"
+            sleep "$delay"
+          done
+          echo "::error::docker pull failed after 5 attempts"
+          exit 1
+
+      - name: Test gem install on Alpine/musl
+        run: |
+          docker run --rm \
+            -v ${{ github.workspace }}:/workspace \
+            -w /workspace \
+            public.ecr.aws/docker/library/ruby:3.4-alpine3.21 \
+            sh -c '
+              set -e
+              apk add --no-cache alpine-sdk curl gcompat clang clang-dev llvm-dev
+              curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+              . ~/.cargo/env
+              gem update --system
+              cd crates/jsonschema-rb
+              gem install rb_sys -v "~> 0.9" --no-document
+              gem build jsonschema.gemspec
+              gem install jsonschema_rs-*.gem --local --no-document
+              ruby -e "require \"jsonschema_rs\"; raise unless JSONSchema.valid?({\"type\" => \"string\"}, \"hello\"); puts \"musl OK\""
+            '
+
+  # Windows is the only supported gem platform where `long` is 32 bits, so it is the only one that
+  # rejects `c_long` values used as `i64`. No other job compiles the extension for that target.
+  test-ruby-cross-windows:
+    name: Ruby Cross-compile (x64-mingw-ucrt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.4"
+
+      - name: Expose Gemfile.lock for rb-sys-dock version detection
+        run: cp crates/jsonschema-rb/Gemfile.lock Gemfile.lock
+
+      # socket2 0.6.6 does not compile for `x86_64-pc-windows-gnu`
+      - name: Pin socket2
+        run: cargo update -p socket2 --precise 0.6.5
+
+      # A single version stages the extension at `lib/jsonschema/jsonschema_rb.so`, which the gem
+      # task then satisfies with a host build against the cross target. Two or more versions stage
+      # under per-ABI directories instead, so nothing pulls the host Ruby in.
+      - name: Cross-compile gem
+        uses: oxidize-rb/actions/cross-gem@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
+        with:
+          platform: x64-mingw-ucrt
+          ruby-versions: "3.4,4.0"
+          working-directory: crates/jsonschema-rb
+
+  lint-ruby:
+    name: Lint Ruby
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BUNDLE_WITHOUT: "development:test:benchmark"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.4'
+          bundler-cache: true
+          working-directory: crates/jsonschema-rb
+
+      - name: Run RuboCop
+        run: bundle exec rubocop
+        working-directory: crates/jsonschema-rb
+
+      - name: Validate RBS signatures
+        run: bundle exec rbs -I sig validate
+        working-directory: crates/jsonschema-rb
