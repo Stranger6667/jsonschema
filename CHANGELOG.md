@@ -36,6 +36,8 @@
 - `$ref` reading its target by the rules of the draft around it instead of the draft in the target's own `$schema`, when the target is under an unknown keyword.
 - `#[jsonschema::validator]` reading a schema with a custom meta-schema by the rules of Draft 2020-12 instead of the draft the meta-schema builds on.
 - Missing or wrong keywords in the reasons for unsatisfiable schemas that combine `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property with other keywords.
+- `PreparedDocument::unsatisfiable` leaving out subschemas that accept no value beside `$ref`, `unevaluatedProperties`, `unevaluatedItems` or several conditionals on one property.
+- Reasons for unsatisfiable schemas naming keywords that the draft ignores.
 - `dereference` dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own `definitions`.
 - `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or the instance contains itself.
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.

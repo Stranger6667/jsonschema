@@ -23,6 +23,7 @@ use crate::{
         schema::DefinitionMap,
         ROOT_DEFINITION_KEY,
     },
+    compiler::formats_are_assertions_by_default,
     keywords::format::BuiltinFormat,
     options::{PatternEngineOptions, PatternSyntax},
     regex::{Compiled, RegexEngine},
@@ -84,6 +85,22 @@ impl IntegerRule {
 pub(crate) struct Dialect {
     pub(crate) draft: Draft,
     pub(crate) asserts_formats: bool,
+}
+
+impl Dialect {
+    /// The dialect of a resource written in `draft` inside a document of this one.
+    /// `format_assertion` is what the caller said about asserting `format`, which holds in every
+    /// resource.
+    pub(crate) fn of_resource(self, draft: Draft, format_assertion: Option<bool>) -> Self {
+        if draft == self.draft {
+            return self;
+        }
+        Self {
+            draft,
+            asserts_formats: format_assertion
+                .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
+        }
+    }
 }
 
 /// The next value [`CanonicalizationContext::generation`] hands out; zero is never one.

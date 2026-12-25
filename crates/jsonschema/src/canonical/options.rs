@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use crate::{
     canonical::{
-        context::{CanonicalizationContext, IntegerRule, SharedRegexes},
+        context::{CanonicalizationContext, Dialect, IntegerRule, SharedRegexes},
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{self, Seed},
@@ -50,8 +50,8 @@ pub enum UnsatisfiableReason {
 pub struct Cause {
     /// JSON Pointer of the schema object holding `keywords`, or of the subschema itself.
     pub pointer: String,
-    /// The group's keywords present at `pointer`, such as `minimum` and `maximum`; empty for a
-    /// whole subschema.
+    /// The group's keywords that constrain values at `pointer`, such as `minimum` and `maximum`;
+    /// empty for a whole subschema.
     pub keywords: Vec<String>,
 }
 
@@ -483,17 +483,22 @@ impl PreparedDocument<'_> {
         locate_unsatisfiable(
             self.document,
             &mut String::new(),
+            context.root_dialect(),
+            &Reasons {
+                resolved: &resolved_reasons,
+                named: &named,
+                resolver: &resolver,
+                format_assertion: context.format_assertion(),
+            },
             &mut ReferencedBodies::new(&parsed),
-            &resolved_reasons,
-            &named,
             &mut empties,
             &mut located,
         );
         Ok(empties
             .into_iter()
-            .map(|(pointer, value, reason)| {
-                let reason = resolve_reason(reason, &pointer, value, &located);
-                (pointer, reason)
+            .map(|(node, reason)| {
+                let reason = resolve_reason(reason, &node, &located);
+                (node.pointer, reason)
             })
             .collect())
     }
@@ -875,30 +880,64 @@ fn resolve_nodes(
     }
 }
 
-/// Walk `value` alongside what the parse made of each node, collecting the empty nodes and the
-/// pointer of every node a recorded cause names.
+/// What the walk over the document reads at each node.
+struct Reasons<'p> {
+    resolved: &'p AHashMap<usize, parse::RecordedReason>,
+    named: &'p AHashSet<usize>,
+    resolver: &'p Resolver<'p>,
+    format_assertion: Option<bool>,
+}
+
+/// A node of the document.
+struct Located<'v> {
+    pointer: String,
+    value: &'v Value,
+    /// What the resource holding the node is read under.
+    dialect: Dialect,
+}
+
+impl Located<'_> {
+    /// The keywords of the family that constrain values at this node, in family order.
+    fn keywords_of(&self, kind: parse::PartKind) -> Vec<String> {
+        let map = self
+            .value
+            .as_object()
+            .expect("a cause names a schema object");
+        kind.keywords_of(map, self.dialect)
+    }
+}
+
+/// Walk `value` alongside what the parse made of each node, collecting the empty nodes and every
+/// node a recorded cause names.
 fn locate_unsatisfiable<'v>(
     value: &'v Value,
     pointer: &mut String,
+    around: Dialect,
+    reasons: &Reasons<'v>,
     bodies: &mut ReferencedBodies<'v>,
-    resolved: &'v AHashMap<usize, parse::RecordedReason>,
-    named: &AHashSet<usize>,
-    empties: &mut Vec<(String, &'v Value, Emptiness<'v>)>,
-    located: &mut AHashMap<usize, (String, &'v Value)>,
+    empties: &mut Vec<(Located<'v>, Emptiness<'v>)>,
+    located: &mut AHashMap<usize, Located<'v>>,
 ) {
     let address = std::ptr::from_ref(value) as usize;
-    if named.contains(&address) {
-        located.insert(address, (pointer.clone(), value));
+    let draft = reasons.resolver.detect_draft(around.draft, value);
+    let dialect = around.of_resource(draft, reasons.format_assertion);
+    let node = || Located {
+        pointer: pointer.clone(),
+        value,
+        dialect,
+    };
+    if reasons.named.contains(&address) {
+        located.insert(address, node());
     }
-    if let Some(reason) = resolved.get(&address) {
-        empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
+    if let Some(reason) = reasons.resolved.get(&address) {
+        empties.push((node(), Emptiness::Recorded(reason)));
     } else {
         match bodies.parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
             Some(parse::ParsedNode::Unsatisfiable(reason)) => {
-                empties.push((pointer.clone(), value, Emptiness::Recorded(reason)));
+                empties.push((node(), Emptiness::Recorded(reason)));
             }
             Some(parse::ParsedNode::Reference(key)) if bodies.is_unsatisfiable(key) => {
-                empties.push((pointer.clone(), value, Emptiness::ReferenceBody));
+                empties.push((node(), Emptiness::ReferenceBody));
             }
             Some(parse::ParsedNode::Reference(_)) | None => {}
         }
@@ -909,7 +948,7 @@ fn locate_unsatisfiable<'v>(
             for (key, child) in map {
                 pointer.push('/');
                 referencing::write_escaped_str(pointer, key);
-                locate_unsatisfiable(child, pointer, bodies, resolved, named, empties, located);
+                locate_unsatisfiable(child, pointer, dialect, reasons, bodies, empties, located);
                 pointer.truncate(restore);
             }
         }
@@ -918,7 +957,7 @@ fn locate_unsatisfiable<'v>(
             for (index, child) in items.iter().enumerate() {
                 pointer.push('/');
                 pointer.push_str(index_buffer.format(index));
-                locate_unsatisfiable(child, pointer, bodies, resolved, named, empties, located);
+                locate_unsatisfiable(child, pointer, dialect, reasons, bodies, empties, located);
                 pointer.truncate(restore);
             }
         }
@@ -928,26 +967,25 @@ fn locate_unsatisfiable<'v>(
 
 fn resolve_reason(
     reason: Emptiness<'_>,
-    pointer: &str,
-    value: &Value,
-    located: &AHashMap<usize, (String, &Value)>,
+    node: &Located<'_>,
+    located: &AHashMap<usize, Located<'_>>,
 ) -> UnsatisfiableReason {
     match reason {
         Emptiness::Recorded(parse::RecordedReason::Literal) => UnsatisfiableReason::Literal,
         Emptiness::Recorded(parse::RecordedReason::Empty(cause)) => {
-            UnsatisfiableReason::Empty(resolve_cause(cause, pointer, value, located))
+            UnsatisfiableReason::Empty(resolve_cause(cause, node, located))
         }
         Emptiness::Recorded(parse::RecordedReason::Conflict(causes)) => {
             UnsatisfiableReason::Conflict(
                 causes
                     .iter()
-                    .map(|cause| resolve_cause(cause, pointer, value, located))
+                    .map(|cause| resolve_cause(cause, node, located))
                     .collect(),
             )
         }
         Emptiness::ReferenceBody => UnsatisfiableReason::Empty(Cause {
-            pointer: pointer.to_string(),
-            keywords: family_keywords(parse::PartKind::Reference, value),
+            pointer: node.pointer.clone(),
+            keywords: node.keywords_of(parse::PartKind::Reference),
         }),
     }
 }
@@ -956,38 +994,24 @@ fn resolve_reason(
 /// what it was narrowed from, and past that to the keyword holding it at the empty node itself.
 fn resolve_cause(
     cause: &parse::RecordedCause,
-    enclosing: &str,
-    enclosing_value: &Value,
-    located: &AHashMap<usize, (String, &Value)>,
+    enclosing: &Located<'_>,
+    located: &AHashMap<usize, Located<'_>>,
 ) -> Cause {
     match located.get(&cause.node) {
-        Some((pointer, value)) => Cause {
-            pointer: pointer.clone(),
+        Some(node) => Cause {
+            pointer: node.pointer.clone(),
             keywords: cause
                 .kind
-                .map_or_else(Vec::new, |kind| family_keywords(kind, value)),
+                .map_or_else(Vec::new, |kind| node.keywords_of(kind)),
         },
         None => match &cause.origin {
-            Some(origin) => resolve_cause(origin, enclosing, enclosing_value, located),
+            Some(origin) => resolve_cause(origin, enclosing, located),
             None => Cause {
-                pointer: enclosing.to_string(),
-                keywords: family_keywords(
-                    cause.kind.unwrap_or(parse::PartKind::Branch),
-                    enclosing_value,
-                ),
+                pointer: enclosing.pointer.clone(),
+                keywords: enclosing.keywords_of(cause.kind.unwrap_or(parse::PartKind::Branch)),
             },
         },
     }
-}
-
-/// The family's keywords the object holds, in family order.
-fn family_keywords(kind: parse::PartKind, value: &Value) -> Vec<String> {
-    let map = value.as_object().expect("a cause names a schema object");
-    kind.keywords()
-        .iter()
-        .filter(|keyword| map.contains_key(**keyword))
-        .map(|keyword| (*keyword).to_string())
-        .collect()
 }
 
 #[cfg(test)]
