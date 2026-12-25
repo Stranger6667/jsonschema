@@ -3,6 +3,7 @@
 use std::{collections::hash_map::Entry, mem::ManuallyDrop, sync::Arc};
 
 use crate::{
+    cycle_results::{CycleTarget, CycleWalk, KeptCycleResults, CYCLE_MIN_VISITS},
     error::ErrorIterator,
     evaluation::{
         Annotations, ChildList, ErrorDescription, Evaluation, EvaluationArena, EvaluationNode,
@@ -82,15 +83,12 @@ pub struct ValidationContext {
     is_valid_cache: Option<AHashMap<(usize, NodeIdentity), bool>>,
     /// Visits to `$ref` targets so far; a visit's share of it decides whether its result is cached.
     ref_visits: u32,
-    /// Targets entered under the cycle guard so far.
-    guarded_entries: u32,
-    /// The lowest guard entry whose walk depends on more than its target and instance, among the
-    /// entries above the innermost errors-path visit, which starts it at `usize::MAX`.
-    lowest_entangled: usize,
     /// The lowest entry of `marking`, counted from 1, that the innermost visit to a `$ref` target
     /// assumed to be accepted, or 0.
     assumed_mark: u32,
     evaluation_path_calls: u32,
+    /// The walk of the instance that `$ref` targets on a cycle run on.
+    cycle: CycleWalk,
     /// Instance location of the node being evaluated; only the `evaluate` path sets it.
     instance_location: Option<InstancePosition>,
     /// State most `is_valid` and `validate` calls never create, behind one pointer: each call
@@ -102,22 +100,13 @@ pub struct ValidationContext {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<ValidationContext>() == 160);
-
-/// An errors-path visit of a `$ref` target, from [`ValidationContext::start_errors_visit`] to
-/// [`ValidationContext::finish_errors_visit`].
-#[derive(Clone, Copy)]
-pub(crate) struct ErrorsVisit {
-    visit: RefVisit,
-    outer_entangled: usize,
-}
+const _: () = assert!(std::mem::size_of::<ValidationContext>() == 176);
 
 /// A visit to a `$ref` target, from [`ValidationContext::start_ref_visit`] to
 /// [`ValidationContext::cache_result`].
 #[derive(Clone, Copy)]
 pub(crate) struct RefVisit {
     visits: u32,
-    guarded_entries: u32,
     outer_assumed_mark: u32,
 }
 
@@ -219,8 +208,8 @@ struct LazyState {
     /// path: from when the guard outgrows `SCANNED_GUARD_ENTRIES` until it shrinks to
     /// `COUNTED_GUARD_FLOOR`.
     guarded_instances: Option<AHashMap<NodeIdentity, u32>>,
-    /// `$ref` targets and containers for which `validate` and `iter_errors` report nothing,
-    /// wherever the target is entered from.
+    cycle_results: KeptCycleResults,
+    /// `$ref` targets and containers for which `validate` and `iter_errors` report nothing.
     reports_nothing: Option<AHashSet<(usize, MemoKey)>>,
     /// `is_valid_cache` for scalars, by the scope of each.
     scalar_results: Option<AHashMap<(usize, u64), bool>>,
@@ -388,7 +377,6 @@ impl ValidationContext {
         let Some(identity) = instance_identity else {
             return false;
         };
-        self.guarded_entries = self.guarded_entries.wrapping_add(1);
         let key = (node_id, identity);
         if F::ACYCLIC {
             // Validation only descends, so the entries for this instance are the topmost.
@@ -398,11 +386,10 @@ impl ValidationContext {
                     if entered == node_id {
                         return true;
                     }
-                    let cycle = entries
+                    if entries
                         .take_while(|entry| entry.1 == identity)
-                        .any(|entry| entry.0 == node_id);
-                    self.entangle_top();
-                    if cycle {
+                        .any(|entry| entry.0 == node_id)
+                    {
                         return true;
                     }
                 }
@@ -423,13 +410,6 @@ impl ValidationContext {
             self.count_guarded_instances();
         }
         false
-    }
-
-    /// The top entry's walk enters another target at its own instance.
-    #[inline]
-    fn entangle_top(&mut self) {
-        let top = self.validating.len() - 1;
-        self.lowest_entangled = self.lowest_entangled.min(top);
     }
 
     /// How many entries on top of the guard hold `key`'s instance, or `None` if one of them is
@@ -541,11 +521,40 @@ impl ValidationContext {
             return false;
         };
         let key = (validators_id, identity);
-        if self.marking.contains(&key) {
+        let cycle = self.marking.contains(&key);
+        self.record_marking(validators_id, identity, cycle);
+        if cycle {
             return true;
         }
         self.marking.push(key);
         false
+    }
+
+    #[inline]
+    fn record_marking(&mut self, validators_id: usize, identity: NodeIdentity, cycle: bool) {
+        if self.cycle.keeps_results() {
+            self.keep_marking(validators_id, identity, cycle);
+        }
+    }
+
+    #[inline(never)]
+    fn keep_marking(&mut self, validators_id: usize, identity: NodeIdentity, cycle: bool) {
+        if self.cycle.instance == identity {
+            self.lazy()
+                .cycle_results
+                .innermost()
+                .record_marking(validators_id, cycle);
+        }
+    }
+
+    #[inline(never)]
+    fn keep_marking_end(&mut self, validators_id: usize, identity: NodeIdentity) {
+        if self.cycle.instance == identity {
+            self.lazy()
+                .cycle_results
+                .innermost()
+                .end_marking(validators_id);
+        }
     }
 
     /// Whether what `validators_id` evaluates in the instance is being marked. The result of the
@@ -556,7 +565,8 @@ impl ValidationContext {
         validators_id: usize,
         instance: &F::Node<'_>,
     ) -> bool {
-        !self.marking.is_empty() && self.assume_mark(validators_id, instance.identity())
+        (!self.marking.is_empty() || self.cycle.keeps_results())
+            && self.assume_mark(validators_id, instance.identity())
     }
 
     fn assume_mark(&mut self, validators_id: usize, identity: Option<NodeIdentity>) -> bool {
@@ -568,16 +578,22 @@ impl ValidationContext {
             .iter()
             .position(|&entry| entry == (validators_id, identity))
         else {
+            // The keyword accepts the instance wherever it is being marked
+            self.record_marking(validators_id, identity, false);
             return false;
         };
         let mark = u32::try_from(index + 1).expect("marks nest fewer than u32::MAX deep");
         self.assumed_mark = lowest_mark(self.assumed_mark, mark);
+        self.record_marking(validators_id, identity, true);
         true
     }
 
     #[inline]
     pub(crate) fn exit_marking(&mut self) {
-        self.marking.pop();
+        let (validators_id, identity) = self.marking.pop().expect("a keyword is collecting");
+        if self.cycle.keeps_results() {
+            self.keep_marking_end(validators_id, identity);
+        }
         if self.assumed_mark as usize > self.marking.len() {
             self.assumed_mark = 0;
         }
@@ -641,14 +657,145 @@ impl ValidationContext {
             .copied()
     }
 
-    /// Counts a visit to a `$ref` target; the returned mark goes to `cache_result`.
+    /// Starts the walk of `instance` through targets on cycles, unless it runs already. The walk
+    /// it interrupts goes to [`Self::end_cycle_walk`].
     #[inline]
-    pub(crate) fn start_ref_visit(&mut self) -> RefVisit {
+    pub(crate) fn start_cycle_walk(&mut self, instance: NodeIdentity) -> Option<CycleWalk> {
+        if self.cycle.is_on(instance) {
+            return None;
+        }
+        let walk = CycleWalk {
+            instance,
+            visits: 1,
+        };
+        Some(std::mem::replace(&mut self.cycle, walk))
+    }
+
+    /// `container` identifies the instance if it keeps its identity for the whole run.
+    #[inline]
+    pub(crate) fn end_cycle_walk<F: Json>(
+        &mut self,
+        interrupted: CycleWalk,
+        container: Option<NodeIdentity>,
+    ) {
+        if self.cycle.keeps_results() {
+            // An instance that contains itself can be walked below one whose members are being
+            // marked, and its results do not record that mark.
+            let container = container.filter(|_| F::ACYCLIC || self.assumed_mark == 0);
+            self.lazy().cycle_results.end(container);
+        }
+        self.cycle = interrupted;
+    }
+
+    /// Counts a visit to a target on a cycle if the walk of `instance` runs and is too short for
+    /// kept results.
+    #[inline]
+    pub(crate) fn is_short_revisit(&mut self, instance: Option<NodeIdentity>) -> bool {
+        let short = (1..CYCLE_MIN_VISITS).contains(&self.cycle.visits)
+            && instance == Some(self.cycle.instance);
+        if short {
+            self.cycle.visits += 1;
+            self.ref_visits = self.ref_visits.wrapping_add(1);
+        }
+        short
+    }
+
+    /// Counts a visit to a target past those [`Self::is_short_revisit`] counts, from which on the
+    /// walk keeps results.
+    #[inline]
+    pub(crate) fn revisit_cycle(&mut self) {
+        if self.cycle.visits == CYCLE_MIN_VISITS {
+            self.cycle.visits += 1;
+            let instance = self.cycle.instance;
+            self.lazy().cycle_results.start(instance);
+        }
+    }
+
+    /// Whether a keyword is collecting the evaluated members of `instance`.
+    #[inline]
+    pub(crate) fn is_marking(&self, instance: NodeIdentity) -> bool {
+        self.marking.iter().any(|entry| entry.1 == instance)
+    }
+
+    /// The guard cut short a target entered again on `instance`.
+    #[inline]
+    pub(crate) fn record_cut(&mut self, node_id: usize, instance: Option<NodeIdentity>) {
+        if self.cycle.keeps_results() && instance == Some(self.cycle.instance) {
+            self.record_kept_cut(node_id);
+        }
+    }
+
+    #[inline(never)]
+    fn record_kept_cut(&mut self, node_id: usize) {
+        let entry = self
+            .validating
+            .iter()
+            .rposition(|&entered| entered == (node_id, self.cycle.instance))
+            .expect("the guard holds the target");
+        self.lazy()
+            .cycle_results
+            .innermost()
+            .record_cut(node_id, entry);
+    }
+
+    /// The kept `is_valid` of `node_id` on the instance of the running walk, or the target to
+    /// give [`Self::keep_cycle_result`]. `guarded` tells whether its guard entry is on top.
+    pub(crate) fn kept_cycle_result(
+        &mut self,
+        node_id: usize,
+        guarded: bool,
+        inverting: bool,
+    ) -> Result<bool, CycleTarget> {
+        let state = self.lazy.0.as_mut().expect("the walk keeps its results");
+        state.cycle_results.innermost().get(
+            node_id,
+            guarded,
+            inverting,
+            self.cycle.instance,
+            &self.validating,
+            &self.marking,
+        )
+    }
+
+    /// Whether the errors path of `node_id` is known to report nothing on the instance of the
+    /// running walk, or the target to give [`Self::keep_cycle_result`].
+    pub(crate) fn kept_cycle_report(
+        &mut self,
+        node_id: usize,
+        guarded: bool,
+    ) -> Result<(), CycleTarget> {
+        let state = self.lazy.0.as_mut().expect("the walk keeps its results");
+        state.cycle_results.innermost().reports_nothing(
+            node_id,
+            guarded,
+            self.cycle.instance,
+            &self.validating,
+            &self.marking,
+        )
+    }
+
+    pub(crate) fn keep_cycle_result(&mut self, target: &CycleTarget, accepts: bool) {
+        let guard_len = self.validating.len();
+        self.lazy()
+            .cycle_results
+            .innermost()
+            .keep(target, accepts, guard_len);
+    }
+
+    /// Counts a visit to a `$ref` target, returning the count before it.
+    #[inline]
+    pub(crate) fn count_ref_visit(&mut self) -> u32 {
         let visits = self.ref_visits;
         self.ref_visits = visits.wrapping_add(1);
+        visits
+    }
+
+    /// Starts an `is_valid` visit to a `$ref` target, which goes to [`Self::cache_result`].
+    #[inline]
+    pub(crate) fn start_ref_visit(&mut self) -> RefVisit {
+        let visits = self.count_ref_visit();
         RefVisit {
             visits,
-            guarded_entries: self.guarded_entries,
             outer_assumed_mark: std::mem::take(&mut self.assumed_mark),
         }
     }
@@ -667,18 +814,7 @@ impl ValidationContext {
         let Some(key) = key else {
             return;
         };
-        if assumed_mark != 0 {
-            self.lowest_entangled = 0;
-            return;
-        }
-        if self.ref_visits.wrapping_sub(visit.visits) < MEMO_MIN_VISITS {
-            // A walk that entered no target under the cycle guard cut no cycle short, so walking
-            // it again anywhere gives the same result.
-            if self.guarded_entries != visit.guarded_entries {
-                // Another context may cache this result later, and a repeated walk would read
-                // that one instead, so no errors-path visit around this one records.
-                self.lowest_entangled = 0;
-            }
+        if assumed_mark != 0 || self.ref_visits.wrapping_sub(visit.visits) < MEMO_MIN_VISITS {
             return;
         }
         match key {
@@ -699,8 +835,7 @@ impl ValidationContext {
             .insert((node_id, scope), result);
     }
 
-    /// Whether an earlier errors-path visit of `node_id` showed it reports nothing for the
-    /// instance, wherever it is entered from.
+    /// Whether an earlier errors-path visit of `node_id` reported nothing for the instance.
     #[inline]
     pub(crate) fn reports_nothing(&self, node_id: usize, key: MemoKey) -> bool {
         self.lazy
@@ -710,42 +845,18 @@ impl ValidationContext {
             .is_some_and(|targets| targets.contains(&(node_id, key)))
     }
 
-    /// Starts an errors-path visit of a `$ref` target whose guard entry is on top.
+    /// Records that the errors-path visit of `node_id` that [`Self::count_ref_visit`] returned
+    /// `visits` for reported nothing.
     #[inline]
-    pub(crate) fn start_errors_visit(&mut self) -> ErrorsVisit {
-        ErrorsVisit {
-            visit: self.start_ref_visit(),
-            outer_entangled: std::mem::replace(&mut self.lowest_entangled, usize::MAX),
-        }
-    }
-
-    /// Ends `visit`, whose guard entry is back on top, recording a walk that reported nothing.
-    ///
-    /// Only for representations where no node is its own descendant: there a walk reaches guard
-    /// entries only at its own instance, so one that entered no other target there neither
-    /// depended on the entries it was entered under nor reaches any it is entered under later.
-    /// Every container result it took from `is_valid` stays cached, so walking it again reads
-    /// the same ones.
-    #[inline]
-    pub(crate) fn finish_errors_visit(
-        &mut self,
-        visit: ErrorsVisit,
-        node_id: usize,
-        key: MemoKey,
-        reported_nothing: bool,
-    ) {
-        let isolated = self.lowest_entangled >= self.validating.len();
-        self.lowest_entangled = visit.outer_entangled;
-        if reported_nothing
-            && isolated
-            && self.ref_visits.wrapping_sub(visit.visit.visits) >= MEMO_MIN_VISITS
-        {
+    pub(crate) fn record_nothing_reported(&mut self, node_id: usize, key: MemoKey, visits: u32) {
+        if self.ref_visits.wrapping_sub(visits) >= MEMO_MIN_VISITS {
             self.lazy()
                 .reports_nothing
                 .get_or_insert_with(AHashSet::default)
                 .insert((node_id, key));
         }
     }
+
     /// Evaluation path for `location` under `tracker`, cached across instance nodes.
     ///
     /// Keying on addresses is sound because none of them can be freed and reused mid-run: keyword

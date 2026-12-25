@@ -238,6 +238,37 @@ async fn async_build_validates_custom_representation() {
     assert_eq!(error.to_string(), "\"name\" is a required property");
 }
 
+// Without an identity, nothing stops a walk that comes back to a schema on one instance, so only
+// objects would come back here.
+#[test_case(&json!("a"), &[]; "string")]
+#[test_case(&json!(1), &[""]; "number")]
+#[test_case(&json!([["a"], "b"]), &[]; "nested strings")]
+#[test_case(&json!([["a"], [1], 2]), &["/1/0", "/2"]; "nested numbers")]
+fn definitions_in_a_loop_validate_values_without_identity(instance: &Value, expected: &[&str]) {
+    let schema = json!({
+        "$defs": {
+            "text": {"type": ["string", "array", "object"], "$ref": "#/$defs/nested"},
+            "nested": {
+                "if": {"type": "object"},
+                "then": {"$ref": "#/$defs/text"},
+                "else": {"items": {"$ref": "#/$defs/text"}}
+            }
+        },
+        "$ref": "#/$defs/text"
+    });
+    let validator = jsonschema::options_for::<ToyJson>()
+        .build(&schema)
+        .expect("valid schema");
+    let instance = ToyValue::from_value(instance);
+    let errors: Vec<String> = validator
+        .iter_errors(&instance)
+        .map(|error| error.instance_path().to_string())
+        .collect();
+    assert_eq!(errors, expected);
+    assert_eq!(validator.is_valid(&instance), expected.is_empty());
+    assert_eq!(validator.validate(&instance).is_ok(), expected.is_empty());
+}
+
 struct NonEmptyObject;
 
 impl<'i> Keyword<'i, ToyJson> for NonEmptyObject {

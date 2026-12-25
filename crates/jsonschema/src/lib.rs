@@ -1029,6 +1029,7 @@ pub mod canonical;
 pub(crate) mod compiler;
 mod content_encoding;
 mod content_media_type;
+mod cycle_results;
 pub(crate) mod dereferencer;
 pub mod error;
 mod evaluation;

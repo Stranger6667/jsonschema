@@ -33,6 +33,8 @@
 
 - Validation hanging or running out of memory when an instance contains itself more than once.
 - Stack overflow in the meta-schema check of a schema that contains itself.
+- `is_valid()` accepting an instance that `validate()` rejects, and `validate()` and `iter_errors()` reporting wrong errors, when schemas refer to each other on one instance, such as through `allOf` or `oneOf`.
+- `is_valid()`, `validate()` and `iter_errors()` taking exponential time on a valid instance when schemas refer to each other through `allOf`.
 - `unevaluatedProperties` and `unevaluatedItems` rejecting a valid instance when two schemas refer to each other or an instance contains itself.
 - `anyOf` and `oneOf` taking exponential time to build when schemas refer to each other through `allOf`.
 - `iter_errors` and `evaluate` repeating the errors of a schema whose `$recursiveRef` leads to itself.

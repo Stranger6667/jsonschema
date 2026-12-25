@@ -464,6 +464,197 @@ fn shared_definition_reached_through_negation_stays_linear() {
     assert!(validator.is_valid(&json!({"p": 1})));
 }
 
+/// Definitions that all refer to each other.
+const MUTUAL_DEFINITIONS: usize = 16;
+
+// The root applies `D0` to `D{MUTUAL_DEFINITIONS - 1}`. Each counts a walk, then applies all the
+// others and the root, through `root`.
+fn mutual_definitions(root: &Value) -> Value {
+    let references: Vec<Value> = (0..MUTUAL_DEFINITIONS)
+        .map(|idx| json!({"$ref": format!("#/$defs/D{idx}")}))
+        .collect();
+    let definitions: Map<String, Value> = (0..MUTUAL_DEFINITIONS)
+        .map(|idx| {
+            let mut others = references.clone();
+            others[idx] = root.clone();
+            (
+                format!("D{idx}"),
+                json!({"counted": true, "allOf": others, "properties": {"c": root}}),
+            )
+        })
+        .collect();
+    let mut schema = json!({
+        "$dynamicAnchor": "root",
+        "$defs": definitions,
+        "allOf": references
+    });
+    if root.get("$recursiveRef").is_some() {
+        schema["$schema"] = json!("https://json-schema.org/draft/2019-09/schema");
+        schema["$recursiveAnchor"] = json!(true);
+    }
+    schema
+}
+
+// A walk through mutual references takes every order of the definitions unless it keeps results.
+#[test_case(&json!({"$ref": "#"}), Mode::IsValid; "$ref is_valid")]
+#[test_case(&json!({"$ref": "#"}), Mode::Validate; "$ref validate")]
+#[test_case(&json!({"$ref": "#"}), Mode::IterErrors; "$ref iter_errors")]
+#[test_case(&json!({"$recursiveRef": "#"}), Mode::IsValid; "$recursiveRef is_valid")]
+#[test_case(&json!({"$recursiveRef": "#"}), Mode::Validate; "$recursiveRef validate")]
+#[test_case(&json!({"$recursiveRef": "#"}), Mode::IterErrors; "$recursiveRef iter_errors")]
+#[test_case(&json!({"$dynamicRef": "#root"}), Mode::IsValid; "$dynamicRef is_valid")]
+#[test_case(&json!({"$dynamicRef": "#root"}), Mode::Validate; "$dynamicRef validate")]
+#[test_case(&json!({"$dynamicRef": "#root"}), Mode::IterErrors; "$dynamicRef iter_errors")]
+fn mutual_definitions_on_one_instance_stay_polynomial(root: &Value, mode: Mode) {
+    let validator = counted_validator(&mutual_definitions(root), MUTUAL_DEFINITIONS.pow(4));
+    let instance = nested(4, json!({}));
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(&instance),
+        Mode::Validate => validator.validate(&instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(&instance).next().is_none(),
+    };
+    assert!(valid);
+}
+
+/// How definitions in a loop beside `unevaluatedProperties` or `unevaluatedItems` refer to others.
+#[derive(Clone, Copy)]
+enum LoopReferences {
+    /// Each to the next one, twice.
+    NextTwice,
+    /// Each to all the others.
+    Others,
+}
+
+const CLOSED_PROPERTIES: (&str, &str) = ("unevaluatedProperties", "properties");
+const CLOSED_ITEMS: (&str, &str) = ("unevaluatedItems", "prefixItems");
+
+// The root applies `D0`. Each definition counts a walk and evaluates the only member.
+fn closed_definitions(
+    (unevaluated, evaluating): (&str, &str),
+    evaluated: &Value,
+    references: LoopReferences,
+    count: usize,
+) -> Value {
+    let reference = |idx: usize| json!({"$ref": format!("#/$defs/D{idx}")});
+    let definitions: Map<String, Value> = (0..count)
+        .map(|idx| {
+            let applied: Vec<Value> = match references {
+                LoopReferences::NextTwice => vec![reference((idx + 1) % count); 2],
+                LoopReferences::Others => (0..count)
+                    .filter(|other| *other != idx)
+                    .map(reference)
+                    .collect(),
+            };
+            (
+                format!("D{idx}"),
+                json!({"counted": true, "allOf": applied, evaluating: evaluated, unevaluated: false}),
+            )
+        })
+        .collect();
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::NextTwice, 16, Mode::IsValid; "properties next is_valid")]
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::NextTwice, 16, Mode::Validate; "properties next validate")]
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::NextTwice, 16, Mode::IterErrors; "properties next iter_errors")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::NextTwice, 16, Mode::IsValid; "items next is_valid")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::NextTwice, 16, Mode::Validate; "items next validate")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::NextTwice, 16, Mode::IterErrors; "items next iter_errors")]
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::Others, 8, Mode::IsValid; "properties others is_valid")]
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::Others, 8, Mode::Validate; "properties others validate")]
+#[test_case(CLOSED_PROPERTIES, &json!({"a": true}), &json!({"a": 1}), LoopReferences::Others, 8, Mode::IterErrors; "properties others iter_errors")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::Others, 8, Mode::IsValid; "items others is_valid")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::Others, 8, Mode::Validate; "items others validate")]
+#[test_case(CLOSED_ITEMS, &json!([true]), &json!([1]), LoopReferences::Others, 8, Mode::IterErrors; "items others iter_errors")]
+fn closed_definitions_on_one_instance_stay_polynomial(
+    keywords: (&str, &str),
+    evaluated: &Value,
+    instance: &Value,
+    references: LoopReferences,
+    count: usize,
+    mode: Mode,
+) {
+    let schema = closed_definitions(keywords, evaluated, references, count);
+    let validator = counted_validator(&schema, 4 * count.pow(3));
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(instance),
+        Mode::Validate => validator.validate(instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(instance).next().is_none(),
+    };
+    assert!(valid);
+}
+
+#[test_case(Mode::IsValid; "is_valid")]
+#[test_case(Mode::Validate; "validate")]
+#[test_case(Mode::IterErrors; "iter_errors")]
+fn closed_member_inside_a_loop_of_closed_definitions_takes_few_walks(mode: Mode) {
+    let schema = json!({
+        "$defs": {
+            "D0": {"counted": true, "dependentSchemas": {"a": {"$ref": "#/$defs/D2"}}},
+            "D1": {
+                "allOf": [{
+                    "allOf": [{"$ref": "#"}, {"$ref": "#"}],
+                    "anyOf": [{"$ref": "#/$defs/D2"}],
+                    "unevaluatedProperties": false
+                }],
+                "properties": {"b": {"if": {"$ref": "#"}, "unevaluatedProperties": false}},
+                "unevaluatedProperties": false
+            },
+            "D2": {"counted": true, "if": {"$ref": "#/$defs/D1"}, "then": {}, "allOf": [{"$ref": "#/$defs/D0"}]}
+        },
+        "$ref": "#/$defs/D0"
+    });
+    let instance = json!({"a": {}, "b": {"a": {}, "b": {}}});
+    let validator = counted_validator(&schema, 2_000);
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(&instance),
+        Mode::Validate => validator.validate(&instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(&instance).next().is_none(),
+    };
+    assert!(valid);
+}
+
+// `oneOf` walks its branch once to validate it.
+#[test_case(&json!({"anyOf": [{"prefixItems": [true]}, {"counted": true}], "unevaluatedItems": false}), 0; "any_of")]
+#[test_case(&json!({"allOf": [{"prefixItems": [true]}], "oneOf": [{"counted": true}], "unevaluatedItems": false}), 1; "one_of")]
+fn branch_after_every_item_is_evaluated_is_not_walked(schema: &Value, walks: usize) {
+    assert!(counted_validator(schema, walks).is_valid(&json!([1])));
+}
+
+// Every definition applies all the others, and the first `members` of them evaluate one member each.
+#[test_case(3, 2; "2 of 3 definitions")]
+#[test_case(4, 1; "1 of 4 definitions")]
+#[test_case(4, 3; "3 of 4 definitions")]
+#[test_case(6, 2; "2 of 6 definitions")]
+fn members_evaluated_by_different_definitions_of_a_loop_are_accepted(count: usize, members: usize) {
+    let definitions: Map<String, Value> = (0..count)
+        .map(|idx| {
+            let others: Vec<Value> = (0..count)
+                .filter(|other| *other != idx)
+                .map(|other| json!({"$ref": format!("#/$defs/D{other}")}))
+                .collect();
+            let evaluated = if idx < members {
+                json!({format!("m{idx}"): true})
+            } else {
+                json!({})
+            };
+            (
+                format!("D{idx}"),
+                json!({"allOf": others, "properties": evaluated, "unevaluatedProperties": false}),
+            )
+        })
+        .collect();
+    let schema = json!({"$defs": definitions, "$ref": "#/$defs/D0"});
+    let instance: Map<String, Value> = (0..members)
+        .map(|idx| (format!("m{idx}"), json!(1)))
+        .collect();
+    let instance = Value::Object(instance);
+    let validator = jsonschema::validator_for(&schema).expect("the loop compiles");
+    assert!(validator.is_valid(&instance));
+    assert!(validator.validate(&instance).is_ok());
+    assert_eq!(validator.iter_errors(&instance).count(), 0);
+}
+
 #[test]
 fn shared_definition_chain_from_a_map_entry_stays_linear() {
     let map = counted_options(WALK_BUDGET)
@@ -755,26 +946,24 @@ fn walking_k_twice(target: &str) -> Value {
     })
 }
 
-// The root is a copy of `R`, so each `$ref` in it enters `R` without a guard entry. The first walk
-// of `R` at `/k/k` asks `is_valid` of `R` at `/k/k/p` before `Y` is entered there: `R` rejects it
-// before visiting enough targets to be cached. A later walk asks again with `Y` entered at
-// `/k/k/p`, where the cycle guard stands in for `Y`, so `R` accepts it and the result is cached.
-// Walking `R` at `/k/k` again reads that result and reports the `not` errors.
+// `R` rejects `/k/k/p`, but accepts it where `Y` is being validated there, since coming back to `Y`
+// counts as accepting. Only the walks of `/k/k/p` through `Y` may use the second result, so no walk
+// reports `/properties/p/not`.
 #[test_case(
     &json!({"never": 1, "k": {"never": 1, "k": {"never": 1, "p": {"deep": nested(20, json!({}))}, "deep": nested(20, json!({}))}}}),
     &[
         "/k/k/p (/$defs/Y/required | /allOf/1/properties/k/$ref/allOf/2/properties/k/properties/p/$ref/required)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/1/properties/k/$ref/allOf/3/properties/k/$ref/properties/p/not)",
         "/k (/$defs/R/allOf/4/not | /allOf/1/properties/k/$ref/allOf/4/not)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/3/properties/k/$ref/allOf/1/properties/k/$ref/properties/p/not)",
         "/k/k/p (/$defs/Y/required | /allOf/3/properties/k/$ref/allOf/2/properties/k/properties/p/$ref/required)",
-        "/k/k/p (/$defs/R/properties/p/not | /allOf/3/properties/k/$ref/allOf/3/properties/k/$ref/properties/p/not)",
         "/k (/$defs/R/allOf/4/not | /allOf/3/properties/k/$ref/allOf/4/not)",
         " (/allOf/4/not | /allOf/4/not)",
     ];
-    "is_valid result cached after the first walk"
+    "is_valid result kept under another target"
 )]
-fn ref_cycle_reading_a_later_cached_result_keeps_every_error(instance: &Value, expected: &[&str]) {
+fn ref_cycle_walked_under_another_target_keeps_its_own_results(
+    instance: &Value,
+    expected: &[&str],
+) {
     let mut schema = walking_k_twice("#/$defs/R");
     schema["$defs"] = json!({
         "chain": {"properties": {"c": {"$ref": "#/$defs/chain"}}},
@@ -787,4 +976,130 @@ fn ref_cycle_reading_a_later_cached_result_keeps_every_error(instance: &Value, e
         .map(|error| locate(&error))
         .collect();
     assert_eq!(errors, expected);
+}
+
+// The walk of the instance comes back to targets it is still in, so what one of them reports depends
+// on where it was entered from.
+#[test_case(
+    &json!({
+        "$defs": {
+            "A": {"dependentSchemas": {"b": {"$ref": "#/$defs/B"}}},
+            "B": {"allOf": [
+                {"anyOf": [{"$ref": "#"}], "not": {}, "unevaluatedProperties": {}},
+                {"allOf": [{"$ref": "#/$defs/C"}]}
+            ]},
+            "C": {"$ref": "#/$defs/A"}
+        },
+        "$ref": "#/$defs/A"
+    }),
+    &json!({"b": {}}),
+    &[
+        " (/$defs/B/allOf/0/anyOf | /$ref/dependentSchemas/b/$ref/allOf/0/anyOf)",
+        " (/$defs/B/allOf/0/not | /$ref/dependentSchemas/b/$ref/allOf/0/not)",
+        " (/$defs/B/allOf/0/anyOf | /$ref/dependentSchemas/b/$ref/allOf/1/allOf/0/$ref/$ref/dependentSchemas/b/$ref/allOf/0/anyOf)",
+        " (/$defs/B/allOf/0/not | /$ref/dependentSchemas/b/$ref/allOf/1/allOf/0/$ref/$ref/dependentSchemas/b/$ref/allOf/0/not)",
+    ];
+    "reached again in the errors of anyOf"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "A": {
+                "dependentSchemas": {
+                    "b": {
+                        "dependentSchemas": {"a": {"$ref": "#/$defs/A"}},
+                        "oneOf": [{"$ref": "#/$defs/B"}]
+                    }
+                },
+                "properties": {"b": {"$ref": "#"}},
+                "unevaluatedProperties": false
+            },
+            "B": {
+                "allOf": [
+                    {"$ref": "#/$defs/A", "unevaluatedProperties": false},
+                    {"$ref": "#/$defs/B"}
+                ],
+                "not": {},
+                "properties": {"a": {}}
+            }
+        },
+        "$ref": "#/$defs/B"
+    }),
+    &json!({"a": {}, "b": {}}),
+    &[
+        " (/$defs/B/allOf/0/unevaluatedProperties | /$ref/allOf/0/unevaluatedProperties)",
+        "/b (/$defs/B/not | /$ref/allOf/0/$ref/properties/b/$ref/$ref/allOf/1/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/0/$ref/properties/b/$ref/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/properties/b/$ref/$ref/allOf/1/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/properties/b/$ref/$ref/not)",
+        " (/$defs/A/dependentSchemas/b/oneOf | /$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/dependentSchemas/b/oneOf)",
+        " (/$defs/A/unevaluatedProperties | /$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/unevaluatedProperties)",
+        " (/$defs/A/dependentSchemas/b/oneOf | /$ref/allOf/0/$ref/dependentSchemas/b/oneOf)",
+        " (/$defs/A/unevaluatedProperties | /$ref/allOf/0/$ref/unevaluatedProperties)",
+        " (/$defs/B/allOf/0/unevaluatedProperties | /$ref/allOf/1/$ref/allOf/0/unevaluatedProperties)",
+        "/b (/$defs/B/not | /$ref/allOf/1/$ref/allOf/0/$ref/properties/b/$ref/$ref/allOf/1/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/1/$ref/allOf/0/$ref/properties/b/$ref/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/1/$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/properties/b/$ref/$ref/allOf/1/$ref/not)",
+        "/b (/$defs/B/not | /$ref/allOf/1/$ref/allOf/0/$ref/dependentSchemas/b/dependentSchemas/a/$ref/properties/b/$ref/$ref/not)",
+        " (/$defs/B/not | /$ref/allOf/1/$ref/not)",
+        " (/$defs/B/not | /$ref/not)",
+    ];
+    "reached again while its evaluated members are collected"
+)]
+fn ref_cycle_on_one_instance_keeps_every_error(
+    schema: &Value,
+    instance: &Value,
+    expected: &[&str],
+) {
+    let validator = jsonschema::validator_for(schema).expect("the cycle compiles");
+    let errors: Vec<String> = validator
+        .iter_errors(instance)
+        .map(|error| locate(&error))
+        .collect();
+    assert_eq!(errors, expected);
+}
+
+// Coming back to a target it is still in counts as accepting, so what a target gives depends on where
+// the walk entered it from.
+#[test_case(
+    &json!({
+        "$defs": {
+            "A": {"if": {"$ref": "#/$defs/A"}, "then": {"$ref": "#/$defs/C"}, "else": {"$ref": "#/$defs/A"}},
+            "B": {"if": {}, "then": {"$ref": "#/$defs/B"}, "oneOf": [{}, {"$ref": "#"}]},
+            "C": {
+                "if": {"$ref": "#/$defs/B"},
+                "then": {"$ref": "#/$defs/C"},
+                "else": {"not": {}},
+                "not": {"$ref": "#/$defs/A"}
+            }
+        },
+        "$ref": "#/$defs/C"
+    }),
+    &json!(null),
+    false;
+    "a target that rejects is accepted where it is being validated"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "A": {
+                "oneOf": [
+                    {"if": {"$ref": "#"}, "then": {}, "unevaluatedProperties": false},
+                    {"$ref": "#/$defs/A"}
+                ],
+                "unevaluatedProperties": {"$ref": "#/$defs/C"}
+            },
+            "B": {"oneOf": [{"$ref": "#/$defs/C"}, {}]},
+            "C": {"if": {"$ref": "#/$defs/A"}, "then": {"$ref": "#"}, "else": {"$ref": "#/$defs/B"}}
+        },
+        "$ref": "#/$defs/B"
+    }),
+    &json!({"a": {"a": {}}}),
+    true;
+    "evaluated members are collected again after they were"
+)]
+fn ref_cycle_on_one_instance_keeps_its_verdict(schema: &Value, instance: &Value, expected: bool) {
+    let validator = jsonschema::validator_for(schema).expect("the cycle compiles");
+    assert_eq!(validator.is_valid(instance), expected);
+    assert_eq!(validator.validate(instance).is_ok(), expected);
 }

@@ -455,53 +455,83 @@ impl MergedEdges {
         MemoNode(self.written[self.edges.starts[number] as usize + position])
     }
 
-    /// Whether each node, by [`MemoNode::index`], is on or leads to a cycle of subschemas that
-    /// apply to the same instance.
+    /// The cycle of subschemas applying to one instance that each node is on, by
+    /// [`MemoNode::index`]. `unknown` lists nodes with an edge whose keyword is not certain.
     #[must_use]
-    pub fn reaching_same_instance_cycles(&self) -> Vec<bool> {
+    pub fn same_instance_cycles(&self, unknown: &[MemoNode]) -> Vec<SameInstanceCycle> {
         let mut same = EdgeList {
             starts: Vec::with_capacity(self.edges.starts.len()),
             targets: Vec::new(),
             kinds: Vec::new(),
         };
+        // The keyword of each edge in `same`
+        let mut keywords = Vec::new();
         same.starts.push(0);
         for node in 0..self.edges.node_count() {
-            let (targets, kinds) = self.edges.edges(node);
-            for (&target, &kind) in targets.iter().zip(kinds) {
-                if step(kind) == SAME {
-                    same.targets.push(target);
-                    same.kinds.push(kind);
+            for edge in self.edges.starts[node] as usize..self.edges.starts[node + 1] as usize {
+                if step(self.edges.kinds[edge]) == SAME {
+                    same.targets.push(self.edges.targets[edge]);
+                    same.kinds.push(self.edges.kinds[edge]);
+                    keywords.push(self.keywords[edge]);
                 }
             }
             same.starts.push(to_u32(same.targets.len()));
         }
         let components = Components::compute(&same);
-        let count = self.edges.node_count();
-        let mut reaching: Vec<bool> = (0..count)
-            .map(|node| components.cyclic[components.of[node] as usize])
+        let mut cycles = vec![SameInstanceCycle::None; self.nodes.len()];
+        if !components.cyclic.contains(&true) {
+            return cycles;
+        }
+        let mut found: Vec<SameInstanceCycle> = components
+            .cyclic
+            .iter()
+            .map(|&cyclic| {
+                if cyclic {
+                    SameInstanceCycle::Positive
+                } else {
+                    SameInstanceCycle::None
+                }
+            })
             .collect();
-        // A component comes after every component it reaches, so its targets are settled first
-        let all = Components::compute(&self.edges);
-        for component in 0..all.len() {
-            let members = all.members(component);
-            let found = members.iter().any(|&member| {
-                let (targets, kinds) = self.edges.edges(member as usize);
-                reaching[member as usize]
-                    || targets.iter().zip(kinds).any(|(&target, &kind)| {
-                        kind & SLOT != MEMBER_NAME && reaching[target as usize]
-                    })
-            });
-            if found {
-                for &member in members {
-                    reaching[member as usize] = true;
+        for node in 0..same.node_count() {
+            let component = components.of[node];
+            if found[component as usize] != SameInstanceCycle::Positive {
+                continue;
+            }
+            let inverting =
+                (same.starts[node] as usize..same.starts[node + 1] as usize).any(|edge| {
+                    components.of[same.targets[edge] as usize] == component
+                        && matches!(keywords[edge], Keyword::Not | Keyword::OneOf | Keyword::If)
+                });
+            if inverting {
+                found[component as usize] = SameInstanceCycle::Inverting;
+            }
+        }
+        for node in unknown {
+            let number = self.nodes[node.index()].renumbered;
+            if number != MERGED_AWAY {
+                let cycle = &mut found[components.of[number as usize] as usize];
+                if *cycle == SameInstanceCycle::Positive {
+                    *cycle = SameInstanceCycle::Inverting;
                 }
             }
         }
-        let mut by_node = vec![false; self.nodes.len()];
-        for (number, &node) in self.original.iter().enumerate() {
-            by_node[node as usize] = reaching[number];
+        for (component, cycle) in found.iter_mut().enumerate() {
+            if *cycle == SameInstanceCycle::Positive {
+                let referenced = components
+                    .members(component)
+                    .iter()
+                    .filter(|&&node| self.nodes[self.original[node as usize] as usize].referenced)
+                    .count();
+                if referenced == 1 {
+                    *cycle = SameInstanceCycle::SingleTarget;
+                }
+            }
         }
-        by_node
+        for (&node, &component) in self.original.iter().zip(&components.of) {
+            cycles[node as usize] = found[component as usize];
+        }
+        cycles
     }
 
     /// The target before folding of the edge at `position` of the node numbered `node`, which
@@ -509,6 +539,20 @@ impl MergedEdges {
     fn written(&self, node: usize, position: usize) -> MemoNode {
         MemoNode(self.written[self.edges.starts[node] as usize + position])
     }
+}
+
+/// A cycle of subschemas that apply to one instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SameInstanceCycle {
+    /// The subschema is on no such cycle.
+    None,
+    /// [`Self::Positive`], with a single reference target: accepting where the target comes back
+    /// to itself does not change its result.
+    SingleTarget,
+    /// Accepting more in one subschema of the cycle never makes another accept less.
+    Positive,
+    /// A subschema of the cycle can accept because another one rejects, as through `not`.
+    Inverting,
 }
 
 /// Every node's edges, as their targets and kinds.

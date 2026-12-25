@@ -44,6 +44,11 @@ impl EvaluatedIndexes {
             marked: AHashSet::new(),
         }
     }
+
+    /// Whether every item is evaluated, so that no other schema can add one.
+    fn is_complete(&self) -> bool {
+        self.indexes.iter().all(|&evaluated| evaluated)
+    }
 }
 
 impl Deref for EvaluatedIndexes {
@@ -187,6 +192,9 @@ impl<F: Json> ItemsValidators<F> {
             .into_iter()
             .flatten()
         {
+            if indexes.is_complete() {
+                return;
+            }
             if reference.counts(instance, ctx, marking) {
                 let target = reference.validators.get();
                 // A `$ref` target is reached along many paths, which would otherwise repeat its walk
@@ -209,7 +217,7 @@ impl<F: Json> ItemsValidators<F> {
             }
         }
 
-        if indexes.iter().all(|&evaluated| evaluated) {
+        if indexes.is_complete() {
             return;
         }
 
@@ -243,6 +251,9 @@ impl<F: Json> ItemsValidators<F> {
         // Handle allOf - each schema that validates successfully marks items
         if let Some(all_of) = &self.all_of {
             for (validator, item_validators) in all_of {
+                if indexes.is_complete() {
+                    return;
+                }
                 if validator.is_valid(instance, ctx) {
                     item_validators.mark_evaluated_indexes(
                         instance,
@@ -257,6 +268,9 @@ impl<F: Json> ItemsValidators<F> {
         // Handle anyOf - each schema that validates successfully marks items
         if let Some(any_of) = &self.any_of {
             for (validator, item_validators) in any_of {
+                if indexes.is_complete() {
+                    return;
+                }
                 if validator.is_valid(instance, ctx) {
                     item_validators.mark_evaluated_indexes(
                         instance,
@@ -271,6 +285,9 @@ impl<F: Json> ItemsValidators<F> {
         // Handle oneOf - only mark if exactly one schema validates
         // Short-circuit: stop checking after finding 2 matches
         if let Some(one_of) = &self.one_of {
+            if indexes.is_complete() {
+                return;
+            }
             let mut match_count = 0;
             let mut matched_validators = None;
             for (node, validators) in one_of {

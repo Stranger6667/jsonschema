@@ -290,6 +290,31 @@ def test_recursive_list_with_unevaluated_items(draft, anchor, keyword, reference
     assert not validator.is_valid(instance)
 
 
+# The walk of the member meets the instance again while the members the instance evaluates are collected
+def test_member_of_an_instance_that_contains_itself_is_walked_again():
+    schema = {
+        "$defs": {
+            "A": {
+                "if": {"$ref": "#/$defs/B", "unevaluatedProperties": False, "properties": {"c": {"$ref": ""}}},
+                "then": {},
+                "properties": {"a": {"$ref": "#/$defs/B"}},
+            },
+            "B": {
+                "allOf": [{"$ref": ""}, {"$ref": ""}, {"$ref": "#/$defs/C"}, {"$ref": ""}],
+                "not": {"allOf": [{"$ref": ""}], "unevaluatedProperties": False},
+            },
+            # `#` and the empty reference reach the root through separate targets
+            "C": {"allOf": [{"$ref": "#"}]},
+        },
+        "$ref": "#/$defs/A",
+    }
+    validator = validator_for(schema)
+    instance = {}
+    instance.update(a={"c": instance}, c=instance)
+    assert validator.is_valid(instance)
+    assert validator.evaluate(instance).valid
+
+
 def test_recursive_dict_reports_nested_error(backend):
     instance = {"a": {}}
     instance["a"]["b"] = instance

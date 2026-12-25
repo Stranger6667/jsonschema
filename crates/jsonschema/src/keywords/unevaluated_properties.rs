@@ -418,6 +418,7 @@ struct Evaluated {
     first: u64,
     rest: Vec<u64>,
     count: usize,
+    members: usize,
     /// `$ref` targets already marked into this set: marking one again adds nothing.
     marked: AHashSet<usize>,
 }
@@ -428,6 +429,7 @@ impl Evaluated {
             first: 0,
             rest: vec![0; members.saturating_sub(1) / 64],
             count: 0,
+            members,
             marked: AHashSet::new(),
         }
     }
@@ -462,6 +464,12 @@ impl Evaluated {
 
     fn count(&self) -> usize {
         self.count
+    }
+
+    /// Whether every member is evaluated, so that no other schema can add one.
+    #[inline]
+    fn is_complete(&self) -> bool {
+        self.count == self.members
     }
 }
 
@@ -850,6 +858,9 @@ impl<F: Json> PropertyValidators<F> {
             .into_iter()
             .flatten()
         {
+            if properties.is_complete() {
+                return;
+            }
             if reference.counts(instance, ctx, marking) {
                 let target = reference.validators.get();
                 // A `$ref` target is reached along many paths, which would otherwise repeat its walk
@@ -918,20 +929,25 @@ impl<F: Json> PropertyValidators<F> {
             }
         }
 
+        if properties.is_complete() {
+            return;
+        }
+
         if let Some(conditional) = &self.conditional {
             conditional.mark_evaluated_properties(instance, properties, ctx, marking);
         }
 
-        for (node, validators) in &self.all_of {
+        for (node, validators) in self.all_of.iter().chain(&self.any_of) {
+            if properties.is_complete() {
+                return;
+            }
             if node.is_valid(instance, ctx) {
                 validators.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
             }
         }
 
-        for (node, validators) in &self.any_of {
-            if node.is_valid(instance, ctx) {
-                validators.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
-            }
+        if properties.is_complete() {
+            return;
         }
 
         // Handle "oneOf" keyword - only if exactly one matches
