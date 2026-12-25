@@ -10331,6 +10331,9 @@ fn test_contains_beside_max_contains_validate_parity(instance: serde_json::Value
 #[jsonschema::validator(schema = r#"{"contains": {"const": 1}, "minContains": 0}"#, draft = Draft202012)]
 struct EvaluateContainsMinZero;
 
+#[jsonschema::validator(schema = r#"{"contains": {"const": 1}, "minContains": 0}"#, draft = Draft201909)]
+struct EvaluateContainsMinZeroDraft201909;
+
 #[jsonschema::validator(schema = r#"{"contains": false}"#, draft = Draft202012)]
 struct EvaluateContainsFalse;
 
@@ -10791,6 +10794,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateContainsMin::evaluate, serde_json::json!({"contains": {"type": "integer"}, "minContains": 2}), None, Draft::Draft202012 ; "contains_min")]
 #[test_case(EvaluateContainsMax::evaluate, serde_json::json!({"contains": {"type": "integer"}, "maxContains": 1}), None, Draft::Draft202012 ; "contains_max")]
 #[test_case(EvaluateContainsMinZero::evaluate, serde_json::json!({"contains": {"const": 1}, "minContains": 0}), None, Draft::Draft202012 ; "contains_min_zero")]
+#[test_case(EvaluateContainsMinZeroDraft201909::evaluate, serde_json::json!({"contains": {"const": 1}, "minContains": 0}), None, Draft::Draft201909 ; "contains_min_zero_draft2019")]
 #[test_case(EvaluateContainsFalse::evaluate, serde_json::json!({"contains": false}), None, Draft::Draft202012 ; "contains_false")]
 #[test_case(EvaluateContainsTrue::evaluate, serde_json::json!({"contains": true}), None, Draft::Draft202012 ; "contains_true")]
 #[test_case(EvaluateContainsNested::evaluate, serde_json::json!({"contains": {"properties": {"a": {"type": "integer"}}, "required": ["a"]}}), None, Draft::Draft202012 ; "contains_nested")]

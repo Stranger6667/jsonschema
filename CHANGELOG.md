@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- Missing `contains` annotation in Draft 2020-12 for valid arrays without a matching item.
 - `JsonText::parse` reserving up to 8 times as much memory as a large document takes.
 
 #### Keywords

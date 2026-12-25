@@ -72,9 +72,6 @@ pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
         (ProblemKind::NoAnnotation, "unevaluatedProperties" | "unevaluatedItems") => {
             Some("`unevaluatedProperties` and `unevaluatedItems` have no annotation")
         }
-        (ProblemKind::NoAnnotation, "contains") => {
-            Some("`contains` has no annotation for an empty array")
-        }
         (
             ProblemKind::WrongPath | ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
             keyword @ ("exclusiveMinimum" | "exclusiveMaximum"),
