@@ -1,6 +1,6 @@
 use std::{borrow::Cow, mem, ops::Index, ptr, slice, sync::Arc};
 
-use ahash::AHashMap;
+use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
@@ -19,17 +19,30 @@ fn dereference_from_registry(
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
-    let output = registry.resolver(base_uri.clone());
-    let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
-    let mut dereferencer = Dereferencer::default();
-    let root = Place {
-        value: schema,
-        draft,
-        is_ignored: false,
-        resolver: dereferencer.resolvers.add(resolver),
-        output: dereferencer.resolvers.add(output),
-    };
-    dereferencer.run(root)
+    let mut separate = AHashSet::default();
+    loop {
+        let output = registry.resolver(base_uri.clone());
+        let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
+        let mut dereferencer = Dereferencer {
+            separate,
+            ..Dereferencer::default()
+        };
+        let root = Place {
+            value: schema,
+            draft,
+            is_ignored: false,
+            resolver: dereferencer.resolvers.add(resolver),
+            output: dereferencer.resolvers.add(output),
+        };
+        let output = dereferencer.run(root)?;
+        // Which references stay is known only at the end
+        let repeated = dereferencer.take_repeated();
+        if repeated.is_empty() {
+            return dereferencer.write(output);
+        }
+        separate = dereferencer.separate;
+        separate.extend(repeated);
+    }
 }
 
 pub(crate) fn dereference_with_options<F: Json>(
@@ -105,6 +118,23 @@ const MERGEABLE_SIBLINGS: &[&str] = &[
 // `$ref` siblings whose meaning depends on the resource and the draft they are written in
 const RESOURCE_SIBLINGS: &[&str] = &["$id", "$anchor", "$defs", "definitions"];
 
+// Whether `evaluate` reports `keyword`, one of `MERGEABLE_SIBLINGS`
+fn is_annotation(keyword: &str) -> bool {
+    !keyword.starts_with('$') && keyword != "definitions"
+}
+
+// The URI of `schema` that its copies share. `resolver` has the base URI inside `schema`
+fn identifier_uri(schema: ResourceRef<'_>, resolver: &Resolver<'_>) -> Option<String> {
+    let base_uri = resolver.base_uri();
+    if schema.id().is_some() {
+        return Some(base_uri.to_string());
+    }
+    let keyword = schema.draft().id_keyword();
+    let object = schema.contents().as_object()?;
+    let anchor = object.get(keyword)?.as_str()?;
+    is_anchor(keyword, object, schema.draft()).then(|| format!("{base_uri}{anchor}"))
+}
+
 // The meta-schema that `contents` is written under: a custom one by its own URI, otherwise that of
 // `draft`
 fn meta_schema_uri<'a>(
@@ -163,10 +193,20 @@ struct Reference<'a> {
     draft: Draft,
 }
 
-impl<'a> Reference<'a> {
-    /// The `$dynamicRef` or `$recursiveRef` of `obj`, if it leads elsewhere when it stays as written
-    /// where the output goes.
-    fn moved(
+/// A `$dynamicRef` or `$recursiveRef`.
+enum DynamicReference<'a> {
+    /// Leads to the same target where the output goes, so it stays as written.
+    Stays {
+        uri: &'a str,
+        target: ResourceRef<'a>,
+        /// Has the base URI inside the target.
+        resolver: usize,
+    },
+    Moves(Box<Reference<'a>>),
+}
+
+impl<'a> DynamicReference<'a> {
+    fn new(
         obj: &'a Map<String, Value>,
         place: &Place<'a>,
         resolvers: &mut Resolvers<'a>,
@@ -185,7 +225,11 @@ impl<'a> Reference<'a> {
         let (target, inner_resolver, inner_draft) = lookup(resolver).ok()?.into_inner();
         let is_target = |found: Resolved<'_>| ptr::eq(found.contents(), target);
         if lookup(&resolvers[place.output]).is_ok_and(is_target) {
-            return None;
+            return Some(DynamicReference::Stays {
+                uri,
+                target: inner_draft.create_resource_ref(target),
+                resolver: resolvers.add(inner_resolver),
+            });
         }
         let (base_uri, uri) = if resolver.lookup(uri).is_ok_and(is_target) {
             (resolver.base_uri(), Cow::Borrowed(uri))
@@ -197,16 +241,18 @@ impl<'a> Reference<'a> {
                 Cow::Owned(format!("#{fragment}")),
             )
         };
-        Some(Reference {
+        Some(DynamicReference::Moves(Box::new(Reference {
             keyword,
             base_uri,
             uri,
             target,
             resolver: resolvers.add(inner_resolver),
             draft: inner_draft,
-        })
+        })))
     }
+}
 
+impl Reference<'_> {
     /// The URI that leads to the target from where `output` is.
     fn uri_in(&self, output: &Resolver<'_>) -> Result<String, referencing::Error> {
         if output.base_uri() == self.base_uri {
@@ -573,10 +619,20 @@ struct Dereferencer<'a> {
     outermost: usize,
     /// The JSON values in the output.
     values: usize,
+    /// The addresses of the schemas in the root schema that the output has at the same place.
+    visited: Vec<*const Value>,
+    /// The URIs of the resources in the output.
+    resources: AHashSet<Arc<Uri<String>>>,
+    /// The targets of the references that stay, and the URIs that lead to their copies too.
+    remaining: AHashMap<*const Value, Option<String>>,
+    /// The URIs of the targets that annotations beside a reference are merged into.
+    annotated: AHashSet<String>,
+    /// The URIs of the targets that go under `allOf` beside annotations.
+    separate: AHashSet<String>,
 }
 
 impl<'a> Dereferencer<'a> {
-    fn run(mut self, root: Place<'a>) -> Result<Value, referencing::Error> {
+    fn run(&mut self, root: Place<'a>) -> Result<Output<'a>, referencing::Error> {
         let mut step = Step::Enter(root);
         loop {
             step = match step {
@@ -595,7 +651,7 @@ impl<'a> Dereferencer<'a> {
                     Some(Pending::Identified(uri, draft)) => {
                         Step::Finished(self.identify(output, &uri, draft)?)
                     }
-                    None => return self.write(output),
+                    None => return Ok(output),
                 },
             }
         }
@@ -611,6 +667,43 @@ impl<'a> Dereferencer<'a> {
         Ok(())
     }
 
+    /// Records that the reference `uri` stays. `resolver` has the base URI inside its `target`.
+    fn add_remaining(&mut self, uri: &str, target: ResourceRef<'a>, resolver: usize) {
+        let target_uri = self
+            .remaining
+            .entry(ptr::from_ref(target.contents()))
+            .or_default();
+        // A JSON Pointer leads to the original, not to its copies
+        if target_uri.is_none() && !uri.contains("#/") {
+            *target_uri = identifier_uri(target, &self.resolvers[resolver]);
+        }
+    }
+
+    /// The URIs in `annotated` that a reference may use, which repeats the annotations where it is.
+    fn take_repeated(&mut self) -> AHashSet<String> {
+        let mut annotated = mem::take(&mut self.annotated);
+        if annotated.is_empty() {
+            return annotated;
+        }
+        self.visited.sort_unstable();
+        let resources: AHashSet<_> = self.resources.iter().map(|uri| uri.as_str()).collect();
+        let used: AHashSet<_> = self
+            .remaining
+            .values()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        // A target outside the output has its references as written, and they can use any URI
+        let is_in_output = |(target, uri): (&*const Value, &Option<String>)| {
+            self.visited.binary_search(target).is_ok()
+                || uri.as_deref().is_some_and(|uri| resources.contains(uri))
+        };
+        if self.remaining.iter().all(is_in_output) {
+            annotated.retain(|uri| used.contains(uri.as_str()));
+        }
+        annotated
+    }
+
     fn build(&mut self, value: Built<'a>) -> Output<'a> {
         self.built.push(value);
         Output::Built(self.built.len() - 1)
@@ -622,6 +715,9 @@ impl<'a> Dereferencer<'a> {
         let resource = place.draft.create_resource_ref(place.value);
         match self.resolvers.descend(place.output, resource) {
             Ok(output) => {
+                if output != place.output {
+                    self.resources.insert(self.resolvers[output].base_uri());
+                }
                 place.output = output;
                 self.enter_schema(place)
             }
@@ -662,6 +758,9 @@ impl<'a> Dereferencer<'a> {
     // Dereferences the value of `place`, whose own identifier its resolvers already follow
     fn enter_schema(&mut self, place: Place<'a>) -> Result<Step<'a>, referencing::Error> {
         let value = place.value;
+        if self.depth == 0 {
+            self.visited.push(value);
+        }
         let Value::Object(object) = value else {
             // Not a schema object, so it is copied as it is
             self.count(count_values(value))?;
@@ -673,7 +772,15 @@ impl<'a> Dereferencer<'a> {
             if dynamic_keywords(place.draft)
                 .is_some_and(|keywords| object.contains_key(keywords.reference))
             {
-                dynamic = Reference::moved(object, &place, &mut self.resolvers).map(Box::new);
+                match DynamicReference::new(object, &place, &mut self.resolvers) {
+                    Some(DynamicReference::Stays {
+                        uri,
+                        target,
+                        resolver,
+                    }) => self.add_remaining(uri, target, resolver),
+                    Some(DynamicReference::Moves(reference)) => dynamic = Some(reference),
+                    None => {}
+                }
                 // Where it leads depends on every schema around it
                 self.outermost = 0;
             }
@@ -804,6 +911,8 @@ impl<'a> Dereferencer<'a> {
                 self.outermost = self.outermost.min(depth);
             }
             let uri = reference.uri_in(output)?;
+            let target = reference.draft.create_resource_ref(reference.target);
+            self.add_remaining(&reference.uri, target, reference.resolver);
             return self.replace_reference(schema, &reference, Inlined::Circular(uri));
         }
         let reference_uri = output.base_uri();
@@ -981,6 +1090,20 @@ impl<'a> Dereferencer<'a> {
                                 || (MERGEABLE_SIBLINGS.contains(&k.as_str()) && is_free())
                         }
                     });
+                let adds_annotation = |keyword: &String| {
+                    is_kept(keyword)
+                        && is_annotation(keyword)
+                        && self.get(target, keyword).is_none()
+                };
+                let annotated_uri = if is_merged && object.keys().any(adds_annotation) {
+                    self.shared_uri(target, &schema.place)
+                } else {
+                    None
+                };
+                let is_merged = is_merged
+                    && annotated_uri
+                        .as_ref()
+                        .is_none_or(|uri| !self.separate.contains(uri));
                 let is_skipped = |keyword: &str| is_merged && self.get(target, keyword).is_some();
                 let skips_definitions = !schema.subschemas.is_empty()
                     && object.keys().any(|k| is_kept(k) && is_skipped(k));
@@ -992,8 +1115,8 @@ impl<'a> Dereferencer<'a> {
                     self.outermost = 0;
                 }
                 if !is_merged {
-                    // Merging could lose a sibling or change what it accepts, so the target goes
-                    // under `allOf`
+                    // Merging could lose a sibling, repeat it or change what it accepts, so the
+                    // target goes under `allOf`
                     self.count(1)?;
                     schema.keywords = siblings;
                     schema.target = Some(target);
@@ -1003,6 +1126,7 @@ impl<'a> Dereferencer<'a> {
                     schema.keywords = self.keywords(target).unwrap_or_default();
                     schema.position = schema.keywords.len();
                     schema.keywords.extend(siblings);
+                    self.annotated.extend(annotated_uri);
                 }
             }
         }
@@ -1103,7 +1227,30 @@ impl<'a> Dereferencer<'a> {
 
     /// Whether keywords beside `target` would be read by its identifier or draft instead of `draft`.
     fn is_other_resource(&self, target: Output<'a>, draft: Draft) -> bool {
-        let value = match target {
+        let value = self.resource_keywords(target);
+        draft.detect(&value) != draft || draft.create_resource_ref(&value).id().is_some()
+    }
+
+    /// The URI by which references can lead to `target`, dereferenced, at `place`.
+    fn shared_uri(&self, target: Output<'a>, place: &Place<'a>) -> Option<String> {
+        self.get(target, "$id").or_else(|| self.get(target, "id"))?;
+        let value = self.resource_keywords(target);
+        let output = &self.resolvers[place.output];
+        let schema = output
+            .detect_draft(place.draft, &value)
+            .create_resource_ref(&value);
+        let resolver = output.descend_into(schema).ok()?;
+        // Inside a resource with the same identifier, its URI leads to that one
+        let is_inside_original = schema.id().is_some() && resolver.base_uri() == output.base_uri();
+        if is_inside_original {
+            return None;
+        }
+        identifier_uri(schema, &resolver)
+    }
+
+    /// The keywords of `target` that decide its base URI and draft.
+    fn resource_keywords(&self, target: Output<'a>) -> Cow<'a, Value> {
+        match target {
             Output::Written(value) => Cow::Borrowed(value),
             Output::Built(_) => Cow::Owned(
                 ["$schema", "$id", "id", "$ref"]
@@ -1115,8 +1262,7 @@ impl<'a> Dereferencer<'a> {
                     })
                     .collect(),
             ),
-        };
-        draft.detect(&value) != draft || draft.create_resource_ref(&value).id().is_some()
+        }
     }
 
     fn write(&self, mut output: Output<'a>) -> Result<Value, referencing::Error> {
