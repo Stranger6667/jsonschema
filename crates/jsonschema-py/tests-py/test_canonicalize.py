@@ -1321,6 +1321,42 @@ def test_find_always_valid_takes_options():
     assert found.keywords == {"/properties", "/properties/a/$ref", "/properties/b/format"}
 
 
+@pytest.mark.parametrize(
+    ("formats", "keywords"),
+    [
+        (None, {"/anyOf", "/anyOf/0/format", "/anyOf/1/format"}),
+        ({}, {"/anyOf", "/anyOf/0/format", "/anyOf/1/format"}),
+        ({"snowflake": str.isdigit}, {"/anyOf", "/anyOf/1/format"}),
+        ({"int32": jsonschema_rs.number_format(lambda number: number < 2**31)}, {"/anyOf", "/anyOf/0/format"}),
+        (
+            {"snowflake": str.isdigit, "int32": jsonschema_rs.number_format(lambda number: number < 2**31)},
+            {"/anyOf"},
+        ),
+        ({"snowflake": str.isdigit, "int32": str.isdigit}, set()),
+    ],
+    ids=["no formats", "an empty dict", "a check of strings", "a check of numbers", "both", "two checks of strings"],
+)
+def test_find_always_valid_reads_custom_formats(formats, keywords):
+    schema = {"anyOf": [{"format": "snowflake"}, {"format": "int32"}]}
+
+    found = find_always_valid(schema, formats=formats, validate_formats=True, ignore_unknown_formats=True)
+
+    assert found.keywords == keywords
+
+
+@pytest.mark.parametrize("find", [canonicalize, find_always_valid, find_unsatisfiable, find_unsatisfiable_branches])
+def test_custom_format_must_be_callable(find):
+    with pytest.raises(ValueError, match="^Format checker for 'snowflake' must be a callable$"):
+        find({}, formats={"snowflake": 1})
+
+
+def test_canonicalize_refuses_operands_with_different_custom_formats():
+    custom = canonicalize({"type": "string"}, formats={"snowflake": str.isdigit})
+
+    with pytest.raises(canonical.IncompatibleOperands, match="^operands have different custom formats$"):
+        custom.intersect(canonicalize({"type": "string"}))
+
+
 def test_always_valid_compares_and_reads_as_itself():
     found = find_always_valid({"minLength": 0})
 

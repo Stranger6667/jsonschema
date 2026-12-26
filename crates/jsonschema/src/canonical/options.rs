@@ -15,7 +15,10 @@ use serde_json::Value;
 use crate::{
     canonical::{
         always_valid::{self, AlwaysValid},
-        context::{CanonicalizationContext, Dialect, IntegerRule, SharedRegexes},
+        context::{
+            CanonicalizationContext, CheckedValues, Dialect, FormatSettings, IntegerRule,
+            SharedRegexes,
+        },
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
         parse::{
@@ -72,7 +75,7 @@ pub struct CanonicalizeOptions<'r> {
     pattern_options: PatternEngineOptions,
     draft: Option<Draft>,
     validate_formats: Option<bool>,
-    ignore_unknown_formats: bool,
+    formats: FormatSettings,
 }
 
 impl<'r> CanonicalizeOptions<'r> {
@@ -129,7 +132,49 @@ impl<'r> CanonicalizeOptions<'r> {
     /// depends on one stays undecided. Turn it on when nothing checks those formats.
     #[must_use]
     pub fn should_ignore_unknown_formats(mut self, enabled: bool) -> Self {
-        self.ignore_unknown_formats = enabled;
+        self.formats.ignores_unknown = enabled;
+        self
+    }
+
+    /// Name a `format` that a check of your own reads strings of, one registered with
+    /// [`ValidationOptions::with_format`](crate::ValidationOptions::with_format).
+    ///
+    /// The check may reject any string, so what depends on it stays undecided, also with
+    /// [`should_ignore_unknown_formats`](Self::should_ignore_unknown_formats) on. It replaces the
+    /// built-in check of that name. A schema whose canonical form has no place for the check, such
+    /// as one with a `const` beside it, is kept as
+    /// [`CanonicalKind::Raw`](crate::canonical::CanonicalKind::Raw).
+    ///
+    /// ```
+    /// use jsonschema::canonical::options;
+    /// use serde_json::json;
+    ///
+    /// let document = json!({
+    ///     "properties": {"id": {"format": "snowflake"}, "color": {"format": "color"}}
+    /// });
+    /// let found = options()
+    ///     .should_validate_formats(true)
+    ///     .should_ignore_unknown_formats(true)
+    ///     .with_custom_format("snowflake")
+    ///     .prepare(&document)?
+    ///     .always_valid();
+    /// assert!(found.keywords.iter().eq(["/properties/color/format"]));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_custom_format(mut self, name: impl Into<String>) -> Self {
+        self.formats.add_custom(name.into(), CheckedValues::Strings);
+        self
+    }
+
+    /// Name a `format` that a check of your own reads numbers of, one registered with
+    /// [`ValidationOptions::with_number_format`](crate::ValidationOptions::with_number_format).
+    ///
+    /// The check may reject any number, and a canonical form has no place for that: a schema with
+    /// the format on numbers is kept as [`CanonicalKind::Raw`](crate::canonical::CanonicalKind::Raw).
+    #[must_use]
+    pub fn with_custom_number_format(mut self, name: impl Into<String>) -> Self {
+        self.formats.add_custom(name.into(), CheckedValues::Numbers);
         self
     }
 
@@ -434,7 +479,7 @@ pub struct PreparedDocument<'a> {
     validate_formats: bool,
     /// What the caller said about asserting `format`, if anything.
     format_assertion: Option<bool>,
-    ignore_unknown_formats: bool,
+    formats: FormatSettings,
     // `None` when the draft is unknown: nothing resolves, and every selection stays verbatim.
     resolution: Option<(Registry<'a>, Uri<String>)>,
     regexes: SharedRegexes,
@@ -461,7 +506,7 @@ impl<'a> PreparedDocument<'a> {
                 .validate_formats
                 .unwrap_or_else(|| formats_are_assertions_by_default(draft)),
             format_assertion: options.validate_formats,
-            ignore_unknown_formats: options.ignore_unknown_formats,
+            formats: options.formats.clone(),
             resolution,
             regexes: SharedRegexes::default(),
             seed: Mutex::new(None),
@@ -474,7 +519,7 @@ impl PreparedDocument<'_> {
     fn context(&self) -> CanonicalizationContext {
         CanonicalizationContext::new(self.draft, self.pattern_options, self.validate_formats)
             .asserting_formats_as_told(self.format_assertion)
-            .ignoring_unknown_formats(self.ignore_unknown_formats)
+            .reading_formats(self.formats.clone())
             .sharing_regexes(Arc::clone(&self.regexes))
     }
 
@@ -817,7 +862,7 @@ impl PreparedDocument<'_> {
                 IntegerRule::of(self.draft),
                 self.pattern_options,
                 self.validate_formats,
-                self.ignore_unknown_formats,
+                self.formats.clone(),
                 Arc::new(DefinitionMap::new()),
                 Arc::new(BTreeSet::new()),
             )
@@ -892,7 +937,7 @@ impl PreparedDocument<'_> {
             integers,
             self.pattern_options,
             self.validate_formats,
-            self.ignore_unknown_formats,
+            self.formats.clone(),
             definitions,
             local,
         ))

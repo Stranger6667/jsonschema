@@ -103,7 +103,9 @@
 //! A `format` without a built-in check may still be checked by a custom one, so a comparison that
 //! depends on it stays undecided. If nothing checks such formats, set
 //! [`should_ignore_unknown_formats`](CanonicalizeOptions::should_ignore_unknown_formats) on both
-//! schemas.
+//! schemas. If your validator has custom checks, name their formats with
+//! [`with_custom_format`](CanonicalizeOptions::with_custom_format) and
+//! [`with_custom_number_format`](CanonicalizeOptions::with_custom_number_format).
 //!
 //! ## What the operations do with `$defs`
 //!

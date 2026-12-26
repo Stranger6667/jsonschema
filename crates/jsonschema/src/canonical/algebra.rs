@@ -3319,17 +3319,22 @@ fn restrict_members(
             let kept = members
                 .into_iter()
                 // A value set has no keywords, so a keyword no checker covers cannot stay beside a
-                // member; it is read here the way a validator without a checker reads it.
+                // member; it is read here the way a validator without a checker reads it. A custom
+                // check decides the member, so dropping its format is inexact.
                 .filter(|member| {
-                    !matches!(
-                        string_leaf_accepts(
-                            leaf.get(),
-                            &matchers,
-                            member,
-                            UncheckableKeyword::Skipped,
-                        ),
-                        Verdict::Rejects
-                    )
+                    match string_leaf_accepts(
+                        leaf.get(),
+                        &matchers,
+                        member,
+                        UncheckableKeyword::Skipped,
+                    ) {
+                        Verdict::Accepts => true,
+                        Verdict::Rejects => false,
+                        Verdict::Unknown => {
+                            ctx.record_inexact_intersection();
+                            true
+                        }
+                    }
                 })
                 .collect();
             canonicalize_value_set(kept)
@@ -4677,8 +4682,9 @@ fn restrict_array_member(
         return MemberRestriction::Empty;
     }
     // Counting the elements of a finite member leaves the `contains` undecided across a symbolic
-    // reference or a Draft 4 integer type, and that `contains` must remain on the member. A keyword
-    // no checker covers is already counted toward both `minContains` and `maxContains`.
+    // reference, a Draft 4 integer type or a custom format, and that `contains` must remain on the
+    // member. A keyword no checker covers is already counted toward both `minContains` and
+    // `maxContains`.
     let (mut full, contains) = match contains_verdict(
         &leaf.contains,
         elements,
@@ -4693,11 +4699,12 @@ fn restrict_array_member(
     debug_assert!(
         contains.is_empty()
             || !ctx.integer_valued_numbers_are_integers()
+            || ctx.has_custom_formats()
             || leaf
                 .contains
                 .iter()
                 .any(|requirement| contains_reference(&requirement.schema)),
-        "outside Draft 4 only `contains` holding a reference remain on an undecidable finite member"
+        "outside Draft 4 only `contains` holding a reference or a custom format remain on an undecidable finite member"
     );
     let mut restricted = Vec::with_capacity(elements.len());
     for (index, element) in elements.iter().enumerate() {
@@ -6988,10 +6995,13 @@ fn string_leaf_accepts_text(
         (None, UncheckableKeyword::Skipped) => Verdict::Rejects,
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
-    // A format that asserts nothing is skipped whatever the caller asks: no checker decides it.
+    // A format that asserts nothing is skipped whatever the caller asks: no checker decides it. One
+    // with a custom check never is.
     let reading = |format: &StringFormat| {
         if matchers.ctx.ignores_format(format) {
             UncheckableKeyword::Skipped
+        } else if matches!(format, StringFormat::Custom(_)) {
+            UncheckableKeyword::Undecided
         } else {
             uncheckable
         }

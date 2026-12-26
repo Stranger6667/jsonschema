@@ -9,7 +9,7 @@ use serde_json::{json, Map, Number, Value};
 use crate::{
     canonical::{
         algebra,
-        context::{CanonicalizationContext, Dialect},
+        context::{CanonicalizationContext, CheckedValues, Dialect},
         draft4, emit, emptiness,
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, AtLeastTwo,
@@ -2751,20 +2751,32 @@ impl<'v> Keywords<'v> {
                 }
                 // An annotation-only `format` constrains nothing, so it leaves no trace in the IR.
                 ("format", Value::String(name)) if scope.draft().is_known_keyword("format") => {
-                    if scope.dialect.asserts_formats {
+                    let custom = ctx.custom_format(name);
+                    if scope.dialect.asserts_formats && custom == Some(CheckedValues::Numbers) {
+                        if may_be_number(map) {
+                            return Ok(Some(Step::Done(None)));
+                        }
+                    } else if scope.dialect.asserts_formats {
                         // Where the document's draft asserts the same check under that name, the
                         // keyword is written as it is. Where it does not, the string is written as
                         // a resource of a draft that asserts formats by itself.
                         let writable =
                             matches!(scope.draft(), Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
                                 || (scope.document.asserts_formats
-                                    && is_one_format(name, scope.draft(), scope.document.draft));
+                                    && (custom.is_some()
+                                        || is_one_format(
+                                            name,
+                                            scope.draft(),
+                                            scope.document.draft,
+                                        )));
                         if scope.reads_another_draft() && !writable {
                             return Ok(Some(Step::Done(None)));
                         }
-                        keywords
-                            .formats
-                            .push(StringFormat::from_name(scope.draft(), name));
+                        keywords.formats.push(if custom.is_some() {
+                            StringFormat::Custom(Arc::from(name.as_str()))
+                        } else {
+                            StringFormat::from_name(scope.draft(), name)
+                        });
                     }
                 }
                 // `contentEncoding`/`contentMediaType`/`contentSchema` are annotations from 2019-09 on -
@@ -6248,6 +6260,13 @@ pub(crate) fn parse_type_set(value: &Value) -> Option<JsonTypeSet> {
         }),
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::Object(_) => None,
     }
+}
+
+/// Whether the `type` beside the other keywords of `map` leaves numbers.
+fn may_be_number(map: &Map<String, Value>) -> bool {
+    map.get("type")
+        .and_then(parse_type_set)
+        .is_none_or(|types| types.contains(JsonType::Number) || types.contains(JsonType::Integer))
 }
 
 /// Keep whichever end includes fewer values.

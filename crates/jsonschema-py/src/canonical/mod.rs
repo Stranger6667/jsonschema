@@ -13,7 +13,7 @@ use jsonschema::canonical::{
 
 use pyo3::{
     prelude::*,
-    types::{PyFrozenSet, PyTuple},
+    types::{PyDict, PyFrozenSet, PyTuple},
 };
 
 /// A Python enum mirroring a core one: the same variants, converting both ways, exposing the
@@ -941,6 +941,7 @@ view_class! {
 fn build_options<'r>(
     py: Python<'_>,
     draft: Option<u8>,
+    formats: Option<&Bound<'_, PyDict>>,
     validate_formats: Option<bool>,
     ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
@@ -958,6 +959,19 @@ fn build_options<'r>(
     let mut options = jsonschema::canonical::options();
     if let Some(draft) = draft {
         options = options.with_draft(crate::get_draft(draft)?);
+    }
+    if let Some(formats) = formats {
+        for (name, check) in formats.iter() {
+            options = if check.is_instance_of::<crate::NumberFormat>() {
+                options.with_custom_number_format(name.to_string())
+            } else if check.is_callable() {
+                options.with_custom_format(name.to_string())
+            } else {
+                return Err(pyo3::exceptions::PyValueError::new_err(format!(
+                    "Format checker for '{name}' must be a callable",
+                )));
+            };
+        }
     }
     if let Some(validate_formats) = validate_formats {
         options = options.should_validate_formats(validate_formats);
@@ -997,7 +1011,7 @@ fn build_options<'r>(
     Ok(options)
 }
 
-/// find_unsatisfiable(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// find_unsatisfiable(schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Map the JSON Pointer of each subschema that accepts no value to the reason.
 ///
@@ -1007,10 +1021,11 @@ fn build_options<'r>(
 /// Raises :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn find_unsatisfiable(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
+    formats: Option<&Bound<'_, PyDict>>,
     validate_formats: Option<bool>,
     ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
@@ -1023,6 +1038,7 @@ pub(crate) fn find_unsatisfiable(
     let options = build_options(
         schema.py(),
         draft,
+        formats,
         validate_formats,
         ignore_unknown_formats,
         pattern_options,
@@ -1040,7 +1056,7 @@ pub(crate) fn find_unsatisfiable(
         .map_err(|error| canonicalization_error(schema.py(), error))
 }
 
-/// find_unsatisfiable_branches(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// find_unsatisfiable_branches(schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Find why each branch of an ``anyOf`` or ``oneOf`` accepts no value.
 ///
@@ -1052,10 +1068,11 @@ pub(crate) fn find_unsatisfiable(
 /// Raises :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn find_unsatisfiable_branches(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
+    formats: Option<&Bound<'_, PyDict>>,
     validate_formats: Option<bool>,
     ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
@@ -1068,6 +1085,7 @@ pub(crate) fn find_unsatisfiable_branches(
     let options = build_options(
         schema.py(),
         draft,
+        formats,
         validate_formats,
         ignore_unknown_formats,
         pattern_options,
@@ -1099,7 +1117,7 @@ fn reasons_to_python(
         .collect()
 }
 
-/// find_always_valid(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// find_always_valid(schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Find the subschemas and keywords that accept every value.
 ///
@@ -1108,10 +1126,11 @@ fn reasons_to_python(
 /// Raises :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn find_always_valid(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
+    formats: Option<&Bound<'_, PyDict>>,
     validate_formats: Option<bool>,
     ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
@@ -1125,6 +1144,7 @@ pub(crate) fn find_always_valid(
     let options = build_options(
         py,
         draft,
+        formats,
         validate_formats,
         ignore_unknown_formats,
         pattern_options,
@@ -1143,7 +1163,7 @@ pub(crate) fn find_always_valid(
     })
 }
 
-/// canonicalize(schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
+/// canonicalize(schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None)
 ///
 /// Parse and normalize a JSON Schema to its canonical form.
 ///
@@ -1151,10 +1171,11 @@ pub(crate) fn find_always_valid(
 /// :class:`ValidationError` when the schema fails meta-schema validation and
 /// :class:`canonical.CanonicalizationError` when the root is not a boolean or an object.
 #[pyfunction]
-#[pyo3(signature = (schema, /, *, draft=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
+#[pyo3(signature = (schema, /, *, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=None, pattern_options=None, retriever=None, registry=None, base_uri=None, offline=None))]
 pub(crate) fn canonicalize(
     schema: &Bound<'_, PyAny>,
     draft: Option<u8>,
+    formats: Option<&Bound<'_, PyDict>>,
     validate_formats: Option<bool>,
     ignore_unknown_formats: Option<bool>,
     pattern_options: Option<&Bound<'_, PyAny>>,
@@ -1167,6 +1188,7 @@ pub(crate) fn canonicalize(
     let options = build_options(
         schema.py(),
         draft,
+        formats,
         validate_formats,
         ignore_unknown_formats,
         pattern_options,

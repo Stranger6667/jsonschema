@@ -5,6 +5,7 @@
 ### Added
 
 - `canonical.StringView.encoded_contents` for the media types a string must have once decoded from its `contentEncoding`.
+- `formats` argument in `canonicalize`, `canonical.find_unsatisfiable` and other canonicalization functions, for the custom checks of a validator.
 - `canonical.find_always_valid` for finding the subschemas and keywords of a document that accept every value.
 - `canonical.find_unsatisfiable_branches` for why each branch of an `anyOf` or `oneOf` accepts no value.
 - `registry` argument in `validator_cls_for`.
