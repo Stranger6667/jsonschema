@@ -830,6 +830,9 @@ struct ParseState<'a, 'b> {
     environments: AHashMap<Environment, usize>,
     /// Entries for [`ParseOutput::definition_scopes`].
     definition_scopes: AHashMap<Arc<str>, usize>,
+    /// The definitions parsed while the dynamic scope is tracked: a node of the document may accept
+    /// nothing under one scope and some values under that of a definition outside it.
+    definition_targets: Vec<&'a Value>,
     notes: Notes<'a>,
     /// Entries for [`ParseOutput::parsed_definitions`].
     parsed_definitions: AHashMap<Arc<str>, ParsedBody>,
@@ -997,6 +1000,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             dynamic_scope: DynamicScope::Tracked,
             environments: AHashMap::default(),
             definition_scopes: AHashMap::default(),
+            definition_targets: Vec::new(),
             notes: Notes::default(),
             parsed_definitions: AHashMap::default(),
             recording,
@@ -1181,8 +1185,14 @@ impl<'a, 'b> ParseState<'a, 'b> {
             if copied.is_empty() {
                 break;
             }
-            let mut pending = vec![document];
+            let mut pending = self.definition_targets.clone();
+            pending.push(document);
+            let mut walked: AHashSet<usize> = AHashSet::default();
             while let Some(value) = pending.pop() {
+                // Definitions may be inside the document or each other.
+                if !self.definition_targets.is_empty() && !walked.insert(address(value)) {
+                    continue;
+                }
                 for InScope { value: scope, .. } in
                     copied.get(&address(value)).into_iter().flatten()
                 {
@@ -5724,6 +5734,9 @@ fn reference_to_definition<'a>(
         Registered::Taken => ResolvedReference::Resolved(None),
         Registered::Known(key) => ResolvedReference::Resolved(Some(reference_schema(key, state))),
         Registered::Unparsed(key) => {
+            if state.recording == Recording::Record && state.dynamic_scope.is_tracked() {
+                state.definition_targets.push(target);
+            }
             if target_scope.environment != ROOT_SCOPE {
                 state
                     .definition_scopes
