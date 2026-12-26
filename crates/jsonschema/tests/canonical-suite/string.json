@@ -854,5 +854,24 @@
       {"data": "a", "valid": false},
       {"data": "c", "valid": false}
     ]
+  },
+  {
+    "description": "two patterns written differently that match the same strings leave one branch, whatever their order",
+    "schemas": [
+      {"anyOf": [{"type": "string", "pattern": "^(a|b)"}, {"type": "string", "pattern": "^[ab]"}]},
+      {"anyOf": [{"type": "string", "pattern": "^[ab]"}, {"type": "string", "pattern": "^(a|b)"}]}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "string",
+      "pattern": "^(a|b)"
+    },
+    "satisfiable": true,
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": "bx", "valid": true},
+      {"data": "c", "valid": false},
+      {"data": "", "valid": false}
+    ]
   }
 ]

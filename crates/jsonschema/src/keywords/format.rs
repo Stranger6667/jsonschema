@@ -1887,7 +1887,7 @@ mod tests {
     use serde_json::json;
     use test_case::{test_case, test_matrix};
 
-    use crate::{tests_util, EmailOptions};
+    use crate::{formats, tests_util, EmailOptions};
 
     use super::*;
 
@@ -2514,6 +2514,25 @@ mod tests {
     #[test_case("not-an-email", false; "no domain")]
     fn email(input: &str, expected: bool) {
         assert_format("email", input, expected);
+    }
+
+    #[test_case(formats::is_valid_email, "user@example.com", true; "email ascii local part")]
+    #[test_case(formats::is_valid_email, "missing@domain", true; "email single domain segment")]
+    #[test_case(formats::is_valid_email, "\"δοκιμή\"@example.com", false; "email non-ASCII quoted local part")]
+    #[test_case(formats::is_valid_email, "not-an-email", false; "email no domain")]
+    #[cfg_attr(feature = "idna", test_case(formats::is_valid_idn_email, "\"δοκιμή\"@example.com", true; "idn-email non-ASCII quoted local part"))]
+    #[cfg_attr(feature = "idna", test_case(formats::is_valid_idn_email, "not-an-email", false; "idn-email no domain"))]
+    fn email_check_registered_under_another_name(
+        check: fn(&str) -> bool,
+        input: &str,
+        expected: bool,
+    ) {
+        let validator = crate::options()
+            .with_format("contact", check)
+            .should_validate_formats(true)
+            .build(&json!({"format": "contact"}))
+            .expect("Invalid schema");
+        assert_eq!(validator.is_valid(&json!(input)), expected);
     }
 
     fn strict_email_options() -> EmailOptions {
