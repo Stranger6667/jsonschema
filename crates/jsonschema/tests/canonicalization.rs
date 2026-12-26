@@ -3279,6 +3279,75 @@ fn prepared_openapi_document_names_why_schema_objects_accept_nothing(
     }
 }
 
+struct ExtendingItem(Value);
+
+impl Retrieve for ExtendingItem {
+    fn retrieve(
+        &self,
+        _uri: &Uri<String>,
+    ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
+        Ok(self.0.clone())
+    }
+}
+
+// `value` accepts nothing where `Item` is read by itself, as its `T` is a string, and integers where
+// the retrieved schema reads it.
+#[test_case(
+    &json!({"properties": {"item": {"$ref": "openapi.json#/components/schemas/Item"}}}),
+    &[];
+    "a schema with a form"
+)]
+#[test_case(
+    &json!({"properties": {
+        "a": {"type": "integer", "dependencies": {}, "unevaluatedProperties": false},
+        "item": {"$ref": "openapi.json#/components/schemas/Item"}
+    }}),
+    &[];
+    "a property after one without a form"
+)]
+#[test_case(
+    &json!({"properties": {
+        "a": {"type": "integer", "dependencies": {}, "unevaluatedProperties": false},
+        "b": {"items": {"type": "integer", "dependencies": {}, "unevaluatedProperties": false},
+              "properties": {"item": {"$ref": "openapi.json#/components/schemas/Item"}}}
+    }}),
+    &[];
+    "a nested property after two schemas without a form"
+)]
+#[test_case(
+    &json!({"properties": {
+        "a": {"type": "integer", "dependencies": {}, "unevaluatedProperties": false},
+        "item": {"$ref": "#/$defs/T"}
+    }}),
+    &[("/components/schemas/Item/properties/value", conflict(&[
+        cause("/components/schemas/Item/$defs/T", &["type"]),
+        cause("/components/schemas/Item/properties/value", &["type"]),
+    ]))];
+    "a schema that does not lead back"
+)]
+fn prepared_openapi_document_follows_references_through_a_retrieved_schema(
+    retrieved: &Value,
+    expected: &[(&str, UnsatisfiableReason)],
+) {
+    let mut retrieved = retrieved.clone();
+    retrieved["$defs"] = json!({"T": {"$dynamicAnchor": "T", "type": "integer"}});
+    let document = openapi_with_schemas(&json!({
+        "Item": {
+            "$id": "https://example.com/item",
+            "$defs": {"T": {"$dynamicAnchor": "T", "type": "string"}},
+            "properties": {"value": {"$dynamicRef": "#T", "type": "integer"}}
+        },
+        "Extending": {"$ref": "extending.json"}
+    }));
+    let prepared = options()
+        .with_base_uri("https://example.com/openapi.json")
+        .with_retriever(ExtendingItem(retrieved))
+        .prepare_openapi(&document)
+        .expect("prepares");
+
+    assert_eq!(prepared.unsatisfiable(), expected_reasons(expected));
+}
+
 // The meta-schema turns the validation vocabulary off, so no draft reads the schemas naming it.
 #[test]
 fn prepared_openapi_document_leaves_out_a_schema_object_with_a_custom_vocabulary() {
