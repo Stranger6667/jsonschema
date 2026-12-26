@@ -808,6 +808,9 @@ struct ParseState<'a, 'b> {
     rewriting: Vec<Option<Map<String, Value>>>,
     /// The alternatives of rewritten nodes whose parts explain the node.
     explaining: AHashSet<usize>,
+    /// The schemas a recording parse wrote itself. What is noted about them is keyed by address, so
+    /// they stay until the notes are read: a schema written later never has the address of one.
+    written: Vec<WrittenSchemas>,
     /// Set when many schemas are parsed one after another, each on its own.
     isolation: Option<Isolation<'a>>,
 }
@@ -902,6 +905,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             kept_parts: AHashMap::default(),
             rewriting: Vec::new(),
             explaining: AHashSet::default(),
+            written: Vec::new(),
             isolation: None,
         }
     }
@@ -1511,20 +1515,27 @@ fn parse_to_end<'a>(
     state: &mut ParseState<'a, '_>,
 ) -> Result<Option<Schema>, CanonicalizationError> {
     let written = WrittenSchemas::default();
-    let mut written_end = written.end();
+    let parsed = parse_writing_to(written.end(), value, ctx, scope, state);
+    if state.recording == Recording::Record && written.first.get().is_some() {
+        state.written.push(written);
+    }
+    parsed
+}
+
+fn parse_writing_to<'v, 'a: 'v>(
+    mut written: WrittenSchemasEnd<'v>,
+    value: &'v Value,
+    ctx: &CanonicalizationContext,
+    scope: &Scope<'a>,
+    state: &mut ParseState<'a, '_>,
+) -> Result<Option<Schema>, CanonicalizationError> {
     let mut pending = vec![PendingSchema::new(value, scope.clone(), Recorded::ByCaller)];
     let mut parsed = None;
     loop {
         let current = pending
             .last_mut()
             .expect("the root leaves the stack with its result");
-        match current.advance(
-            parsed.take(),
-            ctx,
-            state,
-            &mut written_end,
-            CALL_STACK_LEVELS,
-        )? {
+        match current.advance(parsed.take(), ctx, state, &mut written, CALL_STACK_LEVELS)? {
             Step::Parse(schema) => pending.push(schema),
             Step::ParseBelow(schemas) => pending.extend(schemas),
             Step::Done(result) => {
@@ -1705,7 +1716,8 @@ impl<'a> Scope<'a> {
     }
 }
 
-/// The schemas a parse writes itself, kept until it ends: pending schemas read them by reference.
+/// The schemas a parse writes itself, kept at least until it ends: pending schemas read them by
+/// reference.
 #[derive(Default)]
 struct WrittenSchemas {
     first: OnceCell<Box<WrittenSchema>>,

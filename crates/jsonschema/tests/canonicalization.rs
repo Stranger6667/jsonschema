@@ -2988,6 +2988,24 @@ fn prepared_openapi_document_leaves_out_the_schema_objects_that_fail(schema: &Va
     },
     "unevaluatedProperties": {"type": "integer"}
 }) ; "a property of a property beside unevaluatedProperties at both levels")]
+#[test_case(&json!({
+    "$defs": {"Never": {"not": {}}, "Object": {"type": "object"}},
+    "properties": {
+        "a": {
+            "properties": {
+                "b": {
+                    "$ref": "#/$defs/Never",
+                    "allOf": [{
+                        "if": {"type": "string"},
+                        "then": {"$ref": "#/$defs/Object"},
+                        "else": {"$ref": "#/$defs/Never"}
+                    }]
+                }
+            },
+            "unevaluatedProperties": {"unevaluatedProperties": {}}
+        }
+    }
+}) ; "keywords beside a reference and an unevaluatedProperties inside another")]
 fn unsatisfiable_agrees_with_selecting_each_pointer(document: &Value) {
     let prepared = options().prepare(document).expect("prepares");
     let reported = prepared.unsatisfiable().expect("reports");
