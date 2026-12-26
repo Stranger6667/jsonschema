@@ -265,6 +265,28 @@ const DRAFT202012: &str = "https://json-schema.org/draft/2020-12/schema";
     requested: &["http://x/doc.json", "http://x/leaf.json"],
 }; "chain below an unknown keyword")]
 #[test_case(&Row {
+    root: json!({
+        "$id": "http://x/root.json",
+        "allOf": [{"$ref": "leaf.json"}, {"$ref": "http://x/root.json#/unknown/u"}],
+        "unknown": {"u": {"$defs": {"l": {"$id": "leaf.json", "type": "integer"}}}},
+    }),
+    documents: json!({}),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &[],
+}; "identifier below an unknown keyword of the root")]
+#[test_case(&Row {
+    root: json!({"$ref": "http://x/doc.json"}),
+    documents: json!({"http://x/doc.json": {
+        "allOf": [{"$ref": "leaf.json"}, {"$ref": "http://x/doc.json#/unknown/u"}],
+        "unknown": {"u": {"$ref": "http://x/doc.json#/other/o"}},
+        "other": {"o": {"$defs": {"l": {"$id": "leaf.json", "type": "integer"}}}},
+    }}),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &["http://x/doc.json"],
+}; "identifier two references below an unknown keyword")]
+#[test_case(&Row {
     root: json!({"$ref": "http://x/doc.json#/paths/~1x~1%7Bid%7D/responses/200"}),
     documents: json!({
         "http://x/doc.json": {"paths": {"/x/{id}": {"responses": {"200": {"$ref": "leaf.json"}}}}},

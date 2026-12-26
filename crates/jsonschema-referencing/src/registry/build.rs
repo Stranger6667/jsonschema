@@ -1885,6 +1885,9 @@ fn fetch_external_resources<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
+    if defer_known_targets(documents, known_resources, &mut state.crawl) {
+        return Ok(());
+    }
     let external = std::mem::take(&mut state.crawl.external);
     let mut added = Vec::with_capacity(external.len());
     for (original, uri, kind) in external {
@@ -1934,6 +1937,26 @@ fn pointer_of(uri: &Uri<String>) -> Option<String> {
     Some(pointer.into_owned())
 }
 
+/// Defer the targets of references into documents already stored, keeping the references that still
+/// need a document. Returns whether targets wait to be crawled: an `$id` below one may be what
+/// another reference names.
+fn defer_known_targets(
+    documents: &ResourceStore<'_>,
+    known_resources: &KnownResources,
+    crawl: &mut CrawlState,
+) -> bool {
+    for (original, uri, kind) in std::mem::take(&mut crawl.external) {
+        let mut fragmentless = uri.clone();
+        fragmentless.set_fragment(None);
+        if !known_resources.contains(&fragmentless) {
+            crawl.external.insert((original, uri, kind));
+        } else if kind == ReferenceKind::DollarRef {
+            defer_target(uri, documents, crawl);
+        }
+    }
+    !crawl.deferred_refs.is_empty()
+}
+
 /// Defer the JSON Pointer target of `uri`, a reference into another document: a target no keyword
 /// leads to is not crawled with its document.
 fn defer_target(uri: Uri<String>, documents: &ResourceStore<'_>, crawl: &mut CrawlState) {
@@ -1969,7 +1992,9 @@ async fn fetch_external_resources_async<'a>(
 ) -> Result<(), Error> {
     type ExternalRefsByBase = AHashMap<Uri<String>, Vec<(String, Uri<String>, ReferenceKind)>>;
 
-    if state.crawl.external.is_empty() {
+    if defer_known_targets(documents, known_resources, &mut state.crawl)
+        || state.crawl.external.is_empty()
+    {
         return Ok(());
     }
 
@@ -1983,14 +2008,10 @@ async fn fetch_external_resources_async<'a>(
         {
             continue;
         }
-        if !known_resources.contains(&fragmentless) {
-            grouped
-                .entry(fragmentless)
-                .or_default()
-                .push((original, uri, kind));
-        } else if kind == ReferenceKind::DollarRef {
-            defer_target(uri, documents, &mut state.crawl);
-        }
+        grouped
+            .entry(fragmentless)
+            .or_default()
+            .push((original, uri, kind));
     }
 
     // Use grouped.keys() for futures (borrows) then grouped.into_iter() for results (consumes).
