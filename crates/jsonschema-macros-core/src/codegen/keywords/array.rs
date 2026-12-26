@@ -94,29 +94,18 @@ pub(in super::super) fn compile<E: ValueEmitter>(
 
     if applicator_vocab_enabled && ctx.draft.supports_contains_keyword() {
         if let Some(contains_value) = schema.get("contains") {
-            let (min_contains, max_contains) = if ctx.draft.supports_contains_bounds_keyword() {
-                let minimum = schema.get("minContains").and_then(|value| {
-                    match parse_nonnegative_integer_keyword(ctx.draft, value) {
-                        Ok(count) => Some(count),
-                        Err(error) => {
-                            checks.push(error);
-                            None
-                        }
-                    }
-                });
-                let maximum = schema.get("maxContains").and_then(|value| {
-                    match parse_nonnegative_integer_keyword(ctx.draft, value) {
-                        Ok(count) => Some(count),
-                        Err(error) => {
-                            checks.push(error);
-                            None
-                        }
-                    }
-                });
-                (minimum, maximum)
-            } else {
-                (None, None)
+            let mut limit = |keyword: &str| match parse_nonnegative_integer_keyword(
+                ctx.draft,
+                ctx.keyword(schema, keyword)?,
+            ) {
+                Ok(count) => Some(count),
+                Err(error) => {
+                    checks.push(error);
+                    None
+                }
             };
+            let min_contains = limit("minContains");
+            let max_contains = limit("maxContains");
             checks.push(contains::compile(
                 ctx,
                 contains_value,

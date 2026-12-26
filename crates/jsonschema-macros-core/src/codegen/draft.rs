@@ -20,7 +20,6 @@ pub(crate) trait DraftExt {
     fn supports_draft7_plus_formats(self) -> bool;
     fn supports_draft201909_plus_formats(self) -> bool;
     fn supports_contains_keyword(self) -> bool;
-    fn supports_contains_bounds_keyword(self) -> bool;
 }
 
 impl DraftExt for Draft {
@@ -115,14 +114,6 @@ impl DraftExt for Draft {
     fn supports_contains_keyword(self) -> bool {
         !matches!(self, Draft::Draft4)
     }
-
-    #[inline]
-    fn supports_contains_bounds_keyword(self) -> bool {
-        matches!(
-            self,
-            Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
-        )
-    }
 }
 
 /// Vocabulary-gated availability: depends on the active meta-schema, not the draft alone.
@@ -173,9 +164,11 @@ impl<E: ValueEmitter> CompileContext<'_, E> {
             | "properties"
             | "propertyNames" => Vocabulary::Applicator,
             "const" | "dependentRequired" | "enum" | "exclusiveMaximum" | "exclusiveMinimum"
-            | "maxItems" | "maxLength" | "maxProperties" | "maximum" | "minItems" | "minLength"
-            | "minProperties" | "minimum" | "multipleOf" | "pattern" | "required" | "type"
-            | "uniqueItems" => Vocabulary::Validation,
+            | "maxContains" | "maxItems" | "maxLength" | "maxProperties" | "maximum"
+            | "minContains" | "minItems" | "minLength" | "minProperties" | "minimum"
+            | "multipleOf" | "pattern" | "required" | "type" | "uniqueItems" => {
+                Vocabulary::Validation
+            }
             "contentEncoding" | "contentMediaType" | "contentSchema" => Vocabulary::Content,
             "unevaluatedItems" => return self.supports_unevaluated_items(),
             "unevaluatedProperties" => return self.supports_unevaluated_properties(),
