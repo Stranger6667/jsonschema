@@ -34,13 +34,13 @@ impl Json for SerdeJson {
             // Backs every name node on this thread, so names allocate only while it grows.
             static NAME: Cell<String> = const { Cell::new(String::new()) };
         }
-        let mut name = NAME.take();
+        let mut name = NAME.try_with(Cell::take).unwrap_or_default();
         name.clear();
         name.push_str(string);
         let node = Value::String(name);
         let result = f(&node);
         if let Value::String(name) = node {
-            NAME.set(name);
+            let _ = NAME.try_with(|kept| kept.set(name));
         }
         result
     }

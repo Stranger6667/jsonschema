@@ -30,21 +30,12 @@ pub(super) fn shared_cycle_guarded_is_valid(
     quote! {
         {
             let __mark = #mark_expr;
-            let __reentered = __JSONSCHEMA_VALIDATE_MARK.with(|__marks| {
-                let mut __marks = __marks.borrow_mut();
-                if __marks.contains(&__mark) {
-                    true
-                } else {
-                    __marks.push(__mark);
-                    false
-                }
-            });
-            if __reentered {
-                true
-            } else {
+            if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
                 let __valid = #call;
-                __JSONSCHEMA_VALIDATE_MARK.with(|__marks| __marks.borrow_mut().pop());
+                __JSONSCHEMA_VALIDATE_MARK.pop(1);
                 __valid
+            } else {
+                true
             }
         }
     }
@@ -60,18 +51,9 @@ fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> T
     quote! {
         {
             let __mark = #mark_expr;
-            let __reentered = __JSONSCHEMA_VALIDATE_MARK.with(|__marks| {
-                let mut __marks = __marks.borrow_mut();
-                if __marks.contains(&__mark) {
-                    true
-                } else {
-                    __marks.push(__mark);
-                    false
-                }
-            });
-            if !__reentered {
+            if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
                 let __stop = #call;
-                __JSONSCHEMA_VALIDATE_MARK.with(|__marks| __marks.borrow_mut().pop());
+                __JSONSCHEMA_VALIDATE_MARK.pop(1);
                 if __stop {
                     return true;
                 }
@@ -458,7 +440,6 @@ impl BoundEntry {
         let selects = &self.selects;
         quote! {
             #stack.with(|stack| {
-                let stack = stack.borrow();
                 let mut selected = None;
                 for #pattern in stack.iter() {
                     if #selects {

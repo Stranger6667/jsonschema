@@ -46,12 +46,28 @@ mod __validator_impl {
     type __Value<'a> = __json::RbNode<'a>;
     type __Map<'a> = <__Value<'a> as __NodeExt<'a, __Json>>::Object;
     type __Array<'a> = <__Value<'a> as __NodeExt<'a, __Json>>::Array;
-    std::thread_local! {
-        static __JSONSCHEMA_VALIDATE_MARK : std::cell::RefCell < Vec < (usize, usize) >>
-        = std::cell::RefCell::new(Vec::new()); static __JSONSCHEMA_EVAL_MARK :
-        std::cell::RefCell < Vec < (usize, usize) >> =
-        std::cell::RefCell::new(Vec::new());
-    }
+    static __JSONSCHEMA_VALIDATE_MARK: jsonschema::__private::stacks::Stack<
+        (usize, usize),
+    > = {
+        std::thread_local! {
+            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
+            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
+            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
+            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
+        }
+        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
+    };
+    static __JSONSCHEMA_EVAL_MARK: jsonschema::__private::stacks::Stack<
+        (usize, usize),
+    > = {
+        std::thread_local! {
+            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
+            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
+            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
+            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
+        }
+        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
+    };
     fn is_branch_valid_0(instance: __Value<'_>) -> bool {
         match __NodeExt::as_object(&instance) {
             Some(obj) => {

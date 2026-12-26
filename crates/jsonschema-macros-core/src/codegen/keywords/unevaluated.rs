@@ -29,14 +29,13 @@ fn cycle_guarded_dispatch(node_address: &TokenStream, call: &TokenStream) -> Tok
     quote! {
         {
             let __mark = (target as usize, #node_address);
-            if __JSONSCHEMA_EVAL_MARK.with(|__marks| __marks.borrow().contains(&__mark)) {
+            if __JSONSCHEMA_EVAL_MARK.enter(__mark) {
+                let __evaluated = #call;
+                __JSONSCHEMA_EVAL_MARK.pop(1);
+                __evaluated
+            } else {
                 __ref_memo::cut();
                 false
-            } else {
-                __JSONSCHEMA_EVAL_MARK.with(|__marks| __marks.borrow_mut().push(__mark));
-                let __evaluated = #call;
-                __JSONSCHEMA_EVAL_MARK.with(|__marks| __marks.borrow_mut().pop());
-                __evaluated
             }
         }
     }
@@ -454,10 +453,10 @@ impl EvalKind {
         let json = E::json_representation();
         match self {
             EvalKind::Key => quote! {
-                __ref_memo::key_evaluated::<#json, _>(#target, instance, obj, key_str, __evaluation_scope())
+                __ref_memo::key_evaluated::<#json, _>(#target, instance, obj, key_str, __evaluation_scope)
             },
             EvalKind::Item => quote! {
-                __ref_memo::item_evaluated::<#json, _>(#target, instance, arr, idx, item, __evaluation_scope())
+                __ref_memo::item_evaluated::<#json, _>(#target, instance, arr, idx, item, __evaluation_scope)
             },
         }
     }
@@ -850,7 +849,6 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let eval = quote! {
                         {
                             let __recursive_target = #stack.with(|stack| {
-                                let stack = stack.borrow();
                                 let mut selected = None;
                                 for (validate, is_anchor) in stack.iter() {
                                     if *is_anchor {
@@ -897,7 +895,6 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let eval = quote! {
                         {
                             let __dynamic_target = #stack.with(|stack| {
-                                let stack = stack.borrow();
                                 let mut selected = None;
                                 for (dynamic_anchor, validate) in stack.iter().rev() {
                                     if *dynamic_anchor == #anchor_name {

@@ -14,6 +14,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     hash::{Hash, Hasher},
+    mem::{self, ManuallyDrop},
     ops::ControlFlow,
     str::FromStr,
     sync::atomic::{AtomicPtr, Ordering},
@@ -224,18 +225,18 @@ thread_local! {
 // access. The verdict is kept, so a `value` override set on the class after its first check is
 // not seen.
 fn reads_value_stock(class: &Bound<'_, PyType>) -> bool {
-    let cached = ENUM_CLASSES.with(|classes| {
+    let cached = ENUM_CLASSES.try_with(|classes| {
         classes
             .borrow()
             .iter()
             .find(|(known, _)| known.as_ptr() == class.as_ptr())
             .map(|(_, stock)| *stock)
     });
-    if let Some(stock) = cached {
+    if let Ok(Some(stock)) = cached {
         return stock;
     }
     let stock = inspect_enum_class(class);
-    ENUM_CLASSES.with(|classes| {
+    let _ = ENUM_CLASSES.try_with(|classes| {
         let mut classes = classes.borrow_mut();
         if classes.len() == ENUM_CLASSES_LIMIT {
             classes.remove(0);
@@ -344,7 +345,8 @@ impl CallState {
 }
 
 thread_local! {
-    static CALL: CallState = const { CallState::new() };
+    // Never dropped, so that calls work while the thread exits: between calls it owns nothing.
+    static CALL: ManuallyDrop<CallState> = const { ManuallyDrop::new(CallState::new()) };
 }
 
 /// Run `run`, which calls into Python, with the current call's state set aside.
@@ -394,7 +396,7 @@ pub(crate) fn take_pending_error() -> Option<PyErr> {
 // extension module.
 fn call_state() -> &'static CallState {
     // The state outlives every call on its thread, and a call never leaves the thread it began on.
-    CALL.with(|call| unsafe { &*std::ptr::from_ref(call) })
+    CALL.with(|call| unsafe { &*std::ptr::from_ref::<CallState>(call) })
 }
 
 /// Run `run` over `instance`.
@@ -507,11 +509,10 @@ impl Drop for PendingErrorScope {
         call.needs_holding.set(self.needs_holding);
         let released = {
             let mut held = call.held.borrow_mut();
-            // `split_off` at zero reallocates, so a call that held nothing skips it.
-            if held.len() > self.held {
-                held.split_off(self.held)
+            if self.held == 0 {
+                mem::take(&mut *held)
             } else {
-                Vec::new()
+                held.split_off(self.held)
             }
         };
         let was_holding = call.holding.replace(self.holding);
@@ -1503,7 +1504,11 @@ impl<'py> Iterator for PyElements<'py> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::ffi::CString;
+    use std::{
+        ffi::{CStr, CString},
+        sync::mpsc,
+        thread,
+    };
     use test_case::test_case;
 
     fn to_py<'py>(py: Python<'py>, value: &Value) -> Bound<'py, PyAny> {
@@ -1726,6 +1731,62 @@ mod tests {
             assert_eq!(node.as_string().as_deref(), Some("abc"));
             assert!(take_pending_error().is_none());
         });
+    }
+
+    struct RunOnDrop(Option<Box<dyn FnOnce()>>);
+
+    impl Drop for RunOnDrop {
+        fn drop(&mut self) {
+            if let Some(run) = self.0.take() {
+                run();
+            }
+        }
+    }
+
+    thread_local! {
+        static AT_THREAD_EXIT: RefCell<RunOnDrop> = const { RefCell::new(RunOnDrop(None)) };
+    }
+
+    // The value `inspect` reads, or the error it raises.
+    fn inspected(code: &CStr) -> String {
+        Python::attach(|py| {
+            let scope = PyDict::new(py);
+            py.run(code, Some(&scope), None).expect("run");
+            let owned = scope.get_item("value").expect("get").expect("defined");
+            let node = unsafe { Borrowed::from_ptr(py, owned.as_ptr()) };
+            match inspect(node, false, || node.to_value().into_owned()) {
+                Ok(value) => value.to_string(),
+                Err(error) => error.to_string(),
+            }
+        })
+    }
+
+    #[test_case(c"value = {'a': [1, 'b']}", r#"{"a":[1,"b"]}"#; "containers")]
+    #[test_case(
+        c"import enum\nclass E(enum.Enum):\n    A = 1\nvalue = [E.A]", "[1]"; "enum member"
+    )]
+    #[test_case(
+        c"import enum\nclass E(enum.Enum):\n    A = 1\n    value = property(lambda _: 'b')\nvalue = [E.A, E.A]",
+        r#"["b","b"]"#; "enum member with its own value"
+    )]
+    #[test_case(
+        c"value = ['\\ud800']",
+        "UnicodeEncodeError: 'utf-8' codec can't encode character '\\ud800' in position 0: surrogates not allowed";
+        "error"
+    )]
+    fn inspect_at_thread_exit(code: &'static CStr, expected: &str) {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            // Thread-locals are dropped in the order opposite to their first use
+            let at_exit = sender.clone();
+            AT_THREAD_EXIT.set(RunOnDrop(Some(Box::new(move || {
+                at_exit.send(inspected(code)).expect("send");
+            }))));
+            sender.send(inspected(code)).expect("send");
+        })
+        .join()
+        .expect("join");
+        assert_eq!(receiver.iter().collect::<Vec<_>>(), [expected, expected]);
     }
 
     fn cyclic_dict(py: Python<'_>) -> Bound<'_, PyAny> {

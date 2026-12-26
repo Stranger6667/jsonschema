@@ -16,13 +16,7 @@ __ref_memo::clear_evaluated();
                                 && __ref_memo::key_evaluated::<
                                     jsonschema::json::SerdeJson,
                                     _,
-                                >(
-                                    eval_ref_0,
-                                    instance,
-                                    obj,
-                                    key_str,
-                                    __evaluation_scope(),
-                                )))
+                                >(eval_ref_0, instance, obj, key_str, __evaluation_scope)))
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
                                     None => {

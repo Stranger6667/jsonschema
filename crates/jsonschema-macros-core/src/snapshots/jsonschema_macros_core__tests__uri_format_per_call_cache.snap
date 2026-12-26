@@ -42,18 +42,10 @@ mod __validator_impl {
     }
     #[inline]
     fn __cached_uri(s: &str) -> bool {
-        __JSONSCHEMA_URI_FORMAT_CACHE
-            .with_borrow_mut(|cache| {
-                if let Some(&valid) = cache.get(s) {
-                    return valid;
-                }
-                let valid = __fmt::is_valid_uri(s);
-                cache.insert(Box::from(s), valid);
-                valid
-            })
+        __fmt::cached(&__JSONSCHEMA_URI_FORMAT_CACHE, s, __fmt::is_valid_uri)
     }
     pub(super) fn is_valid(instance: &__Value) -> bool {
-        __JSONSCHEMA_URI_FORMAT_CACHE.with_borrow_mut(|cache| cache.clear());
+        __fmt::clear(&__JSONSCHEMA_URI_FORMAT_CACHE);
         match instance {
             __Value::String(s) => __cached_uri(s),
             _ => false,
@@ -64,7 +56,7 @@ mod __validator_impl {
         __path: &__paths::LazyLocation,
         __errors: &mut __err::Errors<'__i>,
     ) -> bool {
-        __JSONSCHEMA_URI_FORMAT_CACHE.with_borrow_mut(|cache| cache.clear());
+        __fmt::clear(&__JSONSCHEMA_URI_FORMAT_CACHE);
         match instance {
             __Value::String(s) => {
                 if let Some(__e) = '__first_error: {

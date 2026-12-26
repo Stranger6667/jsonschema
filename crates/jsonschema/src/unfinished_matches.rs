@@ -136,6 +136,12 @@ struct Unassumed {
 }
 
 impl MatchAssumptions {
+    /// Whether the run reached an unfinished match it assumed no outcome for.
+    #[cfg(feature = "macros")]
+    pub(crate) fn reached_unassumed(&self) -> bool {
+        self.unassumed.is_some()
+    }
+
     /// Whether a run could not finish matching `pattern` against `subject`.
     pub(crate) fn is_unfinished(&self, pattern: &str, subject: &str) -> bool {
         self.known_unfinished

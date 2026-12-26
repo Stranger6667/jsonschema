@@ -11,7 +11,7 @@ pub mod encode;
 
 use std::{
     borrow::Cow,
-    cell::{Cell, RefCell},
+    cell::Cell,
     fmt::Write as _,
     hash::{Hash, Hasher},
     sync::OnceLock,
@@ -54,19 +54,18 @@ pub(crate) const NUMERIC_SHORT_WEIGHT_MASK: u16 = 0x003F;
 const RECURSION_LIMIT: usize = 128;
 
 thread_local! {
-    static PENDING_ERROR: RefCell<Option<String>> = const { RefCell::new(None) };
+    // The first error's message. Nothing to drop, so it works while the thread exits too.
+    static PENDING_ERROR: Cell<Option<fn() -> String>> = const { Cell::new(None) };
 }
 
-fn record(message: impl FnOnce() -> String) {
-    PENDING_ERROR.with(|slot| {
-        slot.borrow_mut().get_or_insert_with(message);
-    });
+fn record(message: fn() -> String) {
+    PENDING_ERROR.set(PENDING_ERROR.get().or(Some(message)));
 }
 
 /// Take the error recorded while reporting an instance back as a `serde_json::Value`, if any.
 #[must_use]
 pub fn take_pending_error() -> Option<String> {
-    PENDING_ERROR.with(|slot| slot.borrow_mut().take())
+    PENDING_ERROR.take().map(|message| message())
 }
 
 pub struct Jsonb;
@@ -222,7 +221,7 @@ impl Json for Jsonb {
             // Backs every name node on this thread, so names allocate only while it grows.
             static NAME: Cell<Vec<u8>> = const { Cell::new(Vec::new()) };
         }
-        let mut buffer = NAME.take();
+        let mut buffer = NAME.try_with(Cell::take).unwrap_or_default();
         buffer.clear();
         buffer.reserve(string.len().max(1));
         buffer.extend_from_slice(string.as_bytes());
@@ -230,7 +229,7 @@ impl Json for Jsonb {
             data: &buffer,
             kind: JENTRY_ISSTRING,
         });
-        NAME.set(buffer);
+        let _ = NAME.try_with(|kept| kept.set(buffer));
         result
     }
 }

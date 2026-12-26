@@ -1121,13 +1121,16 @@ pub fn is_valid_regex(pattern: &str) -> bool {
         static CACHE: std::cell::RefCell<RecentChecks<String>> =
             const { std::cell::RefCell::new(RecentChecks::new()) };
     }
-    CACHE.with(|cache| {
-        cache.borrow_mut().get_or_check(
-            |candidate| candidate == pattern,
-            || pattern.to_owned(),
-            || jsonschema_regex::is_valid_ecma_regex(pattern),
-        )
-    })
+    let check = || jsonschema_regex::is_valid_ecma_regex(pattern);
+    CACHE
+        .try_with(|cache| {
+            cache.borrow_mut().get_or_check(
+                |candidate| candidate == pattern,
+                || pattern.to_owned(),
+                check,
+            )
+        })
+        .unwrap_or_else(|_| check())
 }
 
 /// Whether the engine `options` selects builds `pattern` as written.
@@ -1136,13 +1139,18 @@ pub(crate) fn engine_accepts_regex(options: PatternEngineOptions, pattern: &str)
         static CACHE: std::cell::RefCell<RecentChecks<(PatternEngineOptions, String)>> =
             const { std::cell::RefCell::new(RecentChecks::new()) };
     }
-    CACHE.with(|cache| {
-        cache.borrow_mut().get_or_check(
-            |(candidate_options, candidate)| *candidate_options == options && candidate == pattern,
-            || (options, pattern.to_owned()),
-            || crate::regex::engine_accepts(options, pattern),
-        )
-    })
+    let check = || crate::regex::engine_accepts(options, pattern);
+    CACHE
+        .try_with(|cache| {
+            cache.borrow_mut().get_or_check(
+                |(candidate_options, candidate)| {
+                    *candidate_options == options && candidate == pattern
+                },
+                || (options, pattern.to_owned()),
+                check,
+            )
+        })
+        .unwrap_or_else(|_| check())
 }
 
 /// Validate that the `regex` engine builds a string as written.

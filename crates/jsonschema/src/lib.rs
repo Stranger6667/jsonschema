@@ -3978,7 +3978,10 @@ pub mod __private {
     /// Regex matching for generated code: a match the engine cannot finish is resolved by running
     /// validation under each of its outcomes, as the runtime validator does.
     pub mod unfinished_matches {
-        use std::cell::{Cell, RefCell};
+        use std::{
+            cell::{Cell, RefCell},
+            mem::{self, ManuallyDrop},
+        };
 
         use crate::{
             paths::LazyLocation,
@@ -3991,8 +3994,21 @@ pub mod __private {
 
         std::thread_local! {
             static MATCHES: RefCell<Option<Box<MatchAssumptions>>> = const { RefCell::new(None) };
-            /// Whether `MATCHES` holds a record, readable without borrowing it.
+            /// Replaces `MATCHES` once the exiting thread dropped it. Nothing drops this one, so it
+            /// holds a record only inside [`under_each_outcome`].
+            static MATCHES_AT_EXIT: RefCell<ManuallyDrop<Option<Box<MatchAssumptions>>>> =
+                const { RefCell::new(ManuallyDrop::new(None)) };
+            /// Whether a run on this thread reached an unfinished match, readable without a borrow.
             static REACHED_UNFINISHED: Cell<bool> = const { Cell::new(false) };
+        }
+
+        #[cold]
+        fn with_matches<T>(f: impl FnOnce(&mut Option<Box<MatchAssumptions>>) -> T) -> T {
+            if MATCHES.try_with(|_| ()).is_ok() {
+                MATCHES.with_borrow_mut(f)
+            } else {
+                MATCHES_AT_EXIT.with_borrow_mut(|matches| f(matches))
+            }
         }
 
         /// Whether a run on this thread reached a regex match the engine could not finish.
@@ -4034,7 +4050,7 @@ pub mod __private {
             schema_path: &str,
             instance_path: Option<&LazyLocation>,
         ) -> Option<bool> {
-            MATCHES.with_borrow_mut(|matches| {
+            with_matches(|matches| {
                 let matches = matches.as_mut()?;
                 matches.is_unfinished(regex.as_str(), subject).then(|| {
                     matches.resolve_unfinished(regex.as_str(), subject, || {
@@ -4057,10 +4073,14 @@ pub mod __private {
                 pattern: regex.as_str().into(),
             };
             REACHED_UNFINISHED.set(true);
-            MATCHES.with_borrow_mut(|matches| {
-                matches
-                    .get_or_insert_with(Box::default)
-                    .resolve(subject, error, || site(schema_path, instance_path))
+            let _ = MATCHES.try_with(|matches| {
+                matches.borrow_mut().get_or_insert_with(Box::default);
+            });
+            // A run without a record assumes nothing, so the match counts as a miss
+            with_matches(|matches| {
+                matches.as_mut().is_some_and(|matches| {
+                    matches.resolve(subject, error, || site(schema_path, instance_path))
+                })
             })
         }
 
@@ -4069,8 +4089,7 @@ pub mod __private {
         }
 
         fn swap(matches: &mut Option<Box<MatchAssumptions>>) {
-            MATCHES.with_borrow_mut(|current| std::mem::swap(current, matches));
-            REACHED_UNFINISHED.set(MATCHES.with_borrow(Option::is_some));
+            with_matches(|current| mem::swap(current, matches));
         }
 
         /// Runs `run` under each combination of outcomes for the unfinished matches it reaches,
@@ -4084,11 +4103,13 @@ pub mod __private {
                 swap(matches);
                 result
             };
-            let mut first = None;
+            let mut first = Some(Box::default());
             let result = swapped(&mut first);
-            match first {
-                Some(first) => Ok(assume_each_outcome(swapped, *first)),
-                None => Err(result),
+            let first: Box<MatchAssumptions> = first.expect("a run keeps its assumptions");
+            if first.reached_unassumed() {
+                Ok(assume_each_outcome(swapped, *first))
+            } else {
+                Err(result)
             }
         }
 
@@ -4133,16 +4154,83 @@ pub mod __private {
             }
         }
     }
+    /// Stacks generated code keeps on each thread.
+    pub mod stacks {
+        use std::{
+            cell::RefCell,
+            mem::{self, ManuallyDrop},
+            thread::LocalKey,
+        };
+
+        pub struct Stack<T: 'static> {
+            items: &'static LocalKey<RefCell<Vec<T>>>,
+            /// Replaces `items` once the exiting thread dropped them.
+            at_exit: &'static LocalKey<RefCell<ManuallyDrop<Vec<T>>>>,
+        }
+
+        impl<T: Copy> Stack<T> {
+            #[must_use]
+            pub const fn new(
+                items: &'static LocalKey<RefCell<Vec<T>>>,
+                at_exit: &'static LocalKey<RefCell<ManuallyDrop<Vec<T>>>>,
+            ) -> Self {
+                Self { items, at_exit }
+            }
+
+            #[inline]
+            pub fn with<R>(&self, mut f: impl FnMut(&mut Vec<T>) -> R) -> R {
+                self.items
+                    .try_with(|items| f(&mut items.borrow_mut()))
+                    .unwrap_or_else(|_| self.with_at_exit(f))
+            }
+
+            #[cold]
+            fn with_at_exit<R>(&self, mut f: impl FnMut(&mut Vec<T>) -> R) -> R {
+                self.at_exit.with_borrow_mut(|items| {
+                    let result = f(items);
+                    // Nothing else frees it
+                    if items.is_empty() {
+                        drop(mem::take(&mut **items));
+                    }
+                    result
+                })
+            }
+
+            #[inline]
+            pub fn push(&self, item: T) {
+                self.with(|items| items.push(item));
+            }
+
+            /// Takes the last `count` items off.
+            #[inline]
+            pub fn pop(&self, count: usize) {
+                self.with(|items| items.truncate(items.len() - count));
+            }
+
+            /// Pushes `item`, or returns `false` when it is on the stack.
+            #[inline]
+            #[must_use]
+            pub fn enter(&self, item: T) -> bool
+            where
+                T: PartialEq,
+            {
+                self.with(|items| {
+                    let entered = !items.contains(&item);
+                    if entered {
+                        items.push(item);
+                    }
+                    entered
+                })
+            }
+        }
+    }
     /// How deep generated code nests through `$ref` cycles, for representations where a value can
     /// contain itself. A run counts the nesting only; past the limit it stops, and starts over
     /// with every such `$ref` guarded against validating an instance inside itself.
     pub mod nesting {
-        use std::{
-            cell::{Cell, RefCell},
-            thread::LocalKey,
-        };
+        use std::cell::Cell;
 
-        type Marks = RefCell<Vec<(usize, usize)>>;
+        use super::stacks::Stack;
 
         /// Past what documents nest, and well within the stack of a small thread.
         const LIMIT: u32 = 128;
@@ -4206,21 +4294,15 @@ pub mod __private {
         #[cold]
         #[inline(never)]
         #[must_use]
-        pub fn mark(marks: &'static LocalKey<Marks>, mark: (usize, usize)) -> bool {
-            marks.with_borrow_mut(|marks| {
-                let entered = !marks.contains(&mark);
-                if entered {
-                    marks.push(mark);
-                }
-                entered
-            })
+        pub fn mark(marks: &Stack<(usize, usize)>, mark: (usize, usize)) -> bool {
+            marks.enter(mark)
         }
 
         /// Takes the last mark off.
         #[cold]
         #[inline(never)]
-        pub fn unmark(marks: &'static LocalKey<Marks>) {
-            marks.with_borrow_mut(Vec::pop);
+        pub fn unmark(marks: &Stack<(usize, usize)>) {
+            marks.pop(1);
         }
 
         /// The result of `run`, from an exact run if the first one stopped.
@@ -4254,7 +4336,7 @@ pub mod __private {
         use std::{
             cell::{Cell, RefCell},
             hash::Hash,
-            thread::LocalKey,
+            mem::{self, ManuallyDrop},
         };
 
         use ahash::AHashMap;
@@ -4264,31 +4346,97 @@ pub mod __private {
             validator::{MemoKey, ScalarScopes, MEMO_MIN_VISITS},
         };
 
-        type Kept<K, V> = RefCell<Option<AHashMap<K, V>>>;
-        type Results<K> = Kept<K, bool>;
+        type Results<K> = Option<AHashMap<K, bool>>;
         /// Results by member name.
         type ByName = AHashMap<Box<str>, bool>;
+
+        /// What this thread keeps for a run, and the dynamic scopes seen on it.
+        struct Memo {
+            results: Results<(usize, MemoKey)>,
+            /// Results under a dynamic scope, by the scope's identity in `scopes`.
+            scoped_results: Results<(usize, usize, MemoKey)>,
+            scalar_scopes: Option<ScalarScopes>,
+            /// Code addresses stay fixed, so an identity holds across runs.
+            scopes: Option<Scopes>,
+            /// Whether `unevaluatedProperties` checks evaluated a member, by its name.
+            key_results: Option<AHashMap<(usize, usize, NodeIdentity), ByName>>,
+            /// Whether `unevaluatedItems` checks evaluated an item, by its index.
+            item_results: Results<(usize, usize, NodeIdentity, usize)>,
+        }
+
+        impl Memo {
+            const EMPTY: Self = Self {
+                results: None,
+                scoped_results: None,
+                scalar_scopes: None,
+                scopes: None,
+                key_results: None,
+                item_results: None,
+            };
+
+            #[inline]
+            fn clear_scalar_scopes(&mut self) {
+                if let Some(scopes) = &mut self.scalar_scopes {
+                    scopes.clear();
+                }
+            }
+        }
 
         std::thread_local! {
             /// Targets computed so far; a call's share of it decides whether its result is kept.
             static VISITS: Cell<u32> = const { Cell::new(0) };
-            static RESULTS: Results<(usize, MemoKey)> = const { RefCell::new(None) };
-            /// Results under a dynamic scope, by the scope's entry in `SCOPES`.
-            static SCOPED_RESULTS: Results<(usize, usize, MemoKey)> =
-                const { RefCell::new(None) };
-            static SCALAR_SCOPES: RefCell<Option<ScalarScopes>> = const { RefCell::new(None) };
-            /// The dynamic scopes seen on this thread. Code addresses stay fixed, so an identity
-            /// holds across runs.
-            static SCOPES: RefCell<Option<Scopes>> = const { RefCell::new(None) };
-            /// Whether `unevaluatedProperties` checks evaluated a member, by its name.
-            static KEY_RESULTS: Kept<(usize, usize, NodeIdentity), ByName> =
-                const { RefCell::new(None) };
-            /// Whether `unevaluatedItems` checks evaluated an item, by its index.
-            static ITEM_RESULTS: Results<(usize, usize, NodeIdentity, usize)> =
-                const { RefCell::new(None) };
             /// Re-entries cut short so far. A check that cut one evaluated less than it would on
             /// another path to it, so its result is not kept.
             static CUTS: Cell<u32> = const { Cell::new(0) };
+            static MEMO: RefCell<Memo> = const { RefCell::new(Memo::EMPTY) };
+            /// Replaces `MEMO` once the exiting thread dropped it. Nothing drops this one, so the
+            /// outermost [`CallAtExit`] empties it.
+            static MEMO_AT_EXIT: RefCell<ManuallyDrop<Memo>> =
+                const { RefCell::new(ManuallyDrop::new(Memo::EMPTY)) };
+            static CALLS_AT_EXIT: Cell<u32> = const { Cell::new(0) };
+        }
+
+        #[inline]
+        fn with_memo<T>(f: impl Fn(&mut Memo) -> T) -> T {
+            MEMO.try_with(|memo| f(&mut memo.borrow_mut()))
+                .unwrap_or_else(|_| with_memo_at_exit(f))
+        }
+
+        #[cold]
+        fn with_memo_at_exit<T>(f: impl Fn(&mut Memo) -> T) -> T {
+            MEMO_AT_EXIT.with_borrow_mut(|memo| f(memo))
+        }
+
+        /// A call that keeps its result in `MEMO_AT_EXIT`.
+        struct CallAtExit;
+
+        impl CallAtExit {
+            #[cold]
+            fn start() -> Self {
+                CALLS_AT_EXIT.set(CALLS_AT_EXIT.get() + 1);
+                Self
+            }
+        }
+
+        impl Drop for CallAtExit {
+            #[cold]
+            fn drop(&mut self) {
+                let outer = CALLS_AT_EXIT.get() - 1;
+                CALLS_AT_EXIT.set(outer);
+                if outer == 0 {
+                    drop(with_memo_at_exit(|memo| mem::replace(memo, Memo::EMPTY)));
+                }
+            }
+        }
+
+        /// The kept result `find` gives, and what to hold while computing a missing one.
+        #[inline]
+        fn look_up(find: impl Fn(&mut Memo) -> Option<bool>) -> (Option<bool>, Option<CallAtExit>) {
+            MEMO.try_with(|memo| (find(&mut memo.borrow_mut()), None))
+                .unwrap_or_else(|_| {
+                    let call = CallAtExit::start();
+                    (with_memo_at_exit(find), Some(call))
+                })
         }
 
         /// Each dynamic scope's identity, by the code it binds the looked-up names to.
@@ -4304,23 +4452,18 @@ pub mod __private {
         /// Drops the results of the previous run on this thread.
         #[inline]
         pub fn clear() {
-            RESULTS.with_borrow_mut(Option::take);
-            clear_scalar_scopes();
+            with_memo(|memo| {
+                memo.results = None;
+                memo.clear_scalar_scopes();
+            });
         }
 
         /// Drops the results [`is_valid_in_scope`] kept in the previous run on this thread.
         #[inline]
         pub fn clear_in_scope() {
-            SCOPED_RESULTS.with_borrow_mut(Option::take);
-            clear_scalar_scopes();
-        }
-
-        #[inline]
-        fn clear_scalar_scopes() {
-            SCALAR_SCOPES.with_borrow_mut(|scopes| {
-                if let Some(scopes) = scopes {
-                    scopes.clear();
-                }
+            with_memo(|memo| {
+                memo.scoped_results = None;
+                memo.clear_scalar_scopes();
             });
         }
 
@@ -4332,8 +4475,8 @@ pub mod __private {
                 return Some((MemoKey::Container(identity), false));
             }
             let identity = instance.identity()?;
-            Some(SCALAR_SCOPES.with_borrow_mut(|scopes| {
-                scopes
+            Some(with_memo(|memo| {
+                memo.scalar_scopes
                     .get_or_insert_with(ScalarScopes::default)
                     .start(identity)
             }))
@@ -4341,8 +4484,8 @@ pub mod __private {
 
         #[inline]
         fn end_scalar_scope() {
-            SCALAR_SCOPES.with_borrow_mut(|scopes| {
-                if let Some(scopes) = scopes {
+            with_memo(|memo| {
+                if let Some(scopes) = &mut memo.scalar_scopes {
                     scopes.end();
                 }
             });
@@ -4352,8 +4495,10 @@ pub mod __private {
         /// this thread.
         #[inline]
         pub fn clear_evaluated() {
-            KEY_RESULTS.with_borrow_mut(Option::take);
-            ITEM_RESULTS.with_borrow_mut(Option::take);
+            with_memo(|memo| {
+                memo.key_results = None;
+                memo.item_results = None;
+            });
         }
 
         /// Records a re-entry an evaluation check cut short.
@@ -4371,21 +4516,21 @@ pub mod __private {
             instance: F::Node<'a>,
             object: M,
             key: &str,
-            scope: usize,
+            scope: fn() -> usize,
         ) -> bool {
             let Some(identity) = instance.container_identity() else {
                 return target(instance, object, key);
             };
-            let entry = (target as usize, scope, identity);
-            if let Some(evaluated) =
-                KEY_RESULTS.with_borrow(|results| results.as_ref()?.get(&entry)?.get(key).copied())
-            {
+            let entry = (target as usize, scope(), identity);
+            let (found, _call) =
+                look_up(|memo| memo.key_results.as_ref()?.get(&entry)?.get(key).copied());
+            if let Some(evaluated) = found {
                 return evaluated;
             }
             let evaluated = counted(|| target(instance, object, key));
             if let Some(evaluated) = evaluated.kept {
-                KEY_RESULTS.with_borrow_mut(|results| {
-                    results
+                with_memo(|memo| {
+                    memo.key_results
                         .get_or_insert_with(AHashMap::new)
                         .entry(entry)
                         .or_default()
@@ -4403,21 +4548,20 @@ pub mod __private {
             array: A,
             index: usize,
             item: F::Node<'a>,
-            scope: usize,
+            scope: fn() -> usize,
         ) -> bool {
             let Some(identity) = instance.container_identity() else {
                 return target(instance, array, index, item);
             };
-            let key = (target as usize, scope, identity, index);
-            if let Some(evaluated) =
-                ITEM_RESULTS.with_borrow(|results| results.as_ref()?.get(&key).copied())
-            {
+            let key = (target as usize, scope(), identity, index);
+            let (found, _call) = look_up(|memo| memo.item_results.as_ref()?.get(&key).copied());
+            if let Some(evaluated) = found {
                 return evaluated;
             }
             let evaluated = counted(|| target(instance, array, index, item));
             if let Some(evaluated) = evaluated.kept {
-                ITEM_RESULTS.with_borrow_mut(|results| {
-                    results
+                with_memo(|memo| {
+                    memo.item_results
                         .get_or_insert_with(AHashMap::new)
                         .insert(key, evaluated);
                 });
@@ -4454,7 +4598,11 @@ pub mod __private {
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
-            let valid = kept(&RESULTS, (target as usize, key), || target(instance));
+            let valid = kept(
+                |memo| &mut memo.results,
+                (target as usize, key),
+                || target(instance),
+            );
             if opened {
                 end_scalar_scope();
             }
@@ -4472,9 +4620,11 @@ pub mod __private {
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
-            let valid = kept(&SCOPED_RESULTS, (target as usize, scope(), key), || {
-                target(instance)
-            });
+            let valid = kept(
+                |memo| &mut memo.scoped_results,
+                (target as usize, scope(), key),
+                || target(instance),
+            );
             if opened {
                 end_scalar_scope();
             }
@@ -4486,8 +4636,8 @@ pub mod __private {
         #[must_use]
         #[inline]
         pub fn scope<const N: usize>(bindings: &[usize; N]) -> usize {
-            SCOPES.with_borrow_mut(|scopes| {
-                let scopes = scopes.get_or_insert_with(Scopes::default);
+            with_memo(|memo| {
+                let scopes = memo.scopes.get_or_insert_with(Scopes::default);
                 if scopes.bindings.get(scopes.last).is_some_and(|last| {
                     last.len() == N && last.iter().zip(bindings).all(|(last, bound)| last == bound)
                 }) {
@@ -4508,21 +4658,23 @@ pub mod __private {
 
         /// The kept result under `key`, or `compute`'s, kept once it costs enough.
         #[inline]
-        fn kept<K: Hash + Eq>(
-            results: &'static LocalKey<Results<K>>,
+        fn kept<K: Copy + Hash + Eq>(
+            results: impl Fn(&mut Memo) -> &mut Results<K>,
             key: K,
             compute: impl FnOnce() -> bool,
         ) -> bool {
-            if let Some(valid) = results.with_borrow(|results| results.as_ref()?.get(&key).copied())
-            {
+            let (found, _call) = look_up(|memo| results(memo).as_ref()?.get(&key).copied());
+            if let Some(valid) = found {
                 return valid;
             }
             let visit = VISITS.get();
             VISITS.set(visit.wrapping_add(1));
             let valid = compute();
             if VISITS.get().wrapping_sub(visit) >= MEMO_MIN_VISITS {
-                results.with_borrow_mut(|results| {
-                    results.get_or_insert_with(AHashMap::new).insert(key, valid);
+                with_memo(|memo| {
+                    results(memo)
+                        .get_or_insert_with(AHashMap::new)
+                        .insert(key, valid);
                 });
             }
             valid
@@ -4633,6 +4785,8 @@ pub mod __private {
         }
     }
     pub mod format {
+        use std::{cell::RefCell, thread::LocalKey};
+
         #[cfg(feature = "idna")]
         pub use crate::keywords::format::is_valid_idn_hostname;
         pub use crate::keywords::format::{
@@ -4652,6 +4806,31 @@ pub mod __private {
 
         /// Per-call memoization cache for URI/IRI `format` checks in generated validators.
         pub type Cache = std::collections::HashMap<Box<str>, bool, ahash::RandomState>;
+
+        /// `is_valid(text)`, kept in `cache`.
+        #[inline]
+        pub fn cached(
+            cache: &'static LocalKey<RefCell<Cache>>,
+            text: &str,
+            is_valid: impl Fn(&str) -> bool,
+        ) -> bool {
+            cache
+                .try_with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    if let Some(&valid) = cache.get(text) {
+                        return valid;
+                    }
+                    let valid = is_valid(text);
+                    cache.insert(Box::from(text), valid);
+                    valid
+                })
+                .unwrap_or_else(|_| is_valid(text))
+        }
+
+        #[inline]
+        pub fn clear(cache: &'static LocalKey<RefCell<Cache>>) {
+            let _ = cache.try_with(|cache| cache.borrow_mut().clear());
+        }
 
         /// Validate an email format using configured [`crate::EmailOptions`].
         #[must_use]
@@ -4790,15 +4969,17 @@ pub mod __private {
             };
             let key = (literal_key(limit_literal), op_tag);
 
-            CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                let compiled = cache.entry(key).or_insert_with(|| {
-                    let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
-                        .expect("Codegen emitted an invalid numeric literal");
-                    compile_bound(op, &limit)
-                });
-                check_bound(compiled, value)
-            })
+            let compile = || {
+                let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
+                    .expect("Codegen emitted an invalid numeric literal");
+                compile_bound(op, &limit)
+            };
+            CACHE
+                .try_with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    check_bound(cache.entry(key).or_insert_with(compile), value)
+                })
+                .unwrap_or_else(|_| check_bound(&compile(), value))
         }
 
         /// Check `multipleOf` with a compiled descriptor for arbitrary-precision schemas.
@@ -4823,15 +5004,17 @@ pub mod __private {
             }
             let key = literal_key(limit_literal);
 
-            CACHE.with(|cache| {
-                let mut cache = cache.borrow_mut();
-                let compiled = cache.entry(key).or_insert_with(|| {
-                    let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
-                        .expect("Codegen emitted an invalid numeric literal");
-                    compile_multiple_of(&limit)
-                });
-                check_multiple_of(compiled, value)
-            })
+            let compile = || {
+                let limit = serde_json::from_str::<serde_json::Number>(limit_literal)
+                    .expect("Codegen emitted an invalid numeric literal");
+                compile_multiple_of(&limit)
+            };
+            CACHE
+                .try_with(|cache| {
+                    let mut cache = cache.borrow_mut();
+                    check_multiple_of(cache.entry(key).or_insert_with(compile), value)
+                })
+                .unwrap_or_else(|_| check_multiple_of(&compile(), value))
         }
     }
 
@@ -5645,7 +5828,38 @@ pub(crate) mod tests_util {
     use super::Validator;
     use crate::{Retrieve, Uri, ValidationError};
     use serde_json::{json, Value};
-    use std::fmt::Write;
+    use std::{cell::RefCell, fmt::Write, rc::Rc, sync::mpsc, thread};
+
+    struct RunOnDrop(Box<dyn Fn()>);
+
+    impl Drop for RunOnDrop {
+        fn drop(&mut self) {
+            (self.0)();
+        }
+    }
+
+    thread_local! {
+        static AT_THREAD_EXIT: RefCell<Option<RunOnDrop>> = const { RefCell::new(None) };
+    }
+
+    /// The results of `run` in a thread and in a destructor of that thread, which has dropped by
+    /// then what `run` kept for it.
+    pub(crate) fn before_and_at_thread_exit<T: Send + 'static>(
+        run: impl Fn() -> T + Send + 'static,
+    ) -> Vec<T> {
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let run = Rc::new(move || sender.send(run()).expect("the test receives it"));
+            AT_THREAD_EXIT.set(Some(RunOnDrop(Box::new({
+                let run = Rc::clone(&run);
+                move || run()
+            }))));
+            run();
+        })
+        .join()
+        .expect("the thread exits");
+        receiver.iter().collect()
+    }
 
     /// Retrieves the members of an object by their full URI.
     pub(crate) struct Documents(pub(crate) Value);

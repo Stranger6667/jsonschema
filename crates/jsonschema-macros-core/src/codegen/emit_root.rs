@@ -180,18 +180,11 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         uri_cache_wrappers.push(quote! {
             #[inline]
             fn #wrapper_ident(s: &str) -> bool {
-                #static_ident.with_borrow_mut(|cache| {
-                    if let Some(&valid) = cache.get(s) {
-                        return valid;
-                    }
-                    let valid = __fmt::#format_fn(s);
-                    cache.insert(Box::from(s), valid);
-                    valid
-                })
+                __fmt::cached(&#static_ident, s, __fmt::#format_fn)
             }
         });
         run_clears.push(quote! {
-            #static_ident.with_borrow_mut(|cache| cache.clear());
+            __fmt::clear(&#static_ident);
         });
     }
     let uri_cache_defs = if uri_cache_statics.is_empty() {
@@ -369,70 +362,60 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         })
         .collect();
 
-    let recursive_stack_defs = if recursive_stack_needed {
-        quote! {
-            static __JSONSCHEMA_RECURSIVE_STACK: std::cell::RefCell<Vec<(fn(#node) -> bool, bool)>> =
-                std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_RECURSIVE_KEY_EVAL_STACK: std::cell::RefCell<
-                Vec<(fn(#node, #map, &str) -> bool, bool)>
-            > = std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_RECURSIVE_ITEM_EVAL_STACK: std::cell::RefCell<
-                Vec<(fn(#node, #array, usize, #node) -> bool, bool)>
-            > = std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_RECURSIVE_ERRORS_STACK: std::cell::RefCell<
-                Vec<(for<'__r, '__a, '__b, '__c> fn(#reborrowed_node, &'__c __paths::LazyLocation<'__a, '__b>, &mut __err::Errors<'__r>, &str) -> bool, bool)>
-            > = std::cell::RefCell::new(Vec::new());
-        }
-    } else {
-        quote! {}
-    };
-    let dynamic_stack_defs = if dynamic_stack_needed {
-        quote! {
-            static __JSONSCHEMA_DYNAMIC_STACK: std::cell::RefCell<
-                Vec<(&'static str, fn(#node) -> bool)>
-            > = std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK: std::cell::RefCell<
-                Vec<(
-                    &'static str,
-                    fn(#node, #map, &str) -> bool,
-                )>
-            > = std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK: std::cell::RefCell<
-                Vec<(
-                    &'static str,
-                    fn(#node, #array, usize, #node) -> bool,
-                )>
-            > = std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_DYNAMIC_ERRORS_STACK: std::cell::RefCell<
-                Vec<(&'static str, for<'__r, '__a, '__b, '__c> fn(#reborrowed_node, &'__c __paths::LazyLocation<'__a, '__b>, &mut __err::Errors<'__r>, &str) -> bool)>
-            > = std::cell::RefCell::new(Vec::new());
-        }
-    } else {
-        quote! {}
-    };
+    let recursive_stack_defs = recursive_stack_needed.then(|| {
+        [
+            stack(
+                "__JSONSCHEMA_RECURSIVE_STACK",
+                &quote! { (fn(#node) -> bool, bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_RECURSIVE_KEY_EVAL_STACK",
+                &quote! { (fn(#node, #map, &str) -> bool, bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_RECURSIVE_ITEM_EVAL_STACK",
+                &quote! { (fn(#node, #array, usize, #node) -> bool, bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_RECURSIVE_ERRORS_STACK",
+                &quote! { (for<'__r, '__a, '__b, '__c> fn(#reborrowed_node, &'__c __paths::LazyLocation<'__a, '__b>, &mut __err::Errors<'__r>, &str) -> bool, bool) },
+            ),
+        ]
+    });
+    let dynamic_stack_defs = dynamic_stack_needed.then(|| {
+        [
+            stack(
+                "__JSONSCHEMA_DYNAMIC_STACK",
+                &quote! { (&'static str, fn(#node) -> bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK",
+                &quote! { (&'static str, fn(#node, #map, &str) -> bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK",
+                &quote! { (&'static str, fn(#node, #array, usize, #node) -> bool) },
+            ),
+            stack(
+                "__JSONSCHEMA_DYNAMIC_ERRORS_STACK",
+                &quote! { (&'static str, for<'__r, '__a, '__b, '__c> fn(#reborrowed_node, &'__c __paths::LazyLocation<'__a, '__b>, &mut __err::Errors<'__r>, &str) -> bool) },
+            ),
+        ]
+    });
     // Cycle guards for `$ref`, `$dynamicRef` and `$recursiveRef` re-entries, keyed by
     // (helper fn pointer, instance pointer); `unevaluated*` tracking has its own stack.
-    let mark_defs = if recursive_stack_needed || dynamic_stack_needed || ref_cycle_needed {
-        quote! {
-            static __JSONSCHEMA_VALIDATE_MARK: std::cell::RefCell<Vec<(usize, usize)>> =
-                std::cell::RefCell::new(Vec::new());
-            static __JSONSCHEMA_EVAL_MARK: std::cell::RefCell<Vec<(usize, usize)>> =
-                std::cell::RefCell::new(Vec::new());
-        }
-    } else {
-        quote! {}
-    };
-    let recursive_stack = if recursive_stack_needed || dynamic_stack_needed || ref_cycle_needed {
-        quote! {
-            std::thread_local! {
-                #recursive_stack_defs
-                #dynamic_stack_defs
-                #mark_defs
-            }
-        }
-    } else {
-        quote! {}
-    };
+    let mark_defs =
+        (recursive_stack_needed || dynamic_stack_needed || ref_cycle_needed).then(|| {
+            [
+                stack("__JSONSCHEMA_VALIDATE_MARK", &quote! { (usize, usize) }),
+                stack("__JSONSCHEMA_EVAL_MARK", &quote! { (usize, usize) }),
+            ]
+        });
+    let stacks = recursive_stack_defs
+        .into_iter()
+        .flatten()
+        .chain(dynamic_stack_defs.into_iter().flatten())
+        .chain(mark_defs.into_iter().flatten());
     // A kept evaluation result depends on the dynamic scope once any code looks a target up in it.
     let keeps_evaluated_results = ctx.kept_evaluation_calls > 0;
     let evaluation_in_scope = keeps_evaluated_results && !ctx.looked_up_stacks.is_empty();
@@ -761,7 +744,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             use jsonschema::ValidationError as __VE;
             #module_prelude
 
-            #recursive_stack
+            #(#stacks)*
             #dynamic_scope
             #evaluation_scope
             #uri_cache_defs
@@ -794,5 +777,21 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         impl #name {
             #entry_points
         }
+    }
+}
+
+/// A stack of `item`s generated code keeps on each thread.
+fn stack(name: &str, item: &TokenStream) -> TokenStream {
+    let name = format_ident!("{}", name);
+    quote! {
+        static #name: jsonschema::__private::stacks::Stack<#item> = {
+            std::thread_local! {
+                static ITEMS: std::cell::RefCell<Vec<#item>> =
+                    const { std::cell::RefCell::new(Vec::new()) };
+                static AT_EXIT: std::cell::RefCell<std::mem::ManuallyDrop<Vec<#item>>> =
+                    const { std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
+            }
+            jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
+        };
     }
 }

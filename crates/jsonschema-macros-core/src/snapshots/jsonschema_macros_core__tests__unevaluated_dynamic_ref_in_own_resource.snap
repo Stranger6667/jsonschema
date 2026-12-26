@@ -4,18 +4,9 @@ description: "{\"$defs\":{\"a\":{\"$dynamicAnchor\":\"a\",\"properties\":{\"p\":
 expression: is_valid_body(schema)
 ---
 __ref_memo::clear_evaluated();
-        __JSONSCHEMA_DYNAMIC_STACK
-            .with(|stack| {
-                stack.borrow_mut().push(("a", validate_ref_1));
-            });
-        __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
-            .with(|stack| {
-                stack.borrow_mut().push(("a", eval_ref_0));
-            });
-        __JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK
-            .with(|stack| {
-                stack.borrow_mut().push(("a", eval_items_ref_1));
-            });
+        __JSONSCHEMA_DYNAMIC_STACK.push(("a", validate_ref_1));
+        __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK.push(("a", eval_ref_0));
+        __JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK.push(("a", eval_items_ref_1));
         let __result = {
             (match instance {
                 __Value::Object(obj) => {
@@ -25,7 +16,6 @@ __ref_memo::clear_evaluated();
                             if ({
                                 let __dynamic_target = __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
                                     .with(|stack| {
-                                        let stack = stack.borrow();
                                         let mut selected = None;
                                         for (dynamic_anchor, validate) in stack.iter().rev() {
                                             if *dynamic_anchor == "a" {
@@ -40,39 +30,30 @@ __ref_memo::clear_evaluated();
                                             target as usize,
                                             std::ptr::from_ref(instance) as usize,
                                         );
-                                        if __JSONSCHEMA_EVAL_MARK
-                                            .with(|__marks| __marks.borrow().contains(&__mark))
-                                        {
-                                            __ref_memo::cut();
-                                            false
-                                        } else {
-                                            __JSONSCHEMA_EVAL_MARK
-                                                .with(|__marks| __marks.borrow_mut().push(__mark));
+                                        if __JSONSCHEMA_EVAL_MARK.enter(__mark) {
                                             let __evaluated = __ref_memo::key_evaluated::<
                                                 jsonschema::json::SerdeJson,
                                                 _,
-                                            >(target, instance, obj, key_str, __evaluation_scope());
-                                            __JSONSCHEMA_EVAL_MARK
-                                                .with(|__marks| __marks.borrow_mut().pop());
+                                            >(target, instance, obj, key_str, __evaluation_scope);
+                                            __JSONSCHEMA_EVAL_MARK.pop(1);
                                             __evaluated
+                                        } else {
+                                            __ref_memo::cut();
+                                            false
                                         }
                                     }
                                 } else {
                                     __ref_memo::key_evaluated::<
                                         jsonschema::json::SerdeJson,
                                         _,
-                                    >(eval_ref_0, instance, obj, key_str, __evaluation_scope())
+                                    >(eval_ref_0, instance, obj, key_str, __evaluation_scope)
                                 }
                             }
                                 || {
-                                    __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
-                                        .with(|stack| {
-                                            stack.borrow_mut().push(("a", eval_ref_1));
-                                        });
+                                    __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK.push(("a", eval_ref_1));
                                     let __evaluated = {
                                         let __dynamic_target = __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
                                             .with(|stack| {
-                                                let stack = stack.borrow();
                                                 let mut selected = None;
                                                 for (dynamic_anchor, validate) in stack.iter().rev() {
                                                     if *dynamic_anchor == "a" {
@@ -87,37 +68,26 @@ __ref_memo::clear_evaluated();
                                                     target as usize,
                                                     std::ptr::from_ref(instance) as usize,
                                                 );
-                                                if __JSONSCHEMA_EVAL_MARK
-                                                    .with(|__marks| __marks.borrow().contains(&__mark))
-                                                {
-                                                    __ref_memo::cut();
-                                                    false
-                                                } else {
-                                                    __JSONSCHEMA_EVAL_MARK
-                                                        .with(|__marks| __marks.borrow_mut().push(__mark));
+                                                if __JSONSCHEMA_EVAL_MARK.enter(__mark) {
                                                     let __evaluated = __ref_memo::key_evaluated::<
                                                         jsonschema::json::SerdeJson,
                                                         _,
-                                                    >(target, instance, obj, key_str, __evaluation_scope());
-                                                    __JSONSCHEMA_EVAL_MARK
-                                                        .with(|__marks| __marks.borrow_mut().pop());
+                                                    >(target, instance, obj, key_str, __evaluation_scope);
+                                                    __JSONSCHEMA_EVAL_MARK.pop(1);
                                                     __evaluated
+                                                } else {
+                                                    __ref_memo::cut();
+                                                    false
                                                 }
                                             }
                                         } else {
                                             __ref_memo::key_evaluated::<
                                                 jsonschema::json::SerdeJson,
                                                 _,
-                                            >(eval_ref_1, instance, obj, key_str, __evaluation_scope())
+                                            >(eval_ref_1, instance, obj, key_str, __evaluation_scope)
                                         }
                                     };
-                                    __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
-                                        .with(|stack| {
-                                            let mut stack = stack.borrow_mut();
-                                            for _ in 0..1usize {
-                                                stack.pop();
-                                            }
-                                        });
+                                    __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK.pop(1usize);
                                     __evaluated
                                 })
                             {
@@ -132,7 +102,6 @@ __ref_memo::clear_evaluated();
                 && (({
                     let __dynamic_target = __JSONSCHEMA_DYNAMIC_STACK
                         .with(|stack| {
-                            let stack = stack.borrow();
                             let mut selected = None;
                             for (dynamic_anchor, target) in stack.iter() {
                                 if *dynamic_anchor == "a" {
@@ -150,53 +119,24 @@ __ref_memo::clear_evaluated();
                                 target as usize,
                                 std::ptr::from_ref(instance) as usize,
                             );
-                            let __reentered = __JSONSCHEMA_VALIDATE_MARK
-                                .with(|__marks| {
-                                    let mut __marks = __marks.borrow_mut();
-                                    if __marks.contains(&__mark) {
-                                        true
-                                    } else {
-                                        __marks.push(__mark);
-                                        false
-                                    }
-                                });
-                            if __reentered {
-                                true
-                            } else {
+                            if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
                                 let __valid = {
-                                    __JSONSCHEMA_DYNAMIC_STACK
-                                        .with(|stack| {
-                                            stack.borrow_mut().push(("a", validate_ref_1));
-                                        });
+                                    __JSONSCHEMA_DYNAMIC_STACK.push(("a", validate_ref_1));
                                     let __valid = target(instance);
-                                    __JSONSCHEMA_DYNAMIC_STACK
-                                        .with(|stack| {
-                                            let mut stack = stack.borrow_mut();
-                                            for _ in 0..1usize {
-                                                stack.pop();
-                                            }
-                                        });
+                                    __JSONSCHEMA_DYNAMIC_STACK.pop(1usize);
                                     __valid
                                 };
-                                __JSONSCHEMA_VALIDATE_MARK
-                                    .with(|__marks| __marks.borrow_mut().pop());
+                                __JSONSCHEMA_VALIDATE_MARK.pop(1);
                                 __valid
+                            } else {
+                                true
                             }
                         }
                     } else {
                         {
-                            __JSONSCHEMA_DYNAMIC_STACK
-                                .with(|stack| {
-                                    stack.borrow_mut().push(("a", validate_ref_1));
-                                });
+                            __JSONSCHEMA_DYNAMIC_STACK.push(("a", validate_ref_1));
                             let __result = validate_ref_1(instance);
-                            __JSONSCHEMA_DYNAMIC_STACK
-                                .with(|stack| {
-                                    let mut stack = stack.borrow_mut();
-                                    for _ in 0..1usize {
-                                        stack.pop();
-                                    }
-                                });
+                            __JSONSCHEMA_DYNAMIC_STACK.pop(1usize);
                             __result
                         }
                     }
@@ -204,7 +144,6 @@ __ref_memo::clear_evaluated();
                     && ({
                         let __dynamic_target = __JSONSCHEMA_DYNAMIC_STACK
                             .with(|stack| {
-                                let stack = stack.borrow();
                                 let mut selected = None;
                                 for (dynamic_anchor, target) in stack.iter() {
                                     if *dynamic_anchor == "a" {
@@ -222,77 +161,30 @@ __ref_memo::clear_evaluated();
                                     target as usize,
                                     std::ptr::from_ref(instance) as usize,
                                 );
-                                let __reentered = __JSONSCHEMA_VALIDATE_MARK
-                                    .with(|__marks| {
-                                        let mut __marks = __marks.borrow_mut();
-                                        if __marks.contains(&__mark) {
-                                            true
-                                        } else {
-                                            __marks.push(__mark);
-                                            false
-                                        }
-                                    });
-                                if __reentered {
-                                    true
-                                } else {
+                                if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
                                     let __valid = {
-                                        __JSONSCHEMA_DYNAMIC_STACK
-                                            .with(|stack| {
-                                                stack.borrow_mut().push(("a", validate_ref_0));
-                                            });
+                                        __JSONSCHEMA_DYNAMIC_STACK.push(("a", validate_ref_0));
                                         let __valid = target(instance);
-                                        __JSONSCHEMA_DYNAMIC_STACK
-                                            .with(|stack| {
-                                                let mut stack = stack.borrow_mut();
-                                                for _ in 0..1usize {
-                                                    stack.pop();
-                                                }
-                                            });
+                                        __JSONSCHEMA_DYNAMIC_STACK.pop(1usize);
                                         __valid
                                     };
-                                    __JSONSCHEMA_VALIDATE_MARK
-                                        .with(|__marks| __marks.borrow_mut().pop());
+                                    __JSONSCHEMA_VALIDATE_MARK.pop(1);
                                     __valid
+                                } else {
+                                    true
                                 }
                             }
                         } else {
                             {
-                                __JSONSCHEMA_DYNAMIC_STACK
-                                    .with(|stack| {
-                                        stack.borrow_mut().push(("a", validate_ref_0));
-                                    });
+                                __JSONSCHEMA_DYNAMIC_STACK.push(("a", validate_ref_0));
                                 let __result = validate_ref_0(instance);
-                                __JSONSCHEMA_DYNAMIC_STACK
-                                    .with(|stack| {
-                                        let mut stack = stack.borrow_mut();
-                                        for _ in 0..1usize {
-                                            stack.pop();
-                                        }
-                                    });
+                                __JSONSCHEMA_DYNAMIC_STACK.pop(1usize);
                                 __result
                             }
                         }
                     }))
         };
-        __JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK
-            .with(|stack| {
-                let mut stack = stack.borrow_mut();
-                for _ in 0..1usize {
-                    stack.pop();
-                }
-            });
-        __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK
-            .with(|stack| {
-                let mut stack = stack.borrow_mut();
-                for _ in 0..1usize {
-                    stack.pop();
-                }
-            });
-        __JSONSCHEMA_DYNAMIC_STACK
-            .with(|stack| {
-                let mut stack = stack.borrow_mut();
-                for _ in 0..1usize {
-                    stack.pop();
-                }
-            });
+        __JSONSCHEMA_DYNAMIC_ITEM_EVAL_STACK.pop(1usize);
+        __JSONSCHEMA_DYNAMIC_KEY_EVAL_STACK.pop(1usize);
+        __JSONSCHEMA_DYNAMIC_STACK.pop(1usize);
         __result

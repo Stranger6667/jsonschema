@@ -260,13 +260,16 @@ impl Schema {
     /// no two mentions of it differ.
     #[must_use]
     pub(crate) fn truthy() -> Self {
-        TRUE.with(Clone::clone)
+        TRUE.try_with(Clone::clone)
+            .unwrap_or_else(|_| Self::new(SchemaKind::True))
     }
 
     /// Matches no value, shared for the same reason as [`Schema::truthy`].
     #[must_use]
     pub(crate) fn falsy() -> Self {
-        FALSE.with(Clone::clone)
+        FALSE
+            .try_with(Clone::clone)
+            .unwrap_or_else(|_| Self::new(SchemaKind::False))
     }
 
     #[inline]

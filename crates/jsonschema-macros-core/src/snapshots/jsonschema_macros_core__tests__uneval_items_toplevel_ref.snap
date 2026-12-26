@@ -21,7 +21,7 @@ __ref_memo::clear_evaluated();
                                     arr,
                                     idx,
                                     item,
-                                    __evaluation_scope(),
+                                    __evaluation_scope,
                                 )))
                                 && match __report_guard_0 {
                                     Some(valid) => valid,
