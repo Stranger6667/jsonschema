@@ -4660,6 +4660,122 @@ fn test_dereference_remaining_reference_below_an_overridden_keyword(
     assert_dereferences(schema, documents, expected, valid, invalid);
 }
 
+// Draft 4 has no `if` or `$defs`, so a JSON Pointer that leads below them ignores the `id` there
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "definitions": {
+            "a": {"if": {"id": "a.json", "type": "string", "properties": {"root": {"$ref": "#"}}}}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/if/properties/root"}}
+    }),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "definitions": {
+            "a": {"if": {"id": "a.json", "type": "string", "properties": {"root": {"$ref": "#"}}}}
+        },
+        "properties": {
+            "p": {
+                "$schema": "http://json-schema.org/draft-04/schema#",
+                "type": "object",
+                "definitions": {
+                    "a": {
+                        "if": {
+                            "id": "a.json",
+                            "type": "string",
+                            "properties": {"root": {"$ref": "#"}}
+                        }
+                    }
+                },
+                "properties": {"p": {"$ref": "#/definitions/a/if/properties/root"}}
+            }
+        }
+    }),
+    &json!({"p": {"p": {}}}),
+    &json!({"p": {"p": 1}});
+    "reference_that_leads_below_the_id"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "$defs": {
+            "a": {
+                "items": {"id": "a.json", "type": "string", "not": {"$ref": "#"}},
+                "not": {"$ref": "b.json"}
+            }
+        },
+        "properties": {"p": {"not": {"$ref": "#/$defs/a/items/not"}}}
+    }),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "type": "object",
+        "$defs": {
+            "a": {
+                "items": {"id": "a.json", "type": "string", "not": {"$ref": "#"}},
+                "not": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}
+            }
+        },
+        "properties": {
+            "p": {
+                "not": {
+                    "$schema": "http://json-schema.org/draft-04/schema#",
+                    "type": "object",
+                    "$defs": {
+                        "a": {
+                            "items": {"id": "a.json", "type": "string", "not": {"$ref": "#"}},
+                            "not": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}
+                        }
+                    },
+                    "properties": {"p": {"not": {"$ref": "#/$defs/a/items/not"}}}
+                }
+            }
+        }
+    }),
+    &json!({"p": 1}),
+    &json!({"p": {}});
+    "id_in_a_nested_schema"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "$defs": {"a": {"id": "a.json", "not": {"$ref": "b.json"}}},
+        "properties": {
+            "p": {"$ref": "a.json"},
+            "q": {"properties": {"q": {"$ref": "#/properties/q"}}, "type": "object"}
+        }
+    }),
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "$defs": {"a": {"id": "a.json", "not": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}}},
+        "properties": {
+            "p": {"id": "a.json", "not": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}},
+            "q": {
+                "properties": {
+                    "q": {"properties": {"q": {"$ref": "#/properties/q"}}, "type": "object"}
+                },
+                "type": "object"
+            }
+        }
+    }),
+    &json!({"p": "a", "q": {"q": {}}}),
+    &json!({"p": 1});
+    "reference_to_the_id"
+)]
+fn test_dereference_draft4_keyword_of_a_later_draft(
+    schema: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let documents = json!({
+        "b.json": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer"}
+    });
+    assert_dereferences(schema, &documents, expected, valid, invalid);
+}
+
 // `r.json` is below an unknown keyword, so it is found only through a reference that leads there
 #[test_case(
     &json!({

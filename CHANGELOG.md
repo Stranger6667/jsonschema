@@ -119,6 +119,7 @@
 - Leaving references under `dependencies` in place in Draft 2019-09 and later.
 - Changing where a `$dynamicRef` or `$recursiveRef` in a referenced schema leads.
 - Giving output that fails to build or accepts other values when a circular `$ref` leads below a keyword beside a Draft 4, 6 or 7 `$ref`.
+- Giving output that accepts other values when a circular `$ref` leads below an `id` that Draft 4 ignores, such as one under `$defs`.
 - Changing where a circular `$ref` leads when a referenced schema has an anchor.
 - Changing which `allOf` branch a circular reference leads to when a `$ref` is beside the `allOf`.
 - Failing or inlining the wrong schema when a referenced schema has its own `$id` and holds a relative reference.
