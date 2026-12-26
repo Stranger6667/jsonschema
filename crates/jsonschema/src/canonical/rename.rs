@@ -253,7 +253,7 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
             .additional
             .as_ref()
             .map(|schema| replace_references(schema, replacement)),
-        violations: sorted(
+        violations: sorted_distinct(
             leaf.violations
                 .iter()
                 .map(|violation| match violation {
@@ -530,7 +530,7 @@ fn refers_to(schema: &Schema, uri: &str) -> bool {
 
 /// Violations are held sorted and distinct: a fresh name orders differently from the one it
 /// replaces, and two names for one target make two violations equal.
-fn sorted(mut violations: Vec<ObjectViolation>) -> Vec<ObjectViolation> {
+fn sorted_distinct(mut violations: Vec<ObjectViolation>) -> Vec<ObjectViolation> {
     violations.sort();
     violations.dedup();
     violations

@@ -208,7 +208,7 @@ fn single_restrictions(
     ctx: &CanonicalizationContext,
     depth: usize,
 ) -> Vec<Schema> {
-    let resolved = algebra::resolved(schema.clone(), ctx);
+    let resolved = algebra::follow_references(schema.clone(), ctx);
     let SchemaKind::Object(leaf) = resolved.kind() else {
         return Vec::new();
     };
@@ -261,8 +261,8 @@ fn restrictions_where_differing(
     if covering == covered {
         return Vec::new();
     }
-    let this = algebra::resolved(covering.clone(), ctx);
-    let other = algebra::resolved(covered.clone(), ctx);
+    let this = algebra::follow_references(covering.clone(), ctx);
+    let other = algebra::follow_references(covered.clone(), ctx);
     if this == other {
         return Vec::new();
     }
@@ -635,7 +635,7 @@ impl CanonicalSchema {
     #[must_use]
     pub fn satisfiability(&self) -> Satisfiability {
         let mut walked = Vec::new();
-        let Some(node) = self.followed(&self.inner, &mut walked) else {
+        let Some(node) = self.follow_references(&self.inner, &mut walked) else {
             return Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
         };
         match Self::held_outright(node) {
@@ -663,7 +663,7 @@ impl CanonicalSchema {
             }
         }
         let required_only = Cell::new(candidates::NODES);
-        if self.exhibited(node, &context, &required_only) {
+        if self.has_accepted_candidate(node, &context, &required_only) {
             return Satisfiability::Yes;
         }
         // A key a schema declares without requiring it is what tells two objects apart where only
@@ -688,7 +688,7 @@ impl CanonicalSchema {
     /// The schema `node` stands for once every pointer is followed, with the pointers followed
     /// added to `walked`. `None` where a pointer names nothing or the chain returns to a pointer
     /// in `walked`, which would not terminate.
-    fn followed<'a>(
+    fn follow_references<'a>(
         &'a self,
         mut node: &'a Schema,
         walked: &mut Vec<&'a Arc<str>>,
@@ -850,18 +850,18 @@ impl CanonicalSchema {
         };
         budget.set(left);
         let followed = walked.len();
-        let held = self.followed(node, walked).is_some_and(|node| {
+        let held = self.follow_references(node, walked).is_some_and(|node| {
             match (Self::held_outright(node), node.kind()) {
                 (Some(held), _) => held,
                 (None, SchemaKind::Object(leaf)) => {
                     self.holds_required(leaf.get(), walked, depth, context, budget)
-                        || self.exhibited(node, context, budget)
+                        || self.has_accepted_candidate(node, context, budget)
                 }
                 (None, SchemaKind::Array(leaf)) => {
                     self.holds_elements(leaf.get(), walked, depth, context, budget)
-                        || self.exhibited(node, context, budget)
+                        || self.has_accepted_candidate(node, context, budget)
                 }
-                (None, _) => self.exhibited(node, context, budget),
+                (None, _) => self.has_accepted_candidate(node, context, budget),
             }
         });
         // Only the pointers on the way down to this key can lead back to it.
@@ -870,7 +870,7 @@ impl CanonicalSchema {
     }
 
     /// Whether a value built for `node` is one it accepts.
-    fn exhibited(
+    fn has_accepted_candidate(
         &self,
         node: &Schema,
         context: &CanonicalizationContext,
@@ -1091,10 +1091,11 @@ impl CanonicalSchema {
         let merged = self.merged_definitions(other)?;
         let reachable = merged.reachable();
         let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &reachable);
-        let difference = self.combined(&merged, cyclic.clone(), |left, right, ctx, definitions| {
-            let same_document = self.document.definitions.as_ref() == definitions;
-            Self::difference(left, right, ctx, definitions, same_document)
-        });
+        let difference =
+            self.combine_merged(&merged, cyclic.clone(), |left, right, ctx, definitions| {
+                let same_document = self.document.definitions.as_ref() == definitions;
+                Self::difference(left, right, ctx, definitions, same_document)
+            });
         match &difference {
             Ok(found) if !matches!(found.schema_kind(), SchemaKind::False) => {}
             Err(CanonicalizationError::UnsupportedResult) => {}
@@ -1124,7 +1125,7 @@ impl CanonicalSchema {
             && !context.saw_inexact_intersection()
             && !context.outgrew_distribution();
         if covered {
-            return self.combined(&merged, cyclic, |_, _, _, _| Some(Schema::falsy()));
+            return self.combine_merged(&merged, cyclic, |_, _, _, _| Some(Schema::falsy()));
         }
         difference
     }
@@ -1209,12 +1210,12 @@ impl CanonicalSchema {
         self.check_operands(other)?;
         let merged = self.merged_definitions(other)?;
         let cyclic = emptiness::cyclic_definition_keys(&merged.definitions, &merged.reachable());
-        self.combined(&merged, cyclic, op)
+        self.combine_merged(&merged, cyclic, op)
     }
 
     /// [`Self::combine`] over operands already merged, `cyclic` being the keys on a cycle among
     /// those they reach.
-    fn combined(
+    fn combine_merged(
         &self,
         merged: &Combined,
         cyclic: BTreeSet<Arc<str>>,
@@ -1565,7 +1566,7 @@ impl CanonicalSchema {
         if !self.can_write_strings_of(&inner, &definitions) {
             return Err(CanonicalizationError::UnsupportedResult);
         }
-        let local = narrowed(&self.document.local, &definitions);
+        let local = retained_private_names(&self.document.local, &definitions);
         Ok(Self::new(
             inner,
             self.draft,
@@ -1607,7 +1608,7 @@ impl CanonicalSchema {
             );
         }
         Document {
-            local: narrowed(&other.local, &retained),
+            local: retained_private_names(&other.local, &retained),
             definitions: Arc::new(retained),
             root,
         }
@@ -1796,12 +1797,12 @@ impl CanonicalSchema {
         // Both sides' private names travel with the result whichever map it keeps, or the operand
         // order would decide which of them a later operation may rename apart.
         if Arc::ptr_eq(ours, theirs) || theirs.is_empty() {
-            combined.local = united(&self.document.local, &other.document.local);
+            combined.local = merged_private_names(&self.document.local, &other.document.local);
             return Ok(combined);
         }
         if ours.is_empty() {
             combined.definitions = Arc::clone(theirs);
-            combined.local = united(&self.document.local, &other.document.local);
+            combined.local = merged_private_names(&self.document.local, &other.document.local);
             return Ok(combined);
         }
         // A key both maps hold under a different body cannot resolve two ways, so one side takes a
@@ -1833,7 +1834,7 @@ impl CanonicalSchema {
             )
         };
         if renames.is_empty() {
-            combined.local = united(&self.document.local, &other.document.local);
+            combined.local = merged_private_names(&self.document.local, &other.document.local);
         }
         combined.definitions = if theirs.keys().all(|uri| ours.contains_key(uri)) {
             ours
@@ -1863,7 +1864,7 @@ fn is_root_pointer(schema: &Schema) -> bool {
 /// The private names a pruned map still holds. A marker outliving its body would let a later
 /// operation adopt a retrieved resource under that name and rename it apart, where the two
 /// documents reading that resource differently must refuse instead.
-fn narrowed(
+fn retained_private_names(
     local: &Arc<BTreeSet<Arc<str>>>,
     definitions: &DefinitionMap,
 ) -> Arc<BTreeSet<Arc<str>>> {
@@ -1880,7 +1881,7 @@ fn narrowed(
 }
 
 /// Both sets of private names.
-fn united(
+fn merged_private_names(
     ours: &Arc<BTreeSet<Arc<str>>>,
     theirs: &Arc<BTreeSet<Arc<str>>>,
 ) -> Arc<BTreeSet<Arc<str>>> {

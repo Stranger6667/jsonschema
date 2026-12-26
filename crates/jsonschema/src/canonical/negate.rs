@@ -527,10 +527,18 @@ fn negate_number_leaf(leaf: &NumberLeaf, ctx: &CanonicalizationContext) -> Optio
             .remove(JsonType::Integer),
     )];
     if let Some(minimum) = &leaf.minimum {
-        branches.push(number_window(None, Some(flipped(minimum)), ctx)?);
+        branches.push(number_window(
+            None,
+            Some(with_flipped_inclusivity(minimum)),
+            ctx,
+        )?);
     }
     if let Some(maximum) = &leaf.maximum {
-        branches.push(number_window(Some(flipped(maximum)), None, ctx)?);
+        branches.push(number_window(
+            Some(with_flipped_inclusivity(maximum)),
+            None,
+            ctx,
+        )?);
     }
     if leaf.excludes_integers {
         branches.push(type_set_schema(JsonTypeSet::from(JsonType::Integer)));
@@ -649,7 +657,7 @@ fn finite_strings(values: &[Arc<str>]) -> Schema {
 }
 
 /// The same limit with its inclusivity flipped.
-fn flipped(bound: &BoundNumber) -> BoundNumber {
+fn with_flipped_inclusivity(bound: &BoundNumber) -> BoundNumber {
     BoundNumber::new(&bound.to_number(), !bound.is_inclusive())
 }
 

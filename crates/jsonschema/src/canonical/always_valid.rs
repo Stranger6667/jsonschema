@@ -625,8 +625,8 @@ impl<'a, 'c> Graph<'a, 'c> {
                 }
                 None => Proven::NOTHING,
             },
-            ("const", value) => listed(slice::from_ref(value)),
-            ("enum", Value::Array(values)) => listed(values),
+            ("const", value) => proven_by_values(slice::from_ref(value)),
+            ("enum", Value::Array(values)) => proven_by_values(values),
 
             ("minLength", Value::Number(_)) => Proven::about(Kinds::STRING, is_zero(entry)),
             ("maxLength" | "contentEncoding" | "contentMediaType", _) => {
@@ -988,7 +988,7 @@ fn is_zero(count: &Value) -> bool {
 
 /// A keyword accepting `values` alone. Only `null` and the booleans are kinds such a list can hold
 /// in full.
-fn listed(values: &[Value]) -> Proven {
+fn proven_by_values(values: &[Value]) -> Proven {
     let kinds = values
         .iter()
         .fold(Kinds::NONE, |kinds, value| kinds.or(Kinds::of_value(value)));

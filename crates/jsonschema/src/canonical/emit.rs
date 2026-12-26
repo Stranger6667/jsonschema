@@ -24,7 +24,7 @@ const CANONICAL_REFERENCE_SEGMENT: &percent_encoding::AsciiSet =
 
 /// The one-key object `{key: value}`. `json!` would re-copy an already-built `Value` through
 /// `to_value` at every level of the recursion.
-fn keyed(key: &str, value: Value) -> Value {
+fn single_key_object(key: &str, value: Value) -> Value {
     let mut map = Map::new();
     map.insert(key.to_owned(), value);
     Value::Object(map)
@@ -477,9 +477,9 @@ fn emit_holder(
         // `{"const": null}` is identical to `{"type": "null"}` - prefer the type form.
         SchemaKind::Const(value) if value.as_value().is_null() => json!({"type": "null"}),
         SchemaKind::Const(value) if matches!(draft, Draft::Draft4) => {
-            keyed("enum", Value::Array(vec![value.to_value()]))
+            single_key_object("enum", Value::Array(vec![value.to_value()]))
         }
-        SchemaKind::Const(value) => keyed("const", value.to_value()),
+        SchemaKind::Const(value) => single_key_object("const", value.to_value()),
         SchemaKind::Enum(values) => emit_enum(values.as_slice()),
         SchemaKind::String(leaf) => resources.asserting(emit_string(leaf.get()), leaf.get(), draft),
         SchemaKind::Integer(leaf) => emit_integer(leaf.get()),
@@ -503,14 +503,16 @@ fn emit_holder(
             map.insert("type".into(), Value::String(ty.to_string()));
             Value::Object(map)
         }
-        SchemaKind::Not(schema) => keyed("not", subschemas.take(schema)),
+        SchemaKind::Not(schema) => single_key_object("not", subschemas.take(schema)),
         SchemaKind::AllOf(branches) => {
-            keyed("allOf", emit_branches(branches.as_slice(), subschemas))
+            single_key_object("allOf", emit_branches(branches.as_slice(), subschemas))
         }
         SchemaKind::AnyOf(branches) => {
-            keyed("anyOf", emit_branches(branches.as_slice(), subschemas))
+            single_key_object("anyOf", emit_branches(branches.as_slice(), subschemas))
         }
-        SchemaKind::OneOf(branches) => keyed("oneOf", emit_branches(branches, subschemas)),
+        SchemaKind::OneOf(branches) => {
+            single_key_object("oneOf", emit_branches(branches, subschemas))
+        }
         SchemaKind::Reference(uri) => emit_reference(uri, draft),
         SchemaKind::Raw(value) => value.get().clone(),
     }
@@ -527,7 +529,7 @@ fn emit_branches(branches: &[Schema], subschemas: &mut Subschemas<'_, '_>) -> Va
 
 fn emit_reference(uri: &str, draft: Draft) -> Value {
     if !uri.starts_with(CANONICAL_REFERENCE_PREFIX) {
-        return keyed("$ref", Value::String(uri.to_owned()));
+        return single_key_object("$ref", Value::String(uri.to_owned()));
     }
     let mut reference = format!("#/{}/", definition_keyword(draft));
     let mut segment = String::with_capacity(uri.len());
@@ -536,7 +538,7 @@ fn emit_reference(uri: &str, draft: Draft) -> Value {
         &segment,
         CANONICAL_REFERENCE_SEGMENT,
     ));
-    keyed("$ref", Value::String(reference))
+    single_key_object("$ref", Value::String(reference))
 }
 
 /// `value`, with a resource of another draft moved into an `allOf` branch, for a place that cannot
@@ -545,7 +547,7 @@ fn emit_reference(uri: &str, draft: Draft) -> Value {
 //       =>  {"allOf": [{"$id": "...", "$schema": "...", "type": "integer"}]}
 fn with_resource_below(value: Value) -> Value {
     if value.get("$schema").is_some() {
-        keyed("allOf", Value::Array(vec![value]))
+        single_key_object("allOf", Value::Array(vec![value]))
     } else {
         value
     }
@@ -629,7 +631,7 @@ pub(crate) fn rebind_document_root(
         if let Some(Value::Object(entries)) = map.get_mut(keyword) {
             entries.insert(name, body);
         } else {
-            map.insert(keyword.to_owned(), keyed(&name, body));
+            map.insert(keyword.to_owned(), single_key_object(&name, body));
         }
     }
     value
@@ -736,34 +738,32 @@ fn emit_string(leaf: &StringLeaf) -> Map<String, Value> {
         [pattern] => {
             map.insert("pattern".into(), Value::String(pattern.as_ref().to_owned()));
         }
-        patterns => all_of.extend(
-            patterns
-                .iter()
-                .map(|pattern| keyed("pattern", Value::String(pattern.as_ref().to_owned()))),
-        ),
+        patterns => all_of.extend(patterns.iter().map(|pattern| {
+            single_key_object("pattern", Value::String(pattern.as_ref().to_owned()))
+        })),
     }
     match leaf.formats.as_slice() {
         [] => {}
         [format] => {
             map.insert("format".into(), Value::String(format.as_str().to_owned()));
         }
-        formats => all_of.extend(
-            formats
-                .iter()
-                .map(|format| keyed("format", Value::String(format.as_str().to_owned()))),
-        ),
+        formats => {
+            all_of.extend(formats.iter().map(|format| {
+                single_key_object("format", Value::String(format.as_str().to_owned()))
+            }));
+        }
     }
     // Every excluded keyword goes into its own `allOf` branch: the main object already says what a
     // string must satisfy, and one `not` slot cannot hold several of them.
     all_of.extend(leaf.excluded_formats.iter().map(|format| {
         let mut inner = Map::new();
         inner.insert("format".into(), Value::String(format.as_str().to_owned()));
-        keyed("not", Value::Object(inner))
+        single_key_object("not", Value::Object(inner))
     }));
     all_of.extend(leaf.excluded_patterns.iter().map(|pattern| {
         let mut inner = Map::new();
         inner.insert("pattern".into(), Value::String(pattern.as_ref().to_owned()));
-        keyed("not", Value::Object(inner))
+        single_key_object("not", Value::Object(inner))
     }));
     // In one object, `contentMediaType` checks the string decoded from the `contentEncoding` beside
     // it. So a single content constraint goes beside `type`, and several each go into their own
@@ -963,7 +963,10 @@ fn insert_contains(
             entry.maximum.is_none(),
             "a Draft 4 `contains` has no `maxContains`"
         );
-        map.insert("not".into(), keyed("items", keyed("not", schema)));
+        map.insert(
+            "not".into(),
+            single_key_object("items", single_key_object("not", schema)),
+        );
         return;
     }
     map.insert("contains".into(), schema);
@@ -1033,7 +1036,7 @@ fn emit_object(leaf: &ObjectLeaf, draft: Draft, subschemas: &mut Subschemas<'_, 
         .iter()
         .map(|violation| match violation {
             ObjectViolation::NameFails(violated) => {
-                keyed("not", emit_every_key_holds(violated, draft, subschemas))
+                single_key_object("not", emit_every_key_holds(violated, draft, subschemas))
             }
             ObjectViolation::UndeclaredValueFails {
                 names,
@@ -1064,11 +1067,11 @@ fn emit_object(leaf: &ObjectLeaf, draft: Draft, subschemas: &mut Subschemas<'_, 
                     );
                 }
                 inner.insert("additionalProperties".into(), subschemas.take(additional));
-                keyed("not", Value::Object(inner))
+                single_key_object("not", Value::Object(inner))
             }
-            ObjectViolation::PatternValueFails { pattern, schema } => keyed(
+            ObjectViolation::PatternValueFails { pattern, schema } => single_key_object(
                 "not",
-                keyed(
+                single_key_object(
                     "patternProperties",
                     Value::Object(
                         [(pattern.as_ref().to_owned(), subschemas.take(schema))]
@@ -1208,7 +1211,7 @@ fn emit_every_key_holds(
             !matches!(draft, Draft::Draft4),
             "a Draft 4 key constraint reached emit without a closed-map form"
         );
-        return keyed("propertyNames", subschemas.take(names));
+        return single_key_object("propertyNames", subschemas.take(names));
     };
     debug_assert!(
         !clauses.is_empty(),
@@ -1216,7 +1219,7 @@ fn emit_every_key_holds(
     );
     match clauses.as_slice() {
         [clause] => emit_closed_clause(clause),
-        several => keyed(
+        several => single_key_object(
             "allOf",
             Value::Array(several.iter().map(emit_closed_clause).collect()),
         ),
@@ -1400,14 +1403,18 @@ fn emit_divisors(
     }
     let mut negated: Vec<Value> = Vec::new();
     if excludes_integers {
-        negated.push(keyed("type", Value::String("integer".into())));
+        negated.push(single_key_object("type", Value::String("integer".into())));
     }
     negated.extend(excluded.as_slice().iter().map(step_object));
     match <[Value; 1]>::try_from(negated) {
         Ok([sole]) => {
             map.insert("not".into(), sole);
         }
-        Err(negated) => all_of.extend(negated.into_iter().map(|inner| keyed("not", inner))),
+        Err(negated) => all_of.extend(
+            negated
+                .into_iter()
+                .map(|inner| single_key_object("not", inner)),
+        ),
     }
     if !all_of.is_empty() {
         map.insert("allOf".into(), Value::Array(all_of));
@@ -1419,7 +1426,7 @@ fn emit_enum(values: &[CanonicalJson]) -> Value {
     if let Some(set) = SchemaKind::finite_values_saturated_domain(values) {
         return emit_multi_type(set);
     }
-    keyed(
+    single_key_object(
         "enum",
         Value::Array(values.iter().map(CanonicalJson::to_value).collect()),
     )
@@ -1430,7 +1437,7 @@ fn emit_multi_type(set: JsonTypeSet) -> Value {
     // `set.iter()` yields in canonical order (null, boolean, integer, ...).
     let mut names = set.iter().map(|ty| ty.to_string());
     match (names.next(), names.next()) {
-        (Some(only), None) => keyed("type", Value::String(only)),
+        (Some(only), None) => single_key_object("type", Value::String(only)),
         (first, second) => {
             let names: Vec<Value> = first
                 .into_iter()
@@ -1438,7 +1445,7 @@ fn emit_multi_type(set: JsonTypeSet) -> Value {
                 .chain(names)
                 .map(Value::String)
                 .collect();
-            keyed("type", Value::Array(names))
+            single_key_object("type", Value::Array(names))
         }
     }
 }

@@ -192,14 +192,14 @@ fn steps_over(divisor: &Divisors, end: &BoundNumber, start: &BoundNumber) -> boo
     };
     // The gap opens where the interval below it closes, so each end is included in the gap exactly
     // when the interval leaves it out.
-    let opens = flipped(end);
-    let closes = flipped(start);
+    let opens = with_flipped_inclusivity(end);
+    let closes = with_flipped_inclusivity(start);
     step.multiple_beyond(&opens, Round::Up)
         .is_some_and(|multiple| !closes.accepts(&multiple.to_number(), Side::Upper))
 }
 
 /// The same limit with its inclusivity flipped.
-fn flipped(bound: &BoundNumber) -> BoundNumber {
+fn with_flipped_inclusivity(bound: &BoundNumber) -> BoundNumber {
     BoundNumber::new(&bound.to_number(), !bound.is_inclusive())
 }
 

@@ -166,7 +166,7 @@ fn matching_elements<'a>(
                 == Verdict::Accepts
         })
     };
-    let admits = |value: &Value| {
+    let matches_entry = |value: &Value| {
         position.is_none_or(|position| accepted(position, value)) && accepted(&entry.schema, value)
     };
     let mut matching: Vec<Value> = Vec::with_capacity(count);
@@ -175,7 +175,7 @@ fn matching_elements<'a>(
         if matching.len() == count {
             return ControlFlow::Break(());
         }
-        if !matching.contains(&value) && admits(&value) {
+        if !matching.contains(&value) && matches_entry(&value) {
             matching.push(value);
         }
         attempts -= 1;
@@ -193,7 +193,7 @@ fn matching_elements<'a>(
             let Some(value) = next_to(&seed, step) else {
                 break;
             };
-            if !matching.contains(&value) && admits(&value) {
+            if !matching.contains(&value) && matches_entry(&value) {
                 matching.push(value);
             }
         }

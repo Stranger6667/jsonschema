@@ -59,8 +59,8 @@ pub(super) fn object<'a>(
     for key in &keys {
         // Where several entries apply to one key, the caller's check turns down a value that
         // satisfies only the one taken here.
-        let Some(value) =
-            governing(leaf, key, ctx).map_or(Some(Value::Null), |schema| walk.first(schema))
+        let Some(value) = first_schema_for_key(leaf, key, ctx)
+            .map_or(Some(Value::Null), |schema| walk.first(schema))
         else {
             return ControlFlow::Continue(());
         };
@@ -71,7 +71,7 @@ pub(super) fn object<'a>(
         // The first value of a key is one of several its schema offers, and the one the caller
         // wants may sit under another: each key takes its other values in turn.
         for key in &keys {
-            let Some(schema) = governing(leaf, key, ctx) else {
+            let Some(schema) = first_schema_for_key(leaf, key, ctx) else {
                 continue;
             };
             walk.each(schema, &mut |value| {
@@ -139,7 +139,7 @@ pub(super) fn object<'a>(
 
 /// The schema a key's value must satisfy: the entry declaring it, then a pattern entry it matches,
 /// then `additionalProperties`.
-fn governing<'a>(
+fn first_schema_for_key<'a>(
     leaf: &'a ObjectLeaf,
     key: &str,
     ctx: &CanonicalizationContext,
@@ -318,33 +318,33 @@ fn violating_entry<'a>(
         .find(usable)
         .or_else(|| named.into_iter().next())
         .or_else(rejected)?;
-    let governing = governing(leaf, &key, ctx);
+    let key_schema = first_schema_for_key(leaf, &key, ctx);
     let value = match violation {
         // The name breaks the rule, so the value only has to be one the leaf takes.
         ObjectViolation::NameFails(_) => {
-            governing.map_or(Some(Value::Null), |schema| walk.first(schema))?
+            key_schema.map_or(Some(Value::Null), |schema| walk.first(schema))?
         }
         ObjectViolation::UndeclaredValueFails { additional, .. } => {
-            failing_value(governing, additional, walk)?
+            failing_value(key_schema, additional, walk)?
         }
         ObjectViolation::PatternValueFails { schema, .. } => {
-            failing_value(governing, schema, walk)?
+            failing_value(key_schema, schema, walk)?
         }
     };
     Some((key, value))
 }
 
-/// A value `governing` takes and `rule` turns down: a candidate of the one that the other rejects,
-/// else a candidate of their difference where that difference is exact. An absent `governing`
+/// A value `key_schema` takes and `rule` turns down: a candidate of the one that the other rejects,
+/// else a candidate of their difference where that difference is exact. An absent `key_schema`
 /// takes every value.
 fn failing_value<'a>(
-    governing: Option<&'a Schema>,
+    key_schema: Option<&'a Schema>,
     rule: &Schema,
     walk: &Walk<'a, '_>,
 ) -> Option<Value> {
     let ctx = walk.ctx();
     let fails = |value: &Value| holds(ctx, || algebra::rejects_value(rule, value, ctx));
-    let found = match governing {
+    let found = match key_schema {
         Some(schema) => {
             let mut found = None;
             let _ = walk.each(
@@ -366,7 +366,7 @@ fn failing_value<'a>(
     let mut found = None;
     let _ = each_outside(
         rule,
-        governing.cloned(),
+        key_schema.cloned(),
         walk,
         &mut keep_accepted(&mut found, FAILING_VALUE_ATTEMPTS, fails),
     );

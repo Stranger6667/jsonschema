@@ -126,7 +126,7 @@ pub(crate) struct CanonicalJson(Arc<Value>);
 impl CanonicalJson {
     #[must_use]
     pub(crate) fn from_value(value: &Value) -> Self {
-        Self(Arc::new(normalized(value)))
+        Self(Arc::new(normalized_value(value)))
     }
 
     #[must_use]
@@ -177,13 +177,13 @@ impl Hash for CanonicalJson {
 }
 
 /// One form per JSON value: integer-valued numbers become integers everywhere in the tree.
-fn normalized(value: &Value) -> Value {
+fn normalized_value(value: &Value) -> Value {
     match value {
         Value::Number(number) => Value::Number(normalized_number(number)),
-        Value::Array(items) => Value::Array(items.iter().map(normalized).collect()),
+        Value::Array(items) => Value::Array(items.iter().map(normalized_value).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
-                .map(|(key, item)| (key.clone(), normalized(item)))
+                .map(|(key, item)| (key.clone(), normalized_value(item)))
                 .collect(),
         ),
         other @ (Value::Null | Value::Bool(_) | Value::String(_)) => other.clone(),
