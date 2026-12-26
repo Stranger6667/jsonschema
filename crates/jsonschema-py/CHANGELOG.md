@@ -112,6 +112,7 @@
 - Inlining a circular schema one extra time when references to it are written differently.
 - Running out of memory instead of returning an error when definitions refer to each other many times.
 - Inlining a schema from another draft without its `$schema`.
+- Giving output that fails to build when a Draft 4 schema refers to a `true` or `false` schema from a later draft.
 - Reading a subschema by the draft of the schema around it instead of its own `$schema`.
 - Overflowing the stack or hanging when definitions form a long chain of references.
 - Dropping `definitions` beside a Draft 4, 6 or 7 `$ref` when the referenced schema has its own.

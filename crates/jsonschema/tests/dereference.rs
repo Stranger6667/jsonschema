@@ -4776,6 +4776,67 @@ fn test_dereference_draft4_keyword_of_a_later_draft(
     assert_dereferences(schema, &documents, expected, valid, invalid);
 }
 
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "document.json#/definitions/any"}, "b": {"$ref": "document.json#/definitions/none"}}}),
+    &json!({"properties": {"a": {}, "b": {"not": {}}}}),
+    &json!({"a": 1}),
+    &json!({"b": 1});
+    "in_properties"
+)]
+#[test_case(
+    &json!({"items": [{"$ref": "document.json#/definitions/any"}, {"$ref": "document.json#/definitions/none"}]}),
+    &json!({"items": [{}, {"not": {}}]}),
+    &json!([1]),
+    &json!([1, 2]);
+    "in_an_array"
+)]
+#[test_case(
+    &json!({"items": {"$ref": "document.json#/definitions/none"}}),
+    &json!({"items": {"not": {}}}),
+    &json!([]),
+    &json!([1]);
+    "in_items"
+)]
+#[test_case(
+    &json!({"items": {"$schema": "http://json-schema.org/draft-07/schema#", "$ref": "document.json#/definitions/none"}}),
+    &json!({"items": {"not": {}}}),
+    &json!([]),
+    &json!([1]);
+    "behind_a_reference_of_a_later_draft"
+)]
+#[test_case(
+    &json!({"additionalProperties": {"$ref": "document.json#/definitions/none"}, "properties": {"a": {}}}),
+    &json!({"additionalProperties": false, "properties": {"a": {}}}),
+    &json!({"a": 1}),
+    &json!({"b": 1});
+    "in_additional_properties"
+)]
+fn test_dereference_boolean_schema_in_draft4(
+    schema: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let documents = json!({
+        "document.json": {
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "definitions": {"any": true, "none": false}
+        }
+    });
+    let draft4 = |schema: &Value| {
+        let mut schema = schema.clone();
+        schema["$schema"] = json!("http://json-schema.org/draft-04/schema#");
+        schema
+    };
+    assert_dereferences(
+        &draft4(schema),
+        &documents,
+        &draft4(expected),
+        valid,
+        invalid,
+    );
+}
+
 // `r.json` is below an unknown keyword, so it is found only through a reference that leads there
 #[test_case(
     &json!({
