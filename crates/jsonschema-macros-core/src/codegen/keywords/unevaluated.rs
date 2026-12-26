@@ -933,11 +933,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
     let applicator_vocab_enabled = ctx.supports_applicator_vocabulary();
     let node = E::node_param(None);
 
-    if applicator_vocab_enabled
-        && ctx
-            .keyword(schema, "additionalProperties")
-            .is_some_and(|additional| additional.as_bool() != Some(false))
-    {
+    if applicator_vocab_enabled && ctx.keyword(schema, "additionalProperties").is_some() {
         return quote! { true };
     }
 

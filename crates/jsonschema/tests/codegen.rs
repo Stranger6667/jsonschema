@@ -10902,6 +10902,8 @@ struct EvaluateUnevaluatedPropertiesSchema;
 struct EvaluateUnevaluatedPropertiesAllOf;
 #[jsonschema::validator(schema = r##"{"anyOf": [{"properties": {"a": {"type": "string"}}}, {"properties": {"b": true}}], "unevaluatedProperties": false}"##, draft = Draft202012)]
 struct EvaluateUnevaluatedPropertiesFailingBranch;
+#[jsonschema::validator(schema = r##"{"additionalProperties": false, "unevaluatedProperties": false}"##, draft = Draft202012)]
+struct EvaluateUnevaluatedBesideAdditionalPropertiesFalse;
 #[jsonschema::validator(schema = r##"{"$defs": {"x": {"properties": {"a": true}}}, "$ref": "#/$defs/x", "unevaluatedProperties": false}"##, draft = Draft202012)]
 struct EvaluateUnevaluatedPropertiesRef;
 #[jsonschema::validator(schema = r##"{"if": {"properties": {"a": {"const": 1}}}, "then": {"properties": {"b": true}}, "else": {"properties": {"c": true}}, "unevaluatedProperties": false}"##, draft = Draft202012)]
@@ -11297,6 +11299,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateUnevaluatedPropertiesFalse::evaluate, serde_json::json!({"properties": {"a": {}}, "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_false")]
 #[test_case(EvaluateUnevaluatedPropertiesSchema::evaluate, serde_json::json!({"properties": {"a": {}}, "unevaluatedProperties": {"type": "integer"}}), None, Draft::Draft202012 ; "unevaluated_properties_schema")]
 #[test_case(EvaluateUnevaluatedPropertiesAllOf::evaluate, serde_json::json!({"allOf": [{"properties": {"a": true}}], "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_all_of")]
+#[test_case(EvaluateUnevaluatedBesideAdditionalPropertiesFalse::evaluate, serde_json::json!({"additionalProperties": false, "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_beside_additional_properties_false")]
 #[test_case(EvaluateUnevaluatedPropertiesFailingBranch::evaluate, serde_json::json!({"anyOf": [{"properties": {"a": {"type": "string"}}}, {"properties": {"b": true}}], "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_failing_branch")]
 #[test_case(EvaluateUnevaluatedPropertiesRef::evaluate, serde_json::json!({"$defs": {"x": {"properties": {"a": true}}}, "$ref": "#/$defs/x", "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_ref")]
 #[test_case(EvaluateUnevaluatedPropertiesConditional::evaluate, serde_json::json!({"if": {"properties": {"a": {"const": 1}}}, "then": {"properties": {"b": true}}, "else": {"properties": {"c": true}}, "unevaluatedProperties": false}), None, Draft::Draft202012 ; "unevaluated_properties_conditional")]

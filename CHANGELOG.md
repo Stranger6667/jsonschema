@@ -146,6 +146,7 @@
 - Stack overflow in `Pyo3` and `Magnus` validators on an instance that contains itself.
 - Stack overflow or wrong results when the root schema or a `$ref` target has its own `$id`.
 - Wrong results from `unevaluatedProperties` and `unevaluatedItems` when a subschema beside them has another `$schema`.
+- Extra `unevaluatedProperties` error for properties that `additionalProperties: false` beside it rejects.
 - Applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
 - `evaluate` accepting values that a custom keyword with `/` or `~` in its name rejects.
 - `evaluate` accepting values that `is_valid` rejects when a regex match reaches the backtrack limit.
