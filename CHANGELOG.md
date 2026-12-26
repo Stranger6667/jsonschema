@@ -5,6 +5,7 @@
 ### Added
 
 - `Draft::id_of`, `Draft::anchor_location` and `Draft::anchor_locations` for reading the identifier of a schema and finding the subschemas that declare anchors.
+- `Draft::subresource_locations` for finding the direct subschemas of a schema with their JSON Pointers.
 - `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
 - `formats` module with the built-in `format` checks, for registering one with `ValidationOptions::with_format` in a draft that does not define the format.
 - `CanonicalizeOptions::with_custom_format` and `CanonicalizeOptions::with_custom_number_format` for naming the formats that a validator reads with custom checks.
