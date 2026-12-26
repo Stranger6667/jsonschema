@@ -130,7 +130,7 @@ jsonschema-cli validate -i tsconfig.json
 
 ## `jsonschema-cli bundle` — embed external resources
 
-Embeds all `$ref` targets into a draft-appropriate container:
+Embeds all external `$ref` and `$dynamicRef` targets into a draft-appropriate container:
 - `definitions` for Draft 4/6/7
 - `$defs` for Draft 2019-09/2020-12
 - For mixed-draft bundles, embedded resources may include both `id` and `$id` for interoperability, and have a `$schema` that names their draft.

@@ -691,7 +691,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
 
     /// Bundle a JSON Schema into a Compound Schema Document.
     ///
-    /// All externally-referenced schemas reachable via `$ref` are embedded in a
+    /// All externally-referenced schemas reachable via `$ref` or `$dynamicRef` are embedded in a
     /// draft-appropriate container (`definitions` for Draft 4/6/7, `$defs` for
     /// Draft 2019-09/2020-12). The bundled document validates identically.
     /// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`:
@@ -707,7 +707,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,
+    /// Returns an error if the meta-schema or an external reference cannot be resolved,
     /// or if the bundle would embed an Open API document, which is not a schema.
     ///
     /// # Panics
@@ -969,7 +969,7 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::AsyncRetrieve>, F> {
     ///
     /// # Errors
     ///
-    /// Returns an error if the meta-schema, a referenced resource or a `$ref` cannot be resolved,
+    /// Returns an error if the meta-schema or an external reference cannot be resolved,
     /// or if the bundle would embed an Open API document, which is not a schema.
     pub async fn bundle(&self, schema: &Value) -> Result<Value, referencing::Error> {
         crate::bundler::bundle_with_options_async(self, schema).await

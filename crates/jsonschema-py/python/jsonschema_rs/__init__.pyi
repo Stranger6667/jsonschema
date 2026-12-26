@@ -865,7 +865,7 @@ def bundle(
 ) -> _SchemaT:
     """Bundle a JSON Schema into a Compound Schema Document.
 
-    All externally-referenced schemas reachable via $ref are embedded in a
+    All externally-referenced schemas reachable via $ref or $dynamicRef are embedded in a
     draft-appropriate container (definitions for Draft 4/6/7, $defs for
     Draft 2019-09/2020-12).
     A $ref stays as written, except one that names a resource by a URI other than its $id:
@@ -876,7 +876,7 @@ def bundle(
     The custom meta-schemas that schemas in the bundle name in $schema are embedded too.
 
     :raises ReferencingError: if a referenced document cannot be retrieved.
-    :raises ValueError: for any other `$ref` that cannot be resolved.
+    :raises ValueError: for any other external reference that cannot be resolved.
     """
     ...
 

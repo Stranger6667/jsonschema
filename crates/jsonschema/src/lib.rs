@@ -1517,7 +1517,7 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
     options().build_map(schema)
 }
 
-/// Embed all external `$ref` targets into a draft-appropriate container,
+/// Embed all external `$ref` and `$dynamicRef` targets into a draft-appropriate container,
 /// producing a Compound Schema Document that validates identically to the original.
 /// Draft 4/6/7 use `definitions`; Draft 2019-09/2020-12 use `$defs`.
 /// A `$ref` stays as written, except one that names a resource by a URI other than its `$id`: it
@@ -1529,15 +1529,12 @@ pub fn validator_map_for(schema: &Value) -> Result<ValidatorMap, ValidationError
 /// The root gets the base URI in the options as its `$id` when a reference needs it to resolve.
 /// The custom meta-schemas that schemas in the bundle name in `$schema` are embedded too.
 ///
-/// **Limitation:** only `$ref` is followed; `$dynamicRef` and `$recursiveRef` targets are not
-/// embedded.
-///
 /// For custom resources or retrievers, use [`options()`] and call `.bundle()`.
 ///
 /// # Errors
 ///
 /// Returns an error if the meta-schema named in `$schema`, an `$id` against its base URI, or
-/// a `$ref` cannot be resolved.
+/// an external reference cannot be resolved.
 ///
 /// # Panics
 ///
@@ -1597,7 +1594,7 @@ pub fn dereference(schema: &Value) -> Result<Value, ReferencingError> {
 /// # Errors
 ///
 /// Returns an error if the meta-schema named in `$schema`, an `$id` against its base URI, or
-/// a `$ref` cannot be resolved.
+/// an external reference cannot be resolved.
 #[cfg(feature = "resolve-async")]
 pub async fn async_bundle(schema: &Value) -> Result<Value, ReferencingError> {
     async_options().bundle(schema).await

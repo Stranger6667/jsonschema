@@ -804,8 +804,6 @@ impl CanonicalizationContext {
         compiled
     }
 
-    /// How long a string matching `pattern` is, or `None` where no lengths are derived. Derived
-    /// once per run and cached.
     /// Whether every string holds a match of `pattern`.
     pub(crate) fn pattern_matches_every_string(&self, pattern: &str) -> bool {
         pattern.is_empty()
@@ -813,6 +811,8 @@ impl CanonicalizationContext {
                 .is_some_and(|translated| jsonschema_regex::matches_every_string(&translated))
     }
 
+    /// How long a string matching `pattern` is, or `None` where no lengths are derived. Derived
+    /// once per run and cached.
     pub(crate) fn pattern_lengths(&self, pattern: &Arc<str>) -> Option<SearchLengths> {
         if let Some(cached) = self.pattern_lengths.borrow().get(pattern) {
             return *cached;

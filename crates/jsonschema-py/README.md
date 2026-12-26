@@ -406,7 +406,7 @@ except ValidationError as exc:
 
 ## Schema Bundling and Dereferencing
 
-Produce a Compound Schema Document ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)) by embedding all external `$ref` targets into a draft-appropriate container. The bundle accepts the same values as the original.
+Produce a Compound Schema Document ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)) by embedding all external `$ref` and `$dynamicRef` targets into a draft-appropriate container. The bundle accepts the same values as the original.
 
 ```python
 import jsonschema_rs

@@ -486,7 +486,7 @@ Each keyword is read by itself, with only the keywords it depends on, such as `i
 
 ## Schema Bundling and Dereferencing
 
-Produce a Compound Schema Document ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)) by embedding all external `$ref` targets into a draft-appropriate container. The bundle accepts the same values as the original.
+Produce a Compound Schema Document ([Appendix B](https://json-schema.org/draft/2020-12/json-schema-core#appendix-B)) by embedding all external `$ref` and `$dynamicRef` targets into a draft-appropriate container. The bundle accepts the same values as the original.
 
 ```ruby
 address_schema = {
