@@ -215,16 +215,8 @@ fn merge_defs(
 
             // Draft 2019-09 and later treat `definitions` and `$defs` as schema containers, so an
             // existing one of either takes the entries; in Drafts 4-7 `$defs` holds no subschemas.
-            if matches!(
-                root_draft,
-                Draft::Draft201909 | Draft::Draft202012 | Draft::Unknown
-            ) {
-                let alternate = if container_keyword == "$defs" {
-                    "definitions"
-                } else {
-                    "$defs"
-                };
-                if let Some(Value::Object(existing)) = obj.get_mut(alternate) {
+            if container_keyword == "$defs" {
+                if let Some(Value::Object(existing)) = obj.get_mut("definitions") {
                     merge_entries(existing, defs, root_draft, &resolver)?;
                     return Ok(root);
                 }

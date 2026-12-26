@@ -133,12 +133,6 @@ impl<F: Json> Clone for PendingSchemaNode<F> {
     }
 }
 
-impl<F: Json> fmt::Debug for PendingSchemaNode<F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PendingSchemaNode").finish_non_exhaustive()
-    }
-}
-
 enum PendingTarget<F: Json> {
     /// Owns a target no `$ref` cycle passes through.
     Strong(SchemaNode<F>),
