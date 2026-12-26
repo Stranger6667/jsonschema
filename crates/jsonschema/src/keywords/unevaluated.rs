@@ -91,7 +91,7 @@ impl<V> Clone for ReferenceTarget<V> {
 impl<V> ReferenceTarget<V> {
     pub(crate) fn get(&self) -> TargetValidators<'_, V> {
         match self {
-            ReferenceTarget::Owned(cell) => TargetValidators::Borrowed(initialized(cell)),
+            ReferenceTarget::Owned(cell) => TargetValidators::Borrowed(expect_initialized(cell)),
             ReferenceTarget::Cycle(cell) => TargetValidators::Upgraded(
                 cell.upgrade()
                     .expect("a schema outlives the references back into it"),
@@ -119,13 +119,13 @@ impl<V> Deref for TargetValidators<'_, V> {
     fn deref(&self) -> &V {
         match self {
             TargetValidators::Borrowed(validators) => validators,
-            TargetValidators::Upgraded(cell) => initialized(cell),
+            TargetValidators::Upgraded(cell) => expect_initialized(cell),
         }
     }
 }
 
 /// Every cell is initialized before compilation returns, so validation never sees an empty one.
-pub(crate) fn initialized<V>(cell: &OnceLock<V>) -> &V {
+pub(crate) fn expect_initialized<V>(cell: &OnceLock<V>) -> &V {
     cell.get()
         .expect("pending node is initialized before validation")
 }

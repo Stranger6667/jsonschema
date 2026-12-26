@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     ref_,
-    unevaluated::{self, initialized, Checked, Marking, ReferenceTarget},
+    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget},
     CompilationResult,
 };
 
@@ -374,7 +374,7 @@ fn compile_items_validators<'a, F: Json>(
     ctx.compile_deferred_items_targets(deferred)?;
     // References back into this schema hold the cell weakly, so the copy keeps it for them
     if Arc::weak_count(&pending) > 0 {
-        let mut validators = initialized(&pending).clone();
+        let mut validators = expect_initialized(&pending).clone();
         validators.referenced = Some(pending);
         return Ok(validators);
     }

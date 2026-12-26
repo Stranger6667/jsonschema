@@ -163,7 +163,7 @@ impl KeyHead {
     }
 
     #[inline]
-    fn fold(self) -> u64 {
+    fn to_u64(self) -> u64 {
         self.first ^ self.last.rotate_left(32) ^ self.len as u64
     }
 }
@@ -259,8 +259,8 @@ const SEEDS: [u64; 4] = [
 // The shift keeps only slot-index bits.
 #[allow(clippy::cast_possible_truncation)]
 #[inline]
-fn slot(fold: u64, seed: u64, shift: u32) -> usize {
-    (fold.wrapping_mul(seed) >> shift) as usize
+fn slot(packed_head: u64, seed: u64, shift: u32) -> usize {
+    (packed_head.wrapping_mul(seed) >> shift) as usize
 }
 
 impl<T> NameBuckets<T> {
@@ -268,30 +268,30 @@ impl<T> NameBuckets<T> {
         let bits = names.len().next_power_of_two().trailing_zeros() + 1;
         let shift = 64 - bits;
         let slots = 1_usize << bits;
-        let folds: Vec<u64> = names.iter().map(|(name, _)| name.head.fold()).collect();
+        let packed_heads: Vec<u64> = names.iter().map(|(name, _)| name.head.to_u64()).collect();
         let mut sizes = vec![0_u32; slots];
         let (mut seed, mut fewest) = (SEEDS[0], usize::MAX);
         for candidate in SEEDS {
             sizes.fill(0);
             // Sum of squared bucket sizes.
             let mut compares = 0;
-            for &fold in &folds {
-                let size = &mut sizes[slot(fold, candidate, shift)];
+            for &packed_head in &packed_heads {
+                let size = &mut sizes[slot(packed_head, candidate, shift)];
                 compares += 2 * *size as usize + 1;
                 *size += 1;
             }
             if compares < fewest {
                 (seed, fewest) = (candidate, compares);
-                if compares == folds.len() {
+                if compares == packed_heads.len() {
                     break;
                 }
             }
         }
         let mut entries = names;
-        entries.sort_by_cached_key(|(name, _)| slot(name.head.fold(), seed, shift));
+        entries.sort_by_cached_key(|(name, _)| slot(name.head.to_u64(), seed, shift));
         let mut starts = vec![0_u32; slots + 1];
-        for &fold in &folds {
-            starts[slot(fold, seed, shift) + 1] += 1;
+        for &packed_head in &packed_heads {
+            starts[slot(packed_head, seed, shift) + 1] += 1;
         }
         for index in 1..=slots {
             starts[index] += starts[index - 1];
@@ -307,7 +307,7 @@ impl<T> NameBuckets<T> {
     #[inline]
     pub(crate) fn find(&self, key: &str) -> Option<&(PropertyName, T)> {
         let head = KeyHead::of(key);
-        let slot = slot(head.fold(), self.seed, self.shift);
+        let slot = slot(head.to_u64(), self.seed, self.shift);
         let bucket = self.starts[slot] as usize..self.starts[slot + 1] as usize;
         self.entries[bucket]
             .iter()
@@ -317,7 +317,7 @@ impl<T> NameBuckets<T> {
     #[inline]
     pub(crate) fn find_index(&self, key: &str) -> Option<usize> {
         let head = KeyHead::of(key);
-        let slot = slot(head.fold(), self.seed, self.shift);
+        let slot = slot(head.to_u64(), self.seed, self.shift);
         let start = self.starts[slot] as usize;
         self.entries[start..self.starts[slot + 1] as usize]
             .iter()
