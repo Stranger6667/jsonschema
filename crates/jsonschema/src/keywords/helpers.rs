@@ -151,6 +151,11 @@ impl SchemaSite {
         }
     }
 
+    /// The resource that the position is in.
+    pub(crate) fn base(&self) -> Option<&DeferredAbsoluteLocation> {
+        self.base.as_ref()
+    }
+
     pub(crate) fn absolute_location(&self) -> Option<&Arc<Uri<String>>> {
         self.absolute_location
             .get_or_init(|| self.base.as_ref().map(|base| base.resolve(&self.location)))

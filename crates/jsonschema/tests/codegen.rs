@@ -9989,6 +9989,8 @@ macro_rules! unfinished_match_location {
             let locations = |error: jsonschema::ValidationError<'_>| {
                 (
                     error.schema_path().to_string(),
+                    error.evaluation_path().to_string(),
+                    error.absolute_keyword_location().map(ToString::to_string),
                     error.instance_path().to_string(),
                     error.instance().clone().into_owned(),
                     error.to_string(),
@@ -9997,6 +9999,10 @@ macro_rules! unfinished_match_location {
             assert_eq!(
                 <$validator>::validate(&instance).map_err(locations),
                 runtime.validate(&instance).map_err(locations)
+            );
+            assert_eq!(
+                serde_json::json!(<$validator>::evaluate(&instance).list()),
+                serde_json::json!(runtime.evaluate(&instance).list())
             );
         }
     };
@@ -10030,6 +10036,20 @@ unfinished_match_location!(
     }
 )]
 struct UnfinishedCostlyItemsValidator;
+
+#[test]
+fn test_evaluate_after_an_unfinished_match_matches_runtime() {
+    let runtime = jsonschema::options()
+        .with_pattern_options(jsonschema::PatternOptions::fancy_regex().backtrack_limit(1))
+        .build(&serde_json::json!({"properties":{"x":{"pattern":"(?<=ab)c"}}}))
+        .expect("valid schema");
+    for instance in [serde_json::json!({"x":"abc"}), serde_json::json!({"x":1})] {
+        assert_eq!(
+            serde_json::json!(UnfinishedNestedPatternValidator::evaluate(&instance).list()),
+            serde_json::json!(runtime.evaluate(&instance).list())
+        );
+    }
+}
 
 // Matching each costly string again in every run hits the backtrack limit once per run.
 #[test]
@@ -10090,6 +10110,124 @@ unfinished_match_location!(
     UnfinishedNestedUnevaluatedPropertiesValidator,
     r#"{"properties":{"o":{"patternProperties":{"(?<=ab)c":true},"unevaluatedProperties":false}}}"#,
     serde_json::json!({"o":{"abc":1}})
+);
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","$defs":{"s":{"not":{"pattern":"(?<=ab)c"}}},"properties":{"x":{"$ref":"#/$defs/s"}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedNotBehindReferenceValidator;
+
+#[jsonschema::validator(
+    schema = r#"{"$id":"https://example.com/root","items":{"contains":{"pattern":"(?<=ab)c"}}}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedContainsValidator;
+
+#[jsonschema::validator(
+    schema = r#"{"$id":"https://example.com/root","properties":{"x":{"anyOf":[{"type":"integer"},{"pattern":"(?<=ab)c"}]}}}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedAnyOfValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","$defs":{"s":{"if":{"pattern":"(?<=ab)c"},"then":{"maxLength":1}}},"items":{"$ref":"#/$defs/s"}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedIfValidator;
+
+#[jsonschema::validator(
+    schema = r#"{"$id":"https://example.com/root","items":{"propertyNames":{"pattern":"(?<=ab)c"}}}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedPropertyNamesValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","$defs":{"t":{"patternProperties":{"(?<=ab)c":true}}},"properties":{"q":{"$ref":"#/$defs/t","unevaluatedProperties":false}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedUnevaluatedThroughReferenceValidator;
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","items":{"$ref":"nested"},"$defs":{"a":{"$id":"nested","items":{"$ref":"#/$defs/b"},"$defs":{"b":{"pattern":"(?<=ab)c"}}}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedEmbeddedResourceValidator;
+
+unfinished_match_location!(
+    test_unfinished_match_location_not_behind_reference,
+    UnfinishedNotBehindReferenceValidator,
+    r##"{"$id":"https://example.com/root","$defs":{"s":{"not":{"pattern":"(?<=ab)c"}}},"properties":{"x":{"$ref":"#/$defs/s"}}}"##,
+    serde_json::json!({"x":"abc"})
+);
+unfinished_match_location!(
+    test_unfinished_match_location_contains,
+    UnfinishedContainsValidator,
+    r#"{"$id":"https://example.com/root","items":{"contains":{"pattern":"(?<=ab)c"}}}"#,
+    serde_json::json!([["abc"]])
+);
+unfinished_match_location!(
+    test_unfinished_match_location_any_of,
+    UnfinishedAnyOfValidator,
+    r#"{"$id":"https://example.com/root","properties":{"x":{"anyOf":[{"type":"integer"},{"pattern":"(?<=ab)c"}]}}}"#,
+    serde_json::json!({"x":"abc"})
+);
+unfinished_match_location!(
+    test_unfinished_match_location_if,
+    UnfinishedIfValidator,
+    r##"{"$id":"https://example.com/root","$defs":{"s":{"if":{"pattern":"(?<=ab)c"},"then":{"maxLength":1}}},"items":{"$ref":"#/$defs/s"}}"##,
+    serde_json::json!(["abc"])
+);
+unfinished_match_location!(
+    test_unfinished_match_location_property_names,
+    UnfinishedPropertyNamesValidator,
+    r#"{"$id":"https://example.com/root","items":{"propertyNames":{"pattern":"(?<=ab)c"}}}"#,
+    serde_json::json!([{"abc":1}])
+);
+unfinished_match_location!(
+    test_unfinished_match_location_unevaluated_properties_through_reference,
+    UnfinishedUnevaluatedThroughReferenceValidator,
+    r##"{"$id":"https://example.com/root","$defs":{"t":{"patternProperties":{"(?<=ab)c":true}}},"properties":{"q":{"$ref":"#/$defs/t","unevaluatedProperties":false}}}"##,
+    serde_json::json!({"q":{"abc":1}})
+);
+unfinished_match_location!(
+    test_unfinished_match_location_embedded_resource,
+    UnfinishedEmbeddedResourceValidator,
+    r##"{"$id":"https://example.com/root","items":{"$ref":"nested"},"$defs":{"a":{"$id":"nested","items":{"$ref":"#/$defs/b"},"$defs":{"b":{"pattern":"(?<=ab)c"}}}}}"##,
+    serde_json::json!([["abc"]])
+);
+unfinished_match_location!(
+    test_unfinished_match_location_shared_error,
+    UnfinishedSharedErrorValidator,
+    r#"{"pattern":"(?<=ab)c","maxLength":1}"#,
+    serde_json::json!("abc")
+);
+unfinished_match_location!(
+    test_unfinished_match_location_valid_under_every_outcome,
+    UnfinishedAnyOfAcceptingValidator,
+    r#"{"anyOf":[{"pattern":"(?<=ab)c"},{"type":"string"}]}"#,
+    serde_json::json!("abc")
 );
 
 #[jsonschema::validator(

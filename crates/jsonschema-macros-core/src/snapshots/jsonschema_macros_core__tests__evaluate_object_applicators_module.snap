@@ -228,6 +228,7 @@ mod __validator_impl {
         }
         __unfinished::validate(
             || ::core::convert::Into::into(instance),
+            None,
             errors,
             instance,
         )
@@ -243,11 +244,12 @@ mod __validator_impl {
         }
         __unfinished::collect_errors(
             || ::core::convert::Into::into(instance),
+            None,
             errors,
             instance,
         )
     }
-    pub(super) fn evaluate(instance: &__Value) -> jsonschema::Evaluation {
+    fn evaluate_once(instance: &__Value) -> jsonschema::Evaluation {
         fn __matches_0(name: &str) -> bool {
             { __jsonschema_regex_0(name, "/patternProperties/[0-9]$", None) }
         }
@@ -529,6 +531,19 @@ mod __validator_impl {
             __eval::InstancePosition::ROOT,
         );
         __e.finish(__root)
+    }
+    pub(super) fn evaluate(instance: &__Value) -> jsonschema::Evaluation {
+        let evaluation = evaluate_once(instance);
+        if !__unfinished::reached_unfinished_match() {
+            return evaluation;
+        }
+        __unfinished::evaluate(
+            || ::core::convert::Into::into(instance),
+            None,
+            evaluate_once,
+            errors,
+            instance,
+        )
     }
     pub(super) fn entry_is_valid(instance: &__Value) -> bool {
         run_is_valid(instance)

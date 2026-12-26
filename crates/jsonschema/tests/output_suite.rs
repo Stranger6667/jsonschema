@@ -4,9 +4,9 @@ use jsonschema::{
     paths::Location, validator_for, Draft, Evaluation, Keyword, PatternOptions, Registry,
     RegistryBuilder, Retrieve, Uri, ValidationError, Validator,
 };
-use locations::{Problem, ProblemKind};
+use locations::Problem;
 use serde_json::{json, Map, Value};
-use std::{collections::BTreeSet, sync::OnceLock};
+use std::sync::OnceLock;
 use test_case::test_case;
 use testsuite::{output_suite, EvaluateOutputs, OutputRemote, OutputTest, BASE_URI};
 
@@ -144,47 +144,46 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
         .expect("Valid schema")
 }
 
-#[test_case("https://example.com/base.json", &json!({"$id": "https://example.com/other/id.json", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}), &json!(1), &[]; "base URI unlike the identifier")]
-#[test_case(BASE_URI, &json!({"$ref": "nested", "$defs": {"a b": {"$id": "nested", "properties": {"a%b/c~d": {"type": "string"}}}}}), &json!({"a%b/c~d": 1}), &[]; "encoded name below an identifier")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"rejectsAll": true}}}), &json!(1), &[]; "custom keyword through a reference")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a/properties/x", "properties": {"x": {"properties": {"y": {"$ref": "#/$defs/s"}}}}}, "s": {"type": "string"}}}), &json!({"y": 1, "x": {"y": 1}}), &[]; "subschema in place and through a reference")]
-#[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1), &[]; "resource without an absolute location")]
-#[test_case(BASE_URI, &json!({"properties": {"x": {"$id": "json-schema:///inner", "items": false, "allOf": [{"minItems": 2}]}}}), &json!({"x": [1]}), &[]; "keywords without an absolute location")]
-#[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!([1]), &[]; "no match beside max contains")]
-#[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), &[]; "too few matches")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"contains": {"type": "string"}, "maxContains": 1}}}), &json!(["a", "b"]), &[]; "too many matches through a reference")]
-#[test_case(BASE_URI, &json!({"propertyNames": false}), &json!({"a": 1, "b": 2}), &[]; "false property names")]
-#[test_case(BASE_URI, &json!({"propertyNames": {"$ref": "#/$defs/s"}, "$defs": {"s": {"pattern": "^a"}}}), &json!({"b": 1}), &[]; "property names through a reference")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": true}}}), &json!(1), &[]; "boolean exclusive minimum")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "maximum": 1, "exclusiveMaximum": true}}}), &json!(2), &[]; "above boolean exclusive maximum")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64", "contentMediaType": "application/json"}}}), &json!("!!!"), &[]; "content encoding beside media type")]
-#[test_case(BASE_URI, &json!({"properties": {"+1": {"properties": {"01": {"type": "string"}}}}}), &json!({"+1": {"01": 1}}), &[]; "names with a leading zero or plus")]
-#[test_case(BASE_URI, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}), &[]; "number as name")]
-#[test_case(BASE_URI, &json!({"properties": {"0": {"prefixItems": [{"properties": {"007": {"type": "string"}}}]}}}), &json!({"0": [{"007": 1}]}), &[]; "numbers as names and indices")]
-#[test_case(BASE_URI, &json!({"properties": {"1": {"$ref": "#/$defs/200"}}, "$defs": {"200": {"items": {"$ref": "#/$defs/leaf/properties/0"}}, "leaf": {"properties": {"0": {"type": "string"}}}}}), &json!({"1": [1]}), &[]; "references to numbers as names")]
-#[test_case(BASE_URI, &json!({"$ref": "nested#/properties/0", "$defs": {"200": {"$id": "nested", "properties": {"0": {"properties": {"1": {"type": "string"}}}}}}}), &json!({"1": 1}), &[]; "numbers as names in an embedded resource")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a~", "$defs": {"a~": {"properties": {"1": {"type": "string"}}}}}), &json!({"1": 1}), &[]; "reference with a lone tilde")]
-#[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1), &[]; "long reference chain into an embedded resource")]
-#[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "unfinished match")]
-#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"additionalProperties": true, "properties": {"x": {}}, "patternProperties": {"^y": {}}, "required": ["w"]}}}), &json!({"x": 1, "y": 1, "z": 1}), &[]; "additional properties true through a reference")]
-#[test_case(BASE_URI, &json!({"items": true, "prefixItems": [{}], "minItems": 3}), &json!([1, 2]), &[]; "items true")]
-#[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under not")]
-#[test_case(BASE_URI, &json!({"contains": {"pattern": "(?<=ab)c"}}), &json!(["abc"]), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation, ProblemKind::WrongInstance]; "unfinished match under contains")]
-#[test_case(BASE_URI, &json!({"type": "string", "properties": {"a": {}}, "unevaluatedProperties": true}), &json!({"a": 1, "b": 2}), &[]; "true under unevaluated properties")]
-#[test_case(BASE_URI, &json!({"type": "string", "prefixItems": [{}], "unevaluatedItems": true}), &json!([1, 2]), &[]; "true under unevaluated items")]
-#[test_case(BASE_URI, &json!({"type": "string", "if": {"title": "T"}}), &json!(1), &[]; "if without then and else")]
-fn location_problems_outside_the_suite(
-    base_uri: &str,
-    schema: &Value,
-    instance: &Value,
-    expected: &[ProblemKind],
-) {
+#[test_case("https://example.com/base.json", &json!({"$id": "https://example.com/other/id.json", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}), &json!(1); "base URI unlike the identifier")]
+#[test_case(BASE_URI, &json!({"$ref": "nested", "$defs": {"a b": {"$id": "nested", "properties": {"a%b/c~d": {"type": "string"}}}}}), &json!({"a%b/c~d": 1}); "encoded name below an identifier")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"rejectsAll": true}}}), &json!(1); "custom keyword through a reference")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a/properties/x", "properties": {"x": {"properties": {"y": {"$ref": "#/$defs/s"}}}}}, "s": {"type": "string"}}}), &json!({"y": 1, "x": {"y": 1}}); "subschema in place and through a reference")]
+#[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1); "resource without an absolute location")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"$id": "json-schema:///inner", "items": false, "allOf": [{"minItems": 2}]}}}), &json!({"x": [1]}); "keywords without an absolute location")]
+#[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!([1]); "no match beside max contains")]
+#[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]); "too few matches")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"contains": {"type": "string"}, "maxContains": 1}}}), &json!(["a", "b"]); "too many matches through a reference")]
+#[test_case(BASE_URI, &json!({"propertyNames": false}), &json!({"a": 1, "b": 2}); "false property names")]
+#[test_case(BASE_URI, &json!({"propertyNames": {"$ref": "#/$defs/s"}, "$defs": {"s": {"pattern": "^a"}}}), &json!({"b": 1}); "property names through a reference")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": true}}}), &json!(1); "boolean exclusive minimum")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "maximum": 1, "exclusiveMaximum": true}}}), &json!(2); "above boolean exclusive maximum")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-07/schema#", "contentEncoding": "base64", "contentMediaType": "application/json"}}}), &json!("!!!"); "content encoding beside media type")]
+#[test_case(BASE_URI, &json!({"properties": {"+1": {"properties": {"01": {"type": "string"}}}}}), &json!({"+1": {"01": 1}}); "names with a leading zero or plus")]
+#[test_case(BASE_URI, &json!({"properties": {"200": {"type": "string"}}}), &json!({"200": 1}); "number as name")]
+#[test_case(BASE_URI, &json!({"properties": {"0": {"prefixItems": [{"properties": {"007": {"type": "string"}}}]}}}), &json!({"0": [{"007": 1}]}); "numbers as names and indices")]
+#[test_case(BASE_URI, &json!({"properties": {"1": {"$ref": "#/$defs/200"}}, "$defs": {"200": {"items": {"$ref": "#/$defs/leaf/properties/0"}}, "leaf": {"properties": {"0": {"type": "string"}}}}}), &json!({"1": [1]}); "references to numbers as names")]
+#[test_case(BASE_URI, &json!({"$ref": "nested#/properties/0", "$defs": {"200": {"$id": "nested", "properties": {"0": {"properties": {"1": {"type": "string"}}}}}}}), &json!({"1": 1}); "numbers as names in an embedded resource")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a~", "$defs": {"a~": {"properties": {"1": {"type": "string"}}}}}), &json!({"1": 1}); "reference with a lone tilde")]
+#[test_case(BASE_URI, &chain_into_embedded_resource(), &json!(1); "long reference chain into an embedded resource")]
+#[test_case(BASE_URI, &json!({"pattern": "(?<=ab)c"}), &json!("abc"); "unfinished match")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"additionalProperties": true, "properties": {"x": {}}, "patternProperties": {"^y": {}}, "required": ["w"]}}}), &json!({"x": 1, "y": 1, "z": 1}); "additional properties true through a reference")]
+#[test_case(BASE_URI, &json!({"items": true, "prefixItems": [{}], "minItems": 3}), &json!([1, 2]); "items true")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"not": {"pattern": "(?<=ab)c"}}}}), &json!({"x": "abc"}); "unfinished match under not")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"anyOf": [{"type": "integer"}, {"pattern": "(?<=ab)c"}]}}}), &json!({"x": "abc"}); "unfinished match under any of")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"if": {"pattern": "(?<=ab)c"}, "then": {"maxLength": 1}}}}), &json!({"x": "abc"}); "unfinished match under if")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"propertyNames": {"pattern": "(?<=ab)c"}}}}), &json!({"x": {"abc": 1}}); "unfinished match under property names")]
+#[test_case(BASE_URI, &json!({"items": {"$ref": "nested"}, "$defs": {"a": {"$id": "nested", "not": {"$ref": "#/$defs/b"}, "$defs": {"b": {"pattern": "(?<=ab)c"}}}}}), &json!(["abc"]); "unfinished match in an embedded resource")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"$ref": "nested", "unevaluatedProperties": false}}, "$defs": {"a": {"$id": "nested", "patternProperties": {"(?<=ab)c": true}}}}), &json!({"x": {"abc": 1}}); "unfinished match in another resource than unevaluated properties")]
+#[test_case(BASE_URI, &json!({"contains": {"pattern": "(?<=ab)c"}}), &json!(["abc"]); "unfinished match under contains")]
+#[test_case(BASE_URI, &json!({"type": "string", "properties": {"a": {}}, "unevaluatedProperties": true}), &json!({"a": 1, "b": 2}); "true under unevaluated properties")]
+#[test_case(BASE_URI, &json!({"type": "string", "prefixItems": [{}], "unevaluatedItems": true}), &json!([1, 2]); "true under unevaluated items")]
+#[test_case(BASE_URI, &json!({"type": "string", "if": {"title": "T"}}), &json!(1); "if without then and else")]
+fn location_problems_outside_the_suite(base_uri: &str, schema: &Value, instance: &Value) {
     let draft = Draft::Draft202012;
     let validator = located_validator(draft, base_uri, schema);
     assert!(validator.validate(instance).is_err());
     let problems = location_problems(draft, schema, instance, &validator);
-    let kinds: BTreeSet<_> = problems.iter().map(|problem| problem.kind).collect();
-    assert_eq!(kinds, expected.iter().copied().collect());
+    assert_eq!(locations::one_per_line(&problems), "");
 }
 
 /// Nine references, the last one to a place inside a resource that is embedded in the schema.

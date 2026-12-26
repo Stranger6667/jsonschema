@@ -534,6 +534,11 @@ impl<'a> ValidationError<'a> {
         self.repr.absolute_keyword_location.uri().map(Arc::as_ref)
     }
 
+    /// [`Self::absolute_keyword_location`], shared.
+    pub(crate) fn absolute_keyword_location_uri(&self) -> Option<&Arc<Uri<String>>> {
+        self.repr.absolute_keyword_location.uri()
+    }
+
     /// Locates the error at `uri`, or under the default base for `None`, unless a node closer to
     /// the failing keyword located it already: an enclosing node's keyword is another one.
     #[inline]
@@ -636,6 +641,32 @@ impl<'a> ValidationError<'a> {
                     AbsoluteKeywordLocation::Uri(Arc::clone(uri))
                 });
         }
+    }
+
+    /// This error of the whole instance at the keyword and the instance path of `site`.
+    pub(crate) fn moved_to(mut self, site: ValidationError<'static>) -> Self {
+        let site = *site.repr;
+        let path = site.instance_path.as_str();
+        self.repr.instance = LazyInstance::Ready(match self.repr.instance.into_cow() {
+            Cow::Borrowed(root) => root
+                .pointer(path)
+                .map_or(Cow::Borrowed(root), Cow::Borrowed),
+            Cow::Owned(mut root) => {
+                Cow::Owned(root.pointer_mut(path).map(Value::take).unwrap_or(root))
+            }
+        });
+        self.repr.instance_path = site.instance_path;
+        self.repr.schema_path = site.schema_path;
+        self.repr.tracker = site.tracker;
+        self.repr.absolute_keyword_location = site.absolute_keyword_location;
+        self
+    }
+
+    /// Reports that the regex engine stopped with `error` instead, at the same places.
+    pub(crate) fn into_unfinished_match(mut self, error: fancy_regex::Error) -> Self {
+        self.repr.kind = ValidationErrorKind::BacktrackLimitExceeded { error };
+        self.repr.source = None;
+        self
     }
 
     /// Decomposes the error into its owned parts.
@@ -763,21 +794,6 @@ impl<'a> ValidationError<'a> {
         Self::borrowed(
             instance,
             ValidationErrorKind::AnyOf { context },
-            instance_path,
-            schema_path,
-            tracker,
-        )
-    }
-    pub(crate) fn backtrack_limit(
-        schema_path: Location,
-        tracker: impl Into<LazyEvaluationPath>,
-        instance_path: Location,
-        instance: LazyInstance<'a>,
-        error: fancy_regex::Error,
-    ) -> ValidationError<'a> {
-        Self::borrowed(
-            instance,
-            ValidationErrorKind::BacktrackLimitExceeded { error },
             instance_path,
             schema_path,
             tracker,

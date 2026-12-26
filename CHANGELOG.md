@@ -134,6 +134,7 @@
 - Names rejected by `propertyNames` left unmasked in the messages of masked errors.
 - Absolute keyword location and `evaluate` output of errors naming a place that does not exist when a long chain of `$ref` leads into a subschema with its own `$id`.
 - Absolute keyword location and `evaluate` output of errors from a Draft 4 boolean `exclusiveMinimum` or `exclusiveMaximum` naming the limit beside it.
+- Missing absolute keyword location and wrong instance path of the error for a regex match that reaches the backtrack limit.
 - Absolute keyword location and `evaluate` output of `contentEncoding` errors naming `contentMediaType` in Draft 7 schemas with both.
 - Empty property names dropped, and names such as `01` or `+1` listed as array indices, by `Location::iter`, `Location::segments` and `IntoIterator` for `&Location`.
 - Numeric property names listed as array indices in error paths and in the schema path passed to custom keywords.
@@ -147,6 +148,7 @@
 - Wrong results from `unevaluatedProperties` and `unevaluatedItems` when a subschema beside them has another `$schema`.
 - Applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
 - `evaluate` accepting values that a custom keyword with `/` or `~` in its name rejects.
+- `evaluate` accepting values that `is_valid` rejects when a regex match reaches the backtrack limit.
 - Ignoring `format` when `propertyNames` has a `$ref` into a schema with another `$schema`.
 - `const`, `enum`, `uniqueItems` and numeric keywords in `Pyo3` validators giving wrong results for integers longer than `sys.get_int_max_str_digits()`.
 - Values of unsupported types accepted by `minLength` and `maxLength`, and rejected as another type by `type: number`, instead of raising an error in `Pyo3` and `Magnus` validators.

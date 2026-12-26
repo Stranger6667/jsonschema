@@ -3989,7 +3989,7 @@ pub mod __private {
             unfinished_matches::{
                 assume_each_outcome, errors, validity, MatchAssumptions, MatchSite, Outcomes,
             },
-            LazyInstance, ValidationError,
+            Evaluation, LazyInstance, ValidationError, Validator,
         };
 
         std::thread_local! {
@@ -4085,32 +4085,68 @@ pub mod __private {
         }
 
         fn site(schema_path: &str, instance_path: Option<&LazyLocation>) -> MatchSite {
-            MatchSite::generated(schema_path, instance_path.map(Into::into))
+            MatchSite::generated(schema_path, instance_path)
+        }
+
+        /// Whether the `if` subschema at `schema_path` accepts the instance, as `holds` tells. An
+        /// unfinished match in it is reported there.
+        #[inline]
+        #[must_use]
+        pub fn condition(
+            schema_path: &str,
+            instance_path: &LazyLocation,
+            holds: impl FnOnce() -> bool,
+        ) -> bool {
+            if REACHED_UNFINISHED.get() {
+                enter_condition(schema_path, instance_path);
+            }
+            let holds = holds();
+            if REACHED_UNFINISHED.get() {
+                with_assumptions(MatchAssumptions::leave_condition);
+            }
+            holds
+        }
+
+        #[cold]
+        fn enter_condition(schema_path: &str, instance_path: &LazyLocation) {
+            with_assumptions(|matches| {
+                matches.enter_condition(site(schema_path, Some(instance_path)));
+            });
+        }
+
+        #[cold]
+        pub(super) fn with_assumptions(f: impl FnOnce(&mut MatchAssumptions)) {
+            with_matches(|matches| matches.as_deref_mut().map(f));
         }
 
         fn swap(matches: &mut Option<Box<MatchAssumptions>>) {
             with_matches(|current| mem::swap(current, matches));
         }
 
-        /// Runs `run` under each combination of outcomes for the unfinished matches it reaches,
-        /// starting from a state of its own: the record the entry's run left may belong to an
-        /// enclosing run. `Err` holds the result of a run that reached none.
+        /// Runs `run` under each combination of outcomes for the unfinished matches it reaches.
+        /// `Err` holds the result of a run that reached none.
         #[cold]
         fn under_each_outcome<T>(mut run: impl FnMut() -> T) -> Result<Outcomes<T>, T> {
-            let mut swapped = |matches: &mut Option<Box<MatchAssumptions>>| {
-                swap(matches);
-                let result = run();
-                swap(matches);
-                result
-            };
-            let mut first = Some(Box::default());
-            let result = swapped(&mut first);
-            let first: Box<MatchAssumptions> = first.expect("a run keeps its assumptions");
-            if first.reached_unassumed() {
-                Ok(assume_each_outcome(swapped, *first))
-            } else {
-                Err(result)
-            }
+            first_run(&mut run)
+                .map(|first| assume_each_outcome(|matches| swapped(matches, &mut run), first))
+        }
+
+        /// Runs `run` with `matches` as the thread's record.
+        fn swapped<T>(matches: &mut Option<Box<MatchAssumptions>>, run: impl FnOnce() -> T) -> T {
+            swap(matches);
+            let result = run();
+            swap(matches);
+            result
+        }
+
+        /// Runs `run` in a state of its own: the record the entry's run left may belong to an
+        /// enclosing run. `Err` holds the result of a run that reached no unfinished match.
+        fn first_run<T>(run: impl FnOnce() -> T) -> Result<MatchAssumptions, T> {
+            let mut first = Some(Box::<MatchAssumptions>::default());
+            let result = swapped(&mut first, run);
+            first
+                .filter(|first| first.reached_unassumed())
+                .map_or(Err(result), |first| Ok(*first))
         }
 
         /// `is_valid` for an entry whose run reached an unfinished match. `run` is the generated
@@ -4124,15 +4160,27 @@ pub mod __private {
             }
         }
 
-        /// `validate` for an entry whose run reached an unfinished match.
+        type Collect<'i, N> = fn(N, &LazyLocation, &mut super::error::Errors<'i>) -> bool;
+
+        fn collect_all<N>(collect: Collect<'_, N>, node: N) -> Vec<ValidationError<'_>> {
+            let mut errors = super::error::Errors::new(false);
+            let _ = collect(node, &LazyLocation::new(), &mut errors);
+            errors.into_vec()
+        }
+
+        /// `validate` for an entry whose run reached an unfinished match. `base` locates the root
+        /// schema.
         #[cold]
         #[must_use]
         pub fn validate<'i, N: Copy>(
             instance: impl FnOnce() -> LazyInstance<'i>,
-            collect: fn(N, &LazyLocation, &mut super::error::Errors<'i>) -> bool,
+            base: Option<&str>,
+            collect: Collect<'i, N>,
             node: N,
         ) -> Option<ValidationError<'i>> {
-            collect_errors(instance, collect, node).into_iter().next()
+            collect_errors(instance, base, collect, node)
+                .into_iter()
+                .next()
         }
 
         /// `collect_errors` for an entry whose run reached an unfinished match.
@@ -4140,18 +4188,40 @@ pub mod __private {
         #[must_use]
         pub fn collect_errors<'i, N: Copy>(
             instance: impl FnOnce() -> LazyInstance<'i>,
-            collect: fn(N, &LazyLocation, &mut super::error::Errors<'i>) -> bool,
+            base: Option<&str>,
+            collect: Collect<'i, N>,
             node: N,
         ) -> Vec<ValidationError<'i>> {
-            let run = || {
-                let mut errors = super::error::Errors::new(false);
-                let _ = collect(node, &LazyLocation::new(), &mut errors);
-                errors.into_vec()
-            };
-            match under_each_outcome(run) {
-                Ok(outcomes) => errors(outcomes, instance),
+            match under_each_outcome(|| collect_all(collect, node)) {
+                Ok(outcomes) => errors(outcomes, super::error::at_root(instance(), base)),
                 Err(errors) => errors,
             }
+        }
+
+        /// `evaluate` for an entry whose run reached an unfinished match.
+        #[cold]
+        #[must_use]
+        pub fn evaluate<'i, N: Copy>(
+            instance: impl FnOnce() -> LazyInstance<'i>,
+            base: Option<&str>,
+            run: fn(N) -> Evaluation,
+            collect: Collect<'i, N>,
+            node: N,
+        ) -> Evaluation {
+            let first = match first_run(|| run(node)) {
+                Ok(first) => first,
+                Err(evaluation) => return evaluation,
+            };
+            let outcomes = assume_each_outcome(
+                |matches| swapped(matches, || collect_all(collect, node)),
+                first,
+            );
+            let root = super::error::at_root(instance(), base);
+            let location = crate::evaluation::format_keyword_location(
+                root.schema_path(),
+                root.absolute_keyword_location_uri(),
+            );
+            <Validator>::evaluation_from_errors(location, &errors(outcomes, root))
         }
     }
     /// Stacks generated code keeps on each thread.
@@ -5062,9 +5132,12 @@ pub mod __private {
         use crate::{
             paths::Location,
             types::{JsonType, JsonTypeSet},
+            unfinished_matches::MatchAssumptions,
             validator::LazyEvaluationPath,
             ErrorIterator, LazyInstance, ValidationError,
         };
+
+        use super::unfinished_matches::{reached_unfinished_match, with_assumptions};
 
         /// Wrap errors collected by generated `collect_errors` code into an [`ErrorIterator`].
         #[inline]
@@ -5075,6 +5148,17 @@ pub mod __private {
 
         fn parse_base(base: &str) -> referencing::Uri<String> {
             referencing::uri::from_str(base).expect("the generator writes a URI base")
+        }
+
+        /// An error of the root schema, in the resource at `base`.
+        pub(super) fn at_root<'i>(
+            instance: LazyInstance<'i>,
+            base: Option<&str>,
+        ) -> ValidationError<'i> {
+            let mut error = false_schema("", Location::new(), instance);
+            let mut buffer = referencing::uri::EncodedBuffer::new();
+            error.locate_in(base.map(parse_base).as_ref(), 0, &mut buffer);
+            error
         }
 
         /// Errors reported by generated code: all of them for `iter_errors`, or only the first
@@ -5118,10 +5202,21 @@ pub mod __private {
                 matches!(self, Self::First(_))
             }
 
-            /// Where the errors recorded next start.
+            /// Whether the run keeps where it reached unfinished matches: one that reports every
+            /// error, after a run that reached one.
+            #[inline]
+            fn keeps_sites(&self) -> bool {
+                !self.first_only() && reached_unfinished_match()
+            }
+
+            /// Where the errors recorded next start, for one call of [`Self::reached`],
+            /// [`Self::inside`] or [`Self::within`].
             #[inline]
             #[must_use]
             pub fn mark(&self) -> usize {
+                if self.keeps_sites() {
+                    with_assumptions(MatchAssumptions::mark_sites);
+                }
                 match self {
                     Self::First(first) => usize::from(first.is_some()),
                     Self::All(errors) => errors.len(),
@@ -5139,6 +5234,17 @@ pub mod __private {
                 }
             }
 
+            /// Applies `edit` to the errors recorded since `start`, and to the places where the run
+            /// reached unfinished matches since then.
+            fn edit_since(&mut self, start: usize, mut edit: impl FnMut(&mut ValidationError<'_>)) {
+                for error in self.since(start) {
+                    error.edit_all(&mut edit);
+                }
+                if self.keeps_sites() {
+                    with_assumptions(|matches| matches.edit_marked_sites(&mut edit));
+                }
+            }
+
             /// The errors recorded since `start` come from the subschema at `pointer`, reached
             /// through the reference at `site`: their evaluation paths move from `pointer` to
             /// `site`. With `base`, errors not yet located are placed in that resource, which
@@ -5151,50 +5257,46 @@ pub mod __private {
                 offset: usize,
                 site: &str,
             ) {
-                let errors = self.since(start);
-                if errors.is_empty() {
+                if self.since(start).is_empty() && !self.keeps_sites() {
                     return;
                 }
                 let mut parsed = None;
                 let mut buffer = referencing::uri::EncodedBuffer::new();
                 let moves = !pointer.is_empty() || !site.is_empty();
-                for error in errors {
-                    error.edit_all(&mut |error| {
-                        if let Some(base) = base {
-                            if error.is_unlocated() {
-                                let base = parsed.get_or_insert_with(|| parse_base(base));
-                                error.locate_in(Some(base), offset, &mut buffer);
-                            }
+                self.edit_since(start, |error| {
+                    if let Some(base) = base {
+                        if error.is_unlocated() {
+                            let base = parsed.get_or_insert_with(|| parse_base(base));
+                            error.locate_in(Some(base), offset, &mut buffer);
                         }
-                        if moves {
-                            error.move_evaluation_path(pointer, site);
-                        }
-                    });
-                }
+                    }
+                    if moves {
+                        error.move_evaluation_path(pointer, site);
+                    }
+                });
             }
 
             /// The errors recorded since `start` come from the subschema in place at `site`, through
             /// the function that reports them relative to that subschema.
             pub fn inside(&mut self, start: usize, site: &str) {
-                for error in self.since(start) {
-                    error.edit_all(&mut |error| error.nest_under(site));
-                }
+                self.edit_since(start, |error| error.nest_under(site));
             }
 
             /// Places the errors recorded since `start` and not yet located in the resource at
             /// `base` (the default base for `None`), which starts `offset` bytes into their schema
             /// paths.
             pub fn within(&mut self, start: usize, base: Option<&str>, offset: usize) {
+                if self.since(start).is_empty() && !self.keeps_sites() {
+                    return;
+                }
                 let mut parsed = None;
                 let mut buffer = referencing::uri::EncodedBuffer::new();
-                for error in self.since(start) {
-                    error.edit_all(&mut |error| {
-                        if error.is_unlocated() {
-                            let base = parsed.get_or_insert_with(|| base.map(parse_base));
-                            error.locate_in(base.as_ref(), offset, &mut buffer);
-                        }
-                    });
-                }
+                self.edit_since(start, |error| {
+                    if error.is_unlocated() {
+                        let base = parsed.get_or_insert_with(|| base.map(parse_base));
+                        error.locate_in(base.as_ref(), offset, &mut buffer);
+                    }
+                });
             }
 
             #[inline]

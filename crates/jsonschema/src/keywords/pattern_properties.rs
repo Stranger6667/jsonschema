@@ -2,7 +2,7 @@ use crate::LazyInstance;
 use std::{borrow::Cow, mem, sync::Arc};
 
 use crate::{
-    compiler,
+    compiler::{self, DeferredAbsoluteLocation},
     error::ValidationError,
     evaluation::{Annotations, ChildList},
     keywords::CompilationResult,
@@ -20,6 +20,23 @@ use serde_json::{Map, Value};
 /// `patternProperties` with two or more patterns.
 pub(crate) struct PatternPropertiesValidator<R, F: Json = SerdeJson> {
     patterns: Vec<(Arc<R>, SchemaNode<F>)>,
+    /// The resource `patternProperties` is in.
+    base: Option<DeferredAbsoluteLocation>,
+}
+
+/// Where the pattern of `node` matches names of the object at `location`. With a subschema that
+/// accepts everything the match decides nothing here.
+fn match_site<F: Json>(
+    node: &SchemaNode<F>,
+    base: Option<&DeferredAbsoluteLocation>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+) -> MatchSite {
+    if node.validators().len() == 0 {
+        MatchSite::Unlocated
+    } else {
+        MatchSite::located(node.location(), base, tracker, location)
+    }
 }
 
 impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
@@ -27,7 +44,7 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
         if let Some(object) = instance.as_object() {
             for (re, node) in &self.patterns {
                 for (key, value) in object.members() {
-                    if ctx.is_match(&**re, key.as_ref(), || MatchSite::schema(node.location()))
+                    if ctx.is_match(&**re, key.as_ref(), || MatchSite::Unlocated)
                         && !node.is_valid_child(&value, ctx)
                     {
                         return false;
@@ -50,9 +67,7 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
         if let Some(object) = instance.as_object() {
             for (key, value) in object.members() {
                 for (re, node) in &self.patterns {
-                    if ctx.is_match(&**re, key.as_ref(), || {
-                        MatchSite::located(node.location(), tracker, location)
-                    }) {
+                    if ctx.is_match(&**re, key.as_ref(), || MatchSite::Unlocated) {
                         node.validate(&value, &location.push(key.as_ref()), tracker, ctx)?;
                     }
                 }
@@ -74,8 +89,8 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
         };
         for (re, node) in &self.patterns {
             for (key, value) in object.members() {
-                if ctx.is_match(&**re, key.as_ref(), || {
-                    MatchSite::located(node.location(), tracker, location)
+                if ctx.is_match(&**re, key.as_ref(), move || {
+                    match_site(node, self.base.as_ref(), location, tracker)
                 }) {
                     node.collect_errors(&value, &location.push(key.as_ref()), tracker, ctx, errors);
                 }
@@ -97,9 +112,7 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
             let mut children = ChildList::default();
             for (pattern, node) in &self.patterns {
                 for ((key, value), is_annotated) in object.members().zip(&mut is_annotated) {
-                    if ctx.is_match(&**pattern, key.as_ref(), || {
-                        MatchSite::located(node.location(), tracker, location)
-                    }) {
+                    if ctx.is_match(&**pattern, key.as_ref(), || MatchSite::Unlocated) {
                         if !mem::replace(is_annotated, true) {
                             matched_propnames.push(key.as_ref().to_owned());
                         }
@@ -125,15 +138,16 @@ impl<F: Json, R: RegexEngine> Validate<F> for PatternPropertiesValidator<R, F> {
 pub(crate) struct SingleValuePatternPropertiesValidator<R, F: Json = SerdeJson> {
     regex: Arc<R>,
     node: SchemaNode<F>,
+    /// The resource `patternProperties` is in.
+    base: Option<DeferredAbsoluteLocation>,
 }
 
 impl<F: Json, R: RegexEngine> Validate<F> for SingleValuePatternPropertiesValidator<R, F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(object) = instance.as_object() {
             for (key, value) in object.members() {
-                if ctx.is_match(&*self.regex, key.as_ref(), || {
-                    MatchSite::schema(self.node.location())
-                }) && !self.node.is_valid_child(&value, ctx)
+                if ctx.is_match(&*self.regex, key.as_ref(), || MatchSite::Unlocated)
+                    && !self.node.is_valid_child(&value, ctx)
                 {
                     return false;
                 }
@@ -153,9 +167,7 @@ impl<F: Json, R: RegexEngine> Validate<F> for SingleValuePatternPropertiesValida
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
             for (key, value) in object.members() {
-                if ctx.is_match(&*self.regex, key.as_ref(), || {
-                    MatchSite::located(self.node.location(), tracker, location)
-                }) {
+                if ctx.is_match(&*self.regex, key.as_ref(), || MatchSite::Unlocated) {
                     self.node
                         .validate(&value, &location.push(key.as_ref()), tracker, ctx)?;
                 }
@@ -176,8 +188,8 @@ impl<F: Json, R: RegexEngine> Validate<F> for SingleValuePatternPropertiesValida
             return;
         };
         for (key, value) in object.members() {
-            if ctx.is_match(&*self.regex, key.as_ref(), || {
-                MatchSite::located(self.node.location(), tracker, location)
+            if ctx.is_match(&*self.regex, key.as_ref(), move || {
+                match_site(&self.node, self.base.as_ref(), location, tracker)
             }) {
                 self.node.collect_errors(
                     &value,
@@ -201,9 +213,7 @@ impl<F: Json, R: RegexEngine> Validate<F> for SingleValuePatternPropertiesValida
             let mut matched_propnames = Vec::with_capacity(object.len());
             let mut children = ChildList::default();
             for (key, value) in object.members() {
-                if ctx.is_match(&*self.regex, key.as_ref(), || {
-                    MatchSite::located(self.node.location(), tracker, location)
-                }) {
+                if ctx.is_match(&*self.regex, key.as_ref(), || MatchSite::Unlocated) {
                     matched_propnames.push(key.as_ref().to_owned());
                     let child = self.node.evaluate_instance_below(
                         &value,
@@ -264,24 +274,14 @@ pub(crate) fn compile<'a, F: Json>(
                 pctx.get_or_compile_regex(pattern)
                     .map_err(|()| invalid_regex(pctx, pattern))
             })
-            .map(|patterns| {
-                build_validator_from_entries(patterns, |regex, node| {
-                    Box::new(SingleValuePatternPropertiesValidator { regex, node })
-                        as Box<dyn Validate<F>>
-                })
-            })
+            .map(|patterns| build_validator_from_entries(&ctx, patterns))
         }
         PatternEngineOptions::Regex { .. } => {
             compile_pattern_entries(&ctx, map, |pctx, pattern| {
                 pctx.get_or_compile_standard_regex(pattern)
                     .map_err(|()| invalid_regex(pctx, pattern))
             })
-            .map(|patterns| {
-                build_validator_from_entries(patterns, |regex, node| {
-                    Box::new(SingleValuePatternPropertiesValidator { regex, node })
-                        as Box<dyn Validate<F>>
-                })
-            })
+            .map(|patterns| build_validator_from_entries(&ctx, patterns))
         }
     };
     Some(result)
@@ -302,9 +302,7 @@ fn try_compile_as_literals<'a, F: Json>(
         };
         entries.push((Arc::new(matcher), node));
     }
-    Some(Ok(build_validator_from_entries(entries, |regex, node| {
-        Box::new(SingleValuePatternPropertiesValidator { regex, node }) as Box<dyn Validate<F>>
-    })))
+    Some(Ok(build_validator_from_entries(ctx, entries)))
 }
 
 /// Compile the patterns as sequences when every one of them is.
@@ -325,9 +323,7 @@ fn try_compile_as_sequences<'a, F: Json>(
         };
         entries.push((sequence, node));
     }
-    Some(Ok(build_validator_from_entries(entries, |regex, node| {
-        Box::new(SingleValuePatternPropertiesValidator { regex, node }) as Box<dyn Validate<F>>
-    })))
+    Some(Ok(build_validator_from_entries(ctx, entries)))
 }
 
 /// Build error for a `patternProperties` key that is not a valid regex; `ctx` points at the key.
@@ -365,19 +361,22 @@ where
     Ok(patterns)
 }
 
-/// One entry gets `single_factory`'s validator; more get `PatternPropertiesValidator`.
 fn build_validator_from_entries<R, F: Json>(
+    ctx: &compiler::Context<F>,
     mut entries: Vec<(Arc<R>, SchemaNode<F>)>,
-    single_factory: impl FnOnce(Arc<R>, SchemaNode<F>) -> Box<dyn Validate<F>>,
 ) -> Box<dyn Validate<F>>
 where
     R: RegexEngine + 'static,
 {
+    let base = ctx.deferred_absolute_location();
     if entries.len() == 1 {
         let (regex, node) = entries.pop().expect("len checked");
-        single_factory(regex, node)
+        Box::new(SingleValuePatternPropertiesValidator { regex, node, base })
     } else {
-        Box::new(PatternPropertiesValidator { patterns: entries })
+        Box::new(PatternPropertiesValidator {
+            patterns: entries,
+            base,
+        })
     }
 }
 

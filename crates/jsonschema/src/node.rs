@@ -1431,6 +1431,11 @@ impl<F: Json> SchemaNode<F> {
         Arc::ptr_eq(&self.inner, &other.inner)
     }
 
+    /// The `schemaLocation` an evaluation reports for this subschema.
+    pub(crate) fn formatted_location(&self) -> Arc<str> {
+        Arc::clone(&self.schema_location().formatted)
+    }
+
     #[inline]
     fn schema_location(&self) -> &SchemaLocation {
         self.inner.schema_location.get_or_init(|| {
@@ -1485,7 +1490,7 @@ impl<F: Json> SchemaNode<F> {
 
     #[cold]
     #[inline(never)]
-    fn false_schema_error<'i>(
+    pub(crate) fn false_schema_error<'i>(
         &self,
         instance: &F::Node<'i>,
         location: &LazyLocation,

@@ -14,7 +14,7 @@ match instance {
                                 || __jsonschema_regex_0(
                                     key_str,
                                     "/patternProperties/^b.c",
-                                    Some(__path),
+                                    None,
                                 )) && !(false)
                             {
                                 __unexpected.push(__key.clone());

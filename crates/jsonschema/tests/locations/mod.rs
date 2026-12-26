@@ -162,6 +162,11 @@ fn is_reported_at(keyword: &str, token: &str, value: &Value) -> bool {
     }
 }
 
+/// Whether the regex engine did not finish, which any keyword reports whose outcome is then unknown.
+fn is_unfinished_match(message: &impl fmt::Display) -> bool {
+    message.to_string().starts_with("Error executing regex")
+}
+
 /// Whether a unit whose location ends in `token` reports an error of `keyword`.
 fn is_reported_in_unit(keyword: &str, token: &str, value: &Value) -> bool {
     is_reported_at(keyword, token, value) || token == "contains" && limits_contains(keyword)
@@ -267,9 +272,11 @@ pub(crate) fn check<'r>(
             draft,
         },
         instance,
+        is_undecided: false,
         problems: Vec::new(),
     };
     let errors: Vec<_> = validator.iter_errors(instance).collect();
+    checker.is_undecided = errors.iter().any(is_unfinished_match);
     for error in &errors {
         checker.check_error(error);
     }
@@ -308,6 +315,8 @@ struct Checker<'r> {
     registry: &'r Registry<'r>,
     root: Place<'r>,
     instance: &'r Value,
+    /// The instance's validity depends on an unfinished match, so its evaluation has errors alone.
+    is_undecided: bool,
     problems: Vec<Problem>,
 }
 
@@ -565,7 +574,7 @@ impl<'r> Checker<'r> {
         self.check_path(keyword, location, instance_path, reached, None);
         let token = last_token(schema_path.as_str());
         let reported = innermost(error).kind().keyword();
-        if !is_reported_at(reported, &token, value) {
+        if !is_reported_at(reported, &token, value) && !is_unfinished_match(error) {
             let message = format!("`{reported}` is reported at `{token}`");
             self.report(ProblemKind::WrongKeyword, keyword, location, message);
         }
@@ -594,7 +603,7 @@ impl<'r> Checker<'r> {
         self.check_path(&keyword, location, unit.instance_location(), reached, None);
         let token = last_token(location);
         for error in unit.errors() {
-            if !is_reported_in_unit(error.keyword(), &token, value) {
+            if !is_reported_in_unit(error.keyword(), &token, value) && !is_unfinished_match(error) {
                 let message = format!("`{}` is reported at `{token}`", error.keyword());
                 self.report(
                     ProblemKind::WrongKeyword,
@@ -762,12 +771,14 @@ impl<'r> Checker<'r> {
                 continue;
             };
             let Some(child) = child else {
-                self.report(
-                    ProblemKind::NoUnit,
-                    keyword,
-                    unit.schema_location(),
-                    value.to_string(),
-                );
+                if !self.is_undecided {
+                    self.report(
+                        ProblemKind::NoUnit,
+                        keyword,
+                        unit.schema_location(),
+                        value.to_string(),
+                    );
+                }
                 continue;
             };
             if !child.valid() {
