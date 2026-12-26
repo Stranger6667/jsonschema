@@ -30,7 +30,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     collections::{hash_map::Entry, VecDeque},
-    fmt, iter,
+    iter,
     rc::Rc,
     sync::{Arc, LazyLock, OnceLock},
 };
@@ -501,12 +501,6 @@ struct SchemaStart {
     round: usize,
     replaced_nodes: usize,
     recording: RecordingMark,
-}
-
-impl<F: Json> fmt::Debug for SharedContextState<'_, F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SharedContextState").finish_non_exhaustive()
-    }
 }
 
 #[derive(Debug, Clone)]

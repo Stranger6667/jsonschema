@@ -17,7 +17,7 @@ use serde::{
     Serialize, Serializer,
 };
 use serde_json::{Map, Number, Value as JsonValue};
-use std::{cell::RefCell, fmt::Write};
+use std::cell::RefCell;
 
 static BIG_DECIMAL_CLASS: Lazy<RClass> = Lazy::new(|ruby| {
     let _: Value = ruby
@@ -36,10 +36,6 @@ const I64_UPPER_EXCLUSIVE_F64: f64 = 9_223_372_036_854_775_808.0;
 const U64_UPPER_EXCLUSIVE_F64: f64 = 18_446_744_073_709_551_616.0;
 /// 2^53, from which consecutive integers are no longer all representable as `f64`.
 const MAX_SAFE_INTEGER_F64: f64 = 9_007_199_254_740_992.0;
-const IEEE754_F64_FRAC_BITS: u32 = 52;
-const IEEE754_F64_EXP_BIAS: i32 = 1023;
-const DECIMAL_BASE_U64: u64 = 1_000_000_000;
-const DECIMAL_CHUNK_WIDTH: usize = 9;
 const CANONICAL_ERROR_PREFIX: &str = "__jsonschema_rb_canonical_error__";
 const DUPLICATE_CANONICAL_KEY_MESSAGE: &str = "Hash contains duplicate keys after normalization";
 
@@ -457,9 +453,7 @@ impl Serialize for CanonicalRubyValue<'_> {
                 if float.fract() != 0.0 && float.is_finite() {
                     return serialize_fractional_float(float, serializer);
                 }
-                let number = convert_float_for_canonical(self.ruby, float)
-                    .map_err(|error| ruby_error_to_canonical_serde::<S>(self.ruby, &error))?;
-                number.serialize(serializer)
+                convert_whole_float(float).serialize(serializer)
             }
             ruby_value_type::RUBY_T_STRING => {
                 let value =
@@ -610,117 +604,34 @@ where
     BorrowedNumber(canonical.as_deref().unwrap_or(text)).serialize(serializer)
 }
 
+/// `float`, which has no fractional part, as a JSON number; `null` for infinities and NaN.
 #[inline]
-fn convert_float_for_canonical(ruby: &Ruby, float: f64) -> Result<JsonValue, Error> {
+fn convert_whole_float(float: f64) -> JsonValue {
     if !float.is_finite() {
-        return Ok(JsonValue::Null);
+        return JsonValue::Null;
     }
 
     if float == 0.0 {
-        return Ok(JsonValue::Number(Number::from(0)));
+        return JsonValue::Number(Number::from(0));
     }
 
-    if float.fract() == 0.0 {
-        if (0.0..U64_UPPER_EXCLUSIVE_F64).contains(&float) {
-            // SAFETY: range check above guarantees a lossless conversion.
-            #[allow(unsafe_code)]
-            let integer = unsafe { float.to_int_unchecked::<u64>() };
-            return Ok(JsonValue::Number(Number::from(integer)));
-        }
-        if (I64_LOWER_INCLUSIVE_F64..I64_UPPER_EXCLUSIVE_F64).contains(&float) {
-            // SAFETY: range check above guarantees a lossless conversion.
-            #[allow(unsafe_code)]
-            let integer = unsafe { float.to_int_unchecked::<i64>() };
-            return Ok(JsonValue::Number(Number::from(integer)));
-        }
-        if let Some(integer_text) = integer_text_from_float(float) {
-            if let Ok(JsonValue::Number(number)) = serde_json::from_str::<JsonValue>(&integer_text)
-            {
-                return Ok(JsonValue::Number(number));
-            }
-        }
-        return Err(Error::new(
-            ruby.exception_arg_error(),
-            "Cannot convert float to JSON",
-        ));
+    if (0.0..U64_UPPER_EXCLUSIVE_F64).contains(&float) {
+        // SAFETY: range check above guarantees a lossless conversion.
+        #[allow(unsafe_code)]
+        let integer = unsafe { float.to_int_unchecked::<u64>() };
+        return JsonValue::Number(Number::from(integer));
     }
-
-    Number::from_f64(float)
-        .map(JsonValue::Number)
-        .ok_or_else(|| Error::new(ruby.exception_arg_error(), "Cannot convert float to JSON"))
-}
-
-fn integer_text_from_float(float: f64) -> Option<String> {
-    const IEEE754_F64_FRAC_BITS_I32: i32 = 52;
-    let bits = float.to_bits();
-    let negative = (bits >> 63) != 0;
-    let exp_bits = i32::try_from((bits >> IEEE754_F64_FRAC_BITS) & 0x7ff).ok()?;
-    let frac_mask = (1_u64 << IEEE754_F64_FRAC_BITS) - 1;
-    let frac = bits & frac_mask;
-
-    let (mantissa, exponent) = if exp_bits == 0 {
-        (frac, 1 - IEEE754_F64_EXP_BIAS - IEEE754_F64_FRAC_BITS_I32)
-    } else {
-        (
-            (1_u64 << IEEE754_F64_FRAC_BITS) | frac,
-            exp_bits - IEEE754_F64_EXP_BIAS - IEEE754_F64_FRAC_BITS_I32,
-        )
-    };
-
-    if mantissa == 0 {
-        return Some("0".to_string());
+    if (I64_LOWER_INCLUSIVE_F64..I64_UPPER_EXCLUSIVE_F64).contains(&float) {
+        // SAFETY: range check above guarantees a lossless conversion.
+        #[allow(unsafe_code)]
+        let integer = unsafe { float.to_int_unchecked::<i64>() };
+        return JsonValue::Number(Number::from(integer));
     }
-
-    if exponent < 0 {
-        let shift = exponent.unsigned_abs();
-        if shift >= u64::BITS {
-            return Some("0".to_string());
-        }
-        let remainder_mask = (1_u64 << shift) - 1;
-        if mantissa & remainder_mask != 0 {
-            return None;
-        }
-        let integer = mantissa >> shift;
-        let mut output = String::new();
-        if negative {
-            output.push('-');
-        }
-        let _ = write!(&mut output, "{integer}");
-        return Some(output);
-    }
-
-    let mut chunks = Vec::new();
-    let mut value = mantissa;
-    while value > 0 {
-        chunks.push((value % DECIMAL_BASE_U64) as u32);
-        value /= DECIMAL_BASE_U64;
-    }
-
-    let exponent_u32 = u32::try_from(exponent).ok()?;
-    for _ in 0..exponent_u32 {
-        let mut carry = 0_u64;
-        for chunk in &mut chunks {
-            let doubled = u64::from(*chunk) * 2 + carry;
-            *chunk = (doubled % DECIMAL_BASE_U64) as u32;
-            carry = doubled / DECIMAL_BASE_U64;
-        }
-        if carry != 0 {
-            chunks.push(u32::try_from(carry).ok()?);
-        }
-    }
-
-    let mut output = String::new();
-    if negative {
-        output.push('-');
-    }
-
-    let most_significant = chunks.pop()?;
-    let _ = write!(&mut output, "{most_significant}");
-    for chunk in chunks.iter().rev() {
-        let _ = write!(&mut output, "{chunk:0DECIMAL_CHUNK_WIDTH$}");
-    }
-
-    Some(output)
+    JsonValue::Number(
+        format!("{float:.0}")
+            .parse()
+            .expect("Digits are a JSON number"),
+    )
 }
 
 /// Convert Ruby BigDecimal to JSON Number while preserving precision.

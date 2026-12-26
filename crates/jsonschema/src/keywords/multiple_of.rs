@@ -16,29 +16,28 @@ use std::borrow::Cow;
 #[cfg(not(feature = "arbitrary-precision"))]
 const MAX_SAFE_INTEGER: u64 = 1 << 53;
 
+/// A fractional divisor. With `arbitrary-precision` the division is exact instead.
+#[cfg(not(feature = "arbitrary-precision"))]
 pub(crate) struct MultipleOfFloatValidator {
     multiple_of: f64,
-    #[cfg(feature = "arbitrary-precision")]
-    original_value: serde_json::Number,
     location: Location,
 }
 
+#[cfg(not(feature = "arbitrary-precision"))]
 impl MultipleOfFloatValidator {
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: f64,
-        #[cfg(feature = "arbitrary-precision")] original_value: &serde_json::Number,
         location: Location,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfFloatValidator {
             multiple_of,
-            #[cfg(feature = "arbitrary-precision")]
-            original_value: original_value.clone(),
             location,
         }))
     }
 }
 
+#[cfg(not(feature = "arbitrary-precision"))]
 impl<F: Json> Validate<F> for MultipleOfFloatValidator {
     fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
         if let Some(item) = instance.as_number() {
@@ -56,26 +55,13 @@ impl<F: Json> Validate<F> for MultipleOfFloatValidator {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if !Validate::<F>::is_valid(self, instance, ctx) {
-            #[cfg(feature = "arbitrary-precision")]
-            {
-                return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
-                    location.into(),
-                    instance.lazy_value(),
-                    Value::Number(self.original_value.clone()),
-                ));
-            }
-            #[cfg(not(feature = "arbitrary-precision"))]
-            {
-                return Err(ValidationError::multiple_of(
-                    self.location.clone(),
-                    crate::paths::capture_evaluation_path(tracker, &self.location),
-                    location.into(),
-                    instance.lazy_value(),
-                    self.multiple_of,
-                ));
-            }
+            return Err(ValidationError::multiple_of(
+                self.location.clone(),
+                crate::paths::capture_evaluation_path(tracker, &self.location),
+                location.into(),
+                instance.lazy_value(),
+                self.multiple_of,
+            ));
         }
         Ok(())
     }
@@ -403,45 +389,33 @@ pub(crate) fn compile<'a, F: Json>(
             }
         }
 
-        // If not BigInt or BigFraction, try to represent as f64
-        // Note: Extreme scientific notation (e.g., 1e309, 1e400) cannot fit in f64
-        if let Some(f64_value) = multiple_of.as_f64() {
-            #[cfg(feature = "arbitrary-precision")]
+        // A number with no `f64` form that no exact validator took: the keyword is dropped.
+        let f64_value = multiple_of.as_f64()?;
+        #[cfg(feature = "arbitrary-precision")]
+        {
+            // The exact validators take every fraction, so the divisor is a whole number.
+            Some(MultipleOfIntegerValidator::compile(
+                f64_value,
+                multiple_of,
+                location,
+            ))
+        }
+        #[cfg(not(feature = "arbitrary-precision"))]
+        {
+            if let Some(multiple_of) = multiple_of
+                .as_u64()
+                .filter(|value| *value > MAX_SAFE_INTEGER)
             {
-                if f64_value.fract() == 0. {
-                    Some(MultipleOfIntegerValidator::compile(
-                        f64_value,
-                        multiple_of,
-                        location,
-                    ))
-                } else {
-                    Some(MultipleOfFloatValidator::compile(
-                        f64_value,
-                        multiple_of,
-                        location,
-                    ))
-                }
+                Some(Ok(Box::new(MultipleOfWholeValidator {
+                    multiple_of,
+                    reported: f64_value,
+                    location,
+                })))
+            } else if f64_value.fract() == 0. {
+                Some(MultipleOfIntegerValidator::compile(f64_value, location))
+            } else {
+                Some(MultipleOfFloatValidator::compile(f64_value, location))
             }
-            #[cfg(not(feature = "arbitrary-precision"))]
-            {
-                if let Some(multiple_of) = multiple_of
-                    .as_u64()
-                    .filter(|value| *value > MAX_SAFE_INTEGER)
-                {
-                    Some(Ok(Box::new(MultipleOfWholeValidator {
-                        multiple_of,
-                        reported: f64_value,
-                        location,
-                    })))
-                } else if f64_value.fract() == 0. {
-                    Some(MultipleOfIntegerValidator::compile(f64_value, location))
-                } else {
-                    Some(MultipleOfFloatValidator::compile(f64_value, location))
-                }
-            }
-        } else {
-            // A number with no `f64` form that no exact validator took: the keyword is dropped.
-            None
         }
     } else {
         let location = ctx.location().join("multipleOf");
