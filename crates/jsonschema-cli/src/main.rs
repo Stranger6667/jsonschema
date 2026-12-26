@@ -1531,14 +1531,14 @@ enum Change {
 }
 
 /// One version of the schema under the name its report line uses.
-struct Compared<'a> {
+struct NamedSchema<'a> {
     name: &'a str,
     schema: &'a CanonicalSchema,
 }
 
-impl Compared<'_> {
+impl NamedSchema<'_> {
     /// Why this version cannot be compared, where it is one the comparison does not support.
-    fn unsupported(&self) -> Option<String> {
+    fn unsupported_reason(&self) -> Option<String> {
         let CanonicalView::Raw(raw) = self.schema.view() else {
             return None;
         };
@@ -1618,7 +1618,7 @@ struct ChangeCheck {
 }
 
 impl ChangeCheck {
-    fn run(change: Change, old: &Compared<'_>, new: &Compared<'_>) -> Self {
+    fn run(change: Change, old: &NamedSchema<'_>, new: &NamedSchema<'_>) -> Self {
         let (covering, other) = match change {
             Change::Narrowing => (new.schema, old.schema),
             Change::Widening => (old.schema, new.schema),
@@ -1635,8 +1635,8 @@ impl ChangeCheck {
             },
             Ok(Containment::Unknown(reason)) => Outcome::Undecided(Unresolved::Comparison(reason)),
             Err(error) => Outcome::Undecided(Unresolved::Incomparable(
-                old.unsupported()
-                    .or_else(|| new.unsupported())
+                old.unsupported_reason()
+                    .or_else(|| new.unsupported_reason())
                     .unwrap_or_else(|| error.to_string()),
             )),
         };
@@ -2043,7 +2043,7 @@ impl Located {
                     continue;
                 }
             };
-            let part = Compared {
+            let part = NamedSchema {
                 name: "this part alone",
                 schema: &edited,
             };
@@ -2069,7 +2069,8 @@ impl Located {
                     }
                     Ok(Containment::Unknown(reason)) => Unresolved::Comparison(reason),
                     Err(error) => Unresolved::Incomparable(
-                        part.unsupported().unwrap_or_else(|| error.to_string()),
+                        part.unsupported_reason()
+                            .unwrap_or_else(|| error.to_string()),
                     ),
                 };
                 undecided.push(UndecidedPart {
@@ -2204,11 +2205,11 @@ fn run_compare(args: CompareArgs) -> ExitCode {
     };
     let (old, new) = (display_path(&old), display_path(&new));
     let (old_version, new_version) = (
-        Compared {
+        NamedSchema {
             name: &old,
             schema: &old_schema,
         },
-        Compared {
+        NamedSchema {
             name: &new,
             schema: &new_schema,
         },

@@ -24,7 +24,7 @@ use super::{
     pattern_properties::invalid_regex,
     properties::{checked_by_unevaluated, SmallPropertiesValidator},
     ref_,
-    unevaluated::{self, initialized, Checked, Marking, ReferenceTarget},
+    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget},
     CompilationResult,
 };
 
@@ -92,7 +92,7 @@ impl StaticEvaluated {
 impl<F: Json> Contributions<F> {
     /// The properties of `object` these contributions evaluate. Each part's conditions are
     /// checked at most once, and only for a property no other source evaluates.
-    fn evaluated<'i>(
+    fn evaluated_properties<'i>(
         &self,
         instance: &F::Node<'i>,
         object: &<F::Node<'i> as Node<'i, F>>::Object,
@@ -1044,7 +1044,7 @@ fn compile_property_validators<'a, F: Json>(
     ctx.compile_deferred_property_targets(deferred)?;
     // References back into this schema hold the cell weakly, so the copy keeps it for them
     if Arc::weak_count(&pending) > 0 {
-        let mut validators = initialized(&pending).clone();
+        let mut validators = expect_initialized(&pending).clone();
         validators.referenced = Some(pending);
         return Ok(validators);
     }
@@ -1535,7 +1535,7 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
 
     /// The properties keywords other than `unevaluatedProperties` evaluate, as errors and
     /// `evaluate()` report them.
-    fn reported<'i>(
+    fn evaluated_properties_for_report<'i>(
         &self,
         instance: &F::Node<'i>,
         object: &<F::Node<'i> as Node<'i, F>>::Object,
@@ -1544,7 +1544,7 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Evaluated {
         if let Some(contributions) = self.report_contributions() {
-            return contributions.evaluated(instance, object, ctx, |schema_path| {
+            return contributions.evaluated_properties(instance, object, ctx, |schema_path| {
                 MatchSite::located(schema_path, tracker, location)
             });
         }
@@ -1619,7 +1619,8 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            let evaluated = self.reported(instance, &object, location, tracker, ctx);
+            let evaluated =
+                self.evaluated_properties_for_report(instance, &object, location, tracker, ctx);
 
             // Early return if all properties are evaluated
             if evaluated.count() == object.len() {
@@ -1738,7 +1739,8 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         if let Some(object) = instance.as_object() {
-            let evaluated = self.reported(instance, &object, location, tracker, ctx);
+            let evaluated =
+                self.evaluated_properties_for_report(instance, &object, location, tracker, ctx);
             let mut children = ChildList::default();
             let mut names = Vec::new();
             let mut unevaluated = Vec::new();

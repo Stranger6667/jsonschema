@@ -638,7 +638,7 @@ impl<'a, F: Json> Context<'a, F> {
 
     /// An `unevaluatedProperties` or `unevaluatedItems` keyword compiled.
     pub(crate) fn record_unevaluated(&self) {
-        self.shared.recording.borrow_mut().unevaluated();
+        self.shared.recording.borrow_mut().mark_unevaluated();
     }
 
     pub(crate) fn resolver(&self) -> &Resolver<'a> {
@@ -653,21 +653,21 @@ impl<'a, F: Json> Context<'a, F> {
         &self,
         resource: ResourceRef<'_>,
     ) -> Result<Context<'a, F>, ValidationError<'static>> {
-        self.entering(resource, Resolver::descend_into)
+        self.context_for_resource(resource, Resolver::descend_into)
     }
     /// Create a context for the root schema, which no resource encloses.
     fn at_root(
         &self,
         resource: ResourceRef<'_>,
     ) -> Result<Context<'a, F>, ValidationError<'static>> {
-        self.entering(resource, Resolver::in_subresource)
+        self.context_for_resource(resource, Resolver::in_subresource)
     }
     /// A context for `resource`, with the resolver `resolve` gives for it.
     ///
     /// Returns an error if its meta-schema requires a vocabulary neither built in nor declared
     /// with `with_vocabulary`.
     #[inline]
-    fn entering<R>(
+    fn context_for_resource<R>(
         &self,
         resource: ResourceRef<'_>,
         resolve: R,
@@ -729,7 +729,7 @@ impl<'a, F: Json> Context<'a, F> {
             resolver: self.resolver.clone(),
             vocabularies: self.vocabularies.clone(),
             resource_start: self.resource_start,
-            below_node: self.below_node.joined(location.as_str()),
+            below_node: self.below_node.with_segment(location.as_str()),
             location,
             draft: self.draft,
             shared: Rc::clone(&self.shared),

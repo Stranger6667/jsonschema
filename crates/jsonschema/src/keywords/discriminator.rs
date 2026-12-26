@@ -74,7 +74,7 @@ impl<F: Json> Discriminator<F> {
             (pins.iter().flatten().filter(|pin| !pin.negated).count() >= 2).then_some(pins)
         };
         // Required names first: they also reject objects lacking them, and there are few of them.
-        let required = ranked(
+        let required = repeated_names(
             branches
                 .iter()
                 .flatten()
@@ -84,7 +84,7 @@ impl<F: Json> Discriminator<F> {
             .into_iter()
             .find_map(|name| Some((name, pins_of(name)?)))
             .or_else(|| {
-                ranked(branches.iter().flatten().flat_map(Pins::names))
+                repeated_names(branches.iter().flatten().flat_map(Pins::names))
                     .into_iter()
                     .find_map(|name| Some((name, pins_of(name)?)))
             })?;
@@ -341,7 +341,7 @@ impl<'a> Pins<'a> {
 }
 
 /// Names seen in two or more branches, most frequent first.
-fn ranked<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+fn repeated_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
     let mut counts: AHashMap<&str, usize> = AHashMap::new();
     for name in names {
         *counts.entry(name).or_default() += 1;

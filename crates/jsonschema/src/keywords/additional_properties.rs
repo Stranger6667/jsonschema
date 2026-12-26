@@ -97,12 +97,12 @@ impl ObjectUnits {
         }
     }
 
-    fn property(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
+    fn push_property(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
         self.properties.push(ctx.arena(), child);
         self.property_names.push(Value::String(name.to_owned()));
     }
 
-    fn pattern(
+    fn push_pattern(
         &mut self,
         ctx: &mut ValidationContext,
         index: usize,
@@ -126,13 +126,13 @@ impl ObjectUnits {
         }
     }
 
-    fn additional(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
+    fn push_additional(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
         self.additional.push(ctx.arena(), child);
         self.additional_names.push(Value::String(name.to_owned()));
     }
 
     /// A member `additionalProperties: false` rejects: its false schema fails at that member.
-    fn rejected<F: Json>(
+    fn push_rejected<F: Json>(
         &mut self,
         ctx: &mut ValidationContext,
         site: &SchemaSite,
@@ -610,12 +610,12 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
             let path = location.push(name);
             if let Some((_, node)) = self.properties.get_key_validator(name) {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.property(ctx, name, child);
+                units.push_property(ctx, name, child);
             } else if let Some(node) = self.additional.node() {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.additional(ctx, name, child);
+                units.push_additional(ctx, name, child);
             } else {
-                units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                units.push_rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
             }
         }
         units.report(
@@ -1068,15 +1068,15 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
                 }) {
                     matched = true;
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
+                    units.push_pattern(ctx, index, name, child);
                 }
             }
             if !matched {
                 if let Some(node) = self.additional.node() {
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.additional(ctx, name, child);
+                    units.push_additional(ctx, name, child);
                 } else {
-                    units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                    units.push_rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
                 }
             }
         }
@@ -1350,7 +1350,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
             let path = location.push(name);
             if let Some((_, node)) = self.properties.get_key_validator(name) {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.property(ctx, name, child);
+                units.push_property(ctx, name, child);
                 // Patterns matching declared names are known ahead; only unfinished ones need a match.
                 for &PatternIndex { index, finished } in self
                     .property_pattern_indices
@@ -1366,7 +1366,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                         continue;
                     }
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
+                    units.push_pattern(ctx, index, name, child);
                 }
                 continue;
             }
@@ -1377,15 +1377,15 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                 }) {
                     matched = true;
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.pattern(ctx, index, name, child);
+                    units.push_pattern(ctx, index, name, child);
                 }
             }
             if !matched {
                 if let Some(node) = self.additional.node() {
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                    units.additional(ctx, name, child);
+                    units.push_additional(ctx, name, child);
                 } else {
-                    units.rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
+                    units.push_rejected::<F>(ctx, &self.sites.additional, &value, &path, tracker);
                 }
             }
         }

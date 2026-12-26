@@ -247,7 +247,7 @@ impl<F: Json> RequiredValidator<F> {
 
     /// One members pass marking each required name found, or `None` to use lookups instead.
     #[inline]
-    fn scanned<'a, O: Object<'a, F>>(&self, object: &O) -> Option<u32> {
+    fn found_required_names<'a, O: Object<'a, F>>(&self, object: &O) -> Option<u32> {
         let count = self.required.len();
         if count > MAX_SCANNED_REQUIRED || object.len() > F::KEYS_PER_LOOKUP * count {
             return None;
@@ -321,7 +321,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            let missing = match self.scanned(&object) {
+            let missing = match self.found_required_names(&object) {
                 Some(found) if found == self.target() => None,
                 Some(found) => Some(&self.required[found.trailing_ones() as usize].0),
                 None if self.has_all_ordered(&object) == Some(true) => None,
@@ -353,7 +353,7 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
     ) {
         if let Some(object) = instance.as_object() {
             let mut eval_path = lazy_evaluation_path(tracker, &self.location);
-            let found = self.scanned(&object);
+            let found = self.found_required_names(&object);
             if found.is_none() && self.has_all_ordered(&object) == Some(true) {
                 return;
             }

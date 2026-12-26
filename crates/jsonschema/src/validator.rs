@@ -2569,7 +2569,7 @@ mod tests {
     #[test_case(&["name", "age"]; "two names")]
     #[test_case(&["name", "age", "email"]; "three names")]
     #[test_case(&["n00", "n01", "n02", "n03", "n04", "n05", "n06", "n07", "n08", "n09", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18", "n19"]; "many names")]
-    fn required_errors_under_ref_carry_its_evaluation_path(names: &[&str]) {
+    fn required_errors_under_ref_have_its_evaluation_path(names: &[&str]) {
         let schema = json!({
             "$defs": {
                 "Person": {

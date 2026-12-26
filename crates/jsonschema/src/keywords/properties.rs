@@ -314,7 +314,7 @@ impl<F: Json> Validate<F> for SmallPropertiesValidator<F> {
 impl<F: Json> SmallPropertiesWithRequired2Validator<F> {
     #[cold]
     #[inline(never)]
-    fn missing<'i>(
+    fn missing_property_error<'i>(
         &self,
         key: &PropertyName,
         instance: &F::Node<'i>,
@@ -339,10 +339,10 @@ impl<F: Json> SmallPropertiesWithRequired2Validator<F> {
         tracker: Option<&RefTracker>,
     ) -> Result<(), ValidationError<'i>> {
         if object.get(&self.first_key).is_none() {
-            return Err(self.missing(&self.first, instance, location, tracker));
+            return Err(self.missing_property_error(&self.first, instance, location, tracker));
         }
         if object.get(&self.second_key).is_none() {
-            return Err(self.missing(&self.second, instance, location, tracker));
+            return Err(self.missing_property_error(&self.second, instance, location, tracker));
         }
         Ok(())
     }
@@ -440,10 +440,10 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
                 }
             }
             if !seen_first {
-                return Err(self.missing(&self.first, instance, location, tracker));
+                return Err(self.missing_property_error(&self.first, instance, location, tracker));
             }
             if !seen_second {
-                return Err(self.missing(&self.second, instance, location, tracker));
+                return Err(self.missing_property_error(&self.second, instance, location, tracker));
             }
         } else {
             self.check_required(instance, &object, location, tracker)?;
@@ -492,21 +492,21 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
             if !seen_second {
                 errors.insert(
                     start,
-                    self.missing(&self.second, instance, location, tracker),
+                    self.missing_property_error(&self.second, instance, location, tracker),
                 );
             }
             if !seen_first {
                 errors.insert(
                     start,
-                    self.missing(&self.first, instance, location, tracker),
+                    self.missing_property_error(&self.first, instance, location, tracker),
                 );
             }
         } else {
             if object.get(&self.first_key).is_none() {
-                errors.push(self.missing(&self.first, instance, location, tracker));
+                errors.push(self.missing_property_error(&self.first, instance, location, tracker));
             }
             if object.get(&self.second_key).is_none() {
-                errors.push(self.missing(&self.second, instance, location, tracker));
+                errors.push(self.missing_property_error(&self.second, instance, location, tracker));
             }
             for (name, key, node) in &self.properties {
                 if let Some(prop) = object.get(key) {
@@ -545,7 +545,7 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
         ] {
             if object.get(key).is_none() {
                 errors.push(ErrorDescription::from_validation_error(
-                    &self.missing(name, instance, location, tracker),
+                    &self.missing_property_error(name, instance, location, tracker),
                 ));
             }
         }
