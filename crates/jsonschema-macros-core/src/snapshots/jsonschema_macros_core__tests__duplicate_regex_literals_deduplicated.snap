@@ -203,13 +203,15 @@ mod __validator_impl {
         false
     }
     pub(super) fn run_is_valid(instance: &__Value) -> bool {
+        let reached_before = __unfinished::reached_unfinished_match();
         let valid = is_valid(instance);
         if !__unfinished::reached_unfinished_match() {
             return valid;
         }
-        __unfinished::is_valid(is_valid, instance)
+        __unfinished::is_valid(reached_before, is_valid, instance)
     }
     pub(super) fn run_validate<'__i>(instance: &'__i __Value) -> Option<__VE<'__i>> {
+        let reached_before = __unfinished::reached_unfinished_match();
         let error = {
             let mut __errors = __err::Errors::new(true);
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
@@ -219,6 +221,7 @@ mod __validator_impl {
             return error;
         }
         __unfinished::validate(
+            reached_before,
             || ::core::convert::Into::into(instance),
             None,
             errors,
@@ -226,6 +229,7 @@ mod __validator_impl {
         )
     }
     pub(super) fn run_collect_errors<'__i>(instance: &'__i __Value) -> Vec<__VE<'__i>> {
+        let reached_before = __unfinished::reached_unfinished_match();
         let found = {
             let mut __errors = __err::Errors::new(false);
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
@@ -235,6 +239,7 @@ mod __validator_impl {
             return found;
         }
         __unfinished::collect_errors(
+            reached_before,
             || ::core::convert::Into::into(instance),
             None,
             errors,
