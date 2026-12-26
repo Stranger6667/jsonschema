@@ -105,6 +105,7 @@
 
 - Returning a schema nested too deep to use, instead of an error, when each of many definitions nests the next one.
 - Leaving references beside a circular `$ref` in place.
+- Repeating a `title` or `description` beside a `$ref` on nested values when the referenced schema is circular and has its own `$id`.
 - Leaving a non-circular `$ref` in place when the referenced schema has its own `$id` and a definition at the pointer in that `$ref`.
 - Inlining a circular schema one extra time when references to it are written differently.
 - Running out of memory instead of returning an error when definitions refer to each other many times.

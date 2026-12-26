@@ -1142,6 +1142,58 @@ fn registry_with_address() -> jsonschema::Registry<'static> {
     });
     "target_with_dynamic_reference_below_its_resource"
 )]
+#[test_case(
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"node": {"$id": "#node", "properties": {"next": {"$ref": "#node"}}}},
+        "properties": {"a": {"$ref": "#node", "title": "A"}}
+    }),
+    json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "node": {
+                "$id": "#node",
+                "properties": {"next": {"$id": "#node", "properties": {"next": {"$ref": "#node"}}}}
+            }
+        },
+        "properties": {
+            "a": {"title": "A", "allOf": [{"$id": "#node", "properties": {"next": {"$ref": "#node"}}}]}
+        }
+    });
+    "title_beside_draft7_reference_to_circular_anchor"
+)]
+#[test_case(
+    json!({
+        "$defs": {"node": {"$id": "https://example.com/node", "properties": {"next": {"$ref": "#"}}}},
+        "properties": {"a": {"$ref": "https://example.com/node", "$comment": "A"}}
+    }),
+    json!({
+        "$defs": {
+            "node": {
+                "$id": "https://example.com/node",
+                "properties": {
+                    "next": {
+                        "$id": "https://example.com/node",
+                        "properties": {"next": {"$ref": "#"}}
+                    }
+                }
+            }
+        },
+        "properties": {
+            "a": {
+                "$id": "https://example.com/node",
+                "properties": {"next": {"$ref": "#"}},
+                "$comment": "A"
+            }
+        }
+    });
+    "comment_beside_reference_to_circular_target_with_id"
+)]
+#[test_case(
+    json!({"properties": {"a": {"$dynamicRef": 1}}}),
+    json!({"properties": {"a": {"$dynamicRef": 1}}});
+    "dynamic_reference_that_is_not_a_string"
+)]
 #[allow(clippy::needless_pass_by_value)]
 fn test_dereference(schema: Value, expected: Value) {
     assert_eq!(jsonschema::dereference(&schema).unwrap(), expected);
@@ -2898,15 +2950,256 @@ fn test_dereference_anchor_of_a_copy(
     assert_dereferences(schema, documents, expected, valid, invalid);
 }
 
-fn assert_dereferences(
+// `title` beside a reference is only where that reference is
+#[test_case(
+    &json!({
+        "$defs": {"node": {"$id": "node", "properties": {"next": {"$ref": "#"}}}},
+        "properties": {"a": {"$ref": "node", "title": "A"}, "b": {"$ref": "node"}}
+    }),
+    &json!({}),
+    &json!({
+        "$defs": {
+            "node": {
+                "$id": "node",
+                "properties": {"next": {"$id": "node", "properties": {"next": {"$ref": "#"}}}}
+            }
+        },
+        "properties": {
+            "a": {"title": "A", "allOf": [{"$id": "node", "properties": {"next": {"$ref": "#"}}}]},
+            "b": {"$id": "node", "properties": {"next": {"$ref": "#"}}}
+        }
+    }),
+    &json!({"a": {"next": {"next": {}}}, "b": {"next": {}}}),
+    &[("/a", "A")];
+    "circular_reference"
+)]
+#[test_case(
+    &json!({
+        "properties": {"a": {"$ref": "node.json"}, "b": {"$ref": "node.json", "title": "B"}}
+    }),
+    &json!({
+        "node.json": {
+            "$id": "https://example.com/node.json",
+            "properties": {"next": {"$ref": "#"}}
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "$id": "https://example.com/node.json",
+                "properties": {"next": {"$ref": "#"}}
+            },
+            "b": {
+                "title": "B",
+                "allOf": [{
+                    "$id": "https://example.com/node.json",
+                    "properties": {"next": {"$ref": "#"}}
+                }]
+            }
+        }
+    }),
+    &json!({"a": {"next": {}}, "b": {"next": {"next": {}}}}),
+    &[("/b", "B")];
+    "document"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "node.json", "title": "A"}}}),
+    &json!({"node.json": {"properties": {"next": {"$dynamicRef": "#"}}}}),
+    &json!({
+        "properties": {
+            "a": {
+                "title": "A",
+                "allOf": [{
+                    "$id": "https://example.com/node.json",
+                    "properties": {"next": {"$dynamicRef": "#"}}
+                }]
+            }
+        }
+    }),
+    &json!({"a": {"next": {"next": {}}}}),
+    &[("/a", "A")];
+    "dynamic_reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": {
+            "node": {
+                "$id": "node",
+                "$recursiveAnchor": true,
+                "properties": {"next": {"$recursiveRef": "#"}}
+            }
+        },
+        "properties": {"a": {"$ref": "node", "title": "A"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": {
+            "node": {
+                "$id": "node",
+                "$recursiveAnchor": true,
+                "properties": {"next": {"$recursiveRef": "#"}}
+            }
+        },
+        "properties": {
+            "a": {
+                "title": "A",
+                "allOf": [{
+                    "$id": "node",
+                    "$recursiveAnchor": true,
+                    "properties": {"next": {"$recursiveRef": "#"}}
+                }]
+            }
+        }
+    }),
+    &json!({"a": {"next": {"next": {}}}}),
+    &[("/a", "A")];
+    "recursive_reference"
+)]
+#[test_case(
+    &json!({
+        "properties": {
+            "a": {"$ref": "types.json#/$defs/list"},
+            "b": {"$ref": "item.json", "title": "B"}
+        }
+    }),
+    &json!({
+        "item.json": {"$id": "https://example.com/item.json", "type": "object"},
+        "types.json": {
+            "$defs": {
+                "list": {
+                    "properties": {
+                        "item": {"$ref": "item.json"},
+                        "next": {"$ref": "#/$defs/list"}
+                    }
+                }
+            }
+        }
+    }),
+    &json!({
+        "properties": {
+            "a": {
+                "properties": {
+                    "item": {"$id": "https://example.com/item.json", "type": "object"},
+                    "next": {"$ref": "https://example.com/types.json#/$defs/list"}
+                }
+            },
+            "b": {
+                "title": "B",
+                "allOf": [{"$id": "https://example.com/item.json", "type": "object"}]
+            }
+        }
+    }),
+    &json!({"a": {"next": {"item": {}}}, "b": {}}),
+    &[("/b", "B")];
+    "reference_in_another_document"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "item": {"$id": "item", "type": "object"},
+            "list": {
+                "$id": "list",
+                "properties": {"item": {"$ref": "item"}, "next": {"$ref": "root.json#/$defs/list"}}
+            }
+        },
+        "properties": {
+            "a": {"$ref": "list", "title": "A"},
+            "b": {"$ref": "item", "title": "B"}
+        }
+    }),
+    &json!({}),
+    &json!({
+        "$defs": {
+            "item": {"$id": "item", "type": "object"},
+            "list": {
+                "$id": "list",
+                "properties": {
+                    "item": {"$id": "item", "type": "object"},
+                    "next": {
+                        "$id": "list",
+                        "properties": {
+                            "item": {"$id": "item", "type": "object"},
+                            "next": {"$ref": "root.json#/$defs/list"}
+                        }
+                    }
+                }
+            }
+        },
+        "properties": {
+            "a": {
+                "$id": "list",
+                "properties": {
+                    "item": {"$id": "item", "type": "object"},
+                    "next": {"$ref": "root.json#/$defs/list"}
+                },
+                "title": "A"
+            },
+            "b": {"$id": "item", "type": "object", "title": "B"}
+        }
+    }),
+    &json!({"a": {"item": {}, "next": {"item": {}, "next": {}}}, "b": {}}),
+    &[("/a", "A"), ("/b", "B")];
+    "pointer_to_a_definition"
+)]
+#[test_case(
+    &json!({
+        "$id": "https://example.com/node.json",
+        "properties": {"a": {"$ref": "#", "title": "A"}, "b": {"$ref": "#"}}
+    }),
+    &json!({}),
+    &json!({
+        "$id": "https://example.com/node.json",
+        "properties": {
+            "a": {
+                "$id": "https://example.com/node.json",
+                "properties": {"a": {"$ref": "#", "title": "A"}, "b": {"$ref": "#"}},
+                "title": "A"
+            },
+            "b": {
+                "$id": "https://example.com/node.json",
+                "properties": {"a": {"$ref": "#", "title": "A"}, "b": {"$ref": "#"}}
+            }
+        }
+    }),
+    &json!({"a": {"b": {"b": {}}}, "b": {"a": {}}}),
+    &[("/a", "A"), ("/b/a", "A")];
+    "root"
+)]
+fn test_dereference_title_beside_reference(
     schema: &Value,
     documents: &Value,
     expected: &Value,
-    valid: &Value,
-    invalid: &Value,
+    instance: &Value,
+    titles: &[(&str, &str)],
 ) {
+    let registry = registry_with(documents);
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .with_registry(&registry);
+    let dereferenced = options.dereference(schema).expect("dereferences");
+    assert_eq!(&dereferenced, expected);
+    for schema in [schema, &dereferenced] {
+        let evaluation = options
+            .build(schema)
+            .expect("schema builds")
+            .evaluate(instance);
+        let mut actual: Vec<_> = evaluation
+            .iter_annotations()
+            .filter_map(|entry| {
+                let title = entry.annotations.value().get("title")?.as_str()?;
+                Some((entry.instance_location.as_str(), title))
+            })
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, titles);
+    }
+}
+
+fn registry_with(documents: &Value) -> Registry<'_> {
     let documents = documents.as_object().expect("documents by name");
-    let registry = Registry::new()
+    Registry::new()
         .extend(
             documents
                 .iter()
@@ -2914,7 +3207,17 @@ fn assert_dereferences(
         )
         .expect("resources should be accepted")
         .prepare()
-        .expect("registry build failed");
+        .expect("registry build failed")
+}
+
+fn assert_dereferences(
+    schema: &Value,
+    documents: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    let registry = registry_with(documents);
     let options = jsonschema::options()
         .with_base_uri("https://example.com/root.json")
         .with_registry(&registry);
