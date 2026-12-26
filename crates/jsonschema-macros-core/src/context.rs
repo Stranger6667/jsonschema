@@ -375,11 +375,30 @@ fn undeclared_vocabulary(config: &CodegenConfig, vocabularies: &VocabularySet) -
 impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
     /// Whether the code compiled so far has regexes, matched by the engine that can stop early.
     pub(crate) fn may_leave_matches_unfinished(&self) -> bool {
-        !self.regex_helpers.is_empty()
-            && matches!(
-                self.config.pattern_options,
-                PatternEngineConfig::FancyRegex { .. }
-            )
+        !self.regex_helpers.is_empty() && self.regex_engine_can_stop_early()
+    }
+
+    /// Whether the code compiled so far may run such regexes, its own or those of a reference
+    /// target that is not compiled yet.
+    pub(crate) fn may_reach_unfinished_matches(&self) -> bool {
+        let calls_compiling_target = || {
+            self.reentered_targets
+                .iter()
+                .any(|location| self.is_valid_fns.is_compiling(location))
+        };
+        self.regex_engine_can_stop_early()
+            && (!self.regex_helpers.is_empty()
+                // The dynamic scope may lead to any target.
+                || self.uses_dynamic_ref
+                || self.uses_recursive_ref
+                || calls_compiling_target())
+    }
+
+    fn regex_engine_can_stop_early(&self) -> bool {
+        matches!(
+            self.config.pattern_options,
+            PatternEngineConfig::FancyRegex { .. }
+        )
     }
 
     /// Whether the generated code keeps any results for the run.

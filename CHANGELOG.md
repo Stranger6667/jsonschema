@@ -155,6 +155,7 @@
 - `evaluate` accepting values that `is_valid` rejects when a regex match reaches the backtrack limit.
 - Ignoring `format` when `propertyNames` has a `$ref` into a schema with another `$schema`.
 - `validate` returning a different first error for later instances once a regex match reaches the backtrack limit.
+- Error naming `then` or `else` instead of `if` when a regex match in a recursive schema reaches the backtrack limit.
 - `const`, `enum`, `uniqueItems` and numeric keywords in `Pyo3` validators giving wrong results for integers longer than `sys.get_int_max_str_digits()`.
 - Slower validation of all later instances once a regex match reaches the backtrack limit.
 - Values of unsupported types accepted by `minLength` and `maxLength`, and rejected as another type by `type: number`, instead of raising an error in `Pyo3` and `Magnus` validators.

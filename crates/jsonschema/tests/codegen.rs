@@ -10341,6 +10341,54 @@ unfinished_match_location!(
 );
 
 #[jsonschema::validator(
+    schema = r##"{"$ref":"#/$defs/node","$defs":{"node":{"allOf":[{"if":{"required":["next"],"properties":{"next":{"$ref":"#/$defs/node"}}},"then":{"required":["end"]}}],"anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}]}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedConditionBehindReferenceValidator;
+
+unfinished_match_location!(
+    test_unfinished_match_location_condition_behind_reference,
+    UnfinishedConditionBehindReferenceValidator,
+    r##"{"$ref":"#/$defs/node","$defs":{"node":{"allOf":[{"if":{"required":["next"],"properties":{"next":{"$ref":"#/$defs/node"}}},"then":{"required":["end"]}}],"anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}]}}}"##,
+    serde_json::json!({"next":{"s":"abc"}})
+);
+
+#[jsonschema::validator(
+    schema = r##"{"$id":"https://example.com/root","$ref":"node","$defs":{"value":{"$dynamicAnchor":"value","anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}]},"node":{"$id":"node","allOf":[{"if":{"required":["next"],"properties":{"next":{"$dynamicRef":"#value"}}},"then":{"required":["end"]}}],"$defs":{"value":{"$dynamicAnchor":"value"}}}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedConditionBehindDynamicReferenceValidator;
+
+unfinished_match_location!(
+    test_unfinished_match_location_condition_behind_dynamic_reference,
+    UnfinishedConditionBehindDynamicReferenceValidator,
+    r##"{"$id":"https://example.com/root","$ref":"node","$defs":{"value":{"$dynamicAnchor":"value","anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}]},"node":{"$id":"node","allOf":[{"if":{"required":["next"],"properties":{"next":{"$dynamicRef":"#value"}}},"then":{"required":["end"]}}],"$defs":{"value":{"$dynamicAnchor":"value"}}}}}"##,
+    serde_json::json!({"next":{"s":"abc"}})
+);
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","$recursiveAnchor":true,"allOf":[{"$ref":"node"}],"anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}],"$defs":{"node":{"$id":"node","$recursiveAnchor":true,"allOf":[{"if":{"required":["next"],"properties":{"next":{"$recursiveRef":"#"}}},"then":{"required":["end"]}}]}}}"##,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedConditionBehindRecursiveReferenceValidator;
+
+unfinished_match_location!(
+    test_unfinished_match_location_condition_behind_recursive_reference,
+    UnfinishedConditionBehindRecursiveReferenceValidator,
+    r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$id":"https://example.com/root","$recursiveAnchor":true,"allOf":[{"$ref":"node"}],"anyOf":[{"properties":{"s":{"pattern":"(?<=ab)c"}}}],"$defs":{"node":{"$id":"node","$recursiveAnchor":true,"allOf":[{"if":{"required":["next"],"properties":{"next":{"$recursiveRef":"#"}}},"then":{"required":["end"]}}]}}}"##,
+    serde_json::json!({"next":{"s":"abc"}})
+);
+
+#[jsonschema::validator(
     schema = r#"{"pattern":"^\\d+$"}"#,
     pattern_options = { engine = regex, syntax = engine }
 )]
