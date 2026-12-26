@@ -3987,7 +3987,7 @@ pub mod __private {
             paths::LazyLocation,
             regex::FancyRegexError,
             unfinished_matches::{
-                assume_each_outcome, errors, validity, MatchAssumptions, MatchSite, Outcomes,
+                assume_each_outcome, errors, validity, MatchAssumptions, MatchSite,
             },
             Evaluation, LazyInstance, ValidationError, Validator,
         };
@@ -3995,7 +3995,7 @@ pub mod __private {
         std::thread_local! {
             static MATCHES: RefCell<Option<Box<MatchAssumptions>>> = const { RefCell::new(None) };
             /// Replaces `MATCHES` once the exiting thread dropped it. Nothing drops this one, so it
-            /// holds a record only inside [`under_each_outcome`].
+            /// holds a record only inside [`swapped`].
             static MATCHES_AT_EXIT: RefCell<ManuallyDrop<Option<Box<MatchAssumptions>>>> =
                 const { RefCell::new(ManuallyDrop::new(None)) };
             /// Whether a run on this thread reached an unfinished match, readable without a borrow.
@@ -4123,14 +4123,6 @@ pub mod __private {
             with_matches(|current| mem::swap(current, matches));
         }
 
-        /// Runs `run` under each combination of outcomes for the unfinished matches it reaches.
-        /// `Err` holds the result of a run that reached none.
-        #[cold]
-        fn under_each_outcome<T>(mut run: impl FnMut() -> T) -> Result<Outcomes<T>, T> {
-            first_run(&mut run)
-                .map(|first| assume_each_outcome(|matches| swapped(matches, &mut run), first))
-        }
-
         /// Runs `run` with `matches` as the thread's record.
         fn swapped<T>(matches: &mut Option<Box<MatchAssumptions>>, run: impl FnOnce() -> T) -> T {
             swap(matches);
@@ -4154,8 +4146,11 @@ pub mod __private {
         #[cold]
         #[must_use]
         pub fn is_valid<N: Copy>(run: fn(N) -> bool, node: N) -> bool {
-            match under_each_outcome(|| run(node)) {
-                Ok(outcomes) => validity(outcomes),
+            match first_run(|| run(node)) {
+                Ok(first) => validity(assume_each_outcome(
+                    |matches| swapped(matches, || run(node)),
+                    first,
+                )),
                 Err(valid) => valid,
             }
         }
@@ -4168,6 +4163,21 @@ pub mod __private {
             errors.into_vec()
         }
 
+        /// The errors under every outcome for the unfinished matches that `first` reached. `root` is
+        /// an error of the whole schema for the whole instance.
+        fn errors_after<'i, N: Copy>(
+            first: MatchAssumptions,
+            root: ValidationError<'i>,
+            collect: Collect<'i, N>,
+            node: N,
+        ) -> Vec<ValidationError<'i>> {
+            let outcomes = assume_each_outcome(
+                |matches| swapped(matches, || collect_all(collect, node)),
+                first,
+            );
+            errors(outcomes, root)
+        }
+
         /// `validate` for an entry whose run reached an unfinished match. `base` locates the root
         /// schema.
         #[cold]
@@ -4178,9 +4188,22 @@ pub mod __private {
             collect: Collect<'i, N>,
             node: N,
         ) -> Option<ValidationError<'i>> {
-            collect_errors(instance, base, collect, node)
-                .into_iter()
-                .next()
+            let first = match first_run(|| {
+                let mut errors = super::error::Errors::new(true);
+                let _ = collect(node, &LazyLocation::new(), &mut errors);
+                errors.into_first()
+            }) {
+                Ok(first) => first,
+                Err(error) => return error,
+            };
+            errors_after(
+                first,
+                super::error::at_root(instance(), base),
+                collect,
+                node,
+            )
+            .into_iter()
+            .next()
         }
 
         /// `collect_errors` for an entry whose run reached an unfinished match.
@@ -4192,8 +4215,13 @@ pub mod __private {
             collect: Collect<'i, N>,
             node: N,
         ) -> Vec<ValidationError<'i>> {
-            match under_each_outcome(|| collect_all(collect, node)) {
-                Ok(outcomes) => errors(outcomes, super::error::at_root(instance(), base)),
+            match first_run(|| collect_all(collect, node)) {
+                Ok(first) => errors_after(
+                    first,
+                    super::error::at_root(instance(), base),
+                    collect,
+                    node,
+                ),
                 Err(errors) => errors,
             }
         }
@@ -4212,16 +4240,12 @@ pub mod __private {
                 Ok(first) => first,
                 Err(evaluation) => return evaluation,
             };
-            let outcomes = assume_each_outcome(
-                |matches| swapped(matches, || collect_all(collect, node)),
-                first,
-            );
             let root = super::error::at_root(instance(), base);
             let location = crate::evaluation::format_keyword_location(
                 root.schema_path(),
                 root.absolute_keyword_location_uri(),
             );
-            <Validator>::evaluation_from_errors(location, &errors(outcomes, root))
+            <Validator>::evaluation_from_errors(location, &errors_after(first, root, collect, node))
         }
     }
     /// Stacks generated code keeps on each thread.

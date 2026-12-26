@@ -10051,6 +10051,29 @@ fn test_evaluate_after_an_unfinished_match_matches_runtime() {
     }
 }
 
+#[jsonschema::validator(
+    schema = r#"{"properties":{"x":{"pattern":"(?<=ab)c"},"y":{"type":"integer"}},"additionalProperties":false}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    }
+)]
+struct UnfinishedBesideTwoErrorsValidator;
+
+#[test]
+fn test_validate_after_an_unfinished_match_gives_the_same_error() {
+    let error = |instance: &serde_json::Value| {
+        UnfinishedBesideTwoErrorsValidator::validate(instance)
+            .expect_err("invalid instance")
+            .to_string()
+    };
+    let instance = serde_json::json!({"a":1,"y":"q"});
+    let expected = "Additional properties are not allowed ('a' was unexpected)";
+    assert_eq!(error(&instance), expected);
+    assert_eq!(error(&serde_json::json!({"x":"abc"})), UNDECIDED);
+    assert_eq!(error(&instance), expected);
+}
+
 // Matching each costly string again in every run hits the backtrack limit once per run.
 #[test]
 fn test_unfinished_matches_are_not_matched_again_in_later_runs() {
