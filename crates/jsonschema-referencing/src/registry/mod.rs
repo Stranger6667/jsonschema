@@ -688,6 +688,25 @@ impl<'a> Registry<'a> {
         }
     }
 
+    /// Whether a resource has a `$dynamicAnchor` or `$recursiveAnchor: true`, so that where a
+    /// reference leads can depend on the dynamic scope.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn has_dynamic_anchors(&self) -> bool {
+        let mut has_anchor = self
+            .index
+            .resources
+            .keys()
+            .filter_map(|uri| self.resource_by_uri(uri))
+            .any(|resource| {
+                resource.contents().get("$recursiveAnchor") == Some(&Value::Bool(true))
+            });
+        for uri in self.index.anchors.keys() {
+            self.for_each_dynamic_anchor(uri, |_| has_anchor = true);
+        }
+        has_anchor || self.baseline.is_some_and(Self::has_dynamic_anchors)
+    }
+
     /// Visit the name of every `$dynamicAnchor` that [`Registry::anchor`] finds at `uri`.
     pub(crate) fn for_each_dynamic_anchor<'s>(
         &'s self,
