@@ -35,7 +35,7 @@ fn root_reports_its_type(value: Value, expected: JsonType) {
 }
 
 #[test]
-fn scalar_root_entry_carries_has_off() {
+fn scalar_root_entry_sets_has_off() {
     let encoded = encode(&json!(1));
     let entry = u32::from_ne_bytes(encoded[4..8].try_into().expect("4 bytes"));
     assert_eq!(entry & JENTRY_HAS_OFF, JENTRY_HAS_OFF);
@@ -675,7 +675,7 @@ fn any_document_round_trips(tc: TestCase) {
 #[test_case(-1e16, "-10000000000000000"; "negative 1e16 decodes as the integer it names")]
 #[test_case(1e17, "100000000000000000"; "1e17 decodes as the integer it names")]
 #[test_case(1.801_439_850_948_199e16, "18014398509481990"; "a float above 2^53 decodes as its text's value, not its own")]
-fn whole_number_float_loses_its_spelling(input: f64, expected_digits: &str) {
+fn whole_number_float_decodes_as_integer(input: f64, expected_digits: &str) {
     let value = Value::Number(serde_json::Number::from_f64(input).expect("finite"));
     let encoded = encode(&value);
     let node = Jsonb::root(&encoded);
@@ -899,7 +899,7 @@ fn nested_empty_containers_hash_apart() {
     assert!(array.is_unique());
 }
 
-// Two distinct byte sequences that a lossy decode would fold onto the same replacement character.
+// Two distinct byte sequences that a lossy decode would turn into the same replacement character.
 #[test]
 fn strings_compare_by_their_stored_bytes() {
     let first: &[u8] = b"\xff";

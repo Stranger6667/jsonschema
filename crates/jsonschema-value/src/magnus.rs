@@ -728,7 +728,7 @@ unsafe extern "C" fn collect(key: VALUE, value: VALUE, arg: VALUE) -> std::os::r
     0
 }
 
-// Keyed lookup first; a symbol and a string spelling the same name denote one property, so a miss
+// Keyed lookup first; a symbol and a string with the same text denote one property, so a miss
 // still has to compare text.
 fn member_named(hash: VALUE, key: VALUE) -> Option<VALUE> {
     let undef = special_consts::Qundef as VALUE;

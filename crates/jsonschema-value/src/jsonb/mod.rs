@@ -614,7 +614,7 @@ fn equal_leaves(left: JsonbNode<'_>, right: JsonbNode<'_>) -> bool {
             .as_number()
             .expect("number")
             .equals(&right.as_number().expect("number")),
-        // Stored bytes, so a lossy decode cannot fold two strings together.
+        // Stored bytes, so a lossy decode cannot make two strings equal.
         (JENTRY_ISSTRING, JENTRY_ISSTRING) => left.data == right.data,
         _ => false,
     }

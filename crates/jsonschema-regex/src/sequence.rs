@@ -253,12 +253,12 @@ fn expand<'h>(items: &[&'h Hir]) -> Option<Vec<Vec<&'h Hir>>> {
             HirKind::Alternation(alternatives) => {
                 let mut tails = Vec::new();
                 for alternative in alternatives {
-                    tails.extend(expand(&flattened(alternative))?);
+                    tails.extend(expand(&flattened_items(alternative))?);
                 }
                 tails
             }
             HirKind::Repetition(repetition) if !is_atom(&repetition.sub) => {
-                let group = flattened(&repetition.sub);
+                let group = flattened_items(&repetition.sub);
                 match (repetition.min, repetition.max) {
                     // A run of varying length inside marks long subjects, which the engine scans
                     // faster.
@@ -296,7 +296,7 @@ fn expand<'h>(items: &[&'h Hir]) -> Option<Vec<Vec<&'h Hir>>> {
     Some(branches)
 }
 
-fn flattened(hir: &Hir) -> Vec<&Hir> {
+fn flattened_items(hir: &Hir) -> Vec<&Hir> {
     let mut items = Vec::new();
     flatten(hir, &mut items);
     items

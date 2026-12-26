@@ -167,10 +167,10 @@ impl RepeatedClass {
         {
             return None;
         }
-        let HirKind::Repetition(repetition) = uncaptured(repeated).kind() else {
+        let HirKind::Repetition(repetition) = without_captures(repeated).kind() else {
             return None;
         };
-        let HirKind::Class(Class::Unicode(class)) = uncaptured(&repetition.sub).kind() else {
+        let HirKind::Class(Class::Unicode(class)) = without_captures(&repetition.sub).kind() else {
             return None;
         };
         let mut bmp = [[0_u64; 4]; 256];
@@ -246,7 +246,7 @@ impl RepeatedClass {
 }
 
 /// `hir` without the capture groups around it.
-fn uncaptured(mut hir: &Hir) -> &Hir {
+fn without_captures(mut hir: &Hir) -> &Hir {
     while let HirKind::Capture(capture) = hir.kind() {
         hir = &capture.sub;
     }

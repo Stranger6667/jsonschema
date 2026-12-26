@@ -187,10 +187,10 @@ impl<'a> Parser<'a> {
                     self.previous = Previous::Nothing;
                 }
                 ')' => self.previous = self.close_group()?,
-                '*' | '+' | '?' => self.quantified()?,
+                '*' | '+' | '?' => self.finish_quantifier()?,
                 '{' => {
                     self.braced_quantifier()?;
-                    self.quantified()?;
+                    self.finish_quantifier()?;
                 }
                 '}' | ']' => return Err(SyntaxError),
                 '^' | '$' => self.previous = Previous::Assertion,
@@ -226,7 +226,7 @@ impl<'a> Parser<'a> {
     }
 
     /// A quantifier was consumed: it must follow an atom and may take a lazy marker.
-    fn quantified(&mut self) -> Parsed<()> {
+    fn finish_quantifier(&mut self) -> Parsed<()> {
         if self.previous != Previous::Atom {
             return Err(SyntaxError);
         }
