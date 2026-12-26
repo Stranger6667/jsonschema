@@ -125,7 +125,7 @@ impl Unit {
         self
     }
 
-    fn annotating(mut self, value: &Value, annotates_numbers: bool) -> Self {
+    fn with_annotation(mut self, value: &Value, annotates_numbers: bool) -> Self {
         self.annotation = Some(value.clone());
         self.annotates_numbers = annotates_numbers;
         self
@@ -247,7 +247,7 @@ struct TreeSchema {
     rejects: bool,
     /// The resource holding it, where it starts a resource of its own below a schema in another
     /// one.
-    enclosing: Option<usize>,
+    enclosing_resource: Option<usize>,
 }
 
 /// Where a schema sits: the resource holding it, its pointer, which counts from the document a
@@ -331,7 +331,7 @@ impl Tree {
         same_instance: bool,
     ) {
         let targets = if same_instance {
-            self.compiling(ctx)
+            self.locations_being_compiled(ctx)
         } else {
             Vec::new()
         };
@@ -387,7 +387,7 @@ impl Tree {
             first: 0,
             count: 0,
             rejects: false,
-            enclosing: None,
+            enclosing_resource: None,
         });
         self.by_pointer.insert(place, index);
         self.inline.push(address);
@@ -411,7 +411,7 @@ impl Tree {
     ) -> syn::Result<usize> {
         match resource_base(ctx, schema).filter(|_| index != 0) {
             Some(base) => {
-                self.schemas[index].enclosing = Some(self.resource(ctx));
+                self.schemas[index].enclosing_resource = Some(self.resource(ctx));
                 let outer = std::mem::replace(&mut self.resource_root, pointer.clone());
                 let added = ctx.with_base_uri_scope(base, |ctx| {
                     self.add_keywords(ctx, schema, index, pointer)
@@ -425,7 +425,10 @@ impl Tree {
 
     /// Locations of the reference targets whose code holds the schema being added: `function`'s
     /// target and the targets its code compiled within, then the targets the `inline` schemas are.
-    fn compiling<E: ValueEmitter>(&self, ctx: &CompileContext<'_, E>) -> Vec<String> {
+    fn locations_being_compiled<E: ValueEmitter>(
+        &self,
+        ctx: &CompileContext<'_, E>,
+    ) -> Vec<String> {
         let mut locations = Vec::new();
         let mut current = self.function.map(|function| &self.functions[function]);
         while let Some(location) = current {
@@ -655,7 +658,7 @@ impl Tree {
                         );
                     }
                     discriminator = branch_discriminator(ctx, schemas).map(|discriminator| {
-                        self.discriminators.push(candidates(&discriminator));
+                        self.discriminators.push(candidate_branches(&discriminator));
                         self.discriminators.len() - 1
                     });
                 }
@@ -802,7 +805,7 @@ impl Tree {
             first: self.units.len(),
             count: units.len(),
             rejects: self.schemas[index].rejects,
-            enclosing: self.schemas[index].enclosing,
+            enclosing_resource: self.schemas[index].enclosing_resource,
         };
         self.units.extend(units);
     }
@@ -1374,8 +1377,8 @@ pub(super) fn compile<E: ValueEmitter>(
                     .all(|unit| matches!(unit, TreeUnit::Leaf(unit) if unit.annotation.is_none()))
         })
         .collect();
-    let mut callable = callable(&tree);
-    let outlined = outlined(&tree, &item_runs, &mut callable);
+    let mut callable = find_callable_schemas(&tree);
+    let outlined = outline_large_schemas(&tree, &item_runs, &mut callable);
     let code = Code {
         tree: &tree,
         not_of_type: direct
@@ -1583,13 +1586,13 @@ impl Code<'_> {
     /// schema holding it descends into.
     fn child<E: ValueEmitter>(&self, schema: usize) -> TokenStream {
         let node = self.node::<E>(schema);
-        self.descending(schema, node)
+        self.enter_enclosing_resource(schema, node)
     }
 
     /// `node`, the node of the schema at `schema`, built after descending into it: a schema
     /// starting a resource of its own puts the resource holding it on the dynamic scope.
-    fn descending(&self, schema: usize, node: TokenStream) -> TokenStream {
-        match self.enclosing(schema) {
+    fn enter_enclosing_resource(&self, schema: usize, node: TokenStream) -> TokenStream {
+        match self.enclosing_resource(schema) {
             Some(resource) => quote! {{
                 let __entered = __e.enter_resource(#resource);
                 let __node = #node;
@@ -1602,9 +1605,9 @@ impl Code<'_> {
 
     /// The resource holding the schema at `schema`, where descending into it enters a resource of
     /// its own and the dynamic scope is kept.
-    fn enclosing(&self, schema: usize) -> Option<usize> {
+    fn enclosing_resource(&self, schema: usize) -> Option<usize> {
         self.tree.schemas[schema]
-            .enclosing
+            .enclosing_resource
             .filter(|_| self.keeps_scope)
     }
 
@@ -2188,7 +2191,9 @@ impl Code<'_> {
                     };
                 }
                 if let Some((target, function)) = self.static_reference(*subschema).filter(|_| {
-                    !*closed && !self.callable[*subschema] && self.enclosing(*subschema).is_none()
+                    !*closed
+                        && !self.callable[*subschema]
+                        && self.enclosing_resource(*subschema).is_none()
                 }) {
                     let guard = self.guard(function);
                     let evaluate = Self::evaluate_fn(target);
@@ -2435,7 +2440,7 @@ impl Code<'_> {
                 } else if *open {
                     self.child::<E>(*subschema)
                 } else {
-                    self.descending(*subschema, quote! {{
+                    self.enter_enclosing_resource(*subschema, quote! {{
                         #enter
                         let __subschema_errors = #subschema_errors(&instance, __path);
                         #leave
@@ -2552,14 +2557,14 @@ impl Code<'_> {
                     };
                 }
                 let lands_on_holder = |schema: usize| *holder == self.tree.schemas[schema].address;
-                let (on_holder, landings): (Vec<usize>, Vec<usize>) = self
-                    .landings(*target, anchor.as_deref(), *recursive)
+                let (on_holder, other_targets): (Vec<usize>, Vec<usize>) = self
+                    .other_dynamic_targets(*target, anchor.as_deref(), *recursive)
                     .into_iter()
                     .partition(|&landed| lands_on_holder(landed));
                 let anchor = anchor
                     .as_ref()
                     .map_or_else(|| quote! { None }, |anchor| quote! { Some(#anchor) });
-                let landed_nodes = landings.iter().map(|&landed| {
+                let landed_nodes = other_targets.iter().map(|&landed| {
                     let evaluate = Self::evaluate_fn(landed);
                     quote! {
                         __e.landed::<__J>(
@@ -2588,7 +2593,7 @@ impl Code<'_> {
                     return quote! {{
                         let __landing = __e.resolve(#index, #anchor, #recursive);
                         let __node = match __landing.schema {
-                            #(#landings => #landed_nodes,)*
+                            #(#other_targets => #landed_nodes,)*
                             _ => #static_node,
                         };
                         __units = __e.push(__units, __node);
@@ -2607,7 +2612,7 @@ impl Code<'_> {
                     let __landing = __e.resolve(#index, #anchor, #recursive);
                     match __landing.schema {
                         #(
-                            #landings => {
+                            #other_targets => {
                                 let __node = #landed_nodes;
                                 __units = __e.push(__units, __node);
                             }
@@ -2622,8 +2627,13 @@ impl Code<'_> {
 
     /// The schemas other than `target` a reference resolving through the dynamic scope may land
     /// on: the `anchor` schemas, or the roots under `$recursiveRef`, of every resource.
-    fn landings(&self, target: usize, anchor: Option<&str>, recursive: bool) -> BTreeSet<usize> {
-        landings(self.tree, anchor, recursive)
+    fn other_dynamic_targets(
+        &self,
+        target: usize,
+        anchor: Option<&str>,
+        recursive: bool,
+    ) -> BTreeSet<usize> {
+        dynamic_targets(self.tree, anchor, recursive)
             .into_iter()
             .filter(|&landed| landed != target)
             .collect()
@@ -2632,7 +2642,7 @@ impl Code<'_> {
 
 /// The schemas a reference resolving through the dynamic scope may land on: the `anchor` schemas,
 /// or the roots under `$recursiveRef`, of every resource.
-fn landings(tree: &Tree, anchor: Option<&str>, recursive: bool) -> BTreeSet<usize> {
+fn dynamic_targets(tree: &Tree, anchor: Option<&str>, recursive: bool) -> BTreeSet<usize> {
     let resources = tree.resources.iter();
     if recursive {
         resources
@@ -2652,7 +2662,7 @@ fn landings(tree: &Tree, anchor: Option<&str>, recursive: bool) -> BTreeSet<usiz
 
 /// Whether each schema of `tree` gets a function of its own: the root, every schema a reference
 /// may land on, and every `unevaluated*` subschema, which two evaluations call.
-fn callable(tree: &Tree) -> Vec<bool> {
+fn find_callable_schemas(tree: &Tree) -> Vec<bool> {
     let mut callable = vec![false; tree.schemas.len()];
     callable[0] = true;
     for unit in &tree.units {
@@ -2664,7 +2674,7 @@ fn callable(tree: &Tree) -> Vec<bool> {
                 ..
             } => {
                 callable[*target] = true;
-                for landed in landings(tree, anchor.as_deref(), *recursive) {
+                for landed in dynamic_targets(tree, anchor.as_deref(), *recursive) {
                     callable[landed] = true;
                 }
             }
@@ -2686,8 +2696,8 @@ const OUTLINED_UNITS: usize = 16;
 
 /// Whether each schema gets a function for its large code, marking it in `callable`. A schema's
 /// code counts its units and those of the schemas inlined into it.
-fn outlined(tree: &Tree, item_runs: &[bool], callable: &mut [bool]) -> Vec<bool> {
-    fn size(
+fn outline_large_schemas(tree: &Tree, item_runs: &[bool], callable: &mut [bool]) -> Vec<bool> {
+    fn count_units_and_outline(
         tree: &Tree,
         schema: usize,
         item_runs: &[bool],
@@ -2701,7 +2711,7 @@ fn outlined(tree: &Tree, item_runs: &[bool], callable: &mut [bool]) -> Vec<bool>
                 if callable[child] {
                     continue;
                 }
-                let inlined = size(tree, child, item_runs, callable, outlined);
+                let inlined = count_units_and_outline(tree, child, item_runs, callable, outlined);
                 // An item run's schema below `items` has its leaf item function instead.
                 if inlined >= OUTLINED_UNITS && !item_runs[child] {
                     callable[child] = true;
@@ -2718,7 +2728,7 @@ fn outlined(tree: &Tree, item_runs: &[bool], callable: &mut [bool]) -> Vec<bool>
         .filter(|&schema| callable[schema])
         .collect();
     for root in roots {
-        size(tree, root, item_runs, callable, &mut outlined);
+        count_units_and_outline(tree, root, item_runs, callable, &mut outlined);
     }
     outlined
 }
@@ -2860,7 +2870,7 @@ fn scope_stacks<E: ValueEmitter>(
 
 /// The branches that may accept `instance`, by its discriminator value: those accepting the value
 /// and those accepting any.
-fn candidates(discriminator: &BranchDiscriminator) -> TokenStream {
+fn candidate_branches(discriminator: &BranchDiscriminator) -> TokenStream {
     let any: Vec<usize> = discriminator
         .values
         .iter()
@@ -2934,7 +2944,7 @@ fn unit<E: ValueEmitter>(
         (_, "uniqueItems") if value == &Value::Bool(false) => None,
         // With format validation on, the runtime gives an ignored unknown format no unit.
         (_, "format") if ctx.validates_formats() && !format_emits_assertion(ctx, value) => None,
-        (_, "format") => Some(unit.annotating(value, reads_numbers(ctx, value))),
+        (_, "format") => Some(unit.with_annotation(value, reads_numbers(ctx, value))),
         // Draft 7 asserts content: the runtime skips an unsupported media type or encoding, and
         // checks a supported media type on the decoded content.
         (Draft::Draft7, "contentMediaType")
@@ -2959,7 +2969,7 @@ fn unit<E: ValueEmitter>(
         (Draft::Draft7, _) => Some(unit),
         (_, "contentSchema") if !keywords.contains_key("contentMediaType") => None,
         (_, "contentEncoding" | "contentMediaType" | "contentSchema") => {
-            Some(unit.annotating(value, false))
+            Some(unit.with_annotation(value, false))
         }
         _ => Some(unit),
     }

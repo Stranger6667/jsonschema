@@ -63,7 +63,11 @@ fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> T
 }
 
 /// `call`, under the cycle guard in an exact run; a re-entry results in `reentered`.
-fn exactly_guarded(mark: &TokenStream, call: &TokenStream, reentered: bool) -> TokenStream {
+fn cycle_guarded_in_exact_run(
+    mark: &TokenStream,
+    call: &TokenStream,
+    reentered: bool,
+) -> TokenStream {
     quote! {
         if __exact {
             if __nesting::mark(&__JSONSCHEMA_VALIDATE_MARK, #mark) {
@@ -81,8 +85,8 @@ fn exactly_guarded(mark: &TokenStream, call: &TokenStream, reentered: bool) -> T
 
 /// Same for the error-reporting dispatch, which counts the nesting itself; a re-entry reports
 /// nothing.
-fn exactly_guarded_errors(mark: &TokenStream, call: &TokenStream) -> TokenStream {
-    let call = exactly_guarded(mark, call, false);
+fn cycle_guarded_errors_in_exact_run(mark: &TokenStream, call: &TokenStream) -> TokenStream {
+    let call = cycle_guarded_in_exact_run(mark, call, false);
     call_errors(&quote! { __level.nested(false, |__exact| #call) })
 }
 
@@ -290,8 +294,8 @@ fn compile_target<E: ValueEmitter>(
             } else if nesting_cycle {
                 let mark = ref_mark(&node, &node_address, &func_ident);
                 ref_check(
-                    ctx.count_nesting(exactly_guarded(&mark, &is_valid, true)),
-                    exactly_guarded_errors(&mark, &quote! { { #scoped_errors __stop } }),
+                    ctx.count_nesting(cycle_guarded_in_exact_run(&mark, &is_valid, true)),
+                    cycle_guarded_errors_in_exact_run(&mark, &quote! { { #scoped_errors __stop } }),
                 )
             } else {
                 ref_check(
@@ -326,8 +330,8 @@ fn compile_target<E: ValueEmitter>(
         } else if nesting_cycle {
             let mark = ref_mark(&node, &node_address, &func_ident);
             ref_check(
-                ctx.count_nesting(exactly_guarded(&mark, &is_valid, true)),
-                exactly_guarded_errors(
+                ctx.count_nesting(cycle_guarded_in_exact_run(&mark, &is_valid, true)),
+                cycle_guarded_errors_in_exact_run(
                     &mark,
                     &quote! { #errors_ident(instance, __path, __errors, #site) },
                 ),
