@@ -19,7 +19,7 @@ use crate::{
             StringLeaf,
         },
         negate,
-        parse::schema_objects::Isolation,
+        parse::schema_objects::{Isolation, Purpose},
         rename, CanonicalizationError, DefinitionMap, CANONICAL_REFERENCE_PREFIX,
         ROOT_DEFINITION_KEY,
     },
@@ -50,20 +50,22 @@ pub(crate) struct ParseOutput {
     /// outside it. Only these may be renamed apart when two documents are merged: two documents
     /// binding one *external* resource to different bodies disagree about the resource itself.
     pub(crate) definition_origins: DefinitionOrigins,
-    /// What this parse made of each node it read, for the nodes that can be unsatisfiable.
-    pub(crate) parsed_nodes: AHashMap<*const Value, ParsedNode>,
+    /// What this parse made of each node it read, by address, for the nodes that can be
+    /// unsatisfiable.
+    pub(crate) parsed_nodes: AHashMap<usize, Vec<InScope<ParsedNode>>>,
     /// The same for each definition body, kept whether or not the final IR still reads it.
     pub(crate) parsed_definitions: AHashMap<Arc<str>, ParsedBody>,
     /// The sides of the nodes `drill` may look into, `base` first. Filled only when recording.
-    pub(crate) kept_parts: AHashMap<usize, Vec<(PartKind, Schema)>>,
+    pub(crate) kept_parts: AHashMap<NodeReading, Vec<(PartKind, Schema)>>,
     /// The target each definition key was generated for. Filled only when recording.
     pub(crate) sources: AHashMap<Arc<str>, usize>,
+    /// The dynamic scope each definition was read under, where it is not the one of the root.
+    pub(crate) definition_scopes: AHashMap<Arc<str>, usize>,
     /// Nodes whose form holds a reference, with that form: once every body is known they may
     /// still reduce to `false`. Filled only when recording.
-    pub(crate) with_reference: Vec<(usize, Schema)>,
-    /// What each branch of an `anyOf` or `oneOf` accepts, by its address. Filled only when
-    /// recording.
-    pub(crate) union_branches: AHashMap<usize, Schema>,
+    pub(crate) with_reference: Vec<(NodeReading, Schema)>,
+    /// What each branch of an `anyOf` or `oneOf` accepts. Filled only when recording.
+    pub(crate) union_branches: AHashMap<NodeReading, Schema>,
     /// Whether many schemas were parsed, each on its own: `root` is none of them, and `definitions`
     /// may lack a body that another one names.
     pub(crate) is_isolated: bool,
@@ -74,6 +76,7 @@ impl ParseOutput {
         Kept {
             parts: &self.kept_parts,
             sources: &self.sources,
+            definition_scopes: &self.definition_scopes,
         }
     }
 }
@@ -280,10 +283,38 @@ pub(crate) fn parse_tracking_nodes<'a>(
     )
 }
 
-/// What a parse made of one document node: unsatisfiable, with why, or a pointer to another node.
+/// What a parse made of one document node.
 pub(crate) enum ParsedNode {
     Unsatisfiable(RecordedReason),
+    /// A pointer to another node.
     Reference(Arc<str>),
+    /// Anything else. Noted only while the dynamic scope is tracked: a node may accept nothing under
+    /// one scope and some values under another.
+    Undecided,
+}
+
+/// A document node as read under one dynamic scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct NodeReading {
+    /// The address of the node.
+    pub(crate) node: usize,
+    /// See [`Scope::environment`].
+    pub(crate) scope: usize,
+}
+
+/// What is known of a node read under one dynamic scope.
+pub(crate) struct InScope<T> {
+    /// See [`Scope::environment`].
+    pub(crate) scope: usize,
+    pub(crate) value: T,
+}
+
+/// Set the entry of `scope`, the one set last in most cases.
+pub(crate) fn set_in_scope<T>(entries: &mut Vec<InScope<T>>, scope: usize, value: T) {
+    match entries.iter_mut().rev().find(|entry| entry.scope == scope) {
+        Some(entry) => entry.value = value,
+        None => entries.push(InScope { scope, value }),
+    }
 }
 
 /// What a parse made of one definition body.
@@ -396,7 +427,7 @@ impl PartKind {
 /// A cause as the parse records it, by node address; the document walk turns it into a pointer.
 #[derive(Clone)]
 pub(crate) struct RecordedCause {
-    pub(crate) node: usize,
+    pub(crate) node: NodeReading,
     /// `None` names the whole subschema at `node`.
     pub(crate) kind: Option<PartKind>,
     /// What this cause was narrowed from, reported instead when `node` has no pointer.
@@ -408,7 +439,7 @@ pub(crate) struct RecordedCause {
 }
 
 impl RecordedCause {
-    fn family(node: usize, kind: PartKind, schema: Schema) -> Self {
+    fn family(node: NodeReading, kind: PartKind, schema: Schema) -> Self {
         Self {
             node,
             kind: Some(kind),
@@ -418,7 +449,7 @@ impl RecordedCause {
         }
     }
 
-    fn whole(node: usize, schema: Schema) -> Self {
+    fn whole(node: NodeReading, schema: Schema) -> Self {
         Self {
             node,
             kind: None,
@@ -434,7 +465,7 @@ impl RecordedCause {
     }
 
     pub(crate) fn for_each_node(&self, visit: &mut impl FnMut(usize)) {
-        visit(self.node);
+        visit(self.node.node);
         if let Some(origin) = &self.origin {
             origin.for_each_node(visit);
         }
@@ -444,7 +475,7 @@ impl RecordedCause {
         }
     }
 
-    fn relabel(&mut self, from: usize, to: usize) {
+    fn relabel(&mut self, from: NodeReading, to: NodeReading) {
         if self.node == from {
             self.node = to;
         }
@@ -485,7 +516,7 @@ impl RecordedReason {
         }
     }
 
-    fn relabel(&mut self, from: usize, to: usize) {
+    fn relabel(&mut self, from: NodeReading, to: NodeReading) {
         for cause in self.causes_mut() {
             cause.relabel(from, to);
         }
@@ -733,7 +764,7 @@ fn parse_once<'a>(
             sources: state.sources,
         });
     }
-    state.note_parsed_node(value, Some(&root));
+    state.note_parsed_node(scope.reading(value), Some(&root));
     if !state.notes.copied.is_empty() {
         ctx.speculate(|| state.note_subschemas_of_copied(value, ctx));
     }
@@ -765,6 +796,7 @@ fn parse_once<'a>(
             parsed_definitions: state.parsed_definitions,
             kept_parts: state.kept_parts,
             sources,
+            definition_scopes: state.definition_scopes,
             with_reference: state.notes.with_reference,
             union_branches: state.notes.union_branches,
             is_isolated: false,
@@ -793,6 +825,11 @@ struct ParseState<'a, 'b> {
     /// Empty on every parse outside the rounds that resolve definitions.
     assumptions: &'b Assumptions,
     dynamic_scope: DynamicScope,
+    /// The dynamic scopes definitions were read under, other than the one of the root, numbered
+    /// from 1. Filled only when recording.
+    environments: AHashMap<Environment, usize>,
+    /// Entries for [`ParseOutput::definition_scopes`].
+    definition_scopes: AHashMap<Arc<str>, usize>,
     notes: Notes<'a>,
     /// Entries for [`ParseOutput::parsed_definitions`].
     parsed_definitions: AHashMap<Arc<str>, ParsedBody>,
@@ -802,7 +839,7 @@ struct ParseState<'a, 'b> {
     /// Set by a caller about to parse a node `drill` may look into; taken on entry.
     keep_next_parts: KeepParts,
     /// The parts of the nodes `drill` may look into, `base` first.
-    kept_parts: AHashMap<usize, Vec<(PartKind, Schema)>>,
+    kept_parts: AHashMap<NodeReading, Vec<(PartKind, Schema)>>,
     /// The `unevaluated*` nodes whose rewrite is being parsed, outermost first; the outermost is
     /// not kept.
     rewriting: Vec<Option<Map<String, Value>>>,
@@ -819,13 +856,74 @@ struct ParseState<'a, 'b> {
 #[derive(Default)]
 struct Notes<'a> {
     /// Entries for [`ParseOutput::parsed_nodes`].
-    parsed_nodes: AHashMap<*const Value, ParsedNode>,
+    parsed_nodes: AHashMap<usize, Vec<InScope<ParsedNode>>>,
     /// Entries for [`ParseOutput::with_reference`].
-    with_reference: Vec<(usize, Schema)>,
+    with_reference: Vec<(NodeReading, Schema)>,
     /// Entries for [`ParseOutput::union_branches`].
-    union_branches: AHashMap<usize, Schema>,
-    /// The nodes parsed through a copy, whose subschemas were noted at the addresses of the copy.
-    copied: AHashMap<usize, Scope<'a>>,
+    union_branches: AHashMap<NodeReading, Schema>,
+    /// The nodes parsed through a copy, whose subschemas were noted at the addresses of the copy, and
+    /// those left before their end.
+    copied: AHashMap<usize, Vec<InScope<Scope<'a>>>>,
+}
+
+impl<'a> Notes<'a> {
+    fn note_reading(&mut self, reading: NodeReading, entry: ParsedNode) {
+        let NodeReading { node, scope } = reading;
+        let readings = self
+            .parsed_nodes
+            .entry(node)
+            .or_insert_with(|| Vec::with_capacity(1));
+        // What another read under the same scope proved stands.
+        if matches!(entry, ParsedNode::Undecided)
+            && readings.iter().rev().any(|known| known.scope == scope)
+        {
+            return;
+        }
+        set_in_scope(readings, scope, entry);
+    }
+
+    fn note_copied(&mut self, node: usize, scope: &Scope<'a>) {
+        let scopes = self.copied.entry(node).or_default();
+        set_in_scope(scopes, scope.environment, scope.clone());
+    }
+
+    fn note_unfinished(&mut self, node: usize, scope: &Scope<'a>) {
+        let reading = NodeReading {
+            node,
+            scope: scope.environment,
+        };
+        self.note_reading(reading, ParsedNode::Undecided);
+        self.note_copied(node, scope);
+    }
+
+    /// Add what another read noted.
+    fn extend(&mut self, other: Notes<'a>) {
+        for (node, readings) in other.parsed_nodes {
+            for InScope { scope, value } in readings {
+                self.note_reading(NodeReading { node, scope }, value);
+            }
+        }
+        self.with_reference.extend(other.with_reference);
+        self.union_branches.extend(other.union_branches);
+        self.add_copied(other.copied);
+    }
+
+    fn add_copied(&mut self, copied: AHashMap<usize, Vec<InScope<Scope<'a>>>>) {
+        for (node, scopes) in copied {
+            for InScope { scope, value } in scopes {
+                set_in_scope(self.copied.entry(node).or_default(), scope, value);
+            }
+        }
+    }
+
+    /// Keep which nodes were read, and nothing of what they accept.
+    fn forget_forms(&mut self) {
+        for reading in self.parsed_nodes.values_mut().flatten() {
+            reading.value = ParsedNode::Undecided;
+        }
+        self.with_reference.clear();
+        self.union_branches.clear();
+    }
 }
 
 /// Facts set anywhere in the document and read after the whole parse.
@@ -897,6 +995,8 @@ impl<'a, 'b> ParseState<'a, 'b> {
             sources,
             assumptions,
             dynamic_scope: DynamicScope::Tracked,
+            environments: AHashMap::default(),
+            definition_scopes: AHashMap::default(),
             notes: Notes::default(),
             parsed_definitions: AHashMap::default(),
             recording,
@@ -925,12 +1025,13 @@ impl<'a, 'b> ParseState<'a, 'b> {
         map: &Map<String, Value>,
         kind: PartKind,
         branches: &[Schema],
+        scope: &Scope<'a>,
     ) {
         if self.recording == Recording::Record {
             self.notes.union_branches.extend(
                 branches::written(map, kind)
                     .iter()
-                    .map(address)
+                    .map(|branch| scope.reading(branch))
                     .zip(branches.iter().cloned()),
             );
         }
@@ -951,11 +1052,35 @@ impl<'a, 'b> ParseState<'a, 'b> {
         self.assumptions.accepts_all.contains(key)
     }
 
-    /// Remember what `value` parsed to, when that decides whether it is unsatisfiable.
+    /// The number of the dynamic scope a definition in the resource of `resolver` is read under.
+    fn number_scope(&mut self, bindings: &DynamicEnv, resolver: &Resolver<'_>) -> usize {
+        if self.recording == Recording::Skip || !self.dynamic_scope.tracked() {
+            return ROOT_SCOPE;
+        }
+        let resource = resolver.base_uri();
+        if resource.as_str() == &*self.root_base_uri && self.binds_like_root(bindings) {
+            return ROOT_SCOPE;
+        }
+        let next = self.environments.len() + 1;
+        let environment = Environment {
+            bindings: Arc::clone(bindings),
+            resource: Arc::from(resource.as_str()),
+        };
+        *self.environments.entry(environment).or_insert(next)
+    }
+
+    /// Whether every dynamic anchor leads to the root resource.
+    fn binds_like_root(&self, bindings: &DynamicEnv) -> bool {
+        bindings
+            .iter()
+            .all(|(_, resource)| *resource == self.root_base_uri)
+    }
+
+    /// Remember what a node parsed to, when that decides whether it is unsatisfiable.
     ///
     /// Keyed by address: a rewritten schema is dropped before anything reads this, and a dead
     /// allocation cannot share an address with a node the document still holds.
-    fn note_parsed_node(&mut self, value: &Value, parsed: Option<&Schema>) {
+    fn note_parsed_node(&mut self, reading: NodeReading, parsed: Option<&Schema>) {
         if self.recording == Recording::Skip {
             return;
         }
@@ -985,11 +1110,14 @@ impl<'a, 'b> ParseState<'a, 'b> {
                 | SchemaKind::OneOf(_)
                 | SchemaKind::True
                 | SchemaKind::Raw(_),
-            ) => return,
+            ) => {
+                if !self.dynamic_scope.tracked() {
+                    return;
+                }
+                ParsedNode::Undecided
+            }
         };
-        self.notes
-            .parsed_nodes
-            .insert(std::ptr::from_ref(value), entry);
+        self.notes.note_reading(reading, entry);
     }
 
     /// Remember what the body `key` names parsed to.
@@ -1020,7 +1148,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
     }
 
     /// The entries a rewritten object recorded under its own address belong to the document node.
-    fn move_recorded(&mut self, from: usize, to: usize) {
+    fn move_recorded(&mut self, from: NodeReading, to: NodeReading) {
         if let Some(reason) = &mut self.pending_reason {
             reason.relabel(from, to);
         }
@@ -1029,9 +1157,18 @@ impl<'a, 'b> ParseState<'a, 'b> {
         }
     }
 
+    /// A parse that gave up on `value` may have left subschemas unread, so each is read on its own as
+    /// those of a copy are: one accepting nothing under another scope may accept values under this one.
+    fn note_unfinished(&mut self, value: &Value, scope: &Scope<'a>) {
+        if self.recording == Recording::Record && self.dynamic_scope.tracked() {
+            self.notes.note_unfinished(address(value), scope);
+        }
+    }
+
     /// Note the subschemas of the nodes parsed through a copy, each parsed once more on its own.
     fn note_subschemas_of_copied(&mut self, document: &'a Value, ctx: &CanonicalizationContext) {
-        let mut seen: AHashSet<usize> = AHashSet::default();
+        let mut seen: AHashSet<NodeReading> = AHashSet::default();
+        let mut seen_left_out: AHashSet<NodeReading> = AHashSet::default();
         // An isolated definition is dropped on its own, so none has to be put back.
         let mut exact_definitions = if self.is_isolated() {
             DefinitionMap::new()
@@ -1040,14 +1177,22 @@ impl<'a, 'b> ParseState<'a, 'b> {
         };
         // Parsing one may go through a copy of a node below it.
         loop {
-            let copied = self.take_copied();
+            let (copied, is_left_out) = self.take_copied();
             if copied.is_empty() {
                 break;
             }
             let mut pending = vec![document];
             while let Some(value) = pending.pop() {
-                if let Some(scope) = copied.get(&address(value)) {
-                    if seen.insert(address(value)) {
+                for InScope { value: scope, .. } in
+                    copied.get(&address(value)).into_iter().flatten()
+                {
+                    let reading = scope.reading(value);
+                    let is_new = if is_left_out {
+                        !seen.contains(&reading) && seen_left_out.insert(reading)
+                    } else {
+                        seen.insert(reading)
+                    };
+                    if is_new {
                         let union_branches: AHashSet<usize> = value
                             .as_object()
                             .into_iter()
@@ -1064,6 +1209,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
                                 self.note_isolated_subschema(
                                     subschema,
                                     is_union_branch,
+                                    is_left_out,
                                     scope,
                                     ctx,
                                 );
@@ -1089,8 +1235,8 @@ impl<'a, 'b> ParseState<'a, 'b> {
     }
 
     /// Parse `value`, a subschema of the node `scope` is at, on its own and note what is inside.
-    /// Where its form is not exact, nothing is noted and `definitions`, the bodies known before,
-    /// are put back.
+    /// Where its form is not exact, nothing inside is proven unsatisfiable and `definitions`, the
+    /// bodies known before, are put back.
     fn note_subschema(
         &mut self,
         value: &Value,
@@ -1099,47 +1245,38 @@ impl<'a, 'b> ParseState<'a, 'b> {
         definitions: &mut DefinitionMap,
         ctx: &CanonicalizationContext,
     ) {
-        let noted = std::mem::take(&mut self.notes.parsed_nodes);
-        let noted_branches = std::mem::take(&mut self.notes.union_branches);
+        let outer = std::mem::take(&mut self.notes);
         if is_union_branch {
             self.keep_next_parts = KeepParts::UnlessSplit;
         }
-        let with_reference = self.notes.with_reference.len();
         let (parsed, inexact) = ctx.probe(|| self.parse_alone(value, scope, ctx));
         // It fails on a reference that leads nowhere, under a keyword the document form does not need.
-        if let Ok(parsed) = parsed {
-            self.note_copied_subschema(value, is_union_branch, parsed.as_ref());
-        }
-        let branches_inside = std::mem::replace(&mut self.notes.union_branches, noted_branches);
-        let noted_inside = std::mem::replace(&mut self.notes.parsed_nodes, noted);
+        let parsed = parsed.ok().flatten();
+        self.note_copied_subschema(scope.reading(value), is_union_branch, parsed.as_ref());
+        let mut inside = std::mem::replace(&mut self.notes, outer);
         let has_new_definitions = self.definitions.len() > definitions.len();
         if inexact {
-            self.notes.with_reference.truncate(with_reference);
+            inside.forget_forms();
             if has_new_definitions {
                 self.definitions.clone_from(definitions);
                 self.parsed_definitions
                     .retain(|key, _| definitions.contains_key(key));
             }
-        } else {
-            self.notes.parsed_nodes.extend(noted_inside);
-            self.notes.union_branches.extend(branches_inside);
-            if has_new_definitions {
-                definitions.clone_from(&self.definitions);
-            }
+        } else if has_new_definitions {
+            definitions.clone_from(&self.definitions);
         }
+        self.notes.extend(inside);
     }
 
     fn note_copied_subschema(
         &mut self,
-        value: &Value,
+        reading: NodeReading,
         is_union_branch: bool,
         parsed: Option<&Schema>,
     ) {
-        self.note_parsed_node(value, parsed);
+        self.note_parsed_node(reading, parsed);
         if let Some(schema) = parsed.filter(|_| is_union_branch) {
-            self.notes
-                .union_branches
-                .insert(address(value), schema.clone());
+            self.notes.union_branches.insert(reading, schema.clone());
         }
     }
 
@@ -1147,6 +1284,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
         Kept {
             parts: &self.kept_parts,
             sources: &self.sources,
+            definition_scopes: &self.definition_scopes,
         }
     }
 
@@ -1154,7 +1292,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
     /// known, the node may still reduce to `false`, and is then resolved and named through them.
     fn record_sides(
         &mut self,
-        node: usize,
+        node: NodeReading,
         sides: Vec<(PartKind, Schema)>,
         result: &Schema,
         keep: KeepParts,
@@ -1173,7 +1311,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
     /// siblings, which were parsed as an object of their own that the document does not hold.
     fn record_reference_siblings(
         &mut self,
-        node: usize,
+        node: NodeReading,
         map: &Map<String, Value>,
         siblings: &Value,
         combined: Schema,
@@ -1182,13 +1320,14 @@ impl<'a, 'b> ParseState<'a, 'b> {
         ctx: &CanonicalizationContext,
     ) {
         // Whatever the sibling object recorded under its own address is read through the node.
-        self.notes
-            .parsed_nodes
-            .remove(&std::ptr::from_ref(siblings));
+        self.notes.parsed_nodes.remove(&address(siblings));
         let mut sides = vec![(PartKind::Reference, combined)];
         sides.extend(
             self.kept_parts
-                .remove(&address(siblings))
+                .remove(&NodeReading {
+                    node: address(siblings),
+                    scope: node.scope,
+                })
                 .expect("the sibling parse kept its parts"),
         );
         if matches!(result.kind(), SchemaKind::False) {
@@ -1200,14 +1339,19 @@ impl<'a, 'b> ParseState<'a, 'b> {
 
     /// Hand what the copied `allOf` branches recorded to the document's own, which are in the same
     /// order but may be more.
-    fn move_branches(&mut self, copies: Option<&Value>, branches: Option<&Value>) {
+    fn move_branches(
+        &mut self,
+        copies: Option<&Value>,
+        branches: Option<&Value>,
+        scope: &Scope<'a>,
+    ) {
         let (Some(Value::Array(copies)), Some(Value::Array(branches))) = (copies, branches) else {
             return;
         };
         let mut copies = copies.iter().peekable();
         for branch in branches {
             if let Some(copy) = copies.next_if(|copy| *copy == branch) {
-                self.move_recorded(address(copy), address(branch));
+                self.move_recorded(scope.reading(copy), scope.reading(branch));
             }
         }
     }
@@ -1223,23 +1367,24 @@ impl<'a, 'b> ParseState<'a, 'b> {
         ctx: &CanonicalizationContext,
     ) {
         let is_empty = matches!(result.kind(), SchemaKind::False);
-        let is_kept = self.kept_parts.contains_key(&address(node));
+        let reading = scope.reading(node);
+        let is_kept = self.kept_parts.contains_key(&reading);
         if !is_empty && !is_kept {
             return;
         }
         let map = node.as_object().expect("only a schema object is rewritten");
-        self.move_branches(alternatives[0].get("allOf"), map.get("allOf"));
+        self.move_branches(alternatives[0].get("allOf"), map.get("allOf"), scope);
         let recording = std::mem::replace(&mut self.recording, Recording::Skip);
         let pending_choices = self.facts.pending_choices.len();
         let sides = ctx.speculate(|| self.sides_of_split(map, alternatives, scope, ctx));
         self.facts.pending_choices.truncate(pending_choices);
         self.recording = recording;
         if is_empty {
-            let reason = attribute(address(node), map, &sides, ctx, &self.kept());
+            let reason = attribute(reading, map, &sides, ctx, &self.kept());
             self.pending_reason = Some(reason);
         }
         if is_kept {
-            self.kept_parts.insert(address(node), sides);
+            self.kept_parts.insert(reading, sides);
         }
     }
 
@@ -1254,7 +1399,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
     ) -> Vec<(PartKind, Schema)> {
         let mut sides = self
             .kept_parts
-            .remove(&address(&alternatives[0]))
+            .remove(&scope.reading(&alternatives[0]))
             .expect("an alternative keeps its parts");
         sides.retain(|(kind, _)| *kind != PartKind::Branch);
         for varying in [PartKind::Array, PartKind::Object] {
@@ -1267,7 +1412,9 @@ impl<'a, 'b> ParseState<'a, 'b> {
                 .find(find)
                 .into_iter()
                 .chain(alternatives[1..].iter().filter_map(|alternative| {
-                    self.kept_parts[&address(alternative)].iter().find(find)
+                    self.kept_parts[&scope.reading(alternative)]
+                        .iter()
+                        .find(find)
                 }))
                 .map(|(_, schema)| schema.clone())
                 .collect();
@@ -1399,10 +1546,11 @@ fn applied_subschemas(value: &Value, draft: Draft) -> impl Iterator<Item = &Valu
 }
 
 /// What `drill` reads: the parts kept for the nodes it may look into, and the target each
-/// definition key names.
+/// definition key names with the dynamic scope it was read under.
 pub(crate) struct Kept<'k> {
-    pub(crate) parts: &'k AHashMap<usize, Vec<(PartKind, Schema)>>,
+    pub(crate) parts: &'k AHashMap<NodeReading, Vec<(PartKind, Schema)>>,
     pub(crate) sources: &'k AHashMap<Arc<str>, usize>,
+    pub(crate) definition_scopes: &'k AHashMap<Arc<str>, usize>,
 }
 
 /// The dynamic-scope facts a target's parse can observe, derived from its resolver: for each
@@ -1413,6 +1561,17 @@ pub(crate) struct Kept<'k> {
 /// Sorted by name; the value set per name is finite, so recursion revisits a key and
 /// [`ParseState::in_progress`] closes the cycle.
 type DynamicEnv = Arc<[(Arc<str>, Arc<str>)]>;
+
+/// A dynamic scope as the nodes of a definition observe it. Its bindings leave out the anchors of
+/// the resource holding the definition, which the nodes of a resource inside it observe as well.
+#[derive(PartialEq, Eq, Hash)]
+struct Environment {
+    bindings: DynamicEnv,
+    resource: Arc<str>,
+}
+
+/// The number of the dynamic scope the root is read under.
+const ROOT_SCOPE: usize = 0;
 
 /// The 2019-09 keyword binds here. `anchorString` cannot start with `$`, so no collision.
 const RECURSIVE_ANCHOR_NAME: &str = "$recursiveAnchor";
@@ -1561,6 +1720,9 @@ pub(crate) struct Scope<'a> {
     document: Dialect,
     /// Whether the caller said to assert `format` or not, which then holds in every resource.
     format_assertion: Option<bool>,
+    /// The number of the dynamic scope the definition holding the node was entered with. One node
+    /// read twice under one number has its dynamic references lead to the same schemas.
+    environment: usize,
 }
 
 /// Whether the two drafts read the format `name` as the same check.
@@ -1579,6 +1741,13 @@ impl<'a> Deref for Scope<'a> {
 impl<'a> Scope<'a> {
     pub(crate) fn draft(&self) -> Draft {
         self.dialect.draft
+    }
+
+    fn reading(&self, value: &Value) -> NodeReading {
+        NodeReading {
+            node: address(value),
+            scope: self.environment,
+        }
     }
 
     /// Whether `contents` is read with the vocabularies the canonical form models for its draft.
@@ -1650,6 +1819,7 @@ impl<'a> Scope<'a> {
             dialect: document,
             document,
             format_assertion: ctx.format_assertion(),
+            environment: ROOT_SCOPE,
         };
         match ctx.selected_from() {
             Some(draft) => scope.at(scope.resolver.clone(), draft),
@@ -1712,6 +1882,7 @@ impl<'a> Scope<'a> {
             dialect: self.document.of_resource(draft, self.format_assertion),
             document: self.document,
             format_assertion: self.format_assertion,
+            environment: self.environment,
         }
     }
 }
@@ -2112,7 +2283,7 @@ impl<'v> Keywords<'v> {
                         continue 'keywords;
                     }
                     let branches = std::mem::take(branches);
-                    state.note_union_branches(map, PartKind::AnyOf, &branches);
+                    state.note_union_branches(map, PartKind::AnyOf, &branches, scope);
                     keywords
                         .parts
                         .push((PartKind::AnyOf, algebra::union(branches, ctx)));
@@ -2125,7 +2296,7 @@ impl<'v> Keywords<'v> {
                         continue 'keywords;
                     }
                     let branches = std::mem::take(branches);
-                    state.note_union_branches(map, PartKind::OneOf, &branches);
+                    state.note_union_branches(map, PartKind::OneOf, &branches, scope);
                     match algebra::one_of(
                         branches,
                         &state.definitions,
@@ -3005,7 +3176,8 @@ impl<'v> Keywords<'v> {
                 algebra::intersect(result, part, ctx)
             }));
         }
-        Some(combine_recorded(value, map, base, parts, keep, ctx, state))
+        let node = scope.reading(value);
+        Some(combine_recorded(node, map, base, parts, keep, ctx, state))
     }
 }
 
@@ -3061,7 +3233,7 @@ fn subschema<'v, 'a: 'v>(
         state.facts.reads_draft4_under_a_later_draft |= scope.is_draft4_under_a_later_document();
         if matches!(scope.draft(), Draft::Unknown) {
             ctx.note_declined(address(value));
-            state.note_parsed_node(value, None);
+            state.note_parsed_node(scope.reading(value), None);
             return Ok(Subschema::Parsed(None));
         }
     }
@@ -3116,8 +3288,9 @@ fn subschema<'v, 'a: 'v>(
     };
     if parsed.is_none() {
         ctx.note_declined(address(value));
+        state.note_unfinished(value, &scope);
     }
-    state.note_parsed_node(value, parsed.as_ref());
+    state.note_parsed_node(scope.reading(value), parsed.as_ref());
     Ok(Subschema::Parsed(parsed))
 }
 
@@ -3145,12 +3318,15 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         ctx: &CanonicalizationContext,
         state: &mut ParseState<'a, '_>,
     ) {
+        if parsed.is_none() {
+            state.note_unfinished(self.value, &self.scope);
+        }
         match self.recorded {
             Recorded::AsSubschema => {
                 if parsed.is_none() {
                     ctx.note_declined(address(self.value));
                 }
-                state.note_parsed_node(self.value, parsed);
+                state.note_parsed_node(self.scope.reading(self.value), parsed);
             }
             Recorded::ByCaller => {}
         }
@@ -3325,22 +3501,25 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         ctx.leave_rewritten(declined);
         if state.recording == Recording::Record {
-            state
-                .notes
-                .copied
-                .insert(address(self.value), self.scope.clone());
-            state.move_recorded(address(rewritten), address(self.value));
+            state.notes.note_copied(address(self.value), &self.scope);
+            let rewritten_reading = self.scope.reading(rewritten);
+            let reading = self.scope.reading(self.value);
+            state.move_recorded(rewritten_reading, reading);
             // A node is noted after everything inside it, so its entry is the last one.
             if let Some((node, _)) = state.notes.with_reference.last_mut() {
-                if *node == address(rewritten) {
-                    *node = address(self.value);
+                if *node == rewritten_reading {
+                    *node = reading;
                 }
             }
             match &parsed {
                 Some(result) if !alternatives.is_empty() => {
                     state.record_split(self.value, alternatives, result, &self.scope, ctx);
                 }
-                _ => state.move_branches(rewritten.get("allOf"), self.map().get("allOf")),
+                _ => state.move_branches(
+                    rewritten.get("allOf"),
+                    self.map().get("allOf"),
+                    &self.scope,
+                ),
             }
         }
         state.rewriting.pop();
@@ -3418,7 +3597,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                 ResolvedReference::Resolved(Some(schema)) => references.resolved.push(schema),
                 ResolvedReference::Resolved(None) => return Ok(Step::Done(None)),
                 ResolvedReference::Unparsed { key, target, scope } => {
-                    state.open_schema(Some(&key), ctx);
+                    state.open_schema(Purpose::Definition(Arc::clone(&key)), target, &scope, ctx);
                     references.awaited = Some(AwaitedDefinition { key, target });
                     return Ok(Step::Parse(PendingSchema::new(
                         target,
@@ -3438,7 +3617,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         {
             if recording && matches!(combined.kind(), SchemaKind::False) {
                 state.pending_reason = Some(RecordedReason::Empty(RecordedCause::family(
-                    address(self.value),
+                    self.scope.reading(self.value),
                     PartKind::Reference,
                     combined.clone(),
                 )));
@@ -3489,12 +3668,9 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         };
         let result = algebra::intersect(combined.clone(), parsed, ctx);
         if state.recording == Recording::Record {
-            state
-                .notes
-                .copied
-                .insert(address(self.value), self.scope.clone());
+            state.notes.note_copied(address(self.value), &self.scope);
             state.record_reference_siblings(
-                address(self.value),
+                self.scope.reading(self.value),
                 self.map(),
                 siblings,
                 combined,
@@ -3539,7 +3715,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
 /// asked for. Takes every intersection the plain combination takes, so both parses spend the same
 /// budget.
 fn combine_recorded(
-    value: &Value,
+    node: NodeReading,
     map: &Map<String, Value>,
     base: Schema,
     parts: Vec<(PartKind, Schema)>,
@@ -3547,7 +3723,6 @@ fn combine_recorded(
     ctx: &CanonicalizationContext,
     state: &mut ParseState<'_, '_>,
 ) -> Schema {
-    let node = address(value);
     let mut sides: Vec<(PartKind, Schema)> = Vec::with_capacity(parts.len() + 1);
     sides.push((PartKind::Base, base.clone()));
     let mut result = base;
@@ -3572,10 +3747,10 @@ fn combine_recorded(
     result
 }
 
-/// Why no value satisfies every one of `sides` together, on the node `map` at `node`: the first
+/// Why no value satisfies every one of `sides` together, on the node `map` read as `node`: the first
 /// side accepting nothing by itself, else the first pair with nothing in common, else all of them.
 pub(crate) fn attribute(
-    node: usize,
+    node: NodeReading,
     map: &Map<String, Value>,
     sides: &[(PartKind, Schema)],
     ctx: &CanonicalizationContext,
@@ -3594,7 +3769,11 @@ pub(crate) fn attribute(
             if pinned_case(element).is_some() {
                 pinned.insert(address(element));
             }
-            RecordedCause::whole(address(element), schema.clone())
+            let element = NodeReading {
+                node: address(element),
+                scope: node.scope,
+            };
+            RecordedCause::whole(element, schema.clone())
         } else {
             RecordedCause::family(node, *kind, schema.clone())
         };
@@ -3611,7 +3790,7 @@ pub(crate) fn attribute(
         for earlier in 0..later {
             let (first_schema, first_cause) = &named[earlier];
             let (second_schema, second_cause) = &named[later];
-            if (pinned.contains(&first_cause.node) && pinned.contains(&second_cause.node))
+            if (pinned.contains(&first_cause.node.node) && pinned.contains(&second_cause.node.node))
                 || !collides(first_schema, second_schema, ctx)
             {
                 continue;
@@ -3694,7 +3873,7 @@ fn union_branches(schema: &Schema) -> &[Schema] {
 struct Operand<'p> {
     schema: &'p Schema,
     cause: RecordedCause,
-    parts: Option<(usize, &'p [(PartKind, Schema)])>,
+    parts: Option<(NodeReading, &'p [(PartKind, Schema)])>,
 }
 
 impl Operand<'_> {
@@ -3749,7 +3928,7 @@ fn kept_parts_for<'k>(
     cause: &RecordedCause,
     schema: &Schema,
     kept: &Kept<'k>,
-) -> Option<(usize, &'k [(PartKind, Schema)])> {
+) -> Option<(NodeReading, &'k [(PartKind, Schema)])> {
     if cause.kind.is_none() {
         if let Some(parts) = kept.parts.get(&cause.node) {
             return Some((cause.node, parts.as_slice()));
@@ -3760,16 +3939,24 @@ fn kept_parts_for<'k>(
     kept_parts_for_reference(schema, kept)
 }
 
+/// The number of the dynamic scope the definition `key` was read under.
+fn scope_of(key: &str, definition_scopes: &AHashMap<Arc<str>, usize>) -> usize {
+    definition_scopes.get(key).copied().unwrap_or(ROOT_SCOPE)
+}
+
 /// The kept parts of the target a reference names. A target still being parsed, or one the run
 /// never read, has none.
 fn kept_parts_for_reference<'k>(
     schema: &Schema,
     kept: &Kept<'k>,
-) -> Option<(usize, &'k [(PartKind, Schema)])> {
+) -> Option<(NodeReading, &'k [(PartKind, Schema)])> {
     let SchemaKind::Reference(key) = schema.kind() else {
         return None;
     };
-    let target = *kept.sources.get(key)?;
+    let target = NodeReading {
+        node: *kept.sources.get(key)?,
+        scope: scope_of(key, kept.definition_scopes),
+    };
     kept.parts
         .get(&target)
         .map(|parts| (target, parts.as_slice()))
@@ -5497,7 +5684,7 @@ fn reference_to_definition<'a>(
 ) -> Result<ResolvedReference<'a>, CanonicalizationError> {
     state.facts.has_references = true;
     let (target, target_resolver, target_draft) = resolved.into_inner();
-    let target_scope = scope.at(target_resolver, target_draft);
+    let mut target_scope = scope.at(target_resolver, target_draft);
     if scope.reads_another_draft() || target_scope.reads_another_draft() {
         state.facts.reads_another_draft = true;
         state.facts.reads_draft4_under_a_later_draft |=
@@ -5515,11 +5702,7 @@ fn reference_to_definition<'a>(
     // Sites inside the root parse see the root resource as their outermost scope entry, so a
     // back-reference whose digest binds everything to the root resource observes exactly what
     // those sites did; any other binding differs and generates its own definition below.
-    if std::ptr::eq(target, state.root)
-        && env
-            .iter()
-            .all(|(_, resource)| *resource == state.root_base_uri)
-    {
+    if std::ptr::eq(target, state.root) && state.binds_like_root(&env) {
         // The root is never keyed, so resolving the definitions names it by the key emitted here.
         let schema = if state.assumes_empty(ROOT_DEFINITION_KEY) {
             Schema::falsy()
@@ -5530,15 +5713,23 @@ fn reference_to_definition<'a>(
         };
         return Ok(ResolvedReference::Resolved(Some(schema)));
     }
+    target_scope.environment = state.number_scope(&env, &target_scope.resolver);
     let raw_key = canonical_reference_uri(reference, location, &state.root_base_uri);
     Ok(match register_definition(&raw_key, target, &env, state) {
         Registered::Taken => ResolvedReference::Resolved(None),
         Registered::Known(key) => ResolvedReference::Resolved(Some(reference_schema(key, state))),
-        Registered::Unparsed(key) => ResolvedReference::Unparsed {
-            key,
-            target,
-            scope: target_scope,
-        },
+        Registered::Unparsed(key) => {
+            if target_scope.environment != ROOT_SCOPE {
+                state
+                    .definition_scopes
+                    .insert(Arc::clone(&key), target_scope.environment);
+            }
+            ResolvedReference::Unparsed {
+                key,
+                target,
+                scope: target_scope,
+            }
+        }
     })
 }
 
@@ -5747,7 +5938,11 @@ fn finish_definition(
         was_in_progress,
         "definition parsing balances its in-progress marker"
     );
-    state.note_parsed_node(target, parsed.as_ref());
+    let reading = NodeReading {
+        node: address(target),
+        scope: scope_of(key, &state.definition_scopes),
+    };
+    state.note_parsed_node(reading, parsed.as_ref());
     let Some(parsed) = state.close_schema(parsed, ctx) else {
         return false;
     };
