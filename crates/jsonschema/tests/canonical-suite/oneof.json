@@ -1374,6 +1374,54 @@
     ]
   },
   {
+    "description": "an enum target and a target of a type none of its values has degrade to a union",
+    "schema": {
+      "oneOf": [{"$ref": "#/$defs/code"}, {"$ref": "#/$defs/details"}],
+      "$defs": {
+        "code": {"enum": ["a", 1]},
+        "details": {"type": "object", "required": ["a"]}
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "code": {"enum": [1, "a"]},
+        "details": {"required": ["a"], "type": "object"}
+      },
+      "anyOf": [{"$ref": "#/$defs/code"}, {"$ref": "#/$defs/details"}]
+    },
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": "b", "valid": false},
+      {"data": {}, "valid": false}
+    ]
+  },
+  {
+    "description": "an enum target sharing a value with another target keeps the choice",
+    "schema": {
+      "oneOf": [{"$ref": "#/$defs/code"}, {"$ref": "#/$defs/name"}],
+      "$defs": {
+        "code": {"enum": ["a", 1]},
+        "name": {"type": "string", "pattern": "^a"}
+      }
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "code": {"enum": [1, "a"]},
+        "name": {"pattern": "^a", "type": "string"}
+      },
+      "oneOf": [{"$ref": "#/$defs/code"}, {"$ref": "#/$defs/name"}]
+    },
+    "tests": [
+      {"data": 1, "valid": true},
+      {"data": "ab", "valid": true},
+      {"data": "a", "valid": false},
+      {"data": "b", "valid": false}
+    ]
+  },
+  {
     "description": "object targets sharing no value keep the choice, which their bodies alone would decide",
     "schema": {
       "oneOf": [{"$ref": "#/$defs/counted"}, {"$ref": "#/$defs/named"}],
