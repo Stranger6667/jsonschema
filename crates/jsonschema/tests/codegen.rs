@@ -1884,6 +1884,38 @@ struct DynamicRefCycleThroughUnevaluatedProperties;
 )]
 struct DynamicRefCycleThroughUnevaluatedItems;
 
+// A nested value leads back to a schema whose evaluated items or properties are being collected.
+const REF_CYCLE_THROUGH_CONTAINS: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","contains":{"$ref":"#","unevaluatedItems":false}}"##;
+const REF_CYCLE_THROUGH_UNEVALUATED_ITEM: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","$defs":{"node":{"unevaluatedItems":{"$ref":"#/$defs/node","unevaluatedItems":false}}}}"##;
+const REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","$defs":{"node":{"unevaluatedProperties":{"$ref":"#/$defs/node","unevaluatedProperties":false}}}}"##;
+const RECURSIVE_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","unevaluatedProperties":{"$recursiveRef":"#","unevaluatedProperties":false}}"##;
+const DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY: &str = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$dynamicRef":"#/$defs/node","$defs":{"node":{"unevaluatedProperties":{"$dynamicRef":"#/$defs/node","unevaluatedProperties":false}}}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","contains":{"$ref":"#","unevaluatedItems":false}}"##
+)]
+struct RefCycleThroughContains;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","$defs":{"node":{"unevaluatedItems":{"$ref":"#/$defs/node","unevaluatedItems":false}}}}"##
+)]
+struct RefCycleThroughUnevaluatedItem;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$ref":"#/$defs/node","$defs":{"node":{"unevaluatedProperties":{"$ref":"#/$defs/node","unevaluatedProperties":false}}}}"##
+)]
+struct RefCycleThroughUnevaluatedProperty;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","unevaluatedProperties":{"$recursiveRef":"#","unevaluatedProperties":false}}"##
+)]
+struct RecursiveRefCycleThroughUnevaluatedProperty;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$dynamicRef":"#/$defs/node","$defs":{"node":{"unevaluatedProperties":{"$dynamicRef":"#/$defs/node","unevaluatedProperties":false}}}}"##
+)]
+struct DynamicRefCycleThroughUnevaluatedProperty;
+
 #[test_case(RefCycleThroughUnevaluatedProperties::is_valid, RefCycleThroughUnevaluatedProperties::validate, RefCycleThroughUnevaluatedProperties::iter_errors, RefCycleThroughUnevaluatedProperties::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"child": {}}) ; "ref_properties_valid")]
 #[test_case(RefCycleThroughUnevaluatedProperties::is_valid, RefCycleThroughUnevaluatedProperties::validate, RefCycleThroughUnevaluatedProperties::iter_errors, RefCycleThroughUnevaluatedProperties::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"child": {"other": 0}}) ; "ref_properties_invalid")]
 #[test_case(RefCycleThroughUnevaluatedItems::is_valid, RefCycleThroughUnevaluatedItems::validate, RefCycleThroughUnevaluatedItems::iter_errors, RefCycleThroughUnevaluatedItems::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([[]]) ; "ref_items_valid")]
@@ -1892,6 +1924,11 @@ struct DynamicRefCycleThroughUnevaluatedItems;
 #[test_case(DynamicRefCycleThroughUnevaluatedProperties::is_valid, DynamicRefCycleThroughUnevaluatedProperties::validate, DynamicRefCycleThroughUnevaluatedProperties::iter_errors, DynamicRefCycleThroughUnevaluatedProperties::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTIES, serde_json::json!({"other": 0}) ; "dynamic_ref_properties_invalid")]
 #[test_case(DynamicRefCycleThroughUnevaluatedItems::is_valid, DynamicRefCycleThroughUnevaluatedItems::validate, DynamicRefCycleThroughUnevaluatedItems::iter_errors, DynamicRefCycleThroughUnevaluatedItems::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([]) ; "dynamic_ref_items_valid")]
 #[test_case(DynamicRefCycleThroughUnevaluatedItems::is_valid, DynamicRefCycleThroughUnevaluatedItems::validate, DynamicRefCycleThroughUnevaluatedItems::iter_errors, DynamicRefCycleThroughUnevaluatedItems::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_ITEMS, serde_json::json!([0]) ; "dynamic_ref_items_invalid")]
+#[test_case(RefCycleThroughContains::is_valid, RefCycleThroughContains::validate, RefCycleThroughContains::iter_errors, RefCycleThroughContains::evaluate, REF_CYCLE_THROUGH_CONTAINS, serde_json::json!([[[1]], []]) ; "ref_from_a_contained_item")]
+#[test_case(RefCycleThroughUnevaluatedItem::is_valid, RefCycleThroughUnevaluatedItem::validate, RefCycleThroughUnevaluatedItem::iter_errors, RefCycleThroughUnevaluatedItem::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_ITEM, serde_json::json!([[[1]]]) ; "ref_from_an_unevaluated_item")]
+#[test_case(RefCycleThroughUnevaluatedProperty::is_valid, RefCycleThroughUnevaluatedProperty::validate, RefCycleThroughUnevaluatedProperty::iter_errors, RefCycleThroughUnevaluatedProperty::evaluate, REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY, serde_json::json!({"a": {"b": {"c": 1}}}) ; "ref_from_an_unevaluated_property")]
+#[test_case(RecursiveRefCycleThroughUnevaluatedProperty::is_valid, RecursiveRefCycleThroughUnevaluatedProperty::validate, RecursiveRefCycleThroughUnevaluatedProperty::iter_errors, RecursiveRefCycleThroughUnevaluatedProperty::evaluate, RECURSIVE_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY, serde_json::json!({"a": {"b": {"c": 1}}}) ; "recursive_ref_from_an_unevaluated_property")]
+#[test_case(DynamicRefCycleThroughUnevaluatedProperty::is_valid, DynamicRefCycleThroughUnevaluatedProperty::validate, DynamicRefCycleThroughUnevaluatedProperty::iter_errors, DynamicRefCycleThroughUnevaluatedProperty::evaluate, DYNAMIC_REF_CYCLE_THROUGH_UNEVALUATED_PROPERTY, serde_json::json!({"a": {"b": {"c": 1}}}) ; "dynamic_ref_from_an_unevaluated_property")]
 fn test_ref_cycle_through_unevaluated_keyword_matches_runtime(
     is_valid: IsValidFn,
     validate: ValidateFn,

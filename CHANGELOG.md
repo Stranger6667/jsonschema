@@ -148,6 +148,7 @@
 - Stack overflow in `Pyo3` and `Magnus` validators on an instance that contains itself.
 - Stack overflow or wrong results when the root schema or a `$ref` target has its own `$id`.
 - Wrong results from `unevaluatedProperties` and `unevaluatedItems` when a subschema beside them has another `$schema`.
+- Wrong results from `unevaluatedProperties` and `unevaluatedItems` beside a recursive `$ref` inside `contains`, `unevaluatedProperties` or `unevaluatedItems`.
 - Extra `unevaluatedProperties` error for properties that `additionalProperties: false` beside it rejects.
 - Applying `not` beside a `$ref` in a Draft 7 branch of a schema with `unevaluatedProperties` or `unevaluatedItems`.
 - Applying `minContains` and `maxContains` when the meta-schema leaves out the validation vocabulary.
