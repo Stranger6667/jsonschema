@@ -1226,6 +1226,7 @@ fn draft4_integer_schema() -> Value {
 #[test_case("pyo3_emitter", &quote! { backend = Pyo3, methods = { evaluate = false } }, &keyword_families_schema() ; "pyo3 keyword families")]
 #[test_case("pyo3_emitter_draft4", &quote! { backend = Pyo3, methods = { evaluate = false } }, &draft4_integer_schema() ; "pyo3 draft4 integer")]
 #[test_case("pyo3_emitter_evaluate", &quote! { backend = Pyo3 }, &json!(false) ; "pyo3 evaluate")]
+#[test_case("pyo3_emitter_evaluated_by_nested_reference", &quote! { backend = Pyo3, methods = { validate = false, iter_errors = false, evaluate = false } }, &json!({"contains": {"$ref": "#", "unevaluatedItems": false}}) ; "pyo3 evaluated by a nested reference")]
 #[test_case("magnus_emitter", &quote! { backend = Magnus, methods = { evaluate = false } }, &keyword_families_schema() ; "magnus keyword families")]
 #[test_case("magnus_emitter_draft4", &quote! { backend = Magnus, methods = { evaluate = false } }, &draft4_integer_schema() ; "magnus draft4 integer")]
 #[test_case("magnus_emitter_evaluate", &quote! { backend = Magnus }, &json!(false) ; "magnus evaluate")]

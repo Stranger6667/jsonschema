@@ -233,6 +233,46 @@ def test_codegen_instance_that_contains_itself(case_id, member):
     assert generated == runtime
 
 
+def list_containing_itself():
+    instance = []
+    instance.append(instance)
+    return instance
+
+
+def dict_containing_itself():
+    instance = {}
+    instance["a"] = instance
+    return instance
+
+
+@pytest.mark.parametrize(
+    ("schema", "build", "expected"),
+    (
+        ({"contains": {"$ref": "#", "unevaluatedItems": False}}, list_containing_itself, False),
+        (
+            {
+                "$defs": {
+                    "node": {
+                        "unevaluatedProperties": {
+                            "$ref": "#/$defs/node",
+                            "unevaluatedProperties": {"type": "object"},
+                        }
+                    }
+                },
+                "$ref": "#/$defs/node",
+            },
+            dict_containing_itself,
+            True,
+        ),
+    ),
+    ids=("contains", "unevaluatedProperties"),
+)
+def test_codegen_evaluated_by_a_reference_in_an_instance_that_contains_itself(schema, build, expected):
+    instance = build()
+    assert jsonschema_testsuite_pyo3.is_valid(schema_key(schema), instance) is expected
+    assert jsonschema_rs.is_valid(schema, instance) is expected
+
+
 @pytest.mark.parametrize(("innermost", "expected"), [({}, False), (1, True)])
 def test_codegen_evaluate_not_with_an_instance_of_many_levels(innermost, expected):
     schema = {
