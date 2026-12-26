@@ -4233,6 +4233,222 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     &[];
     "branches too large to compare"
 )]
+#[test_case(
+    &json!({"items": {"type": "string"}, "unevaluatedItems": false}),
+    &[],
+    &["/unevaluatedItems"];
+    "unevaluated items beside items"
+)]
+#[test_case(
+    &json!({"prefixItems": [{}], "unevaluatedItems": false}),
+    &["/prefixItems/0"],
+    &["/prefixItems"];
+    "unevaluated items beside a tuple"
+)]
+#[test_case(
+    &json!({"contains": {}, "unevaluatedItems": false}),
+    &["/contains"],
+    &["/unevaluatedItems"];
+    "unevaluated items beside contains of anything"
+)]
+#[test_case(
+    &json!({"contains": {"type": "string"}, "unevaluatedItems": false}),
+    &[],
+    &[];
+    "unevaluated items beside contains of strings"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "contains": {}, "unevaluatedItems": false}),
+    &["/contains"],
+    &[];
+    "unevaluated items beside contains in draft 2019-09"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{}], "additionalItems": {}, "unevaluatedItems": false}),
+    &["", "/additionalItems", "/items/0"],
+    &["/additionalItems", "/items", "/unevaluatedItems"];
+    "unevaluated items beside additional items"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "additionalItems": {}, "unevaluatedItems": false}),
+    &["/additionalItems"],
+    &["/additionalItems"];
+    "unevaluated items beside additional items without a tuple"
+)]
+#[test_case(
+    &json!({"additionalProperties": {"type": "string"}, "unevaluatedProperties": false}),
+    &[],
+    &["/unevaluatedProperties"];
+    "unevaluated properties beside additional properties"
+)]
+#[test_case(
+    &json!({"properties": {"a": {}}, "unevaluatedProperties": false}),
+    &["/properties/a"],
+    &["/properties"];
+    "unevaluated properties beside properties"
+)]
+#[test_case(
+    &json!({"patternProperties": {"": {}}, "unevaluatedProperties": false}),
+    &["", "/patternProperties/"],
+    &["/patternProperties", "/unevaluatedProperties"];
+    "unevaluated properties beside a pattern of every name"
+)]
+#[test_case(
+    &json!({"allOf": [{"required": ["a"]}, {"additionalProperties": {}}], "unevaluatedProperties": false}),
+    &["/allOf/1", "/allOf/1/additionalProperties"],
+    &["/allOf/1/additionalProperties", "/unevaluatedProperties"];
+    "unevaluated properties beside one branch of allOf"
+)]
+#[test_case(
+    &json!({"allOf": [{"additionalProperties": {"type": "string"}}], "unevaluatedProperties": false}),
+    &[],
+    &[];
+    "unevaluated properties beside a branch that rejects some objects"
+)]
+#[test_case(
+    &json!({"allOf": [{"type": "object", "unevaluatedProperties": {}}], "unevaluatedProperties": false}),
+    &["/allOf/0/unevaluatedProperties"],
+    &["/allOf/0/unevaluatedProperties", "/unevaluatedProperties"];
+    "unevaluated properties beside a branch of objects"
+)]
+#[test_case(
+    &json!({"$defs": {"Open": {"additionalProperties": {}}}, "$ref": "#/$defs/Open", "unevaluatedProperties": false}),
+    &["", "/$defs/Open", "/$defs/Open/additionalProperties"],
+    &["/$defs/Open/additionalProperties", "/$ref", "/unevaluatedProperties"];
+    "unevaluated properties beside a reference"
+)]
+#[test_case(
+    &json!({"$defs": {"Open": {"$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://example.com/open", "items": {}}}, "$ref": "https://example.com/open", "unevaluatedItems": false}),
+    &["/$defs/Open", "/$defs/Open/items"],
+    &["/$defs/Open/items", "/$ref"];
+    "unevaluated items beside a reference to draft 7"
+)]
+#[test_case(
+    &json!({"$defs": {"Texts": {"items": {"type": "string"}}}, "$ref": "#/$defs/Texts", "unevaluatedItems": false}),
+    &[],
+    &[];
+    "unevaluated items beside a reference to a schema that rejects some arrays"
+)]
+#[test_case(
+    &json!({"anyOf": [{"type": "string"}, {"items": {}}], "unevaluatedItems": false}),
+    &["", "/anyOf/1", "/anyOf/1/items"],
+    &["/anyOf", "/anyOf/1/items", "/unevaluatedItems"];
+    "unevaluated items beside one branch of anyOf"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minItems": 1, "items": {}}, {"maxItems": 0, "items": {}}], "unevaluatedItems": false}),
+    &["", "/anyOf/0/items", "/anyOf/1/items"],
+    &["/anyOf", "/anyOf/0/items", "/anyOf/1/items", "/unevaluatedItems"];
+    "unevaluated items beside branches that together evaluate them"
+)]
+#[test_case(
+    &json!({"anyOf": [{"minItems": 1, "items": {}}, {"maxItems": 0}, {"maxItems": 5}], "unevaluatedItems": false}),
+    &["/anyOf/0/items"],
+    &["/anyOf", "/anyOf/0/items"];
+    "unevaluated items beside branches of which one evaluates none"
+)]
+#[test_case(
+    &json!({"oneOf": [false, {"items": {}}], "unevaluatedItems": false}),
+    &["", "/oneOf/1", "/oneOf/1/items"],
+    &["/oneOf", "/oneOf/1/items", "/unevaluatedItems"];
+    "unevaluated items beside the only branch of oneOf that passes"
+)]
+#[test_case(
+    &json!({"oneOf": [{"minItems": 1}, {"items": {}}], "unevaluatedItems": false}),
+    &["/oneOf/1", "/oneOf/1/items"],
+    &["/oneOf/1/items"];
+    "unevaluated items beside branches of oneOf that pass together"
+)]
+#[test_case(
+    &json!({"if": {"minItems": 1, "items": {}}, "else": {"items": {}}, "unevaluatedItems": false}),
+    &["", "/else", "/else/items", "/if/items"],
+    &["/else", "/else/items", "/if/items", "/unevaluatedItems"];
+    "unevaluated items beside if and else"
+)]
+#[test_case(
+    &json!({"if": {"minItems": 1}, "then": {"items": {}}, "else": {"items": {}}, "unevaluatedItems": false}),
+    &["", "/else", "/else/items", "/then", "/then/items"],
+    &["/else", "/else/items", "/then", "/then/items", "/unevaluatedItems"];
+    "unevaluated items beside then and else"
+)]
+#[test_case(
+    &json!({"if": {"minItems": 1, "items": {}}, "unevaluatedItems": false}),
+    &["/if/items"],
+    &["/if/items"];
+    "unevaluated items beside if alone"
+)]
+#[test_case(
+    &json!({"not": {"items": {}, "type": "string"}, "unevaluatedItems": false}),
+    &["/not/items"],
+    &["/not/items"];
+    "unevaluated items beside not"
+)]
+#[test_case(
+    &json!({"dependentSchemas": {"a": {"additionalProperties": {}}}, "unevaluatedProperties": false}),
+    &["/dependentSchemas/a", "/dependentSchemas/a/additionalProperties"],
+    &["/dependentSchemas", "/dependentSchemas/a/additionalProperties"];
+    "unevaluated properties beside a dependent schema"
+)]
+#[test_case(
+    &json!({"$defs": {"Node": {"items": {"$ref": "#/$defs/Node"}, "unevaluatedItems": false}}}),
+    &["", "/$defs/Node", "/$defs/Node/items"],
+    &["/$defs/Node/items", "/$defs/Node/items/$ref", "/$defs/Node/unevaluatedItems"];
+    "unevaluated items in a recursive schema"
+)]
+#[test_case(
+    &json!({"$defs": {"A": {"allOf": [{"$ref": "#/$defs/A"}], "items": {}}}, "allOf": [{"$ref": "#/$defs/A"}], "unevaluatedItems": false}),
+    &["/$defs/A/items"],
+    &["/$defs/A/items"];
+    "unevaluated items beside a schema that leads back to itself"
+)]
+#[test_case(
+    &json!({"type": "object", "properties": {"z": {"allOf": [{"anyOf": [{"items": {"$ref": "#"}}, {}]}], "unevaluatedItems": false}}}),
+    &["/properties/z/allOf/0", "/properties/z/allOf/0/anyOf/1"],
+    &["/properties/z/allOf", "/properties/z/allOf/0/anyOf"];
+    "unevaluated items beside a branch that leads to a schema read later"
+)]
+#[test_case(
+    &json!({"items": {"allOf": [{"$ref": "#"}], "unevaluatedItems": false}}),
+    &["", "/items", "/items/allOf/0"],
+    &["/items", "/items/allOf", "/items/allOf/0/$ref", "/items/unevaluatedItems"];
+    "unevaluated items beside a reference to the schema around it"
+)]
+#[test_case(
+    &json!({"$defs": {"A": {"allOf": [{"$ref": "#/$defs/A"}]}}, "if": {"$ref": "#/$defs/A"}, "else": {"items": {}}, "unevaluatedItems": false}),
+    &["/else", "/else/items"],
+    &["/else", "/else/items"];
+    "unevaluated items beside a condition that leads back to itself"
+)]
+#[test_case(
+    &json!({"$id": "https://example.com/outer", "$ref": "inner", "$defs": {"plain": {"$dynamicAnchor": "node"}, "inner": {"$id": "inner", "$dynamicRef": "#node", "unevaluatedProperties": false, "$defs": {"open": {"$dynamicAnchor": "node", "additionalProperties": {}}}}}}),
+    &["/$defs/inner/$defs/open", "/$defs/inner/$defs/open/additionalProperties", "/$defs/plain"],
+    &["/$defs/inner/$defs/open/additionalProperties"];
+    "unevaluated properties beside a dynamic reference that leads elsewhere"
+)]
+#[test_case(
+    &json!({"dependentSchemas": {"a": {"required": ["a"], "minProperties": 1}}}),
+    &[""],
+    &["/dependentSchemas"];
+    "a dependent schema that every object with the property passes"
+)]
+#[test_case(
+    &json!({"dependentSchemas": {"a": {"dependentSchemas": {"b": {"required": ["a", "b"]}}}}}),
+    &[""],
+    &["/dependentSchemas"];
+    "dependent schemas in each other"
+)]
+#[test_case(
+    &json!({"dependentSchemas": {"a": {"required": ["a"]}, "b": {"required": ["a"]}}}),
+    &[],
+    &[];
+    "dependent schemas of which one requires another property"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"a": {"required": ["a"]}, "b": ["b"]}}),
+    &[""],
+    &["/dependencies"];
+    "dependencies that every object with the property passes"
+)]
 fn always_valid_lists_what_accepts_every_value(
     document: &Value,
     subschemas: &[&str],

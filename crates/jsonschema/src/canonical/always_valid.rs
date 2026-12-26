@@ -306,6 +306,8 @@ struct Graph<'a, 'c> {
     /// Schemas by the address of their value, which is only compared.
     by_address: AHashMap<*const Value, usize>,
     proven: Vec<Proven>,
+    /// Of arrays and objects, the kinds each schema evaluates every item or property of.
+    evaluated: Vec<Kinds>,
     /// Patterns asked about so far, and whether each matches every string, `None` for invalid ones.
     matches_every_string: AHashMap<&'a str, Option<bool>>,
     /// Keywords whose negation was taken, and whether that proved them to accept every value.
@@ -323,6 +325,7 @@ impl<'a, 'c> Graph<'a, 'c> {
             schemas: Vec::new(),
             by_address: AHashMap::new(),
             proven: Vec::new(),
+            evaluated: Vec::new(),
             matches_every_string: AHashMap::new(),
             negations: AHashMap::new(),
             is_circular: Vec::new(),
@@ -471,6 +474,7 @@ impl<'a, 'c> Graph<'a, 'c> {
                 }
             })
             .collect();
+        self.evaluated = vec![Kinds::ALL; self.schemas.len()];
         let order = self.targets_first();
         let mut position = vec![0; order.len()];
         for (index, schema) in order.iter().enumerate() {
@@ -483,8 +487,10 @@ impl<'a, 'c> Graph<'a, 'c> {
                 continue;
             }
             let proven = self.read(schema, &mut |_, _| {});
-            if proven != self.proven[schema] {
+            let evaluated = self.evaluated_by(schema, None);
+            if proven != self.proven[schema] || evaluated != self.evaluated[schema] {
                 self.proven[schema] = proven;
+                self.evaluated[schema] = evaluated;
                 pending.extend(
                     self.schemas[schema]
                         .led_from
@@ -663,10 +669,14 @@ impl<'a, 'c> Graph<'a, 'c> {
             ("items" | "prefixItems", Value::Array(items)) => {
                 Proven::about(Kinds::ARRAY, self.all_accept(items, Kinds::ALL))
             }
-            (
-                "items" | "additionalItems" | "unevaluatedItems",
-                Value::Object(_) | Value::Bool(_),
-            ) => Proven::about(Kinds::ARRAY, self.subschema(entry).accepts_all()),
+            ("items" | "additionalItems", Value::Object(_) | Value::Bool(_)) => {
+                Proven::about(Kinds::ARRAY, self.subschema(entry).accepts_all())
+            }
+            ("unevaluatedItems", Value::Object(_) | Value::Bool(_)) => {
+                let holds = self.subschema(entry).accepts_all()
+                    || self.evaluated_by(schema, Some(key)).holds(Kinds::ARRAY);
+                Proven::about(Kinds::ARRAY, holds)
+            }
             ("contains", Value::Object(_) | Value::Bool(_)) => {
                 if draft.is_known_keyword("minContains")
                     && map.get("minContains").is_some_and(is_zero)
@@ -709,7 +719,9 @@ impl<'a, 'c> Graph<'a, 'c> {
                 Proven::about(Kinds::OBJECT, holds)
             }
             ("unevaluatedProperties", Value::Object(_) | Value::Bool(_)) => {
-                Proven::about(Kinds::OBJECT, self.subschema(entry).accepts_all())
+                let holds = self.subschema(entry).accepts_all()
+                    || self.evaluated_by(schema, Some(key)).holds(Kinds::OBJECT);
+                Proven::about(Kinds::OBJECT, holds)
             }
             ("propertyNames", Value::Object(_) | Value::Bool(_)) => Proven::about(
                 Kinds::OBJECT,
@@ -724,7 +736,14 @@ impl<'a, 'c> Graph<'a, 'c> {
                         self.subschema(dependency).accepted.holds(Kinds::OBJECT)
                     }
                 });
-                Proven::about(Kinds::OBJECT, holds)
+                let proven = Proven::about(Kinds::OBJECT, holds);
+                // The property a schema depends on is there, which the kinds do not tell.
+                let key = match key {
+                    "dependencies" => "dependencies",
+                    "dependentSchemas" => "dependentSchemas",
+                    _ => return Some(proven),
+                };
+                self.or_by_negation(schema, key, proven, &[(key, entry)])
             }
 
             ("allOf", Value::Array(branches)) => branches
@@ -772,6 +791,106 @@ impl<'a, 'c> Graph<'a, 'c> {
             }
             _ => Proven::NOTHING,
         })
+    }
+
+    /// Of arrays and objects, the kinds that the keywords of the schema, without `except`, evaluate
+    /// every item or property of. Whether the schema accepts the value makes no difference.
+    fn evaluated_by(&mut self, schema: usize, except: Option<&str>) -> Kinds {
+        let SchemaNode {
+            value, is_readable, ..
+        } = self.schemas[schema];
+        let draft = self.schemas[schema].scope.draft();
+        let (Value::Object(map), true) = (value, is_readable) else {
+            return Kinds::NONE;
+        };
+        if !draft.is_known_keyword("unevaluatedItems") {
+            return Kinds::NONE;
+        }
+        let mut evaluated = Kinds::NONE;
+        for (key, entry) in map {
+            if except != Some(key) {
+                evaluated = evaluated.or(self.evaluated_by_keyword(schema, map, key, entry));
+            }
+        }
+        evaluated
+    }
+
+    fn evaluated_by_keyword(
+        &mut self,
+        schema: usize,
+        map: &'a Map<String, Value>,
+        key: &'a str,
+        entry: &'a Value,
+    ) -> Kinds {
+        let draft = self.schemas[schema].scope.draft();
+        match (key, entry) {
+            (
+                "additionalProperties" | "unevaluatedProperties",
+                Value::Object(_) | Value::Bool(_),
+            ) => Kinds::OBJECT,
+            ("patternProperties", _) if self.patterns_cover_names(map) => Kinds::OBJECT,
+            ("items" | "unevaluatedItems", Value::Object(_) | Value::Bool(_)) => Kinds::ARRAY,
+            ("additionalItems", Value::Object(_) | Value::Bool(_))
+                if draft == Draft::Draft201909 && map.get("items").is_some_and(Value::is_array) =>
+            {
+                Kinds::ARRAY
+            }
+            // Only Draft 2020-12 counts the items that match as evaluated.
+            ("contains", _)
+                if draft == Draft::Draft202012 && self.subschema(entry).accepts_all() =>
+            {
+                Kinds::ARRAY
+            }
+            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => self.schemas[schema]
+                .references
+                .iter()
+                .find(|(keyword, _)| *keyword == key)
+                .map_or(Kinds::NONE, |(_, target)| {
+                    self.proven[*target].accepted.and(self.evaluated[*target])
+                }),
+            ("allOf", Value::Array(branches)) => branches
+                .iter()
+                .map(|branch| self.always_evaluated(branch))
+                .fold(Kinds::NONE, Kinds::or),
+            ("anyOf" | "oneOf", Value::Array(branches)) => {
+                // A branch that passes evaluates, and the keyword proves that one does.
+                let by_any = branches
+                    .iter()
+                    .map(|branch| self.evaluated(branch).or(self.subschema(branch).rejected))
+                    .fold(Kinds::ALL, Kinds::and);
+                let by_one = branches
+                    .iter()
+                    .map(|branch| self.always_evaluated(branch))
+                    .fold(Kinds::NONE, Kinds::or);
+                let accepted = self
+                    .read_keyword(schema, map, key, entry)
+                    .map_or(Kinds::NONE, |proven| proven.accepted);
+                accepted.and(by_any.or(by_one))
+            }
+            ("if", Value::Object(_) | Value::Bool(_)) => {
+                let condition = self.subschema(entry);
+                let selected = |keyword| {
+                    map.get(keyword)
+                        .map_or(Kinds::NONE, |branch| self.always_evaluated(branch))
+                };
+                let (then, otherwise) = (selected("then"), selected("else"));
+                let when_passed = condition.rejected.or(self.evaluated(entry)).or(then);
+                when_passed.and(condition.accepted.or(otherwise))
+            }
+            _ => Kinds::NONE,
+        }
+    }
+
+    /// The kinds a subschema evaluates every item or property of when it accepts the value.
+    fn evaluated(&self, value: &Value) -> Kinds {
+        self.by_address
+            .get(&std::ptr::from_ref(value))
+            .map_or(Kinds::NONE, |schema| self.evaluated[*schema])
+    }
+
+    /// The kinds a subschema accepts every value of and evaluates every item or property of.
+    fn always_evaluated(&self, value: &Value) -> Kinds {
+        self.subschema(value).accepted.and(self.evaluated(value))
     }
 
     /// What is proven about a subschema.
