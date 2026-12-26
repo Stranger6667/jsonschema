@@ -64,12 +64,12 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
     let mut discriminators = HashMap::new();
     let revisited =
         graph.memo_points(|node| exclusive_branches(ctx, &graph, node, &mut discriminators));
-    let same_instance = cyclic(&graph, |edge| {
+    let same_instance = nodes_in_cycles(&graph, |edge| {
         edge.position == Position::Instance && edge.keyword != Keyword::PropertyNames
     });
     let same_instance = locations(ctx, &graph, &same_instance);
     let endless = if E::SELF_CONTAINING {
-        let targets = cyclic(&graph, |edge| edge.keyword != Keyword::PropertyNames);
+        let targets = nodes_in_cycles(&graph, |edge| edge.keyword != Keyword::PropertyNames);
         locations(ctx, &graph, &targets)
     } else {
         same_instance.clone()
@@ -89,7 +89,7 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
 }
 
 /// The nodes in cycles of the edges `follow` picks.
-fn cyclic(graph: &SchemaGraph<'_>, follow: impl Fn(&Edge<'_>) -> bool) -> Vec<NodeId> {
+fn nodes_in_cycles(graph: &SchemaGraph<'_>, follow: impl Fn(&Edge<'_>) -> bool) -> Vec<NodeId> {
     let cycles = graph.components_by(follow);
     graph
         .nodes()

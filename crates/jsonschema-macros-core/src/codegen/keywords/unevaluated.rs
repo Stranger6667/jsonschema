@@ -425,14 +425,14 @@ impl EvalKind {
     }
 
     /// A bound holding no member or item.
-    fn nothing(self) -> EvaluatedBound {
+    fn empty_bound(self) -> EvaluatedBound {
         match self {
             EvalKind::Key => EvaluatedBound::Names(BTreeSet::new()),
             EvalKind::Item => EvaluatedBound::Prefix(0),
         }
     }
 
-    fn bounds<'a, E: ValueEmitter>(
+    fn evaluated_bounds<'a, E: ValueEmitter>(
         self,
         ctx: &'a mut CompileContext<'_, E>,
     ) -> &'a mut HashMap<String, EvaluatedBound> {
@@ -497,7 +497,7 @@ pub(crate) enum EvaluatedBound {
 }
 
 impl EvaluatedBound {
-    fn is_nothing(&self) -> bool {
+    fn is_empty(&self) -> bool {
         match self {
             EvaluatedBound::Names(names) => names.is_empty(),
             EvaluatedBound::Prefix(length) => *length == 0,
@@ -554,10 +554,10 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
     resolved: &ResolvedRef<'cfg>,
     kind: EvalKind,
 ) -> EvaluatedBound {
-    if let Some(bound) = kind.bounds(ctx).get(&resolved.location) {
+    if let Some(bound) = kind.evaluated_bounds(ctx).get(&resolved.location) {
         return bound.clone();
     }
-    let mut bound = kind.nothing();
+    let mut bound = kind.empty_bound();
     let mut visited = HashSet::from([resolved.location.clone()]);
     let mut pending = vec![PendingSubschema {
         schema: resolved.schema,
@@ -573,7 +573,7 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
             subschema.base_uri,
             subschema.dialect,
             |ctx| {
-                if own_evaluated(ctx, schema, kind, &mut bound) {
+                if collect_own_evaluated(ctx, schema, kind, &mut bound) {
                     return true;
                 }
                 let in_place = ["allOf", "anyOf", "oneOf"]
@@ -608,7 +608,7 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
                 let Ok(referenced) = resolve_ref(ctx, reference) else {
                     return false;
                 };
-                if let Some(known) = kind.bounds(ctx).get(&referenced.location) {
+                if let Some(known) = kind.evaluated_bounds(ctx).get(&referenced.location) {
                     bound.extend(known);
                 } else if visited.insert(referenced.location) {
                     pending.push(PendingSubschema {
@@ -625,14 +625,14 @@ fn evaluated_bound<'cfg, E: ValueEmitter>(
             break;
         }
     }
-    kind.bounds(ctx)
+    kind.evaluated_bounds(ctx)
         .insert(resolved.location.clone(), bound.clone());
     bound
 }
 
 /// Whether `schema` itself can evaluate any member or item; otherwise adds what it evaluates to
 /// `bound`.
-fn own_evaluated<E: ValueEmitter>(
+fn collect_own_evaluated<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     schema: &Map<String, Value>,
     kind: EvalKind,
@@ -812,7 +812,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
         if let Ok(resolved) = resolve_ref(ctx, reference) {
             if !kind.is_compiling(ctx, &resolved.location) {
                 let bound = evaluated_bound(ctx, &resolved, kind);
-                if !bound.is_nothing() {
+                if !bound.is_empty() {
                     let func_ident = kind.create_eval_fn(ctx, &resolved);
                     let call = kind.kept_call(ctx, &quote! { #func_ident });
                     parts.push(report_guarded(ctx, report, bound.filter(call), |ctx| {
