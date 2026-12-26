@@ -840,6 +840,25 @@ fn isolate_keyword(document: &Value, parent: &str, keyword: &str) -> (Value, Str
         "contains" => &["minContains"],
         "minContains" | "maxContains" => &["contains"],
         "then" | "else" => &["if"],
+        "unevaluatedItems" | "unevaluatedProperties" => &[
+            "$ref",
+            "$dynamicRef",
+            "$recursiveRef",
+            "additionalItems",
+            "additionalProperties",
+            "allOf",
+            "anyOf",
+            "contains",
+            "dependentSchemas",
+            "else",
+            "if",
+            "items",
+            "oneOf",
+            "patternProperties",
+            "prefixItems",
+            "properties",
+            "then",
+        ],
         _ => &[],
     };
     for key in depends_on.iter().chain([&keyword]) {
@@ -878,6 +897,15 @@ fn isolate_keyword(document: &Value, parent: &str, keyword: &str) -> (Value, Str
             .into_iter()
             .flatten()
             .for_each(|entry| *entry = json!({})),
+        // It has to accept what they accept.
+        "unevaluatedItems" | "unevaluatedProperties" => {
+            let mut others = isolated.clone();
+            others.remove(keyword);
+            isolated = Map::from_iter([
+                ("if".into(), Value::Object(others)),
+                ("then".into(), Value::Object(isolated)),
+            ]);
+        }
         _ => {}
     }
     if keyword == "additionalItems" && isolated.get("items").is_some_and(|items| !items.is_array())
@@ -891,16 +919,67 @@ fn isolate_keyword(document: &Value, parent: &str, keyword: &str) -> (Value, Str
     (document, format!("{parent}/definitions/isolated"))
 }
 
+// A schema that may evaluate the items and properties of the value it applies to.
+fn draw_evaluating(tc: &TestCase, depth: u32) -> Value {
+    let keywords = if depth == 0 { 10 } else { 15 };
+    let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
+    let mut schema = Map::new();
+    for _ in 0..count {
+        let any = tc.draw(gs::booleans());
+        let part = || {
+            if any {
+                json!({})
+            } else {
+                json!({ "type": draw_type(tc) })
+            }
+        };
+        let inner = || draw_evaluating(tc, depth - 1);
+        let drawn = match tc.draw(gs::integers::<u8>().min_value(0).max_value(keywords)) {
+            0 => json!({ "additionalProperties": part() }),
+            1 => json!({ "items": part() }),
+            2 => json!({ "unevaluatedProperties": part() }),
+            3 => json!({ "unevaluatedItems": part() }),
+            4 => json!({ "contains": part() }),
+            5 => json!({ "patternProperties": { draw_key_pattern(tc): part() } }),
+            6 => json!({ "properties": { "a": part() } }),
+            7 => json!({ "minItems": 1, "minProperties": 1 }),
+            8 => json!({ "maxItems": 0, "maxProperties": 0 }),
+            9 => json!({ "required": ["a"] }),
+            10 => json!({ "type": draw_type(tc) }),
+            11 => json!({ "allOf": [inner(), inner()] }),
+            12 => json!({ "anyOf": [inner(), inner()] }),
+            13 => json!({ "oneOf": [inner(), any] }),
+            14 => json!({ "if": inner(), "then": inner(), "else": inner() }),
+            _ => json!({ "dependentSchemas": { "a": inner() } }),
+        };
+        let Value::Object(drawn) = drawn else {
+            unreachable!("every keyword is drawn in an object")
+        };
+        schema.extend(drawn);
+    }
+    Value::Object(schema)
+}
+
 // What is listed as accepting every value rejects none, each keyword checked by itself.
 #[hegel::test(test_cases = 5_000)]
 fn always_valid_lists_nothing_that_rejects_a_value(tc: TestCase) {
     const URI: &str = "https://example.com/document";
-    let (draft, schema) = match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
+    let (draft, schema) = match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
         0 => (draw_draft(&tc), draw_schema(&tc, 3)),
         1 => (
             Draft::Draft202012,
             tc.draw(definition_graph(WELL_FOUNDED_LINKS)),
         ),
+        2 => {
+            let mut schema = draw_evaluating(&tc, 2);
+            schema["unevaluatedItems"] = json!(false);
+            schema["unevaluatedProperties"] = json!(false);
+            let draft = tc.draw(gs::sampled_from(vec![
+                Draft::Draft201909,
+                Draft::Draft202012,
+            ]));
+            (draft, schema)
+        }
         _ => {
             let depth = tc.draw(gs::integers::<u32>().min_value(1).max_value(3));
             let schema = draw_loose_schema(&tc, depth);
