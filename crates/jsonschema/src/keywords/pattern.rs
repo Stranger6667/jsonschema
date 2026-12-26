@@ -2,7 +2,7 @@ use crate::LazyInstance;
 use std::{borrow::Cow, sync::Arc};
 
 use crate::{
-    compiler,
+    compiler::{self, DeferredAbsoluteLocation},
     error::ValidationError,
     keywords::CompilationResult,
     options::PatternEngineOptions,
@@ -180,6 +180,8 @@ pub(crate) struct PatternValidator<R> {
     /// ECMA->Rust translated form (e.g. `\S` expanded into a verbose class), which is unreadable.
     pattern: String,
     location: Location,
+    /// The resource `pattern` is in.
+    base: Option<DeferredAbsoluteLocation>,
 }
 
 impl<R: RegexEngine, F: Json> Validate<F> for PatternValidator<R> {
@@ -192,7 +194,7 @@ impl<R: RegexEngine, F: Json> Validate<F> for PatternValidator<R> {
     ) -> Result<(), ValidationError<'i>> {
         if let Some(item) = instance.as_string() {
             if !self.is_match(&item, ctx, || {
-                MatchSite::located(&self.location, tracker, location)
+                MatchSite::located(&self.location, self.base.as_ref(), tracker, location)
             }) {
                 return Err(ValidationError::pattern(
                     self.location.clone(),
@@ -211,16 +213,31 @@ impl<R: RegexEngine, F: Json> Validate<F> for PatternValidator<R> {
             if R::MATCH_OUT_OF_LINE {
                 return self.is_match_out_of_line(&item, ctx);
             }
-            return self.is_match(&item, ctx, || MatchSite::schema(&self.location));
+            return self.is_match(&item, ctx, || MatchSite::Unlocated);
         }
         true
+    }
+}
+
+impl<R: RegexEngine + 'static> PatternValidator<R> {
+    fn boxed<F: Json>(
+        ctx: &compiler::Context<F>,
+        pattern: &str,
+        regex: Arc<R>,
+    ) -> Box<dyn Validate<F>> {
+        Box::new(PatternValidator {
+            regex,
+            pattern: pattern.to_owned(),
+            location: ctx.location().join("pattern"),
+            base: ctx.deferred_absolute_location(),
+        })
     }
 }
 
 impl<R: RegexEngine> PatternValidator<R> {
     #[inline(never)]
     fn is_match_out_of_line(&self, item: &str, ctx: &mut ValidationContext) -> bool {
-        self.is_match(item, ctx, || MatchSite::schema(&self.location))
+        self.is_match(item, ctx, || MatchSite::Unlocated)
     }
 
     #[inline]
@@ -273,32 +290,27 @@ pub(crate) fn compile<'a, F: Json>(
             None => {}
         }
         if let Some(sequence) = ctx.get_or_compile_sequence(item) {
-            let location = ctx.location().join("pattern");
             let options = ctx.config().pattern_options();
             if !options.has_limits() {
-                return Some(Ok(Box::new(PatternValidator {
-                    regex: sequence,
-                    pattern: item.clone(),
-                    location,
-                })));
+                return Some(Ok(PatternValidator::boxed(ctx, item, sequence)));
             }
             let sequence = Arc::clone(&sequence.sequence);
             return Some(match options {
                 PatternEngineOptions::FancyRegex { .. } => match ctx.get_or_compile_regex(item) {
-                    Ok(fallback) => Ok(Box::new(PatternValidator {
-                        regex: Arc::new(SequenceMatcher { sequence, fallback }),
-                        pattern: item.clone(),
-                        location,
-                    })),
+                    Ok(fallback) => Ok(PatternValidator::boxed(
+                        ctx,
+                        item,
+                        Arc::new(SequenceMatcher { sequence, fallback }),
+                    )),
                     Err(()) => Err(invalid_regex(ctx, schema)),
                 },
                 PatternEngineOptions::Regex { .. } => {
                     match ctx.get_or_compile_standard_regex(item) {
-                        Ok(fallback) => Ok(Box::new(PatternValidator {
-                            regex: Arc::new(SequenceMatcher { sequence, fallback }),
-                            pattern: item.clone(),
-                            location,
-                        })),
+                        Ok(fallback) => Ok(PatternValidator::boxed(
+                            ctx,
+                            item,
+                            Arc::new(SequenceMatcher { sequence, fallback }),
+                        )),
                         Err(()) => Err(invalid_regex(ctx, schema)),
                     }
                 }
@@ -308,30 +320,18 @@ pub(crate) fn compile<'a, F: Json>(
         match ctx.config().pattern_options() {
             PatternEngineOptions::FancyRegex { .. } => {
                 if let Some(regex) = all_match(ctx, item) {
-                    return Some(Ok(Box::new(PatternValidator {
-                        regex: Arc::new(regex),
-                        pattern: item.clone(),
-                        location: ctx.location().join("pattern"),
-                    })));
+                    return Some(Ok(PatternValidator::boxed(ctx, item, Arc::new(regex))));
                 }
                 let Ok(regex) = ctx.get_or_compile_regex(item) else {
                     return Some(Err(invalid_regex(ctx, schema)));
                 };
-                Some(Ok(Box::new(PatternValidator {
-                    regex,
-                    pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
-                })))
+                Some(Ok(PatternValidator::boxed(ctx, item, regex)))
             }
             PatternEngineOptions::Regex { .. } => {
                 let Ok(regex) = ctx.get_or_compile_standard_regex(item) else {
                     return Some(Err(invalid_regex(ctx, schema)));
                 };
-                Some(Ok(Box::new(PatternValidator {
-                    regex,
-                    pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
-                })))
+                Some(Ok(PatternValidator::boxed(ctx, item, regex)))
             }
         }
     } else {

@@ -69,12 +69,47 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             body
         }
     };
+    let base = &ctx.config.base_uri;
+    // `None` for the internal default base, which locates nothing
+    let root_base = if base.scheme().as_str() == "json-schema" {
+        quote! { None }
+    } else {
+        let base = base.as_str();
+        quote! { Some(#base) }
+    };
+    let err_instance = E::err_instance(format_ident!("instance"));
+    let regex_used = ctx.may_leave_matches_unfinished();
     let evaluate_fn = evaluation_body.map(|body| {
-        let body = run(body.clone());
+        if !regex_used {
+            let body = run(body.clone());
+            return quote! {
+                pub(super) fn evaluate(instance: #node) -> jsonschema::Evaluation {
+                    #recompile_trigger
+                    #body
+                }
+            };
+        }
+        let entry = run(quote! {
+            let evaluation = evaluate_once(instance);
+            if !__unfinished::reached_unfinished_match() {
+                return evaluation;
+            }
+            __unfinished::evaluate(
+                || ::core::convert::Into::into(#err_instance),
+                #root_base,
+                evaluate_once,
+                errors,
+                instance,
+            )
+        });
         quote! {
-            pub(super) fn evaluate(instance: #node) -> jsonschema::Evaluation {
+            fn evaluate_once(instance: #node) -> jsonschema::Evaluation {
                 #recompile_trigger
                 #body
+            }
+
+            pub(super) fn evaluate(instance: #node) -> jsonschema::Evaluation {
+                #entry
             }
         }
     });
@@ -637,13 +672,6 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
 
     // Entry points resolve regex matches the engine cannot finish; recursive calls must not, so
     // they keep calling `is_valid` and `errors` directly.
-    let err_instance = E::err_instance(format_ident!("instance"));
-    // Only `fancy-regex` can leave a match unfinished.
-    let regex_used = !ctx.regex_helpers.is_empty()
-        && matches!(
-            ctx.config.pattern_options,
-            PatternEngineConfig::FancyRegex { .. }
-        );
     let run_is_valid_body = if regex_used {
         quote! {
             let valid = is_valid(instance);
@@ -670,6 +698,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 }
                 __unfinished::validate(
                     || ::core::convert::Into::into(#err_instance),
+                    #root_base,
                     errors,
                     instance,
                 )
@@ -699,6 +728,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 }
                 __unfinished::collect_errors(
                     || ::core::convert::Into::into(#err_instance),
+                    #root_base,
                     errors,
                     instance,
                 )

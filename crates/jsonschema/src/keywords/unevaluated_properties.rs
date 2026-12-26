@@ -79,13 +79,8 @@ impl StaticEvaluated {
     }
 
     #[inline]
-    fn covers(
-        &self,
-        property: &str,
-        ctx: &mut ValidationContext,
-        site: impl Fn(&Location) -> MatchSite,
-    ) -> bool {
-        self.lookup.contains(property) || self.patterns.is_match(property, ctx, site)
+    fn covers(&self, property: &str, ctx: &mut ValidationContext) -> bool {
+        self.lookup.contains(property) || self.patterns.is_match(property, ctx)
     }
 }
 
@@ -97,7 +92,6 @@ impl<F: Json> Contributions<F> {
         instance: &F::Node<'i>,
         object: &<F::Node<'i> as Node<'i, F>>::Object,
         ctx: &mut ValidationContext,
-        site: impl Fn(&Location) -> MatchSite + Copy,
     ) -> Evaluated {
         let mut evaluated = Evaluated::new(object.len());
         if self.base.saturated {
@@ -108,14 +102,14 @@ impl<F: Json> Contributions<F> {
         let mut holding = 0u64;
         for (index, (property, _)) in object.members().enumerate() {
             let property = property.as_ref();
-            if self.base.covers(property, ctx, site) {
+            if self.base.covers(property, ctx) {
                 evaluated.insert(index);
                 continue;
             }
             for (position, part) in self.parts.iter().enumerate() {
                 let bit = 1u64 << position;
                 if (checked & bit != 0 && holding & bit == 0)
-                    || !(part.evaluated.saturated || part.evaluated.covers(property, ctx, site))
+                    || !(part.evaluated.saturated || part.evaluated.covers(property, ctx))
                 {
                     continue;
                 }
@@ -393,27 +387,22 @@ impl Patterns {
     }
 
     #[inline]
-    pub(crate) fn is_match(
-        &self,
-        property: &str,
-        ctx: &mut ValidationContext,
-        site: impl Fn(&Location) -> MatchSite,
-    ) -> bool {
+    pub(crate) fn is_match(&self, property: &str, ctx: &mut ValidationContext) -> bool {
         self.literal
             .iter()
-            .any(|pattern| ctx.is_match(&*pattern.regex, property, || site(&pattern.location)))
+            .any(|pattern| ctx.is_match(&*pattern.regex, property, || MatchSite::Unlocated))
             || self
                 .sequence
                 .iter()
-                .any(|pattern| ctx.is_match(&*pattern.regex, property, || site(&pattern.location)))
+                .any(|pattern| ctx.is_match(&*pattern.regex, property, || MatchSite::Unlocated))
             || self
                 .fancy
                 .iter()
-                .any(|pattern| ctx.is_match(&*pattern.regex, property, || site(&pattern.location)))
+                .any(|pattern| ctx.is_match(&*pattern.regex, property, || MatchSite::Unlocated))
             || self
                 .standard
                 .iter()
-                .any(|pattern| ctx.is_match(&*pattern.regex, property, || site(&pattern.location)))
+                .any(|pattern| ctx.is_match(&*pattern.regex, property, || MatchSite::Unlocated))
     }
 }
 
@@ -890,10 +879,7 @@ impl<F: Json> PropertyValidators<F> {
                     if properties.contains(index) {
                         continue; // Already marked by "properties"
                     }
-                    if self
-                        .pattern_properties
-                        .is_match(property.as_ref(), ctx, MatchSite::schema)
-                    {
+                    if self.pattern_properties.is_match(property.as_ref(), ctx) {
                         properties.insert(index);
                     }
                 }
@@ -1539,14 +1525,10 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
         &self,
         instance: &F::Node<'i>,
         object: &<F::Node<'i> as Node<'i, F>>::Object,
-        location: &LazyLocation,
-        tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> Evaluated {
         if let Some(contributions) = self.report_contributions() {
-            return contributions.evaluated_properties(instance, object, ctx, |schema_path| {
-                MatchSite::located(schema_path, tracker, location)
-            });
+            return contributions.evaluated_properties(instance, object, ctx);
         }
         let mut evaluated = Evaluated::new(object.len());
         self.validators
@@ -1619,8 +1601,7 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            let evaluated =
-                self.evaluated_properties_for_report(instance, &object, location, tracker, ctx);
+            let evaluated = self.evaluated_properties_for_report(instance, &object, ctx);
 
             // Early return if all properties are evaluated
             if evaluated.count() == object.len() {
@@ -1686,10 +1667,9 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                         }
                         continue;
                     }
-                    if contributions.base.covers(property, ctx, MatchSite::schema)
+                    if contributions.base.covers(property, ctx)
                         || contributions.parts.iter().enumerate().any(|(index, part)| {
-                            active & (1 << index) != 0
-                                && part.evaluated.covers(property, ctx, MatchSite::schema)
+                            active & (1 << index) != 0 && part.evaluated.covers(property, ctx)
                         })
                     {
                         continue;
@@ -1739,8 +1719,7 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         if let Some(object) = instance.as_object() {
-            let evaluated =
-                self.evaluated_properties_for_report(instance, &object, location, tracker, ctx);
+            let evaluated = self.evaluated_properties_for_report(instance, &object, ctx);
             let mut children = ChildList::default();
             let mut names = Vec::new();
             let mut unevaluated = Vec::new();

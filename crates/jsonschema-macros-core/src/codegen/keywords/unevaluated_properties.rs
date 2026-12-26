@@ -21,7 +21,7 @@ pub(crate) fn unevaluated_members<E: ValueEmitter>(
     schema: &Map<String, Value>,
 ) -> proc_macro2::TokenStream {
     let mut report = ReportGuards::default();
-    let reported = compile_key_evaluated_expr(ctx, schema, false, false, Some(&mut report));
+    let reported = compile_key_evaluated_expr(ctx, schema, false, Some(&mut report));
     let cells = report.cells();
     let key_as_str = E::key_as_str(format_ident!("__key"));
     let entries = E::object_iter_entries(format_ident!("obj"));
@@ -57,7 +57,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     let uses_recursive_stack = ctx.uses_recursive_ref
         && ctx.draft.supports_recursive_ref_keyword()
         && schema.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true);
-    let evaluated_expr = compile_key_evaluated_expr(ctx, schema, uses_recursive_stack, false, None);
+    let evaluated_expr = compile_key_evaluated_expr(ctx, schema, uses_recursive_stack, None);
     if !uses_recursive_stack && evaluated_expr.to_string() == "true" {
         return None;
     }
@@ -72,7 +72,7 @@ pub(crate) fn compile<E: ValueEmitter>(
 
     let schema_path = ctx.schema_path_for_keyword("unevaluatedProperties");
     let mut report = ReportGuards::default();
-    let reported_expr = compile_key_evaluated_expr(ctx, schema, false, true, Some(&mut report));
+    let reported_expr = compile_key_evaluated_expr(ctx, schema, false, Some(&mut report));
     let report_cells = report.cells();
     if uses_recursive_stack {
         let root_key_eval_ident =

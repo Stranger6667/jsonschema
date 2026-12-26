@@ -151,7 +151,7 @@ pub(crate) fn get_or_create_key_eval_fn<E: ValueEmitter>(
     if let Value::Object(schema_obj) = schema {
         let body = ctx.with_key_eval_scope(location, |ctx| {
             ctx.with_schema_env(schema, schema_base_uri, dialect, |ctx| {
-                let compiled = compile_key_evaluated_expr(ctx, schema_obj, true, false, None);
+                let compiled = compile_key_evaluated_expr(ctx, schema_obj, true, None);
                 let is_recursive_anchor = ctx.draft.supports_recursive_ref_keyword()
                     && schema_obj.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true);
                 let dynamic_bindings = if ctx.uses_dynamic_ref {

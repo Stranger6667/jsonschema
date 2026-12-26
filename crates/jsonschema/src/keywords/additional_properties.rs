@@ -208,12 +208,7 @@ impl ObjectUnits {
 
 /// The members that `properties` and `patternProperties` beside `additionalProperties` apply to.
 trait Declared: Send + Sync + 'static {
-    fn has(
-        &self,
-        name: &str,
-        ctx: &mut ValidationContext,
-        site: impl Fn(&Location) -> MatchSite,
-    ) -> bool;
+    fn has(&self, name: &str, ctx: &mut ValidationContext) -> bool;
 }
 
 /// Without `properties` or `patternProperties`.
@@ -221,7 +216,7 @@ struct NoneDeclared;
 
 impl Declared for NoneDeclared {
     #[inline]
-    fn has(&self, _: &str, _: &mut ValidationContext, _: impl Fn(&Location) -> MatchSite) -> bool {
+    fn has(&self, _: &str, _: &mut ValidationContext) -> bool {
         false
     }
 }
@@ -255,13 +250,8 @@ impl DeclaredBeside {
 }
 
 impl Declared for DeclaredBeside {
-    fn has(
-        &self,
-        name: &str,
-        ctx: &mut ValidationContext,
-        site: impl Fn(&Location) -> MatchSite,
-    ) -> bool {
-        self.names.contains(name) || self.patterns.is_match(name, ctx, site)
+    fn has(&self, name: &str, ctx: &mut ValidationContext) -> bool {
+        self.names.contains(name) || self.patterns.is_match(name, ctx)
     }
 }
 
@@ -346,8 +336,7 @@ impl<F: Json, D: Declared> Validate<F> for AdditionalPropertiesValidator<F, D> {
             let mut names = Vec::new();
             for (name, value) in object.members() {
                 let name = name.as_ref();
-                let site = |pattern: &Location| MatchSite::located(pattern, tracker, location);
-                if self.declared.has(name, ctx, site) {
+                if self.declared.has(name, ctx) {
                     continue;
                 }
                 let child =
@@ -925,9 +914,7 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
             for (property, value) in object.members() {
                 let mut has_match = false;
                 for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::schema(node.location())
-                    }) {
+                    if re.is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated) {
                         has_match = true;
                         if !node.is_valid_child(&value, ctx) {
                             return false;
@@ -959,9 +946,7 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
                 let property_location = location.push(property.as_ref());
                 let mut has_match = false;
                 for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::located(node.location(), tracker, location)
-                    }) {
+                    if re.is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated) {
                         has_match = true;
                         node.validate(&value, &property_location, tracker, ctx)?;
                     }
@@ -1001,8 +986,13 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
         for (property, value) in object.members() {
             let mut has_match = false;
             for (re, node) in &self.patterns {
-                if re.is_match_in(property.as_ref(), ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
+                if re.is_match_in(property.as_ref(), ctx, move || {
+                    MatchSite::located(
+                        node.location(),
+                        self.sites.additional.base(),
+                        tracker,
+                        location,
+                    )
                 }) {
                     has_match = true;
                     node.collect_errors(
@@ -1063,9 +1053,7 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
             let path = location.push(name);
             let mut matched = false;
             for (index, (pattern, node)) in self.patterns.iter().enumerate() {
-                if pattern.is_match_in(name, ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
-                }) {
+                if pattern.is_match_in(name, ctx, || MatchSite::Unlocated) {
                     matched = true;
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                     units.push_pattern(ctx, index, name, child);
@@ -1125,9 +1113,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                             if !finished
                                 && !self.patterns[idx]
                                     .0
-                                    .is_match_in(property.as_ref(), ctx, || {
-                                        MatchSite::schema(self.patterns[idx].1.location())
-                                    })
+                                    .is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated)
                             {
                                 continue;
                             }
@@ -1140,9 +1126,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                     // Unknown property - need runtime regex matching
                     let mut has_match = false;
                     for (re, node) in &self.patterns {
-                        if re.is_match_in(property.as_ref(), ctx, || {
-                            MatchSite::schema(node.location())
-                        }) {
+                        if re.is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated) {
                             has_match = true;
                             if !node.is_valid_child(&value, ctx) {
                                 return false;
@@ -1189,13 +1173,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                             if !finished
                                 && !self.patterns[idx]
                                     .0
-                                    .is_match_in(property.as_ref(), ctx, || {
-                                        MatchSite::located(
-                                            self.patterns[idx].1.location(),
-                                            tracker,
-                                            location,
-                                        )
-                                    })
+                                    .is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated)
                             {
                                 continue;
                             }
@@ -1209,9 +1187,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                     let property_location = location.push(property.as_ref());
                     let mut has_match = false;
                     for (re, node) in &self.patterns {
-                        if re.is_match_in(property.as_ref(), ctx, || {
-                            MatchSite::located(node.location(), tracker, location)
-                        }) {
+                        if re.is_match_in(property.as_ref(), ctx, || MatchSite::Unlocated) {
                             has_match = true;
                             node.validate(&value, &property_location, tracker, ctx)?;
                         }
@@ -1262,15 +1238,18 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                     } in pattern_indices
                     {
                         if !finished
-                            && !self.patterns[idx]
-                                .0
-                                .is_match_in(property.as_ref(), ctx, || {
+                            && !self.patterns[idx].0.is_match_in(
+                                property.as_ref(),
+                                ctx,
+                                move || {
                                     MatchSite::located(
                                         self.patterns[idx].1.location(),
+                                        self.sites.additional.base(),
                                         tracker,
                                         location,
                                     )
-                                })
+                                },
+                            )
                         {
                             continue;
                         }
@@ -1287,8 +1266,13 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                 // Unknown property - need runtime regex matching
                 let mut has_match = false;
                 for (re, node) in &self.patterns {
-                    if re.is_match_in(property.as_ref(), ctx, || {
-                        MatchSite::located(node.location(), tracker, location)
+                    if re.is_match_in(property.as_ref(), ctx, move || {
+                        MatchSite::located(
+                            node.location(),
+                            self.sites.additional.base(),
+                            tracker,
+                            location,
+                        )
                     }) {
                         has_match = true;
                         node.collect_errors(
@@ -1358,11 +1342,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                     .map_or(&[][..], |indices| &indices[..])
                 {
                     let (pattern, node) = &self.patterns[index];
-                    if !finished
-                        && !pattern.is_match_in(name, ctx, || {
-                            MatchSite::located(node.location(), tracker, location)
-                        })
-                    {
+                    if !finished && !pattern.is_match_in(name, ctx, || MatchSite::Unlocated) {
                         continue;
                     }
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
@@ -1372,9 +1352,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
             }
             let mut matched = false;
             for (index, (pattern, node)) in self.patterns.iter().enumerate() {
-                if pattern.is_match_in(name, ctx, || {
-                    MatchSite::located(node.location(), tracker, location)
-                }) {
+                if pattern.is_match_in(name, ctx, || MatchSite::Unlocated) {
                     matched = true;
                     let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                     units.push_pattern(ctx, index, name, child);

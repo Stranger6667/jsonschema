@@ -373,6 +373,15 @@ fn undeclared_vocabulary(config: &CodegenConfig, vocabularies: &VocabularySet) -
 }
 
 impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
+    /// Whether the code compiled so far has regexes, matched by the engine that can stop early.
+    pub(crate) fn may_leave_matches_unfinished(&self) -> bool {
+        !self.regex_helpers.is_empty()
+            && matches!(
+                self.config.pattern_options,
+                PatternEngineConfig::FancyRegex { .. }
+            )
+    }
+
     /// Whether the generated code keeps any results for the run.
     pub(crate) fn uses_ref_memo(&self) -> bool {
         self.keeps_ref_results() || self.kept_evaluation_calls > 0

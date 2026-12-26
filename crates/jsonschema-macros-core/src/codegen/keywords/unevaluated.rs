@@ -371,9 +371,8 @@ fn compile_if_then_else_evaluated(
 fn compile_pattern_coverage_for_key<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     patterns: Option<&Value>,
-    located: bool,
 ) -> Option<TokenStream> {
-    let coverage = match super::pattern_coverage::build_pattern_coverage(ctx, patterns, located) {
+    let coverage = match super::pattern_coverage::build_pattern_coverage(ctx, patterns) {
         Ok(coverage) => coverage,
         Err(error_expr) => return Some(error_expr.into_token_stream()),
     };
@@ -725,7 +724,7 @@ fn recurse_eval<E: ValueEmitter>(
     hoist: &mut GuardHoist,
 ) -> TokenStream {
     in_resource_of(ctx, schema, kind, |ctx| match kind {
-        EvalKind::Key => compile_key_evaluated_expr(ctx, schema, true, false, None),
+        EvalKind::Key => compile_key_evaluated_expr(ctx, schema, true, None),
         EvalKind::Item => compile_index_evaluated_expr(ctx, schema, hoist, None),
     })
 }
@@ -923,13 +922,11 @@ fn push_ref_dispatch<E: ValueEmitter>(
     }
 }
 
-/// `located` emits the expression into `validate` code, where `__path` is the object's location;
 /// `report` guards what it reports as evaluated, for the schema with the keyword.
 pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     schema: &Map<String, Value>,
     include_own_unevaluated: bool,
-    located: bool,
     mut report: Option<&mut ReportGuards>,
 ) -> TokenStream {
     let mut parts = Vec::new();
@@ -960,7 +957,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
 
     if applicator_vocab_enabled {
         if let Some(pattern_expr) =
-            compile_pattern_coverage_for_key(ctx, ctx.keyword(schema, "patternProperties"), located)
+            compile_pattern_coverage_for_key(ctx, ctx.keyword(schema, "patternProperties"))
         {
             parts.push(pattern_expr);
         }
@@ -971,7 +968,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
             for (property, subschema) in dependent_schemas {
                 if let Value::Object(subschema_obj) = subschema {
                     let sub_eval = in_resource_of(ctx, subschema_obj, EvalKind::Key, |ctx| {
-                        compile_key_evaluated_expr(ctx, subschema_obj, true, located, None)
+                        compile_key_evaluated_expr(ctx, subschema_obj, true, None)
                     });
                     let sub_eval = report_guarded(ctx, &mut report, sub_eval, |ctx| {
                         compile_branch_guard(ctx, subschema)

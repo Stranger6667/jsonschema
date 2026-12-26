@@ -903,6 +903,13 @@ impl Location {
         self.join_suffix(other, other.as_str())
     }
 
+    /// Whether this location is `other` or below it.
+    pub(crate) fn is_within(&self, other: &Location) -> bool {
+        self.as_str()
+            .strip_prefix(other.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    }
+
     /// Append a segment taken straight from a [`LazyLocation`] frame.
     #[must_use]
     pub(crate) fn join_pointer_segment(&self, segment: &JsonPointerSegment<'_>) -> Self {

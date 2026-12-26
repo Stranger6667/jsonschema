@@ -311,6 +311,12 @@ impl ValidationContext {
             .resolve(subject, error, site)
     }
 
+    /// The outcomes this run assumes, once one reached an unfinished match.
+    #[inline]
+    pub(crate) fn matches(&mut self) -> Option<&mut MatchAssumptions> {
+        self.matches.as_deref_mut()
+    }
+
     #[inline]
     fn lazy(&mut self) -> &mut LazyState {
         if self.lazy.0.is_none() {
@@ -851,11 +857,16 @@ impl ValidationContext {
     #[inline]
     pub(crate) fn record_nothing_reported(&mut self, node_id: usize, key: MemoKey, visits: u32) {
         if self.ref_visits.wrapping_sub(visits) >= MEMO_MIN_VISITS {
-            self.lazy()
-                .reports_nothing
-                .get_or_insert_with(AHashSet::default)
-                .insert((node_id, key));
+            self.keep_nothing_reported(node_id, key);
         }
+    }
+
+    #[inline(never)]
+    fn keep_nothing_reported(&mut self, node_id: usize, key: MemoKey) {
+        self.lazy()
+            .reports_nothing
+            .get_or_insert_with(AHashSet::default)
+            .insert((node_id, key));
     }
 
     /// Evaluation path for `location` under `tracker`, cached across instance nodes.
@@ -1313,6 +1324,9 @@ impl<F: Json> Validator<F> {
         first: MatchAssumptions,
     ) -> Vec<ValidationError<'i>> {
         let entry = self.entry();
+        let root = self
+            .root
+            .false_schema_error(instance, &LazyLocation::new(), entry.as_ref());
         let outcomes = assume_each_outcome(
             |matches| {
                 in_context(matches, |ctx| {
@@ -1329,7 +1343,7 @@ impl<F: Json> Validator<F> {
             },
             first,
         );
-        unfinished_matches::errors(outcomes, || instance.lazy_value())
+        unfinished_matches::errors(outcomes, root)
     }
     /// Evaluate the schema and expose structured output formats.
     #[must_use]
@@ -1349,16 +1363,18 @@ impl<F: Json> Validator<F> {
             // What the instance evaluates to depends on the unfinished matches; only the errors
             // shared by every outcome are known.
             Some(first) => Self::evaluation_from_errors(
-                self.root.location(),
-                self.errors_under_every_outcome(&instance, *first),
+                self.root.formatted_location(),
+                &self.errors_under_every_outcome(&instance, *first),
             ),
         }
     }
 
-    /// A root at `location` with one child per error and no annotations.
+    /// A root at `root_location` with one child per error and no annotations.
     #[cold]
-    fn evaluation_from_errors(location: &Location, errors: Vec<ValidationError<'_>>) -> Evaluation {
-        let root_location = crate::evaluation::format_keyword_location(location, None);
+    pub(crate) fn evaluation_from_errors(
+        root_location: Arc<str>,
+        errors: &[ValidationError<'_>],
+    ) -> Evaluation {
         let mut arena = EvaluationArena::default();
         let root = arena.rendered_position(Location::new());
         if errors.is_empty() {
@@ -1375,14 +1391,17 @@ impl<F: Json> Validator<F> {
             );
         }
         let mut children = ChildList::default();
-        for error in &errors {
+        for error in errors {
             let position = arena.rendered_position(error.instance_path().clone());
             children.push(
                 &mut arena,
                 EvaluationNode::invalid(
                     error.evaluation_path().clone(),
                     None,
-                    crate::evaluation::format_keyword_location(error.schema_path(), None),
+                    crate::evaluation::format_keyword_location(
+                        error.schema_path(),
+                        error.absolute_keyword_location_uri(),
+                    ),
                     position,
                     None,
                     vec![ErrorDescription::from_validation_error(error)],

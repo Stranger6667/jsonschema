@@ -35,6 +35,12 @@ pub(crate) fn compile<E: ValueEmitter>(
     }
 
     let if_is_valid = if_check.is_valid_token_stream();
+    let holds = if ctx.may_leave_matches_unfinished() {
+        let schema_path = ctx.schema_path_for_keyword("if");
+        quote! { __unfinished::condition(#schema_path, __path, || #if_is_valid) }
+    } else {
+        if_is_valid.clone()
+    };
     let then_is_valid = then_check
         .as_ref()
         .map_or_else(|| quote! { true }, CompiledExpr::is_valid_token_stream);
@@ -50,6 +56,6 @@ pub(crate) fn compile<E: ValueEmitter>(
 
     Some(CompiledExpr::with_errors(
         quote! { if #if_is_valid { #then_is_valid } else { #else_is_valid } },
-        quote! { if #if_is_valid { #then_errors } else { #else_errors } },
+        quote! { if #holds { #then_errors } else { #else_errors } },
     ))
 }

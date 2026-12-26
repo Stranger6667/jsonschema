@@ -7,6 +7,7 @@ use crate::{
     },
     node::SchemaNode,
     paths::{LazyLocation, RefTracker},
+    unfinished_matches::{MatchAssumptions, MatchSite},
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, SerdeJson, ValidationError,
 };
@@ -72,6 +73,37 @@ fn evaluate_conditional<F: Json>(
     failed
 }
 
+/// Whether the `if` subschema accepts `instance`. An unfinished match in it is reported at `if`, as
+/// the errors that depend on it are of `then` and `else`.
+#[inline]
+fn condition_holds<F: Json>(
+    (schema, site): (&SchemaNode<F>, &SchemaSite),
+    instance: &F::Node<'_>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+    ctx: &mut ValidationContext,
+) -> bool {
+    if let Some(matches) = ctx.matches() {
+        enter_condition(matches, site, location, tracker);
+    }
+    let holds = schema.is_valid(instance, ctx);
+    if let Some(matches) = ctx.matches() {
+        matches.leave_condition();
+    }
+    holds
+}
+
+#[cold]
+fn enter_condition(
+    matches: &mut MatchAssumptions,
+    site: &SchemaSite,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+) {
+    let condition = MatchSite::located(&site.location, site.base(), tracker, location);
+    matches.enter_condition(condition);
+}
+
 pub(crate) struct IfThenValidator<F: Json> {
     schema: SchemaNode<F>,
     then_schema: SchemaNode<F>,
@@ -132,7 +164,13 @@ impl<F: Json> Validate<F> for IfThenValidator<F> {
         ctx: &mut ValidationContext,
         errors: &mut Vec<ValidationError<'i>>,
     ) {
-        if self.schema.is_valid(instance, ctx) {
+        if condition_holds(
+            (&self.schema, &self.if_site),
+            instance,
+            location,
+            tracker,
+            ctx,
+        ) {
             self.then_schema
                 .collect_errors(instance, location, tracker, ctx, errors);
         }
@@ -227,7 +265,13 @@ impl<F: Json> Validate<F> for IfElseValidator<F> {
         ctx: &mut ValidationContext,
         errors: &mut Vec<ValidationError<'i>>,
     ) {
-        if !self.schema.is_valid(instance, ctx) {
+        if !condition_holds(
+            (&self.schema, &self.if_site),
+            instance,
+            location,
+            tracker,
+            ctx,
+        ) {
             self.else_schema
                 .collect_errors(instance, location, tracker, ctx, errors);
         }
@@ -330,7 +374,13 @@ impl<F: Json> Validate<F> for IfThenElseValidator<F> {
         ctx: &mut ValidationContext,
         errors: &mut Vec<ValidationError<'i>>,
     ) {
-        if self.schema.is_valid(instance, ctx) {
+        if condition_holds(
+            (&self.schema, &self.if_site),
+            instance,
+            location,
+            tracker,
+            ctx,
+        ) {
             self.then_schema
                 .collect_errors(instance, location, tracker, ctx, errors);
         } else {
