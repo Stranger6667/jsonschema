@@ -138,6 +138,35 @@ impl Draft {
             None => draft202012::ChildIter::Empty,
         }
     }
+    /// The direct subschemas of `contents`, each with its JSON Pointer relative to `contents`.
+    ///
+    /// ```
+    /// use referencing::Draft;
+    /// use serde_json::json;
+    ///
+    /// let schema = json!({"properties": {"a/b": {"type": "string"}, "c": {}}});
+    /// let locations = Draft::Draft202012.subresource_locations(&schema);
+    /// assert_eq!(
+    ///     locations,
+    ///     [
+    ///         (&json!({"type": "string"}), "/properties/a~1b".to_string()),
+    ///         (&json!({}), "/properties/c".to_string()),
+    ///     ]
+    /// );
+    /// ```
+    #[must_use]
+    pub fn subresource_locations(self, contents: &Value) -> Vec<(&Value, String)> {
+        let mut locations = Vec::new();
+        if let Some(object) = contents.as_object() {
+            let Ok(()) = self.walk_children(object, &mut |key, segment, child, _| {
+                let mut pointer = String::new();
+                push_child_segments(&mut pointer, key, segment);
+                locations.push((child, pointer));
+                Ok::<(), Infallible>(())
+            });
+        }
+        locations
+    }
     pub(crate) fn analyze_object(self, contents: &Map<String, Value>) -> ObjectAnalysis<'_> {
         match self {
             Draft::Draft4 => spec::analyze_object_classic(contents, "id"),
@@ -234,19 +263,7 @@ impl Draft {
         while let Some((schema, draft, parent_len, step)) = stack.pop() {
             pointer.truncate(parent_len);
             if let Some((key, segment)) = step {
-                pointer.push('/');
-                write_escaped_str(&mut pointer, key);
-                match segment {
-                    Some(JsonPointerSegment::Key(key)) => {
-                        pointer.push('/');
-                        write_escaped_str(&mut pointer, &key);
-                    }
-                    Some(JsonPointerSegment::Index(index)) => {
-                        pointer.push('/');
-                        write_index(&mut pointer, index);
-                    }
-                    None => {}
-                }
+                push_child_segments(&mut pointer, key, segment);
             }
             for anchor in draft.anchors(schema) {
                 f(anchor.name(), &pointer)?;
@@ -382,6 +399,23 @@ impl Draft {
     }
 }
 
+/// Append the segments that lead from a schema to its subschema under `key`.
+fn push_child_segments(pointer: &mut String, key: &str, segment: Option<JsonPointerSegment<'_>>) {
+    pointer.push('/');
+    write_escaped_str(pointer, key);
+    match segment {
+        Some(JsonPointerSegment::Key(key)) => {
+            pointer.push('/');
+            write_escaped_str(pointer, &key);
+        }
+        Some(JsonPointerSegment::Index(index)) => {
+            pointer.push('/');
+            write_index(pointer, index);
+        }
+        None => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::Draft;
@@ -476,6 +510,24 @@ mod tests {
     fn subresources_are_the_subschemas(draft: Draft, contents: &Value, expected: &Value) {
         let subresources: Value = draft.subresources_of(contents).cloned().collect();
         assert_eq!(&subresources, expected);
+    }
+
+    #[test_case(Draft::Draft202012, &json!({"not": {"type": "string"}}), &["/not"]; "a keyword with a subschema")]
+    #[test_case(Draft::Draft202012, &json!({"allOf": [true, {"items": {}}]}), &["/allOf/0", "/allOf/1"]; "a keyword with an array")]
+    #[test_case(Draft::Draft202012, &json!({"properties": {"a/b": {"items": {}}, "c~d": false, "": {}}}), &["/properties/", "/properties/a~1b", "/properties/c~0d"]; "a keyword with an object")]
+    #[test_case(Draft::Draft7, &json!({"items": [{}, {}]}), &["/items/0", "/items/1"]; "a tuple in items")]
+    #[test_case(Draft::Draft7, &json!({"items": {}}), &["/items"]; "one schema in items")]
+    #[test_case(Draft::Draft7, &json!({"dependencies": {"a": ["b"], "c": {}}}), &["/dependencies/c"]; "dependencies beside a property list")]
+    #[test_case(Draft::Draft7, &json!({"prefixItems": [{}], "x-extension": {"a": {}}, "const": {"not": {}}}), &[]; "keywords without subschemas")]
+    #[test_case(Draft::Draft202012, &json!(true), &[]; "a boolean schema")]
+    fn subresource_locations(draft: Draft, contents: &Value, expected: &[&str]) {
+        let locations = draft.subresource_locations(contents);
+        for (subschema, pointer) in &locations {
+            assert_eq!(contents.pointer(pointer), Some(*subschema));
+        }
+        let mut pointers = Vec::from_iter(locations.iter().map(|(_, pointer)| pointer.as_str()));
+        pointers.sort_unstable();
+        assert_eq!(pointers, expected);
     }
 
     #[test_case(Draft::Draft202012, &json!({"$anchor": "pet"}), Some(""); "anchor at the root")]
