@@ -810,6 +810,23 @@ impl<'a> Schema<'a> {
             .is_some_and(|(keyword, _)| !self.place.draft.is_known_keyword(keyword))
     }
 
+    /// Whether `output` is not the value that `next_subschema` found, and Draft 4 allows only
+    /// objects there.
+    fn replaces_object_with(&self, output: Output<'a>) -> bool {
+        self.keywords
+            .get(self.position)
+            .is_some_and(|(keyword, value)| match &self.members {
+                Some(members) => members
+                    .values
+                    .get(members.position)
+                    .is_some_and(|member| !member.is_same(output)),
+                None => {
+                    !matches!(*keyword, "additionalItems" | "additionalProperties")
+                        && !value.is_same(output)
+                }
+            })
+    }
+
     /// Puts the dereferenced form of the value that `next_subschema` found in its place.
     fn replace_next(&mut self, output: Output<'a>) {
         let (value, is_changed) = if let Some(members) = &mut self.members {
@@ -1141,6 +1158,7 @@ impl<'a> Dereferencer<'a> {
                 Step::Finished(output) => match self.pending.pop() {
                     Some(Pending::Schema(mut schema)) => {
                         self.resolvers.0.truncate(schema.resolvers);
+                        let output = self.fit_draft4(&schema, output)?;
                         schema.replace_next(output);
                         self.dereference_next(schema)?
                     }
@@ -1155,6 +1173,27 @@ impl<'a> Dereferencer<'a> {
                 },
             }
         }
+    }
+
+    /// `output` as an object if it is an inlined boolean schema that Draft 4 does not allow in its
+    /// place, the next one in `schema`.
+    fn fit_draft4(
+        &mut self,
+        schema: &Schema<'a>,
+        output: Output<'a>,
+    ) -> Result<Output<'a>, referencing::Error> {
+        let Output::Written(&Value::Bool(accepts_all)) = output else {
+            return Ok(output);
+        };
+        if schema.place.draft != Draft::Draft4 || !schema.replaces_object_with(output) {
+            return Ok(output);
+        }
+        let mut keywords = Vec::new();
+        if !accepts_all {
+            self.count(1)?;
+            keywords.push(("not", self.build(Built::Object(Vec::new()))));
+        }
+        Ok(self.build(Built::Object(keywords)))
     }
 
     fn count(&mut self, values: usize) -> Result<(), referencing::Error> {
