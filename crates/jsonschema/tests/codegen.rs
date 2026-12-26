@@ -1,5 +1,10 @@
 #![allow(clippy::needless_pass_by_value)]
-use std::{cell::RefCell, error::Error, sync::mpsc, thread};
+use std::{
+    cell::{Cell, RefCell},
+    error::Error,
+    sync::mpsc,
+    thread,
+};
 
 use jsonschema::{
     error::ValidationErrorKind,
@@ -10073,6 +10078,76 @@ fn test_validate_after_an_unfinished_match_gives_the_same_error() {
     assert_eq!(error(&serde_json::json!({"x":"abc"})), UNDECIDED);
     assert_eq!(error(&instance), expected);
 }
+
+thread_local! {
+    static COUNTED_FORMAT_CALLS: Cell<usize> = const { Cell::new(0) };
+}
+
+fn counted_format(_: &str) -> bool {
+    COUNTED_FORMAT_CALLS.set(COUNTED_FORMAT_CALLS.get() + 1);
+    true
+}
+
+#[jsonschema::validator(
+    schema = r#"{"properties":{"x":{"pattern":"(?<=ab)c"},"y":{"format":"counted"}}}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    },
+    formats = {
+        "counted" => crate::counted_format,
+    },
+    validate_formats = true
+)]
+struct UnfinishedBesideCountedFormatValidator;
+
+#[test_case(|instance| { let _ = UnfinishedBesideCountedFormatValidator::is_valid(instance); } ; "is_valid")]
+#[test_case(|instance| { let _ = UnfinishedBesideCountedFormatValidator::validate(instance); } ; "validate")]
+#[test_case(|instance| { let _ = UnfinishedBesideCountedFormatValidator::iter_errors(instance).count(); } ; "iter_errors")]
+#[test_case(|instance| { let _ = UnfinishedBesideCountedFormatValidator::evaluate(instance); } ; "evaluate")]
+fn test_instance_after_an_unfinished_match_is_checked_once(run: fn(&serde_json::Value)) {
+    run(&serde_json::json!({"x":"abc"}));
+    COUNTED_FORMAT_CALLS.set(0);
+    run(&serde_json::json!({"y":"a"}));
+    assert_eq!(COUNTED_FORMAT_CALLS.get(), 1);
+}
+
+fn is_unfinished_in_another_validator(value: &str) -> bool {
+    let number = serde_json::json!(1);
+    !UnfinishedNestedPatternValidator::is_valid(&serde_json::json!({"x":value}))
+        && UnfinishedNestedPatternValidator::is_valid(&number)
+        && UnfinishedNestedPatternValidator::validate(&number).is_ok()
+        && UnfinishedNestedPatternValidator::iter_errors(&number).count() == 0
+        && UnfinishedNestedPatternValidator::evaluate(&number)
+            .flag()
+            .valid
+}
+
+#[jsonschema::validator(
+    schema = r#"{"properties":{"x":{"not":{"pattern":"(?<=ab)c"}},"y":{"format":"nested"}}}"#,
+    pattern_options = {
+        engine = fancy_regex,
+        backtrack_limit = 1,
+    },
+    formats = {
+        "nested" => crate::is_unfinished_in_another_validator,
+    },
+    validate_formats = true
+)]
+struct UnfinishedBesideAnotherValidator;
+
+unfinished_match!(
+    test_unfinished_match_before_another_validator_runs,
+    UnfinishedBesideAnotherValidator,
+    serde_json::json!({"x":"abc","y":"abc"}),
+    undecided()
+);
+unfinished_match!(
+    test_unfinished_match_only_in_another_validator,
+    UnfinishedBesideAnotherValidator,
+    serde_json::json!({"y":"abc"}),
+    (true, Ok(()), vec![])
+);
 
 // Matching each costly string again in every run hits the backtrack limit once per run.
 #[test]

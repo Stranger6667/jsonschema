@@ -90,11 +90,13 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             };
         }
         let entry = run(quote! {
+            let reached_before = __unfinished::reached_unfinished_match();
             let evaluation = evaluate_once(instance);
             if !__unfinished::reached_unfinished_match() {
                 return evaluation;
             }
             __unfinished::evaluate(
+                reached_before,
                 || ::core::convert::Into::into(#err_instance),
                 #root_base,
                 evaluate_once,
@@ -674,11 +676,12 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     // they keep calling `is_valid` and `errors` directly.
     let run_is_valid_body = if regex_used {
         quote! {
+            let reached_before = __unfinished::reached_unfinished_match();
             let valid = is_valid(instance);
             if !__unfinished::reached_unfinished_match() {
                 return valid;
             }
-            __unfinished::is_valid(is_valid, instance)
+            __unfinished::is_valid(reached_before, is_valid, instance)
         }
     } else {
         quote! { is_valid(instance) }
@@ -692,11 +695,13 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         };
         let body = if regex_used {
             quote! {
+                let reached_before = __unfinished::reached_unfinished_match();
                 let error = { #first };
                 if !__unfinished::reached_unfinished_match() {
                     return error;
                 }
                 __unfinished::validate(
+                    reached_before,
                     || ::core::convert::Into::into(#err_instance),
                     #root_base,
                     errors,
@@ -722,11 +727,13 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         };
         let body = if regex_used {
             quote! {
+                let reached_before = __unfinished::reached_unfinished_match();
                 let found = { #all };
                 if !__unfinished::reached_unfinished_match() {
                     return found;
                 }
                 __unfinished::collect_errors(
+                    reached_before,
                     || ::core::convert::Into::into(#err_instance),
                     #root_base,
                     errors,

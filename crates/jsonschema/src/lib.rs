@@ -4141,18 +4141,29 @@ pub mod __private {
                 .map_or(Err(result), |first| Ok(*first))
         }
 
+        /// Runs `resolve` for an entry whose run reached an unfinished match. Unless the thread
+        /// reached one before the entry, later runs start as if none was reached.
+        fn resolved<T>(reached_before: bool, resolve: impl FnOnce() -> T) -> T {
+            let result = resolve();
+            if !reached_before {
+                REACHED_UNFINISHED.set(false);
+                with_matches(|matches| *matches = None);
+            }
+            result
+        }
+
         /// `is_valid` for an entry whose run reached an unfinished match. `run` is the generated
         /// function itself, taken by pointer so the entry's own call to it stays inlinable.
         #[cold]
         #[must_use]
-        pub fn is_valid<N: Copy>(run: fn(N) -> bool, node: N) -> bool {
-            match first_run(|| run(node)) {
+        pub fn is_valid<N: Copy>(reached_before: bool, run: fn(N) -> bool, node: N) -> bool {
+            resolved(reached_before, || match first_run(|| run(node)) {
                 Ok(first) => validity(assume_each_outcome(
                     |matches| swapped(matches, || run(node)),
                     first,
                 )),
                 Err(valid) => valid,
-            }
+            })
         }
 
         type Collect<'i, N> = fn(N, &LazyLocation, &mut super::error::Errors<'i>) -> bool;
@@ -4183,69 +4194,81 @@ pub mod __private {
         #[cold]
         #[must_use]
         pub fn validate<'i, N: Copy>(
+            reached_before: bool,
             instance: impl FnOnce() -> LazyInstance<'i>,
             base: Option<&str>,
             collect: Collect<'i, N>,
             node: N,
         ) -> Option<ValidationError<'i>> {
-            let first = match first_run(|| {
-                let mut errors = super::error::Errors::new(true);
-                let _ = collect(node, &LazyLocation::new(), &mut errors);
-                errors.into_first()
-            }) {
-                Ok(first) => first,
-                Err(error) => return error,
-            };
-            errors_after(
-                first,
-                super::error::at_root(instance(), base),
-                collect,
-                node,
-            )
-            .into_iter()
-            .next()
+            resolved(reached_before, || {
+                let first = match first_run(|| {
+                    let mut errors = super::error::Errors::new(true);
+                    let _ = collect(node, &LazyLocation::new(), &mut errors);
+                    errors.into_first()
+                }) {
+                    Ok(first) => first,
+                    Err(error) => return error,
+                };
+                errors_after(
+                    first,
+                    super::error::at_root(instance(), base),
+                    collect,
+                    node,
+                )
+                .into_iter()
+                .next()
+            })
         }
 
         /// `collect_errors` for an entry whose run reached an unfinished match.
         #[cold]
         #[must_use]
         pub fn collect_errors<'i, N: Copy>(
+            reached_before: bool,
             instance: impl FnOnce() -> LazyInstance<'i>,
             base: Option<&str>,
             collect: Collect<'i, N>,
             node: N,
         ) -> Vec<ValidationError<'i>> {
-            match first_run(|| collect_all(collect, node)) {
-                Ok(first) => errors_after(
-                    first,
-                    super::error::at_root(instance(), base),
-                    collect,
-                    node,
-                ),
-                Err(errors) => errors,
-            }
+            resolved(reached_before, || {
+                match first_run(|| collect_all(collect, node)) {
+                    Ok(first) => errors_after(
+                        first,
+                        super::error::at_root(instance(), base),
+                        collect,
+                        node,
+                    ),
+                    Err(errors) => errors,
+                }
+            })
         }
 
         /// `evaluate` for an entry whose run reached an unfinished match.
         #[cold]
         #[must_use]
         pub fn evaluate<'i, N: Copy>(
+            reached_before: bool,
             instance: impl FnOnce() -> LazyInstance<'i>,
             base: Option<&str>,
             run: fn(N) -> Evaluation,
             collect: Collect<'i, N>,
             node: N,
         ) -> Evaluation {
-            let first = match first_run(|| run(node)) {
-                Ok(first) => first,
-                Err(evaluation) => return evaluation,
-            };
-            let root = super::error::at_root(instance(), base);
-            let location = crate::evaluation::format_keyword_location(
-                root.schema_path(),
-                root.absolute_keyword_location_uri(),
-            );
-            <Validator>::evaluation_from_errors(location, &errors_after(first, root, collect, node))
+            resolved(reached_before, || {
+                let first = match first_run(|| run(node)) {
+                    Ok(first) => first,
+                    Err(evaluation) => return evaluation,
+                };
+                let root = super::error::at_root(instance(), base);
+                let location = crate::evaluation::format_keyword_location(
+                    root.schema_path(),
+                    root.absolute_keyword_location_uri(),
+                );
+                <Validator>::evaluation_from_errors(
+                    location,
+                    &errors_after(first, root, collect, node),
+                )
+            })
         }
     }
     /// Stacks generated code keeps on each thread.
