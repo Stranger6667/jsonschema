@@ -171,7 +171,7 @@ impl<'a> ParseState<'a, '_> {
             isolation.open.push(OpenSchema {
                 purpose,
                 node: address(value),
-                scope: self.dynamic_scope.tracked().then(|| scope.clone()),
+                scope: self.dynamic_scope.is_tracked().then(|| scope.clone()),
                 outer_notes: mem::take(&mut self.notes),
                 outer_allowance: ctx.replace_allowance(Allowance::whole_run()),
             });
