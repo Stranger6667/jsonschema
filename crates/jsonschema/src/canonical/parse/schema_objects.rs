@@ -110,6 +110,7 @@ fn parse_schemas_once<'a>(
         }),
         needs_dynamic_scope,
         sources: state.sources,
+        written: state.written,
     }
 }
 
