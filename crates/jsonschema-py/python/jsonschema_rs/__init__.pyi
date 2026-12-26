@@ -194,8 +194,8 @@ class HttpOptions:
         ... )
 
     Args:
-        timeout: Total request timeout in seconds (default: None - no timeout)
-        connect_timeout: Connection timeout in seconds (default: None - no timeout)
+        timeout: Total request timeout in seconds (default: None - 30 for the response to start, then 30 to read it)
+        connect_timeout: Connection timeout in seconds (default: None - no separate timeout)
         tls_verify: Whether to verify TLS certificates (default: True)
         ca_cert: Path to a custom CA certificate file in PEM format (default: None)
 
