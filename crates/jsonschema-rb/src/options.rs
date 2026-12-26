@@ -38,7 +38,7 @@ define_rb_intern!(static KW_IGNORE_UNKNOWN_FORMATS: "ignore_unknown_formats");
 define_rb_intern!(static KW_MASK: "mask");
 define_rb_intern!(pub(crate) static KW_BASE_URI: "base_uri");
 define_rb_intern!(pub(crate) static KW_RETRIEVER: "retriever");
-define_rb_intern!(static KW_FORMATS: "formats");
+define_rb_intern!(pub(crate) static KW_FORMATS: "formats");
 define_rb_intern!(static KW_KEYWORDS: "keywords");
 define_rb_intern!(pub(crate) static KW_REGISTRY: "registry");
 // Extra kwarg names (extracted before get_kwargs)

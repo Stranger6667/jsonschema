@@ -198,6 +198,23 @@ RSpec.describe "JSONSchema::Canonical.find_always_valid" do
     expect(found.keywords).to eq(["/properties", "/properties/a/$ref", "/properties/b/format"])
   end
 
+  it "reads custom formats" do
+    schema = { "anyOf" => [{ "format" => "snowflake" }, { "format" => "int32" }] }
+    find = lambda do |formats|
+      JSONSchema::Canonical.find_always_valid(
+        schema, formats: formats, validate_formats: true, ignore_unknown_formats: true
+      ).keywords
+    end
+    snowflake = ->(text) { text.match?(/\A\d+\z/) }
+    int32 = JSONSchema.number_format(->(number) { number < 2**31 })
+
+    expect(find.call({ "snowflake" => snowflake })).to eq(["/anyOf", "/anyOf/1/format"])
+    expect(find.call({ "int32" => int32 })).to eq(["/anyOf", "/anyOf/0/format"])
+    expect(find.call({ "snowflake" => snowflake, "int32" => int32 })).to eq(["/anyOf"])
+    expect { find.call({ "int32" => 1 }) }
+      .to raise_error(TypeError, "Format checker for 'int32' must be a callable (Proc or Lambda)")
+  end
+
   it "compares by value and matches by pattern" do
     found = JSONSchema::Canonical.find_always_valid({ "minLength" => 0 })
 

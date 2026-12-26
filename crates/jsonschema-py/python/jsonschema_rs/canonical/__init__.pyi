@@ -1,7 +1,7 @@
 from decimal import Decimal
 from typing import Any, TypeAlias, final
 
-from .. import CanonicalSchema, JsonValue, PatternOptionsType, Registry, RetrieverProtocol
+from .. import CanonicalSchema, JsonValue, PatternOptionsType, Registry, RetrieverProtocol, _FormatFunc
 from . import json as json
 from . import schema as schema
 
@@ -443,6 +443,7 @@ def find_always_valid(
     /,
     *,
     draft: int | None = None,
+    formats: dict[str, _FormatFunc] | None = None,
     validate_formats: bool | None = None,
     ignore_unknown_formats: bool | None = None,
     pattern_options: PatternOptionsType | None = None,
@@ -465,6 +466,7 @@ def find_unsatisfiable(
     /,
     *,
     draft: int | None = None,
+    formats: dict[str, _FormatFunc] | None = None,
     validate_formats: bool | None = None,
     ignore_unknown_formats: bool | None = None,
     pattern_options: PatternOptionsType | None = None,
@@ -488,6 +490,7 @@ def find_unsatisfiable_branches(
     /,
     *,
     draft: int | None = None,
+    formats: dict[str, _FormatFunc] | None = None,
     validate_formats: bool | None = None,
     ignore_unknown_formats: bool | None = None,
     pattern_options: PatternOptionsType | None = None,

@@ -408,7 +408,7 @@ Use `covers` when you only need the verdict: `new.covers(old)` is `:yes` when `n
 
 Some schemas are too hard to decide. Then `covers` and `satisfiability` return the reason symbol instead of `:yes` or `:no`, such as `:counterexample_not_found` or `:example_not_found`. Neither proves anything: test `covers` for `:yes` and treat a reason like `:no`, and test `satisfiability` for `:no` and treat a reason like `:yes`. `UnknownContainmentReason::ALL.include?(result)` tells an unknown `covers` result apart, and `UnknownSatisfiabilityReason::ALL.include?(result)` an unknown `satisfiability` result.
 
-A `format` without a built-in check may still be checked by a custom one, so a comparison that depends on it stays undecided. If nothing checks such formats, pass `ignore_unknown_formats: true` to `JSONSchema.canonicalize` for both schemas.
+A `format` without a built-in check may still be checked by a custom one, so a comparison that depends on it stays undecided. If nothing checks such formats, pass `ignore_unknown_formats: true` to `JSONSchema.canonicalize` for both schemas. If your validator has custom checks, pass the same `formats` to `JSONSchema.canonicalize` too.
 
 On a `:raw` schema, `satisfiability` returns `:unsupported_schema`. `covers`, `negate` and the set operations need a modeled schema, so they raise `UnsupportedOperand`.
 

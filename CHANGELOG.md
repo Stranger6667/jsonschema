@@ -7,6 +7,7 @@
 - `Draft::id_of`, `Draft::anchor_location` and `Draft::anchor_locations` for reading the identifier of a schema and finding the subschemas that declare anchors.
 - `ValidationError::with_source` for attaching the error that caused a validation error, such as one from a custom keyword.
 - `formats` module with the built-in `format` checks, for registering one with `ValidationOptions::with_format` in a draft that does not define the format.
+- `CanonicalizeOptions::with_custom_format` and `CanonicalizeOptions::with_custom_number_format` for naming the formats that a validator reads with custom checks.
 - `PreparedDocument::always_valid` and `PreparedOpenApi::always_valid` for finding the subschemas and keywords of a document that accept every value.
 - `canonical::PreparedOpenApi::unsatisfiable` for finding the subschemas of an Open API document that accept no value.
 - `canonical::PreparedDocument::unsatisfiable_branches` and `canonical::PreparedOpenApi::unsatisfiable_branches` for why each branch of an `anyOf` or `oneOf` accepts no value.

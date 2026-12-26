@@ -404,6 +404,7 @@ module JSONSchema
     def self.find_always_valid: (
       untyped schema,
       ?draft: JSONSchema::draft?,
+      ?formats: Hash[String, (^(String) -> bool) | NumberFormat]?,
       ?validate_formats: bool?,
       ?ignore_unknown_formats: bool?,
       ?pattern_options: (RegexOptions | FancyRegexOptions)?,
@@ -419,6 +420,7 @@ module JSONSchema
     def self.find_unsatisfiable: (
       untyped schema,
       ?draft: JSONSchema::draft?,
+      ?formats: Hash[String, (^(String) -> bool) | NumberFormat]?,
       ?validate_formats: bool?,
       ?ignore_unknown_formats: bool?,
       ?pattern_options: (RegexOptions | FancyRegexOptions)?,
@@ -434,6 +436,7 @@ module JSONSchema
     def self.find_unsatisfiable_branches: (
       untyped schema,
       ?draft: JSONSchema::draft?,
+      ?formats: Hash[String, (^(String) -> bool) | NumberFormat]?,
       ?validate_formats: bool?,
       ?ignore_unknown_formats: bool?,
       ?pattern_options: (RegexOptions | FancyRegexOptions)?,
@@ -447,6 +450,7 @@ module JSONSchema
   def self.canonicalize: (
     untyped schema,
     ?draft: draft?,
+    ?formats: Hash[String, (^(String) -> bool) | NumberFormat]?,
     ?validate_formats: bool?,
     ?ignore_unknown_formats: bool?,
     ?pattern_options: (RegexOptions | FancyRegexOptions)?,

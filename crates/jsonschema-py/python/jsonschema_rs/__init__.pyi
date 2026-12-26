@@ -1093,6 +1093,7 @@ def canonicalize(
     /,
     *,
     draft: int | None = None,
+    formats: dict[str, _FormatFunc] | None = None,
     validate_formats: bool | None = None,
     ignore_unknown_formats: bool | None = None,
     pattern_options: PatternOptionsType | None = None,

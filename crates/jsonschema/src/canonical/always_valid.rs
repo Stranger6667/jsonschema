@@ -13,7 +13,7 @@ use serde_json::{json, map, Map, Value};
 
 use crate::{
     canonical::{
-        context::CanonicalizationContext,
+        context::{CanonicalizationContext, CheckedValues},
         emptiness,
         ir::{BoundCardinality, SchemaKind, StringFormat},
         parse::{self, Scope},
@@ -637,11 +637,17 @@ impl<'a, 'c> Graph<'a, 'c> {
                 None => Proven::NOTHING,
             },
             ("format", Value::String(name)) => {
+                let custom = self.strings.custom_format(name);
                 let is_unchecked = !dialect.asserts_formats
-                    || self
-                        .strings
-                        .ignores_format(&StringFormat::from_name(draft, name));
-                Proven::about(Kinds::STRING, is_unchecked)
+                    || (custom.is_none()
+                        && self
+                            .strings
+                            .ignores_format(&StringFormat::from_name(draft, name)));
+                let checked = match custom {
+                    Some(CheckedValues::Numbers) => Kinds::NUMBER,
+                    Some(CheckedValues::Strings) | None => Kinds::STRING,
+                };
+                Proven::about(checked, is_unchecked)
             }
 
             ("exclusiveMinimum" | "exclusiveMaximum", Value::Bool(is_exclusive))

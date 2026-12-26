@@ -4271,6 +4271,51 @@ fn always_valid_reads_formats_as_told(
     assert_eq!(Vec::from_iter(&found.keywords), expected);
 }
 
+// `only-ok` and `uuid` have no check in Draft 7, and `date` has one there.
+#[test_case(&json!({"format": "uuid"}), &[], &[]; "a format that a custom check reads strings of")]
+#[test_case(&json!({"format": "date"}), &[], &[]; "a known format with a custom check")]
+#[test_case(&json!({"format": "int32"}), &[], &[]; "a format that a custom check reads numbers of")]
+#[test_case(&json!({"format": "only-ok"}), &[""], &["/format"]; "another format")]
+#[test_case(&json!({"anyOf": [{"format": "int32"}, {"type": "string"}]}), &[], &[]; "numbers no branch accepts all of")]
+#[test_case(&json!({"anyOf": [{"format": "int32"}, {"type": "number"}]}), &[""], &["/anyOf"]; "numbers another branch accepts")]
+#[test_case(&json!({"anyOf": [{"format": "uuid"}, {"type": "number"}]}), &[], &[]; "strings no branch accepts all of")]
+#[test_case(&json!({"anyOf": [{"format": "uuid"}, {"type": "string"}]}), &[""], &["/anyOf"]; "strings another branch accepts")]
+#[test_case(&json!({"not": {"type": "number", "not": {"format": "int32"}}}), &[], &[]; "numbers under not")]
+#[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "format": "int32"}), &[], &[]; "a schema that names its draft")]
+fn always_valid_reads_custom_formats(document: &Value, subschemas: &[&str], keywords: &[&str]) {
+    let found = options()
+        .should_validate_formats(true)
+        .should_ignore_unknown_formats(true)
+        .with_custom_format("uuid")
+        .with_custom_format("date")
+        .with_custom_number_format("int32")
+        .with_draft(Draft::Draft7)
+        .prepare(document)
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(Vec::from_iter(&found.subschemas), subschemas);
+    assert_eq!(Vec::from_iter(&found.keywords), keywords);
+}
+
+#[test]
+fn always_valid_reads_custom_formats_left_as_annotations() {
+    let found = options()
+        .should_validate_formats(false)
+        .with_custom_format("date")
+        .with_custom_number_format("int32")
+        .prepare(&json!({"properties": {"a": {"format": "date"}, "b": {"format": "int32"}}}))
+        .expect("prepares")
+        .always_valid();
+    assert_eq!(
+        Vec::from_iter(&found.keywords),
+        [
+            "/properties",
+            "/properties/a/format",
+            "/properties/b/format"
+        ]
+    );
+}
+
 // Draft 7 asserts formats and Draft 2020-12 does not, whichever of them the document is in.
 #[test]
 fn always_valid_reads_formats_by_the_draft_of_each_resource() {
@@ -8603,6 +8648,27 @@ fn intersect_rejects_operands_that_disagree_on_ignoring_unknown_formats() {
         error,
         CanonicalizationError::IncompatibleOperands(OperandMismatch::UnknownFormats)
     ));
+}
+
+#[test_case(options().with_custom_format("date"); "another custom format")]
+#[test_case(options(); "no custom formats")]
+#[test_case(options().with_custom_number_format("iri"); "a check of other values")]
+fn intersect_rejects_operands_with_different_custom_formats(other: CanonicalizeOptions<'static>) {
+    let schema = json!({"type": "string"});
+    let custom = options()
+        .with_custom_format("iri")
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+    let other = other.canonicalize(&schema).expect("canonicalizes");
+    assert_ne!(custom, other);
+    let error = custom
+        .intersect(&other)
+        .expect_err("the custom formats differ");
+    assert!(matches!(
+        error,
+        CanonicalizationError::IncompatibleOperands(OperandMismatch::CustomFormats)
+    ));
+    assert_eq!(error.to_string(), "operands have different custom formats");
 }
 
 // `regex` is the deliberate mismatch against the default `fancy-regex` engine.
@@ -16602,6 +16668,73 @@ fn union_reads_an_unknown_format_as_told(ignore_unknown_formats: bool, expected:
     let mut expected = expected.clone();
     expected["$schema"] = json!("https://json-schema.org/draft/2020-12/schema");
     assert_eq!(canonical.to_json_schema(), expected);
+}
+
+// The built-in checks for `date` and `uuid` have no string in common, and `ipv4` accepts no string
+// longer than 15.
+#[test_case(&json!({"type": "string", "allOf": [{"format": "date"}, {"format": "uuid"}]}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "two formats")]
+#[test_case(&json!({"type": "string", "format": "ipv4", "minLength": 20}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a format beside a length")]
+#[test_case(&json!({"type": "string", "not": {"format": "ipv4"}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "an excluded format")]
+#[test_case(&json!({"type": "integer", "format": "ipv4"}), Satisfiability::Yes; "a check of strings on integers")]
+#[test_case(&json!({"type": "integer", "not": {"format": "int32"}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "an excluded check of numbers")]
+#[test_case(&json!({"const": 5, "format": "int32"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a check of numbers beside a number")]
+#[test_case(&json!({"type": ["string", "null"], "format": "int32"}), Satisfiability::Yes; "a check of numbers on other types")]
+#[test_case(&json!({"const": "a", "format": "date"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a check beside a string")]
+#[test_case(&json!({"enum": ["a", "b"], "allOf": [{"not": {"format": "date"}}]}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "an excluded check beside strings")]
+#[test_case(&json!({"const": ["a"], "items": {"format": "date"}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a check beside a string in an array")]
+#[test_case(&json!({"const": ["a"], "contains": {"format": "date"}}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a check that an item of an array has to pass")]
+#[test_case(&json!({"type": "number", "format": "int32"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::UnsupportedSchema); "a check of numbers on numbers")]
+#[test_case(&json!({"const": "a", "format": "date", "minLength": 2}), Satisfiability::No; "a check beside a string that is too short")]
+#[test_case(&json!({"type": "string", "maxLength": 0, "format": "date"}), Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a check of the empty string")]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "allOf": [{
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "$id": "https://example.com/date",
+            "type": "string",
+            "format": "uuid"
+        }]
+    }),
+    Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound);
+    "a check in a resource of a later draft"
+)]
+fn satisfiability_reads_custom_formats(schema: &Value, expected: Satisfiability) {
+    let canonical = options()
+        .should_validate_formats(true)
+        .should_ignore_unknown_formats(true)
+        .with_custom_format("ipv4")
+        .with_custom_format("date")
+        .with_custom_format("uuid")
+        .with_custom_number_format("int32")
+        .canonicalize(schema)
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), expected);
+}
+
+#[test_case(Draft::Draft202012, &json!({"type": "string", "format": "uuid"}); "a format the draft knows")]
+#[test_case(Draft::Draft7, &json!({"type": "string", "format": "uuid"}); "a format a later draft knows")]
+#[test_case(Draft::Draft202012, &json!({"type": "integer", "format": "int32"}); "a check of numbers")]
+#[test_case(Draft::Draft202012, &json!({"anyOf": [{"type": "string", "format": "uuid"}, {"const": "a"}]}); "a format beside a value in another branch")]
+#[test_case(Draft::Draft202012, &json!({"type": "string", "allOf": [{"not": {"format": "uuid"}}]}); "an excluded format")]
+fn custom_formats_stay_in_the_canonical_form(draft: Draft, schema: &Value) {
+    let read = |schema: &Value| {
+        options()
+            .with_draft(draft)
+            .should_validate_formats(true)
+            .with_custom_format("uuid")
+            .with_custom_number_format("int32")
+            .canonicalize(schema)
+            .expect("canonicalizes")
+    };
+    let written = read(schema).to_json_schema();
+    let mut without_dialect = written.clone();
+    without_dialect
+        .as_object_mut()
+        .expect("an object")
+        .remove("$schema");
+    assert_eq!(&without_dialect, schema);
+    assert_eq!(read(&written), read(schema));
 }
 
 #[test_case(&json!({"type": "string", "format": "only-ok", "minLength": 2}), false, Satisfiability::Unknown(UnknownSatisfiabilityReason::ExampleNotFound); "a required format without a checker")]

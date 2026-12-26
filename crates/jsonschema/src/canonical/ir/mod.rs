@@ -45,10 +45,12 @@ pub(crate) use verdict::{NumberForm, UncheckableKeyword, Verdict};
 
 /// A format name kept inline for the built-in set and shared only when the draft does not recognize
 /// it. Canonicalization preserves the latter because it cannot decide its assertion semantics.
+/// `Custom` names a check of the caller's own, which reads the name alike in every draft.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum StringFormat {
     Builtin(BuiltinFormat),
     Unknown(Arc<str>),
+    Custom(Arc<str>),
 }
 
 impl StringFormat {
@@ -61,7 +63,7 @@ impl StringFormat {
     pub(crate) fn as_str(&self) -> &str {
         match self {
             Self::Builtin(format) => format.as_str(),
-            Self::Unknown(name) => name,
+            Self::Unknown(name) | Self::Custom(name) => name,
         }
     }
 
@@ -69,7 +71,7 @@ impl StringFormat {
     pub(crate) fn length_window(&self) -> Option<(u64, u64)> {
         match self {
             Self::Builtin(format) => format.length_window(),
-            Self::Unknown(_) => None,
+            Self::Unknown(_) | Self::Custom(_) => None,
         }
     }
 
@@ -78,7 +80,7 @@ impl StringFormat {
     pub(crate) fn example(&self) -> Option<&'static str> {
         match self {
             Self::Builtin(format) => Some(format.example()),
-            Self::Unknown(_) => None,
+            Self::Unknown(_) | Self::Custom(_) => None,
         }
     }
 
@@ -86,7 +88,7 @@ impl StringFormat {
     pub(crate) fn is_valid(&self, text: &str) -> Option<bool> {
         match self {
             Self::Builtin(format) => Some(format.is_valid(text)),
-            Self::Unknown(_) => None,
+            Self::Unknown(_) | Self::Custom(_) => None,
         }
     }
 
@@ -109,13 +111,14 @@ impl PartialOrd for StringFormat {
 // Two drafts may check one name differently, or only one of them check it.
 impl Ord for StringFormat {
     fn cmp(&self, other: &Self) -> Ordering {
-        let builtin = |format: &Self| match format {
-            Self::Builtin(format) => Some(*format),
-            Self::Unknown(_) => None,
+        let check = |format: &Self| match format {
+            Self::Unknown(_) => (0, None),
+            Self::Builtin(format) => (1, Some(*format)),
+            Self::Custom(_) => (2, None),
         };
         self.as_str()
             .cmp(other.as_str())
-            .then_with(|| builtin(self).cmp(&builtin(other)))
+            .then_with(|| check(self).cmp(&check(other)))
     }
 }
 

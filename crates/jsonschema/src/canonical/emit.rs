@@ -226,7 +226,10 @@ fn reads_formats_of(leaf: &StringLeaf, draft: Draft) -> bool {
     leaf.formats
         .iter()
         .chain(&leaf.excluded_formats)
-        .all(|format| StringFormat::from_name(draft, format.as_str()) == *format)
+        .all(|format| {
+            matches!(format, StringFormat::Custom(_))
+                || StringFormat::from_name(draft, format.as_str()) == *format
+        })
 }
 
 /// Whether a form written in `draft` asserts every keyword `leaf` holds. `asserts_formats` says

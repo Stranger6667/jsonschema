@@ -25,8 +25,8 @@ use magnus::{
 use crate::{
     catch_callback_exit,
     options::{
-        extract_pattern_options, parse_draft_symbol, RbPatternOptions, KW_BASE_URI, KW_REGISTRY,
-        KW_RETRIEVER,
+        extract_pattern_options, parse_draft_symbol, NumberFormat, RbPatternOptions, KW_BASE_URI,
+        KW_FORMATS, KW_REGISTRY, KW_RETRIEVER,
     },
     registry::Registry,
     retriever::make_retriever,
@@ -43,6 +43,7 @@ type CanonicalKwArgs = magnus::scan_args::KwArgs<
     (),
     (
         Option<Value>,
+        Option<RHash>,
         Option<bool>,
         Option<bool>,
         Option<Value>,
@@ -1650,6 +1651,7 @@ fn with_canonical_options<R>(
         &[],
         &[
             *CANONICAL_KW_DRAFT,
+            *KW_FORMATS,
             *CANONICAL_KW_VALIDATE_FORMATS,
             *CANONICAL_KW_IGNORE_UNKNOWN_FORMATS,
             *CANONICAL_KW_PATTERN_OPTIONS,
@@ -1660,6 +1662,7 @@ fn with_canonical_options<R>(
     )?;
     let (
         draft_val,
+        formats,
         validate_formats,
         ignore_unknown_formats,
         pattern_options,
@@ -1671,6 +1674,21 @@ fn with_canonical_options<R>(
     let mut options = jsonschema::canonical::options();
     if let Some(draft) = draft_val {
         options = options.with_draft(parse_draft_symbol(ruby, draft)?);
+    }
+    if let Some(formats) = formats {
+        for item in formats.enumeratorize("each", ()) {
+            let (name, check): (String, Value) = TryConvert::try_convert(item?)?;
+            options = if <&NumberFormat>::try_convert(check).is_ok() {
+                options.with_custom_number_format(name)
+            } else if check.respond_to("call", false)? {
+                options.with_custom_format(name)
+            } else {
+                return Err(Error::new(
+                    ruby.exception_type_error(),
+                    format!("Format checker for '{name}' must be a callable (Proc or Lambda)"),
+                ));
+            };
+        }
     }
     if let Some(validate_formats) = validate_formats {
         options = options.should_validate_formats(validate_formats);

@@ -3,7 +3,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, OnceCell, RefCell},
     cmp::Ordering,
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     mem,
     sync::{
         atomic::{AtomicU64, Ordering as AtomicOrdering},
@@ -80,6 +80,28 @@ impl IntegerRule {
     }
 }
 
+/// The values a custom `format` check reads; others pass it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) enum CheckedValues {
+    Strings,
+    Numbers,
+}
+
+/// How formats without a built-in check are read.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct FormatSettings {
+    /// Whether a format without a check asserts nothing.
+    pub(crate) ignores_unknown: bool,
+    /// The formats that a check of the caller's own decides. `None` where there are none.
+    custom: Option<Arc<BTreeMap<String, CheckedValues>>>,
+}
+
+impl FormatSettings {
+    pub(crate) fn add_custom(&mut self, name: String, checked: CheckedValues) {
+        Arc::make_mut(self.custom.get_or_insert_default()).insert(name, checked);
+    }
+}
+
 /// The draft a resource is written in and whether its `format` is an assertion.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Dialect {
@@ -122,8 +144,7 @@ pub(crate) struct CanonicalizationContext {
     /// Whether the caller said to assert `format` or not, which then holds in every resource.
     /// `None` leaves it to each resource's draft.
     format_assertion: Option<bool>,
-    /// Whether a format without a checker asserts nothing.
-    ignore_unknown_formats: bool,
+    formats: FormatSettings,
     /// The draft of the resource the schema this run reads belongs to, where the run reads a
     /// schema selected out of a document rather than the document.
     selected_from: Option<Draft>,
@@ -240,7 +261,7 @@ impl CanonicalizationContext {
             pattern_options,
             validate_formats,
             format_assertion: None,
-            ignore_unknown_formats: false,
+            formats: FormatSettings::default(),
             selected_from: None,
             regex_cache: RefCell::new(AHashMap::new()),
             shared_regexes: None,
@@ -596,20 +617,29 @@ impl CanonicalizationContext {
         Self::new(self.draft, self.pattern_options, self.validate_formats)
             .reading_integers(self.integers)
             .asserting_formats_as_told(self.format_assertion)
-            .ignoring_unknown_formats(self.ignore_unknown_formats)
+            .reading_formats(self.formats.clone())
     }
 
-    /// The same context reading a format without a checker as asserting nothing when `ignored`.
+    /// The same context reading formats without a built-in check as `formats` says.
     #[must_use]
-    pub(crate) fn ignoring_unknown_formats(mut self, ignored: bool) -> Self {
-        self.ignore_unknown_formats = ignored;
+    pub(crate) fn reading_formats(mut self, formats: FormatSettings) -> Self {
+        self.formats = formats;
         self.generation = next_generation();
         self
     }
 
     /// Whether `format` asserts nothing: it has no checker and the caller said none will check it.
     pub(crate) fn ignores_format(&self, format: &StringFormat) -> bool {
-        self.ignore_unknown_formats && format.is_valid("").is_none()
+        self.formats.ignores_unknown && matches!(format, StringFormat::Unknown(_))
+    }
+
+    pub(crate) fn has_custom_formats(&self) -> bool {
+        self.formats.custom.is_some()
+    }
+
+    /// The values a check of the caller's own reads under the format `name`, if there is one.
+    pub(crate) fn custom_format(&self, name: &str) -> Option<CheckedValues> {
+        self.formats.custom.as_ref()?.get(name).copied()
     }
 
     #[must_use]
