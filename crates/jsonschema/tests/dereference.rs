@@ -1,4 +1,6 @@
-use jsonschema::{Draft, OpenApi, ReferencingError, Registry};
+use std::error::Error;
+
+use jsonschema::{Draft, OpenApi, ReferencingError, Registry, Retrieve, Uri};
 use serde_json::{json, Map, Value};
 use test_case::test_case;
 
@@ -2703,6 +2705,14 @@ fn test_dereference_relative_id_beside_circular_reference_under_urn() {
     &json!({"a": "abc"});
     "dynamic_anchor_in_then_without_if"
 )]
+#[test_case(
+    &json!({"$defs": {"unused": {"$dynamicRef": "#/missing"}}, "properties": {"a": {"$ref": "types.json"}}}),
+    &json!({"types.json": {"type": "string"}}),
+    &json!({"$defs": {"unused": {"$dynamicRef": "#/missing"}}, "properties": {"a": {"type": "string"}}}),
+    &json!({"a": "ab"}),
+    &json!({"a": 1});
+    "unresolvable_in_unused_definition"
+)]
 fn test_dereference_dynamic_reference(
     schema: &Value,
     documents: &Value,
@@ -2711,6 +2721,698 @@ fn test_dereference_dynamic_reference(
     invalid: &Value,
 ) {
     assert_dereferences(schema, documents, expected, valid, invalid);
+}
+
+// Before 2019-09, `$ref` overrides the keywords beside it.
+#[test_case("http://json-schema.org/draft-04/schema#"; "draft4")]
+#[test_case("http://json-schema.org/draft-06/schema#"; "draft6")]
+#[test_case("http://json-schema.org/draft-07/schema#"; "draft7")]
+fn test_dereference_circular_reference_below_an_overridden_keyword(draft: &str) {
+    let schema = json!({
+        "$schema": draft,
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+                }
+            },
+            "b": {},
+            "c": {"$ref": "#/definitions/b", "properties": {"q": {}}}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/properties/q"}}
+    });
+    let expected = json!({
+        "$schema": draft,
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+                }
+            },
+            "b": {},
+            "c": {}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+        }
+    });
+    let valid = json!({"p": {"next": {"next": {}}}});
+    let invalid = json!({"p": {"next": {"next": 1}}});
+    assert_dereferences(&schema, &json!({}), &expected, &valid, &invalid);
+}
+
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+                }
+            },
+            "b": {"properties": {"q": {"type": "integer"}}}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/properties/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+                }
+            },
+            "b": {"properties": {"q": {"type": "integer"}}}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "pointer_leads_to_another_schema_in_target"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {
+                        "type": "object",
+                        "properties": {
+                            "next": {"$ref": "#/definitions/a/properties/q"},
+                            "text": {"$ref": "#/definitions/c/properties/text"}
+                        }
+                    }
+                }
+            },
+            "b": {},
+            "c": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/properties/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {
+                        "type": "object",
+                        "properties": {
+                            "next": {"$ref": "#/definitions/a/properties/q"},
+                            "text": {"$ref": "#/definitions/c/properties/text"}
+                        }
+                    }
+                }
+            },
+            "b": {},
+            "c": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}
+        },
+        "properties": {
+            "p": {
+                "type": "object",
+                "properties": {"next": {"$ref": "#/definitions/a/properties/q"}, "text": {"type": "string"}}
+            }
+        }
+    }),
+    &json!({"p": {"next": {"next": {"text": ""}}}}),
+    &json!({"p": {"next": {"next": {"text": 1}}}});
+    "reference_in_overridden_keyword"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "definitions": {
+                    "text": {"$ref": "#/definitions/c"},
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/definitions/q"}}}
+                }
+            },
+            "b": true,
+            "c": {"type": "string"}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/definitions/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "definitions": {
+                    "text": {"$ref": "#/definitions/c"},
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/definitions/q"}}}
+                }
+            },
+            "b": true,
+            "c": {"type": "string"}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/definitions/q"}}}
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "definition_beside_reference_to_true"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$id": "a.json",
+                "definitions": {
+                    "n": {
+                        "$ref": "#/definitions/b",
+                        "properties": {
+                            "q": {
+                                "type": "object",
+                                "properties": {"next": {"$ref": "#/definitions/n/properties/q"}}
+                            }
+                        }
+                    },
+                    "b": {}
+                }
+            }
+        },
+        "properties": {"p": {"$ref": "a.json#/definitions/n/properties/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$id": "a.json",
+                "definitions": {
+                    "n": {
+                        "$ref": "#/definitions/b",
+                        "properties": {
+                            "q": {
+                                "type": "object",
+                                "properties": {"next": {"$ref": "#/definitions/n/properties/q"}}
+                            }
+                        }
+                    },
+                    "b": {}
+                }
+            }
+        },
+        "properties": {
+            "p": {
+                "type": "object",
+                "properties": {"next": {"$ref": "https://example.com/a.json#/definitions/n/properties/q"}}
+            }
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "embedded_resource"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "r": {
+                        "$id": "r.json",
+                        "definitions": {
+                            "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/q"}}}
+                        }
+                    }
+                }
+            },
+            "b": {}
+        },
+        "properties": {"p": {"$ref": "r.json#/definitions/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "r": {
+                        "$id": "r.json",
+                        "definitions": {
+                            "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/q"}}}
+                        }
+                    }
+                }
+            },
+            "b": {}
+        },
+        "properties": {
+            "p": {
+                "type": "object",
+                "properties": {"next": {"$ref": "https://example.com/r.json#/definitions/q"}}
+            }
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "resource_in_overridden_keyword"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "r": {
+                        "$id": "r.json",
+                        "definitions": {
+                            "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/q"}}}
+                        },
+                        "allOf": [{"$ref": "#/definitions/q"}]
+                    }
+                }
+            },
+            "b": {}
+        },
+        "properties": {"p": {"$ref": "r.json"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {}, "b": {}},
+        "properties": {
+            "p": {
+                "$id": "r.json",
+                "allOf": [{"properties": {"next": {"$ref": "#/definitions/q"}}, "type": "object"}],
+                "definitions": {
+                    "q": {
+                        "type": "object",
+                        "properties": {
+                            "next": {"type": "object", "properties": {"next": {"$ref": "#/definitions/q"}}}
+                        }
+                    }
+                }
+            }
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "inlined_resource"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {"r": {"$id": "#r", "type": "object", "properties": {"next": {"$ref": "#r"}}}}
+            },
+            "b": {},
+            "c": {
+                "$ref": "#r",
+                "properties": {
+                    "q": {
+                        "type": "object",
+                        "properties": {"next": {"$ref": "#/definitions/c/properties/q"}, "r": {"$ref": "#r"}}
+                    }
+                }
+            }
+        },
+        "properties": {"p": {"$ref": "#/definitions/c/properties/q"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {"r": {"$id": "#r", "type": "object", "properties": {"next": {"$ref": "#r"}}}}
+            },
+            "b": {},
+            "c": {
+                "$ref": "#r",
+                "properties": {
+                    "q": {
+                        "type": "object",
+                        "properties": {"next": {"$ref": "#/definitions/c/properties/q"}, "r": {"$ref": "#r"}}
+                    }
+                }
+            }
+        },
+        "properties": {
+            "p": {
+                "type": "object",
+                "properties": {
+                    "next": {"$ref": "#/definitions/c/properties/q"},
+                    "r": {"$id": "#r", "type": "object", "properties": {"next": {"$ref": "#r"}}}
+                }
+            }
+        }
+    }),
+    &json!({"p": {"next": {"r": {"next": {}}}}}),
+    &json!({"p": {"next": {"r": {"next": 1}}}});
+    "anchor_of_inlined_copy"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}, "b": {}},
+        "unknown": {
+            "type": "object",
+            "properties": {"next": {"$ref": "#/unknown"}, "text": {"$ref": "#/definitions/a/properties/text"}}
+        },
+        "properties": {"p": {"$ref": "#/unknown"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}, "b": {}},
+        "unknown": {
+            "type": "object",
+            "properties": {"next": {"$ref": "#/unknown"}, "text": {"$ref": "#/definitions/a/properties/text"}}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/unknown"}, "text": {"type": "string"}}}
+        }
+    }),
+    &json!({"p": {"next": {"next": {"text": ""}}}}),
+    &json!({"p": {"next": {"next": {"text": 1}}}});
+    "through_unknown_keyword"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}, "b": {}},
+        "then": {
+            "type": "object",
+            "properties": {"next": {"$ref": "#/then"}, "text": {"$ref": "#/definitions/a/properties/text"}}
+        },
+        "properties": {"p": {"$ref": "#/then"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}}, "b": {}},
+        "then": {
+            "type": "object",
+            "properties": {"next": {"$ref": "#/then"}, "text": {"$ref": "#/definitions/a/properties/text"}}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/then"}, "text": {"type": "string"}}}
+        }
+    }),
+    &json!({"p": {"next": {"next": {"text": ""}}}}),
+    &json!({"p": {"next": {"next": {"text": 1}}}});
+    "through_then_without_if"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/b",
+        "definitions": {"b": {"properties": {"p": {"$ref": "#/properties/q"}}}},
+        "properties": {"q": {"type": "object", "properties": {"next": {"$ref": "#/properties/q"}}}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/b",
+        "definitions": {"b": {"properties": {"p": {"$ref": "#/properties/q"}}}},
+        "properties": {"q": {"type": "object", "properties": {"next": {"$ref": "#/properties/q"}}}}
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "root"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "a": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$id": "a.json",
+                "definitions": {
+                    "n": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}},
+                    "b": {}
+                }
+            }
+        },
+        "properties": {"p": {"$dynamicRef": "a.json#/definitions/n/properties/text"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$defs": {
+            "a": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "$id": "a.json",
+                "definitions": {
+                    "n": {"$ref": "#/definitions/b", "properties": {"text": {"type": "string"}}},
+                    "b": {}
+                }
+            }
+        },
+        "properties": {"p": {"$dynamicRef": "a.json#/definitions/n/properties/text"}}
+    }),
+    &json!({"p": ""}),
+    &json!({"p": 1});
+    "dynamic_reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "r": {
+                        "$id": "r.json",
+                        "allOf": [{"$ref": "#/definitions/c/properties/q"}],
+                        "definitions": {
+                            "b": {},
+                            "c": {
+                                "$ref": "#/definitions/b",
+                                "properties": {
+                                    "q": {
+                                        "type": "object",
+                                        "properties": {"next": {"$ref": "#/definitions/c/properties/q"}}
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "b": {}
+        },
+        "properties": {"p": {"$ref": "r.json"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {"a": {}, "b": {}},
+        "properties": {
+            "p": {
+                "$id": "r.json",
+                "allOf": [{"properties": {"next": {"$ref": "#/definitions/c/properties/q"}}, "type": "object"}],
+                "definitions": {
+                    "b": {},
+                    "c": {
+                        "$ref": "#/definitions/b",
+                        "properties": {
+                            "q": {
+                                "type": "object",
+                                "properties": {"next": {"$ref": "#/definitions/c/properties/q"}}
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "schema_in_inlined_resource"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}},
+                    "r": {"$ref": "r.json"}
+                }
+            },
+            "b": {},
+            "c": {"$ref": "#/definitions/a/properties/q"},
+            "d": {"$ref": "#/definitions/b", "properties": {"r": {"$ref": "#/unknown/r"}}}
+        },
+        "unknown": {"r": {"$id": "r.json"}},
+        "properties": {"p": {"type": "string"}}
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {},
+            "b": {},
+            "c": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}},
+            "d": {}
+        },
+        "unknown": {"r": {"$id": "r.json"}},
+        "properties": {"p": {"type": "string"}}
+    }),
+    &json!({"p": ""}),
+    &json!({"p": 1});
+    "resource_only_below_unknown_keyword"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}},
+                    "r": {"$ref": "text.json"}
+                }
+            },
+            "b": {}
+        },
+        "properties": {"p": {"$ref": "#/definitions/a/properties/q"}}
+    }),
+    &json!({"types.json": {"definitions": {"text": {"$id": "text.json", "type": "string"}}}}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "definitions": {
+            "a": {
+                "$ref": "#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}},
+                    "r": {"$ref": "text.json"}
+                }
+            },
+            "b": {}
+        },
+        "properties": {
+            "p": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+        }
+    }),
+    &json!({"p": {"next": {"next": {}}}}),
+    &json!({"p": {"next": {"next": 1}}});
+    "resource_in_registry"
+)]
+fn test_dereference_remaining_reference_below_an_overridden_keyword(
+    schema: &Value,
+    documents: &Value,
+    expected: &Value,
+    valid: &Value,
+    invalid: &Value,
+) {
+    assert_dereferences(schema, documents, expected, valid, invalid);
+}
+
+struct Document(Value);
+
+impl Retrieve for Document {
+    fn retrieve(&self, _: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
+        Ok(self.0.clone())
+    }
+}
+
+// `r.json` is below an unknown keyword, so it is found only through a reference that leads there
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "a": {
+                "$ref": "document.json#/definitions/b",
+                "properties": {
+                    "q": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}}
+                }
+            },
+            "b": {},
+            "c": {"$ref": "#/definitions/a/properties/q"},
+            "d": {"$ref": "#/definitions/b", "properties": {"r": {"$ref": "#/unknown/r"}}}
+        },
+        "unknown": {"r": {"$id": "r.json"}},
+        "properties": {"p": {"type": "string"}}
+    }),
+    &json!({"definitions": {"b": {}, "c": {"$ref": "r.json"}}}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "a": {},
+            "b": {},
+            "c": {"type": "object", "properties": {"next": {"$ref": "#/definitions/a/properties/q"}}},
+            "d": {}
+        },
+        "unknown": {"r": {"$id": "r.json"}},
+        "properties": {"p": {"type": "string"}}
+    });
+    "resource_missing_from_output"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "a": {"$ref": "r.json", "properties": {"q": {}}},
+            "d": {
+                "unknown": {"u": {"$ref": "document.json", "properties": {"r": {"$id": "r.json"}}}},
+                "properties": {"u": {"$ref": "#/definitions/d/unknown/u"}}
+            }
+        },
+        "properties": {"p": {"type": "string"}}
+    }),
+    &json!({
+        "$ref": "root.json#/definitions/a/properties",
+        "properties": {"x": {"properties": {"u": {"$ref": "root.json#/definitions/d/unknown/u"}}}},
+        "definitions": {"self": {"$ref": "#"}}
+    }),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$id": "https://example.com/root.json",
+        "definitions": {
+            "a": {"$id": "r.json"},
+            "d": {
+                "unknown": {"u": {"$ref": "document.json", "properties": {"r": {"$id": "r.json"}}}},
+                "properties": {
+                    "u": {
+                        "q": {},
+                        "definitions": {"self": {"$ref": "https://example.com/document.json#"}}
+                    }
+                }
+            }
+        },
+        "properties": {"p": {"type": "string"}}
+    });
+    "resource_below_reference_from_document"
+)]
+fn test_dereference_document_that_refers_to_the_root(
+    schema: &Value,
+    document: &Value,
+    expected: &Value,
+) {
+    let options = jsonschema::options().with_retriever(Document(document.clone()));
+    let dereferenced = options.dereference(schema).expect("dereferences");
+    assert_eq!(&dereferenced, expected);
+    let validator = options.build(&dereferenced).expect("schema builds");
+    assert!(validator.is_valid(&json!({"p": ""})));
+    assert!(!validator.is_valid(&json!({"p": 1})));
 }
 
 // With the anchor of its original, a copy from another document would take over references.
@@ -3019,6 +3721,50 @@ fn test_dereference_anchor_of_a_copy(
     &json!({"a": {"next": {"next": {}}}}),
     &[("/a", "A")];
     "dynamic_reference"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "node": {
+                "$id": "node",
+                "$defs": {"other": {"$dynamicAnchor": "other"}},
+                "properties": {"next": {"$dynamicRef": "#other", "$ref": "#"}}
+            }
+        },
+        "properties": {"a": {"$ref": "node", "title": "A"}}
+    }),
+    &json!({}),
+    &json!({
+        "$defs": {
+            "node": {
+                "$id": "node",
+                "$defs": {"other": {"$dynamicAnchor": "other"}},
+                "properties": {
+                    "next": {
+                        "$dynamicRef": "#other",
+                        "allOf": [{
+                            "$id": "node",
+                            "$defs": {"other": {}},
+                            "properties": {"next": {"$dynamicRef": "#other", "$ref": "#"}}
+                        }]
+                    }
+                }
+            }
+        },
+        "properties": {
+            "a": {
+                "title": "A",
+                "allOf": [{
+                    "$id": "node",
+                    "$defs": {"other": {"$dynamicAnchor": "other"}},
+                    "properties": {"next": {"$dynamicRef": "#other", "$ref": "#"}}
+                }]
+            }
+        }
+    }),
+    &json!({"a": {"next": {"next": {}}}}),
+    &[("/a", "A")];
+    "circular_reference_beside_dynamic_reference"
 )]
 #[test_case(
     &json!({
