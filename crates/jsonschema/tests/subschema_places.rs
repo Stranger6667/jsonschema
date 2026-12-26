@@ -497,9 +497,9 @@ impl Readers<'_> {
         };
         for test in &self.subject.case.tests {
             let problems = locations::check(self.whole, ROOT, &validator, &test.data);
-            let unexpected = locations::unexpected(&problems);
-            if !unexpected.is_empty() {
-                return Err(format!("{unexpected} for {}", test.data));
+            if !problems.is_empty() {
+                let problems = locations::one_per_line(&problems);
+                return Err(format!("{problems} for {}", test.data));
             }
         }
         Ok(())
