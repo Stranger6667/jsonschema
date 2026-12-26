@@ -404,7 +404,7 @@ fn errors_fn(
             #enter
             let __stop = #body_ident(instance, __path, __errors);
             #leave
-            __errors.reached(__start, #pointer, #base, #resource_start, __site);
+            __errors.place_below_reference(__start, #pointer, #base, #resource_start, __site);
             __stop
         },
         body,

@@ -177,11 +177,11 @@ mod __validator_impl {
                     __J,
                 >(__units, 0usize, __not_of_type_0, &instance, __position);
             __units = __e
-                .checked::<
+                .checked_leaf::<
                     __J,
                 >(__units, 1usize, __direct_1, &instance, false, __position);
             __units = __e
-                .checked::<
+                .checked_leaf::<
                     __J,
                 >(__units, 2usize, __direct_2, &instance, false, __position);
             __e.schema(0usize, Vec::new(), __units, __position)

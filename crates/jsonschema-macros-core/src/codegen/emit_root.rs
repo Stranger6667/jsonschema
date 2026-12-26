@@ -636,7 +636,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
             quote! {
                 let __start = __errors.mark();
                 let __stop = (|| -> bool { #errors_body })();
-                __errors.within(__start, Some(#base), 0);
+                __errors.locate_in(__start, Some(#base), 0);
                 __stop
             }
         };
@@ -651,7 +651,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 ) -> bool {
                     let __start = __errors.mark();
                     let __stop = errors(instance, __path, __errors);
-                    __errors.reached(__start, "", None, 0, __site);
+                    __errors.place_below_reference(__start, "", None, 0, __site);
                     __stop
                 }
             }

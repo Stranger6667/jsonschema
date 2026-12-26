@@ -257,7 +257,7 @@ mod __validator_impl {
         ) -> __eval::EvaluationNode {
             let mut __units = __eval::ChildList::default();
             __units = __e
-                .checked::<
+                .checked_leaf::<
                     __J,
                 >(__units, 2usize, __direct_1, &instance, false, __position);
             match instance {

@@ -181,7 +181,7 @@ fn compile_in_dialect<E: ValueEmitter>(
                         {
                             let __start = __errors.mark();
                             let __stop = #errors_ident(instance, __path, __errors, "");
-                            __errors.inside(__start, #site);
+                            __errors.nest_under(__start, #site);
                             __stop
                         }
                     }),
@@ -343,7 +343,7 @@ fn compile_in_dialect<E: ValueEmitter>(
         compiled.errors = ErrorsBlock::Expr(quote! {
             let __start = __errors.mark();
             let __stop = (|| -> bool { #errors false })();
-            __errors.within(__start, #base, #offset);
+            __errors.locate_in(__start, #base, #offset);
             if __stop {
                 return true;
             }
