@@ -1,10 +1,17 @@
-use std::{borrow::Cow, mem, ops::Index, ptr, slice, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    iter, mem,
+    ops::Index,
+    ptr, slice,
+    sync::Arc,
+};
 
 use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
-use referencing::{Draft, Resolved, Resolver, ResourceRef, Retrieve, Uri};
+use referencing::{Draft, List, Resolved, Resolver, ResourceRef, Retrieve, Uri};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -20,15 +27,16 @@ fn dereference_from_registry(
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
     let draft = compiler::root_draft(draft, registry, base_uri)?;
-    let mut separate = AHashSet::default();
-    let mut kept = AHashSet::default();
+    let mut exceptions = Exceptions::default();
     let mut keeps_overridden = true;
+    // Every run but the last finds new exceptions, and the schema has only so many schemas and URIs.
+    // It starts over at most once.
     loop {
         let output = registry.resolver(base_uri.clone());
         let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
         let mut dereferencer = Dereferencer {
-            kept,
-            separate,
+            registry: registry.has_dynamic_anchors().then_some(registry),
+            exceptions,
             ..Dereferencer::default()
         };
         let root = Place {
@@ -40,26 +48,29 @@ fn dereference_from_registry(
         };
         let output = dereferencer.run(root)?;
         // Which references stay is known only at the end
-        let repeated = dereferencer.take_repeated();
-        let more = if keeps_overridden {
-            dereferencer.schemas_to_keep(registry, given_registry)?
-        } else {
-            Some(AHashSet::default())
-        };
-        let Some(more) = more else {
-            // Without the kept schemas, the output may not need what they refer to
-            keeps_overridden = false;
-            kept = AHashSet::default();
-            separate = AHashSet::default();
-            continue;
-        };
-        if repeated.is_empty() && more.is_empty() {
+        let mut more = mem::take(&mut dereferencer.more);
+        if more.is_empty() {
+            more = dereferencer.follow_remaining();
+        }
+        if more.is_empty() {
+            more.separate = dereferencer.take_repeated();
+            if keeps_overridden {
+                if let Some(found) = dereferencer.schemas_to_keep(registry, given_registry)? {
+                    more.extend(found);
+                } else {
+                    // Without the kept schemas, the output may not need what they refer to, nor the
+                    // other exceptions
+                    keeps_overridden = false;
+                    exceptions = Exceptions::default();
+                    continue;
+                }
+            }
+        }
+        if more.is_empty() {
             return dereferencer.write(output);
         }
-        separate = dereferencer.separate;
-        separate.extend(repeated);
-        kept = dereferencer.kept;
-        kept.extend(more);
+        exceptions = dereferencer.exceptions;
+        exceptions.extend(more);
     }
 }
 
@@ -202,9 +213,9 @@ impl<'a> Index<usize> for Resolvers<'a> {
 /// A reference and the schema it leads to.
 struct Reference<'a> {
     keyword: &'static str,
-    /// The base URI that `uri` resolves against
-    base_uri: Arc<Uri<String>>,
     uri: Cow<'a, str>,
+    /// Has the base URI that `uri` resolves against.
+    uri_resolver: usize,
     target: &'a Value,
     /// Has the base URI inside the target.
     resolver: usize,
@@ -223,59 +234,62 @@ impl<'a> DynamicReference<'a> {
         obj: &'a Map<String, Value>,
         place: &Place<'a>,
         resolvers: &mut Resolvers<'a>,
+        scopes: &mut DynamicScopes<'a>,
     ) -> Option<Self> {
         let resolver = &resolvers[place.resolver];
-        let keyword = dynamic_keywords(place.draft)?.reference;
+        let keywords = dynamic_keywords(place.draft)?;
+        let keyword = keywords.reference;
         let uri = obj.get(keyword)?.as_str()?;
-        let lookup = |resolver: &Resolver<'a>| {
-            if keyword == "$recursiveRef" {
-                resolver.lookup_recursive_ref()
-            } else {
-                resolver.lookup_dynamic_ref(uri)
-            }
-        };
+        let lookup = |resolver: &Resolver<'a>| lookup_dynamic(resolver, keyword, uri);
         // Building the schema reports one that does not resolve
-        let (target, inner_resolver, inner_draft) = lookup(resolver).ok()?.into_inner();
-        let is_target = |found: Resolved<'_>| ptr::eq(found.contents(), target);
-        if lookup(&resolvers[place.output]).is_ok_and(is_target) {
+        let target = WrittenSchema::from(lookup(resolver).ok()?);
+        let is_target = |found: &Resolved<'_>| ptr::eq(found.contents(), target.value);
+        let stays = lookup(&resolvers[place.output]).is_ok_and(|found| {
+            let output = found.resolver();
+            let is_alike = |name| !scopes.differing(&target.resolver, output).contains(name);
+            is_target(&found)
+                && dynamic_anchor(target.value, &keywords, uri).is_none_or(is_alike)
+                && scopes.lead_alike(&target, output)
+        });
+        if stays {
             return Some(DynamicReference::Stays(RemainingReference {
                 uri: Cow::Borrowed(uri),
                 resolver: resolver.clone(),
-                target: WrittenSchema {
-                    value: target,
-                    draft: inner_draft,
-                    resolver: inner_resolver,
-                },
+                target,
             }));
         }
-        let (base_uri, uri) = if resolver.lookup(uri).is_ok_and(is_target) {
-            (resolver.base_uri(), Cow::Borrowed(uri))
+        let leads_to_target = resolver.lookup(uri).is_ok_and(|found| is_target(&found));
+        let inner = resolvers.add(target.resolver);
+        let (uri, uri_resolver) = if leads_to_target {
+            (Cow::Borrowed(uri), place.resolver)
         } else {
             // The dynamic scope leads to the same fragment of another resource
             let fragment = uri.rsplit_once('#').map_or("", |(_, fragment)| fragment);
-            (
-                inner_resolver.base_uri(),
-                Cow::Owned(format!("#{fragment}")),
-            )
+            (Cow::Owned(format!("#{fragment}")), inner)
         };
         Some(DynamicReference::Moves(Box::new(Reference {
             keyword,
-            base_uri,
             uri,
-            target,
-            resolver: resolvers.add(inner_resolver),
-            draft: inner_draft,
+            uri_resolver,
+            target: target.value,
+            resolver: inner,
+            draft: target.draft,
         })))
     }
 }
 
 impl Reference<'_> {
     /// The URI that leads to the target from where `output` is.
-    fn uri_in(&self, output: &Resolver<'_>) -> Result<String, referencing::Error> {
-        if output.base_uri() == self.base_uri {
+    fn uri_in(
+        &self,
+        resolvers: &Resolvers<'_>,
+        output: &Resolver<'_>,
+    ) -> Result<String, referencing::Error> {
+        let base_uri = resolvers[self.uri_resolver].base_uri();
+        if output.base_uri() == base_uri {
             return Ok(self.uri.to_string());
         }
-        let uri = output.resolve_uri(&self.base_uri.borrow(), &self.uri)?;
+        let uri = output.resolve_uri(&base_uri.borrow(), &self.uri)?;
         Ok(uri.to_string())
     }
 
@@ -293,6 +307,242 @@ impl Reference<'_> {
                 .lookup("#")
                 .is_ok_and(|root| ptr::eq(root.contents(), self.target))
     }
+}
+
+/// The names of the dynamic anchors in the resource of `resolver` and what a `$dynamicRef` or, for
+/// `$recursiveAnchor`, a `$recursiveRef` leads to there.
+fn dynamic_anchors<'a>(resolver: &Resolver<'a>) -> Vec<(&'a str, WrittenSchema<'a>)> {
+    let find = |uri: &str| resolver.lookup(uri).ok().map(WrittenSchema::from);
+    let mut anchors = Vec::new();
+    resolver.for_each_dynamic_anchor(&resolver.base_uri(), |name| {
+        anchors.extend(find(&format!("#{name}")).map(|target| (name, target)));
+    });
+    let root = find("#").filter(|root| resolver.has_recursive_anchor(root.draft, root.value));
+    anchors.extend(root.map(|root| ("$recursiveAnchor", root)));
+    anchors
+}
+
+fn lookup_dynamic<'a>(
+    resolver: &Resolver<'a>,
+    keyword: &str,
+    uri: &str,
+) -> Result<Resolved<'a>, referencing::Error> {
+    if keyword == "$recursiveRef" {
+        resolver.lookup_recursive_ref()
+    } else {
+        resolver.lookup_dynamic_ref(uri)
+    }
+}
+
+/// The name of the dynamic anchor in `target` that `uri` leads to, if it leads to one. The dynamic
+/// scope decides which schema with that name is the target.
+fn dynamic_anchor<'a>(target: &'a Value, keywords: &DynamicKeywords, uri: &str) -> Option<&'a str> {
+    match target.get(keywords.anchor)? {
+        Value::String(name) => {
+            let (_, fragment) = uri.rsplit_once('#')?;
+            (fragment == name).then_some(name)
+        }
+        value => (*value == Value::Bool(true)).then_some(keywords.anchor),
+    }
+}
+
+/// The schemas that `$dynamicRef` and `$recursiveRef` lead to in a dynamic scope, by the names of
+/// their anchors.
+type DynamicAnchors<'a> = BTreeMap<&'a str, *const Value>;
+
+/// The schemas that some schemas lead to, and the `$dynamicRef` and `$recursiveRef` in them.
+///
+/// It follows references as if every resource could be the outermost one with its anchors, unless
+/// the dynamic scope at the start has those.
+#[derive(Default)]
+struct WrittenReferences<'a> {
+    unfinished: Vec<WrittenSchema<'a>>,
+    seen: AHashSet<(*const Value, Draft, Arc<Uri<String>>)>,
+    resources: AHashSet<Arc<Uri<String>>>,
+    /// The schemas with a dynamic anchor in `resources`, by its name.
+    anchors: AHashMap<&'a str, AHashSet<*const Value>>,
+    /// The targets of references that lead to them in every dynamic scope.
+    targets: AHashSet<*const Value>,
+}
+
+impl<'a> WrittenReferences<'a> {
+    /// The next schema with a reference that depends on the dynamic scope, and the name of the
+    /// anchor it leads to. `scope` has the anchors in the dynamic scope at the start.
+    fn next(&mut self, scope: &DynamicAnchors<'a>) -> Option<(&'a Value, &'a str)> {
+        while let Some(schema) = self.unfinished.pop() {
+            let base_uri = schema.resolver.base_uri();
+            let address = ptr::from_ref(schema.value);
+            if !self
+                .seen
+                .insert((address, schema.draft, Arc::clone(&base_uri)))
+            {
+                continue;
+            }
+            if self.resources.insert(base_uri) {
+                for (name, target) in dynamic_anchors(&schema.resolver) {
+                    if !scope.contains_key(name) {
+                        let address = ptr::from_ref(target.value);
+                        self.anchors.entry(name).or_default().insert(address);
+                        self.unfinished.push(target);
+                    }
+                }
+            }
+            let reference = schema.reference("$ref");
+            // Before 2019-09 the schemas beside `$ref` apply only where other references lead to them
+            if reference.is_none() || schema.draft >= Draft::Draft201909 {
+                self.unfinished.extend(schema.subschemas());
+            }
+            if let Some(reference) = reference {
+                self.targets.insert(ptr::from_ref(reference.target.value));
+                self.unfinished.push(reference.target);
+            }
+            let Some(keywords) = dynamic_keywords(schema.draft) else {
+                continue;
+            };
+            let reference = schema.value.get(keywords.reference).and_then(Value::as_str);
+            let Some((uri, Ok(target))) = reference.map(|uri| {
+                (
+                    uri,
+                    lookup_dynamic(&schema.resolver, keywords.reference, uri),
+                )
+            }) else {
+                continue;
+            };
+            let address = target.contents();
+            self.unfinished.push(target.into());
+            if let Some(name) = dynamic_anchor(address, &keywords, uri) {
+                return Some((schema.value, name));
+            }
+            self.targets.insert(address);
+        }
+        None
+    }
+}
+
+/// The dynamic scopes of a resource in the schema and in the output.
+#[derive(PartialEq, Eq, Hash)]
+struct ComparedScopes {
+    base_uri: Arc<Uri<String>>,
+    original: List<Uri<String>>,
+    output: List<Uri<String>>,
+}
+
+/// Compares dynamic scopes in the schema with those in the output.
+#[derive(Default)]
+struct DynamicScopes<'a> {
+    /// The dynamic anchors by the resource they are in.
+    anchors: AHashMap<Arc<Uri<String>>, DynamicAnchors<'a>>,
+    /// The names of the anchors that differ between two scopes.
+    differing: AHashMap<ComparedScopes, BTreeSet<&'a str>>,
+    /// The schemas that accept the same in a scope with these anchors and one that differs in some.
+    alike: AHashMap<(DynamicAnchors<'a>, BTreeSet<&'a str>), WrittenReferences<'a>>,
+}
+
+impl<'a> DynamicScopes<'a> {
+    /// The dynamic anchors in the resource at `uri`.
+    fn anchors_in(&mut self, uri: &Uri<String>, resolver: &Resolver<'a>) -> &DynamicAnchors<'a> {
+        if !self.anchors.contains_key(uri) {
+            let uri = Arc::new(uri.clone());
+            let anchors = resolver
+                .enter_resource(&uri)
+                .into_iter()
+                .flat_map(|resource| dynamic_anchors(resource.resolver()))
+                .map(|(name, target)| (name, ptr::from_ref(target.value)))
+                .collect();
+            self.anchors.insert(uri, anchors);
+        }
+        &self.anchors[uri]
+    }
+
+    /// The anchors in the dynamic scope of `resolver` and in its resource.
+    fn anchors(&mut self, resolver: &Resolver<'a>) -> DynamicAnchors<'a> {
+        let mut anchors = DynamicAnchors::new();
+        // Innermost first, so that the outermost replaces the others
+        for uri in iter::once(&*resolver.base_uri()).chain(&resolver.dynamic_scope()) {
+            anchors.extend(self.anchors_in(uri, resolver));
+        }
+        anchors
+    }
+
+    /// The names of the anchors that a `$dynamicRef` or `$recursiveRef` finds in another schema in
+    /// the dynamic scope of `resolver` than where a reference at `output` leads to its resource.
+    ///
+    /// References can lead to every resource in the output, so it compares the scopes from each of
+    /// them on.
+    fn differing(&mut self, resolver: &Resolver<'a>, output: &Resolver<'a>) -> BTreeSet<&'a str> {
+        let mut output_scope = output.dynamic_scope();
+        if output.base_uri() != resolver.base_uri() {
+            output_scope = output_scope.push_front(output.base_uri());
+        }
+        let scopes = ComparedScopes {
+            base_uri: resolver.base_uri(),
+            original: resolver.dynamic_scope(),
+            output: output_scope,
+        };
+        if let Some(differing) = self.differing.get(&scopes) {
+            return differing.clone();
+        }
+        let original: Vec<_> = scopes.original.iter().collect();
+        let output: Vec<_> = scopes.output.iter().collect();
+        // Both scopes as a whole, then from each resource of the output on
+        let mut starts = vec![(original.len(), output.len())];
+        let mut outer = original.len();
+        for (index, uri) in output.iter().enumerate().rev() {
+            if let Some(position) = original[..outer].iter().rposition(|other| other == uri) {
+                starts.push((position + 1, index + 1));
+                outer = position;
+            }
+        }
+        let mut differing = BTreeSet::new();
+        let mut anchors = self.anchors_in(&scopes.base_uri, resolver).clone();
+        let mut output_anchors = anchors.clone();
+        let mut inner = (0, 0);
+        for start in starts.into_iter().rev() {
+            for uri in &original[inner.0..start.0] {
+                anchors.extend(self.anchors_in(uri, resolver));
+            }
+            for uri in &output[inner.1..start.1] {
+                output_anchors.extend(self.anchors_in(uri, resolver));
+            }
+            inner = start;
+            let names = anchors.keys().chain(output_anchors.keys());
+            differing.extend(names.filter(|name| anchors.get(*name) != output_anchors.get(*name)));
+        }
+        self.differing.insert(scopes, differing.clone());
+        differing
+    }
+
+    /// Whether there are no [`differing`](Self::differing) anchors.
+    fn are_same(&mut self, resolver: &Resolver<'a>, output: &Resolver<'a>) -> bool {
+        self.differing(resolver, output).is_empty()
+    }
+
+    /// Whether `target` accepts the same in its dynamic scope and in that of `output`.
+    fn lead_alike(&mut self, target: &WrittenSchema<'a>, output: &Resolver<'a>) -> bool {
+        let differing = self.differing(&target.resolver, output);
+        if differing.is_empty() {
+            return true;
+        }
+        let scope = self.anchors(&target.resolver);
+        let key = (scope, differing);
+        let mut references = self.alike.remove(&key).unwrap_or_default();
+        references.unfinished.push(target.clone());
+        while let Some((_, name)) = references.next(&key.0) {
+            if key.1.contains(name) {
+                return false;
+            }
+        }
+        self.alike.insert(key, references);
+        true
+    }
+}
+
+/// Where a `$dynamicRef` or `$recursiveRef` that does not stay leads.
+#[derive(PartialEq, Eq, Hash)]
+struct MovedReference {
+    target: *const Value,
+    /// The innermost target around the reference that has the same dynamic scope in the output.
+    around: *const Value,
 }
 
 struct DynamicKeywords {
@@ -326,6 +576,16 @@ fn is_anchor(keyword: &str, schema: &Map<String, Value>, draft: Draft) -> bool {
         Draft::Draft201909 => matches!(keyword, "$anchor" | "$recursiveAnchor"),
         _ => matches!(keyword, "$anchor" | "$dynamicAnchor"),
     }
+}
+
+// Whether references find `schema` by its identifier or anchor
+fn has_name(schema: ResourceRef<'_>) -> bool {
+    schema.id().is_some()
+        || schema.contents().as_object().is_some_and(|object| {
+            object
+                .keys()
+                .any(|keyword| is_anchor(keyword, object, schema.draft()))
+        })
 }
 
 // Whether the resource with `value` has a keyword that reads or extends the dynamic scope
@@ -562,12 +822,13 @@ struct Target<'a> {
     reference: Reference<'a>,
     /// The number of targets around it, with itself.
     depth: usize,
+    /// Whether it has the same dynamic scope in the output, once known.
+    is_in_same_scope: Option<bool>,
     values: usize,
-    reference_uri: Option<Arc<Uri<String>>>,
+    reference_output: Option<usize>,
     outermost: usize,
     /// The number of [`Resolvers`] in use around it.
     resolvers: usize,
-    outer_resolvers: usize,
 }
 
 /// A schema or target that waits until the value inside it is dereferenced.
@@ -620,6 +881,17 @@ struct WrittenSchema<'a> {
     resolver: Resolver<'a>,
 }
 
+impl<'a> From<Resolved<'a>> for WrittenSchema<'a> {
+    fn from(target: Resolved<'a>) -> Self {
+        let (value, resolver, draft) = target.into_inner();
+        WrittenSchema {
+            value,
+            draft,
+            resolver,
+        }
+    }
+}
+
 impl<'a> WrittenSchema<'a> {
     fn subschemas(&self) -> impl Iterator<Item = Self> + '_ {
         self.draft.subresources_of(self.value).filter_map(|value| {
@@ -628,23 +900,20 @@ impl<'a> WrittenSchema<'a> {
             Some(WrittenSchema {
                 value,
                 draft,
-                resolver: self.resolver.in_subresource(resource).ok()?,
+                resolver: self.resolver.descend_into(resource).ok()?,
             })
         })
     }
 
-    fn reference(&self) -> Option<RemainingReference<'a>> {
-        let uri = self.value.get("$ref")?.as_str()?;
+    /// Where the URI of `keyword` leads without a dynamic scope.
+    fn reference(&self, keyword: &str) -> Option<RemainingReference<'a>> {
+        let uri = self.value.get(keyword)?.as_str()?;
         // Building the schema reports one that does not resolve
-        let (value, resolver, draft) = self.resolver.lookup(uri).ok()?.into_inner();
+        let target = self.resolver.lookup(uri).ok()?.into();
         Some(RemainingReference {
             uri: Cow::Borrowed(uri),
             resolver: self.resolver.clone(),
-            target: WrittenSchema {
-                value,
-                draft,
-                resolver,
-            },
+            target,
         })
     }
 }
@@ -656,6 +925,8 @@ struct ReferencePlace {
     schema: *const Value,
     keyword: &'static str,
     target: *const Value,
+    /// The dynamic scope of the target, if where its references lead can depend on it.
+    scope: Option<List<Uri<String>>>,
 }
 
 /// A reference that stays in the output.
@@ -678,12 +949,7 @@ impl<'a> RemainingReference<'a> {
     fn resource(&self) -> Result<WrittenSchema<'a>, referencing::Error> {
         let document = self.uri.split_once('#').map_or(&*self.uri, |(uri, _)| uri);
         let document = if document.is_empty() { "#" } else { document };
-        let (value, resolver, draft) = self.resolver.lookup(document)?.into_inner();
-        Ok(WrittenSchema {
-            value,
-            draft,
-            resolver,
-        })
+        Ok(self.resolver.lookup(document)?.into())
     }
 
     /// The URI that leads to copies of the target too. A JSON Pointer leads to the original.
@@ -706,6 +972,8 @@ struct OverridingSchema<'a> {
     schema: WrittenSchema<'a>,
     /// The values of these keywords.
     overridden: Vec<&'a Value>,
+    /// Whether the target has one of these keywords, so a reference below it finds another schema.
+    is_replaced: bool,
 }
 
 /// The values below overridden keywords, each with the index of the schema around those keywords,
@@ -753,10 +1021,47 @@ impl<'a> AllRemaining<'a> {
         let mut schemas = vec![schema.clone()];
         while let Some(schema) = schemas.pop() {
             if self.written.insert(ptr::from_ref(schema.value)) {
-                self.references.extend(schema.reference());
+                // A dynamic scope leads only to resources that other references enter
+                let dynamic = dynamic_keywords(schema.draft).map(|keywords| keywords.reference);
+                let keywords = iter::once("$ref").chain(dynamic);
+                self.references
+                    .extend(keywords.filter_map(|keyword| schema.reference(keyword)));
                 schemas.extend(schema.subschemas());
             }
         }
+    }
+}
+
+/// The parts of the output that need another form because of the references that stay in it.
+#[derive(Default)]
+struct Exceptions {
+    /// The schemas that stay as written, with the keywords that `$ref` overrides.
+    kept: AHashSet<*const Value>,
+    /// Whether a reference finds another schema without those in `kept`.
+    needs_kept: bool,
+    /// References to these targets stay where the output has the same dynamic scope.
+    kept_targets: AHashSet<*const Value>,
+    /// The schemas whose target goes under `allOf`, as a reference leads to them and needs the
+    /// dynamic scope of the resource around them.
+    nested: AHashSet<*const Value>,
+    /// The URIs of the targets that go under `allOf` beside annotations.
+    separate: AHashSet<String>,
+}
+
+impl Exceptions {
+    fn is_empty(&self) -> bool {
+        self.kept.is_empty()
+            && self.kept_targets.is_empty()
+            && self.nested.is_empty()
+            && self.separate.is_empty()
+    }
+
+    fn extend(&mut self, other: Self) {
+        self.kept.extend(other.kept);
+        self.needs_kept |= other.needs_kept;
+        self.kept_targets.extend(other.kept_targets);
+        self.nested.extend(other.nested);
+        self.separate.extend(other.separate);
     }
 }
 
@@ -764,8 +1069,11 @@ impl<'a> AllRemaining<'a> {
 /// call stack allows.
 #[derive(Default)]
 struct Dereferencer<'a> {
+    /// The registry, if where a reference leads can depend on the dynamic scope.
+    registry: Option<&'a referencing::Registry<'a>>,
     pending: Vec<Pending<'a>>,
     resolvers: Resolvers<'a>,
+    scopes: DynamicScopes<'a>,
     /// Finished schemas, whose memory the next ones take. The boxes move to and from `pending`.
     #[allow(clippy::vec_box)]
     spare: Vec<Box<Schema<'a>>>,
@@ -778,30 +1086,37 @@ struct Dereferencer<'a> {
     has_ambiguous_target: bool,
     /// The number of targets being inlined.
     depth: usize,
-    /// The base URI where the reference to the innermost one is.
-    reference_uri: Option<Arc<Uri<String>>>,
+    /// Has the base URI where the reference to the innermost one is. A schema in it with another
+    /// one is in a resource that is inlined with its identifier.
+    reference_output: Option<usize>,
     /// The depth of the outermost target that decides how the innermost one is inlined: there a
     /// reference to it is circular, elsewhere it is inlined. A target that only refers to itself is
     /// not one, because it is circular everywhere.
     outermost: usize,
     /// The JSON values in the output.
     values: usize,
-    /// The number of [`Resolvers`] in use around the innermost target. A schema in it with a later
-    /// one is in a resource that is inlined with its identifier.
-    outer_resolvers: usize,
     /// The schemas whose dereferenced form is where JSON Pointers to them lead.
     visited: Vec<*const Value>,
+    /// The references that stay, in every dynamic scope they are in.
     remaining: AHashMap<ReferencePlace, RemainingReference<'a>>,
     overriding: Vec<OverridingSchema<'a>>,
-    /// The addresses of the schemas that stay as written, with the keywords that `$ref` overrides.
-    kept: AHashSet<*const Value>,
-    kept_schemas: Vec<WrittenSchema<'a>>,
+    /// The schemas in the output that stay as written, but have references that can apply.
+    written: Vec<WrittenSchema<'a>>,
     /// The schemas in the output with an identifier.
     identified: AHashSet<*const Value>,
     /// The URIs of the targets that annotations beside a reference are merged into.
     annotated: AHashSet<String>,
-    /// The URIs of the targets that go under `allOf` beside annotations.
-    separate: AHashSet<String>,
+    /// The `$dynamicRef` and `$recursiveRef` that do not stay, by the schema they are in.
+    moved: AHashMap<*const Value, AHashSet<MovedReference>>,
+    /// The schemas in place of which another resource goes, in a resource with dynamic anchors.
+    replaced: AHashSet<*const Value>,
+    /// What the runs before this one found.
+    exceptions: Exceptions,
+    /// What to add to `exceptions`.
+    more: Exceptions,
+    /// The depth of a target in `kept_targets` of `more` that is being inlined, so what is in it has
+    /// no use.
+    abandoned: Option<usize>,
 }
 
 impl<'a> Dereferencer<'a> {
@@ -840,6 +1155,83 @@ impl<'a> Dereferencer<'a> {
         Ok(())
     }
 
+    /// The innermost target being inlined that a reference could lead to instead, with the same
+    /// dynamic scope and its depth. Prefers one that a retriever finds.
+    fn target_in_same_scope(&mut self) -> Option<(*const Value, usize)> {
+        let registry = self.registry?;
+        let mut innermost = None;
+        for pending in self.pending.iter_mut().rev() {
+            let Pending::Target(target) = pending else {
+                continue;
+            };
+            let resolver = &self.resolvers[target.reference.resolver];
+            let output = &self.resolvers[target.schema.place.output];
+            let is_in_same_scope = target
+                .is_in_same_scope
+                .get_or_insert_with(|| self.scopes.are_same(resolver, output));
+            if *is_in_same_scope {
+                let found = Some((ptr::from_ref(target.reference.target), target.depth));
+                if !registry.is_named_by_id(&resolver.base_uri()) {
+                    return found;
+                }
+                innermost = innermost.or(found);
+            }
+        }
+        innermost
+    }
+
+    /// Stops inlining around a reference that stays in `output` if `schema`, which it leads to or
+    /// which has it, accepts other values in the dynamic scope there.
+    fn keep_around(&mut self, schema: &WrittenSchema<'a>, output: usize) {
+        if self.registry.is_none() || self.scopes.lead_alike(schema, &self.resolvers[output]) {
+            return;
+        }
+        let (around, depth) = self.target_in_same_scope().unzip();
+        self.more.kept_targets.extend(around);
+        self.abandoned = depth;
+    }
+
+    /// Follows the references that stay. They may lead to a `$dynamicRef` or `$recursiveRef` moved
+    /// for another dynamic scope, or to a schema that another resource replaces.
+    fn follow_remaining(&mut self) -> Exceptions {
+        let mut more = Exceptions::default();
+        if self.moved.is_empty() && self.replaced.is_empty() {
+            return more;
+        }
+        let mut schemas: BTreeMap<DynamicAnchors<'a>, WrittenReferences<'a>> = BTreeMap::new();
+        for RemainingReference { target, .. } in self.remaining.values() {
+            let scope = self.scopes.anchors(&target.resolver);
+            let references = schemas.entry(scope).or_default();
+            references.targets.insert(ptr::from_ref(target.value));
+            references.unfinished.push(target.clone());
+        }
+        for schema in &self.written {
+            let scope = self.scopes.anchors(&schema.resolver);
+            let references = schemas.entry(scope).or_default();
+            references.unfinished.push(schema.clone());
+        }
+        for (scope, mut references) in schemas {
+            let mut reached = Vec::new();
+            while let Some((schema, name)) = references.next(&scope) {
+                if let Some(moved) = self.moved.get(&ptr::from_ref(schema)) {
+                    reached.push((moved, name));
+                }
+            }
+            more.nested
+                .extend(self.replaced.intersection(&references.targets));
+            for (moved, name) in reached {
+                for MovedReference { target, around } in moved {
+                    let entered = references.anchors.get(name).into_iter().flatten();
+                    let mut anchors = scope.get(name).into_iter().chain(entered);
+                    if anchors.any(|anchor| anchor != target) {
+                        more.kept_targets.insert(*around);
+                    }
+                }
+            }
+        }
+        more
+    }
+
     /// The URIs in `annotated` that a reference may use, which repeats the annotations where it is.
     fn take_repeated(&mut self) -> AHashSet<String> {
         let mut annotated = mem::take(&mut self.annotated);
@@ -872,6 +1264,13 @@ impl<'a> Dereferencer<'a> {
         // An `$id` kept in the dereferenced form sets the base URI there. No relative one resolves
         // against a base URI such as a URN, so it becomes absolute.
         let resource = place.draft.create_resource_ref(place.value);
+        if place.is_ignored && has_name(resource) {
+            self.written.push(WrittenSchema {
+                value: place.value,
+                draft: place.draft,
+                resolver: self.resolvers[place.resolver].clone(),
+            });
+        }
         match self.resolvers.descend(place.output, resource) {
             Ok(output) => {
                 if output != place.output {
@@ -917,8 +1316,18 @@ impl<'a> Dereferencer<'a> {
     /// Whether JSON Pointers to the value of `place` lead to its dereferenced form, which has
     /// `base_uri` around it. They do not lead to an inlined copy.
     fn is_original(&self, place: &Place<'a>, base_uri: &Uri<String>) -> bool {
-        place.output >= self.outer_resolvers
+        self.reference_output != Some(place.output)
             && *base_uri == *self.resolvers[place.resolver].base_uri()
+    }
+
+    /// Whether `output` has the base URI in the same resource as the reference to the innermost
+    /// target. Another one with that URI can be nested deeper, and it needs its own anchors.
+    fn is_in_resource_of_reference(&self, output: usize) -> bool {
+        self.reference_output.is_some_and(|reference| {
+            let (outer, inner) = (&self.resolvers[reference], &self.resolvers[output]);
+            reference == output
+                || (outer == inner && outer.dynamic_scope() == inner.dynamic_scope())
+        })
     }
 
     // Dereferences the value of `place`, whose own identifier its resolvers already follow
@@ -930,13 +1339,17 @@ impl<'a> Dereferencer<'a> {
         if is_original && !place.is_ignored {
             self.visited.push(value);
         }
-        let is_kept = is_original && self.kept.contains(&address);
+        let is_kept = is_original && self.exceptions.kept.contains(&address);
         if is_kept {
-            self.kept_schemas.push(WrittenSchema {
+            let schema = WrittenSchema {
                 value,
                 draft: place.draft,
                 resolver: self.resolvers[place.resolver].clone(),
-            });
+            };
+            self.keep_around(&schema, place.output);
+            // Where its references lead depends on every schema around it
+            self.outermost = 0;
+            self.written.push(schema);
         }
         let object = match value {
             Value::Object(object) if !is_kept => object,
@@ -951,16 +1364,27 @@ impl<'a> Dereferencer<'a> {
             if let Some(keywords) = dynamic_keywords(place.draft)
                 .filter(|keywords| object.contains_key(keywords.reference))
             {
-                match DynamicReference::new(object, &place, &mut self.resolvers) {
+                match DynamicReference::new(object, &place, &mut self.resolvers, &mut self.scopes) {
                     Some(DynamicReference::Stays(reference)) => {
                         let place = ReferencePlace {
                             schema: address,
                             keyword: keywords.reference,
                             target: ptr::from_ref(reference.target.value),
+                            scope: self
+                                .registry
+                                .map(|_| reference.target.resolver.dynamic_scope()),
                         };
                         self.remaining.entry(place).or_insert(reference);
                     }
-                    Some(DynamicReference::Moves(reference)) => dynamic = Some(reference),
+                    Some(DynamicReference::Moves(reference)) => {
+                        let target = ptr::from_ref(reference.target);
+                        let around = self.target_in_same_scope();
+                        self.moved
+                            .entry(address)
+                            .or_default()
+                            .extend(around.map(|(around, _)| MovedReference { target, around }));
+                        dynamic = Some(reference);
+                    }
                     None => {}
                 }
                 // Where it leads depends on every schema around it
@@ -971,7 +1395,7 @@ impl<'a> Dereferencer<'a> {
         // The original keeps its anchor. References and dynamic scopes that use it could lead to a
         // copy that has it too. Before 2019-09 the original in the same resource may be below a
         // keyword that `$ref` overrides, so the output may hold only copies of it.
-        let drops_anchor = self.reference_uri.as_ref() == Some(&base_uri)
+        let drops_anchor = self.is_in_resource_of_reference(place.output)
             && (place.draft >= Draft::Draft201909
                 || base_uri != self.resolvers[place.resolver].base_uri());
         let subschemas = Subschemas::new(value, place.draft);
@@ -1008,8 +1432,8 @@ impl<'a> Dereferencer<'a> {
             let (target, inner_resolver, inner_draft) = resolver.lookup(uri)?.into_inner();
             Some(Reference {
                 keyword: "$ref",
-                base_uri: resolver.base_uri(),
                 uri: Cow::Borrowed(uri),
+                uri_resolver: schema.place.resolver,
                 target,
                 resolver: self.resolvers.add(inner_resolver),
                 draft: inner_draft,
@@ -1076,6 +1500,10 @@ impl<'a> Dereferencer<'a> {
         schema: Box<Schema<'a>>,
         reference: Reference<'a>,
     ) -> Result<Step<'a>, referencing::Error> {
+        if self.abandoned.is_some() {
+            let output = Output::Written(schema.place.value);
+            return Ok(self.finish(schema, output));
+        }
         let output = &self.resolvers[schema.place.output];
         let resolver = &self.resolvers[reference.resolver];
         let address = ptr::from_ref(reference.target);
@@ -1087,26 +1515,36 @@ impl<'a> Dereferencer<'a> {
         });
         self.has_ambiguous_target |=
             entered.base_uri != base_uri || entered.draft != reference.draft;
-        if let Some(depth) = entered.depth {
+        let depth = entered.depth;
+        let is_kept = self.exceptions.kept_targets.contains(&address)
+            && self.scopes.are_same(resolver, output);
+        if is_kept || depth.is_some() {
+            // Whether a reference that is not circular stays depends on every schema around it
+            let depth = depth.unwrap_or(0);
             if depth < self.depth {
                 self.outermost = self.outermost.min(depth);
             }
-            let uri = reference.uri_in(output)?;
-            self.remaining
-                .entry(ReferencePlace {
-                    schema: ptr::from_ref(schema.place.value),
-                    keyword: reference.keyword,
-                    target: address,
-                })
-                .or_insert_with(|| RemainingReference {
+            let uri = reference.uri_in(&self.resolvers, output)?;
+            let place = ReferencePlace {
+                schema: ptr::from_ref(schema.place.value),
+                keyword: reference.keyword,
+                target: address,
+                scope: self.registry.map(|_| resolver.dynamic_scope()),
+            };
+            // Without dynamic anchors, every copy of a reference is the same
+            if self.registry.is_some() || !self.remaining.contains_key(&place) {
+                let remaining = RemainingReference {
                     uri: reference.uri.clone(),
-                    resolver: self.resolvers[schema.place.resolver].clone(),
+                    resolver: self.resolvers[reference.uri_resolver].clone(),
                     target: WrittenSchema {
                         value: reference.target,
                         draft: reference.draft,
                         resolver: resolver.clone(),
                     },
-                });
+                };
+                self.keep_around(&remaining.target, schema.place.output);
+                self.remaining.entry(place).or_insert(remaining);
+            }
             return self.replace_reference(schema, &reference, Inlined::Circular(uri));
         }
         let reference_uri = output.base_uri();
@@ -1130,16 +1568,15 @@ impl<'a> Dereferencer<'a> {
             resolver: reference.resolver,
             output: schema.place.output,
         };
-        let resolvers = self.resolvers.0.len();
         self.pending.push(Pending::Target(Target {
             schema,
             reference,
             depth: self.depth,
+            is_in_same_scope: None,
             values: self.values,
-            reference_uri: self.reference_uri.replace(reference_uri),
+            reference_output: self.reference_output.replace(place.output),
             outermost: mem::replace(&mut self.outermost, usize::MAX),
-            resolvers,
-            outer_resolvers: mem::replace(&mut self.outer_resolvers, resolvers),
+            resolvers: self.resolvers.0.len(),
         }));
         Ok(if needs_identifier {
             Step::EnterIdentified(place)
@@ -1154,17 +1591,18 @@ impl<'a> Dereferencer<'a> {
         output: Output<'a>,
     ) -> Result<Step<'a>, referencing::Error> {
         let address = ptr::from_ref(target.reference.target);
+        self.abandoned.take_if(|depth| *depth == self.depth);
         self.depth -= 1;
-        self.outer_resolvers = target.outer_resolvers;
         self.targets
             .entry(address)
             .and_modify(|entered| entered.depth = None);
-        let reference_uri = mem::replace(&mut self.reference_uri, target.reference_uri);
+        self.reference_output = target.reference_output;
         let outermost = mem::replace(&mut self.outermost, target.outermost);
         if outermost < target.depth {
             self.outermost = self.outermost.min(outermost);
         }
-        if let (true, Some(uri)) = (outermost > target.depth, reference_uri) {
+        if outermost > target.depth {
+            let uri = self.resolvers[target.schema.place.output].base_uri();
             let shared = Shared {
                 schema: output,
                 values: self.values - target.values,
@@ -1234,8 +1672,15 @@ impl<'a> Dereferencer<'a> {
             return Ok(self.finish(schema, output));
         }
         let object = schema.object;
+        let address = ptr::from_ref(schema.place.value);
+        let is_nested = self.exceptions.nested.contains(&address);
+        if let Inlined::Target { schema: target, .. } = inlined {
+            if !is_nested && self.replaces_resource(target, &schema.place) {
+                self.replaced.insert(address);
+            }
+        }
         match inlined {
-            Inlined::Target { schema: target, .. } if object.len() == 1 => {
+            Inlined::Target { schema: target, .. } if object.len() == 1 && !is_nested => {
                 return Ok(self.finish(schema, target));
             }
             Inlined::Circular(uri) => {
@@ -1274,7 +1719,8 @@ impl<'a> Dereferencer<'a> {
                 }
                 let is_other_resource =
                     || is_other_draft || self.is_other_resource(target, schema.place.draft);
-                let is_merged = is_object
+                let is_merged = !is_nested
+                    && is_object
                     && schema.dynamic.is_none()
                     && object.iter().filter(|(k, _)| is_kept(k)).all(|(k, v)| {
                         let is_free = || {
@@ -1303,7 +1749,7 @@ impl<'a> Dereferencer<'a> {
                 let is_merged = is_merged
                     && annotated_uri
                         .as_ref()
-                        .is_none_or(|uri| !self.separate.contains(uri));
+                        .is_none_or(|uri| !self.exceptions.separate.contains(uri));
                 let is_skipped = |keyword: &str| is_merged && self.get(target, keyword).is_some();
                 let skips_definitions = !schema.subschemas.is_empty()
                     && object.keys().any(|k| is_kept(k) && is_skipped(k));
@@ -1354,6 +1800,10 @@ impl<'a> Dereferencer<'a> {
             .map(|(_, value)| value)
             .collect();
         if !overridden.is_empty() {
+            let is_replaced = schema.object.keys().any(|keyword| {
+                !(is_object && schema.keeps_beside(reference, keyword))
+                    && self.get(target, keyword).is_some()
+            });
             self.overriding.push(OverridingSchema {
                 schema: WrittenSchema {
                     value: schema.place.value,
@@ -1361,20 +1811,22 @@ impl<'a> Dereferencer<'a> {
                     resolver: self.resolvers[schema.place.resolver].clone(),
                 },
                 overridden,
+                is_replaced,
             });
         }
     }
 
     /// The schemas that need the keywords their `$ref` overrides, as references that stay in the
-    /// output lead below them. `None` if a kept schema refers by name to one that is not in the output.
+    /// output lead below them. `None` if a kept schema refers by name to one that is not in the
+    /// output, unless a reference finds another schema without the kept ones.
     fn schemas_to_keep(
         &self,
         registry: &referencing::Registry<'_>,
         given_registry: Option<&referencing::Registry<'_>>,
-    ) -> Result<Option<AHashSet<*const Value>>, referencing::Error> {
-        let mut kept = AHashSet::new();
-        if self.overriding.is_empty() && self.kept.is_empty() {
-            return Ok(Some(kept));
+    ) -> Result<Option<Exceptions>, referencing::Error> {
+        let mut more = Exceptions::default();
+        if self.overriding.is_empty() && self.exceptions.kept.is_empty() {
+            return Ok(Some(more));
         }
         let overridden = OverriddenValues::new(&self.overriding);
         let visited: AHashSet<_> = self.visited.iter().copied().collect();
@@ -1382,9 +1834,11 @@ impl<'a> Dereferencer<'a> {
             references: self.remaining.values().cloned().collect(),
             written: AHashSet::new(),
         };
-        for schema in &self.kept_schemas {
+        for schema in &self.written {
             remaining.extend_from(schema);
         }
+        let inlines_all =
+            self.exceptions.kept.is_empty() && self.exceptions.kept_targets.is_empty();
         let mut names = Vec::new();
         let mut documents = Vec::new();
         let mut lacks_name = false;
@@ -1413,10 +1867,10 @@ impl<'a> Dereferencer<'a> {
             } else {
                 target.value
             };
-            // Inlining keeps identifiers and anchors. With kept schemas, copies with an anchor may be
-            // missing
+            // Inlining keeps identifiers and anchors. With kept schemas or targets, copies with an
+            // anchor may be missing
             let has_copy = self.identified.contains(&ptr::from_ref(named))
-                || (self.kept.is_empty() && !ptr::eq(named, resource.value));
+                || (inlines_all && !ptr::eq(named, resource.value));
             for index in overridden.schemas_around(target.value) {
                 let is_in_copy = has_copy
                     && overridden
@@ -1425,8 +1879,13 @@ impl<'a> Dereferencer<'a> {
                 if !is_in_copy {
                     // The next run would find its other references too, but a chain of schemas would
                     // take a run for each
-                    let schema = &self.overriding[index].schema;
-                    kept.insert(ptr::from_ref(schema.value));
+                    let OverridingSchema {
+                        schema,
+                        is_replaced,
+                        ..
+                    } = &self.overriding[index];
+                    more.kept.insert(ptr::from_ref(schema.value));
+                    more.needs_kept |= is_replaced;
                     remaining.extend_from(schema);
                 }
             }
@@ -1439,19 +1898,17 @@ impl<'a> Dereferencer<'a> {
             if !is_document {
                 names.push(ptr::from_ref(named));
             }
-            if visited.contains(&ptr::from_ref(target.value)) {
-                // Its dereferenced form has its own remaining references
-                continue;
-            }
             if is_document {
                 // All references in the document have to resolve
                 documents.extend([resource, target.clone()]);
-            } else if is_pointer {
-                // A name does not put its target in the output
+            } else if is_pointer && !visited.contains(&ptr::from_ref(target.value)) {
+                // A name does not put its target in the output, and a dereferenced one has its own
+                // remaining references
                 remaining.extend_from(target);
             }
         }
-        Ok((self.kept.is_empty() || !kept.is_empty() || !lacks_name).then_some(kept))
+        let is_final = self.exceptions.kept.is_empty() || self.exceptions.needs_kept || !lacks_name;
+        Ok((is_final || !more.kept.is_empty()).then_some(more))
     }
 
     // Adds `branch` to `allOf`, last, so that references to the other branches still find them
@@ -1544,6 +2001,22 @@ impl<'a> Dereferencer<'a> {
             }
         }
         true
+    }
+
+    /// Whether `target`, dereferenced, puts another resource at `place`, where a reference may need
+    /// the dynamic anchors of the one around it.
+    fn replaces_resource(&mut self, target: Output<'a>, place: &Place<'a>) -> bool {
+        let resolver = &self.resolvers[place.resolver];
+        if self
+            .scopes
+            .anchors_in(&resolver.base_uri(), resolver)
+            .is_empty()
+        {
+            return false;
+        }
+        let value = self.resource_keywords(target);
+        let draft = self.resolvers[place.output].detect_draft(place.draft, &value);
+        draft.create_resource_ref(&value).id().is_some()
     }
 
     /// Whether keywords beside `target` would be read by its identifier or draft instead of `draft`.
