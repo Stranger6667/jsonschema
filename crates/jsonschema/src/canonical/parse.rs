@@ -654,6 +654,7 @@ fn parse_rounds<E>(
     let mut assumed = assumptions.clone();
     let mut tracks = false;
     let mut reparsed_for_bodies = false;
+    let mut earlier = EarlierReasons::default();
     loop {
         let attempt = attempt(&assumed, tracks)?;
         if attempt.needs_dynamic_scope {
@@ -666,7 +667,7 @@ fn parse_rounds<E>(
             continue;
         }
         let sources = attempt.sources;
-        let Some(parsed) = attempt.output else {
+        let Some(mut parsed) = attempt.output else {
             return Ok((None, sources));
         };
         let mut grew = false;
@@ -685,12 +686,59 @@ fn parse_rounds<E>(
                 && parsed.pending_choices.iter().any(|branches| {
                     algebra::one_of_becomes_any_of(branches, &parsed.definitions, ctx)
                 });
-            if reparse_for_choices {
-                reparsed_for_bodies = true;
-                assumed.finished = parsed.definitions.clone();
-                continue;
+            if !reparse_for_choices {
+                earlier.restore(&mut parsed.parsed_nodes);
+                return Ok((Some(parsed), sources));
             }
-            return Ok((Some(parsed), sources));
+            reparsed_for_bodies = true;
+            assumed.finished = parsed.definitions.clone();
+        }
+        earlier.remember(parsed.parsed_nodes, attempt.written);
+    }
+}
+
+/// Why nodes accept nothing, as the first round that proved it says. A later round reads references
+/// to an empty definition as `false`, one inside the definition included, which leaves nothing but
+/// that reference to name.
+#[derive(Default)]
+struct EarlierReasons {
+    reasons: AHashMap<NodeReading, RecordedReason>,
+    /// The reasons name some of these by address, so no later round may reuse one.
+    written: Vec<WrittenSchemas>,
+}
+
+impl EarlierReasons {
+    fn remember(
+        &mut self,
+        parsed_nodes: AHashMap<usize, Vec<InScope<ParsedNode>>>,
+        written: Vec<WrittenSchemas>,
+    ) {
+        for (node, readings) in parsed_nodes {
+            for InScope { scope, value } in readings {
+                if let ParsedNode::Unsatisfiable(reason) = value {
+                    self.reasons
+                        .entry(NodeReading { node, scope })
+                        .or_insert(reason);
+                }
+            }
+        }
+        self.written.extend(written);
+    }
+
+    /// Put the reasons into the `parsed_nodes` of the last round.
+    fn restore(mut self, parsed_nodes: &mut AHashMap<usize, Vec<InScope<ParsedNode>>>) {
+        for (node, readings) in parsed_nodes {
+            for InScope { scope, value } in readings {
+                if let ParsedNode::Unsatisfiable(reason) = value {
+                    let reading = NodeReading {
+                        node: *node,
+                        scope: *scope,
+                    };
+                    if let Some(earlier) = self.reasons.remove(&reading) {
+                        *reason = earlier;
+                    }
+                }
+            }
         }
     }
 }
@@ -700,6 +748,7 @@ struct DocumentParse {
     output: Option<ParseOutput>,
     needs_dynamic_scope: bool,
     sources: AHashMap<Arc<str>, usize>,
+    written: Vec<WrittenSchemas>,
 }
 
 fn parse_once<'a>(
@@ -740,6 +789,7 @@ fn parse_once<'a>(
             output: None,
             needs_dynamic_scope: state.dynamic_scope.needs_tracking(),
             sources: state.sources,
+            written: state.written,
         });
     }
     let Some(root) = parsed else {
@@ -748,6 +798,7 @@ fn parse_once<'a>(
             output: None,
             needs_dynamic_scope: state.dynamic_scope.needs_tracking(),
             sources: state.sources,
+            written: state.written,
         });
     };
     // What a resource of another draft says may have no keyword in the draft the form is written
@@ -762,6 +813,7 @@ fn parse_once<'a>(
             output: None,
             needs_dynamic_scope: state.dynamic_scope.needs_tracking(),
             sources: state.sources,
+            written: state.written,
         });
     }
     state.note_parsed_node(scope.reading(value), Some(&root));
@@ -803,6 +855,7 @@ fn parse_once<'a>(
         }),
         needs_dynamic_scope,
         sources: state.sources,
+        written: state.written,
     })
 }
 

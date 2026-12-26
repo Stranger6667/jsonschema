@@ -1453,6 +1453,21 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     "a reference to the empty document root"
 )]
 #[test_case(
+    &json!({"properties": {
+        "a": {"type": "string", "allOf": [{"$ref": "#/properties/a"}, {"type": "integer"}]},
+        "b": {"$ref": "#/properties/a"}
+    }}),
+    &[
+        ("/properties/a", conflict(&[
+            cause("/properties/a", &["type"]),
+            cause("/properties/a/allOf/1", &["type"]),
+        ])),
+        ("/properties/a/allOf/0", UnsatisfiableReason::Empty(cause("/properties/a/allOf/0", &["$ref"]))),
+        ("/properties/b", UnsatisfiableReason::Empty(cause("/properties/b", &["$ref"]))),
+    ];
+    "a referenced property that refers to itself"
+)]
+#[test_case(
     &json!({
         "$defs": {"n": false},
         "$ref": "#/$defs/n",
@@ -3210,6 +3225,41 @@ fn components_reading_item(value: &Value, own: &Value, name: &str, other: &Value
     ),
     &[];
     "a property beside unevaluatedProperties accepting values where a component read last extends the one holding it"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Pet": {"type": "string", "allOf": [{"$ref": "#/components/schemas/Pet"}, {"type": "integer"}]}
+    })),
+    &[
+        ("/components/schemas/Pet", conflict(&[
+            cause("/components/schemas/Pet", &["type"]),
+            cause("/components/schemas/Pet/allOf/1", &["type"]),
+        ])),
+        ("/components/schemas/Pet/allOf/0", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Pet/allOf/0", &["$ref"])
+        )),
+    ];
+    "a component that refers to itself"
+)]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Cat": {"type": "string", "allOf": [{"$ref": "#/components/schemas/Dog"}, {"type": "integer"}]},
+        "Dog": {"allOf": [{"$ref": "#/components/schemas/Cat"}]}
+    })),
+    &[
+        ("/components/schemas/Cat", conflict(&[
+            cause("/components/schemas/Cat", &["type"]),
+            cause("/components/schemas/Cat/allOf/1", &["type"]),
+        ])),
+        ("/components/schemas/Cat/allOf/0", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Cat/allOf/0", &["$ref"])
+        )),
+        ("/components/schemas/Dog", UnsatisfiableReason::Empty(cause("/components/schemas/Dog/allOf/0", &[]))),
+        ("/components/schemas/Dog/allOf/0", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Dog/allOf/0", &["$ref"])
+        )),
+    ];
+    "components that refer to each other"
 )]
 #[test_case(&json!({"openapi": "3.1.0"}), &[]; "no schema objects")]
 fn prepared_openapi_document_names_why_schema_objects_accept_nothing(
