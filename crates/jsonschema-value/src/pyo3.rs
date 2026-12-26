@@ -269,7 +269,7 @@ fn inspect_enum_class(class: &Bound<'_, PyType>) -> bool {
 
 // Unwrap an `Enum` member to its value, which the member's attribute slot holds, so the borrow
 // outlives the owned handles dropped here.
-fn resolved<'py>(node: PyNode<'py>) -> PyNode<'py> {
+fn unwrap_enum<'py>(node: PyNode<'py>) -> PyNode<'py> {
     let mut current = node.to_owned();
     let mut seen: Vec<*mut ffi::PyObject> = Vec::new();
     while object_type(current.as_borrowed()) == ObjType::Enum {
@@ -281,7 +281,7 @@ fn resolved<'py>(node: PyNode<'py>) -> PyNode<'py> {
         seen.push(current.as_ptr());
         let value = match stock_enum_value(current.as_borrowed()) {
             Some(value) => Ok(value),
-            None if holding() => call_python(|| current.getattr("value")),
+            None if is_holding() => call_python(|| current.getattr("value")),
             // A `value` override runs Python code, which may drop what the walk still reads
             None => {
                 CALL.with(|call| call.needs_holding.set(true));
@@ -297,7 +297,7 @@ fn resolved<'py>(node: PyNode<'py>) -> PyNode<'py> {
         }
     }
     let py = current.py();
-    if holding() {
+    if is_holding() {
         unsafe { Borrowed::from_ptr(py, hold(current.into_ptr())) }
     } else {
         unsafe { Borrowed::from_ptr(py, current.as_ptr()) }
@@ -439,7 +439,7 @@ pub fn inspect<T>(
 static HOLDING_CALLS: AtomicUsize = AtomicUsize::new(0);
 
 #[inline]
-fn holding() -> bool {
+fn is_holding() -> bool {
     cfg!(Py_GIL_DISABLED) || CALL.with(|call| call.holding.get())
 }
 
@@ -453,7 +453,7 @@ fn hold(object: *mut ffi::PyObject) -> *mut ffi::PyObject {
 // holds what it reads.
 #[cfg(not(Py_GIL_DISABLED))]
 #[inline]
-fn held(object: *mut ffi::PyObject) -> *mut ffi::PyObject {
+fn hold_if_needed(object: *mut ffi::PyObject) -> *mut ffi::PyObject {
     if object.is_null() || !holds_reads() {
         return object;
     }
@@ -554,7 +554,7 @@ fn dict_get(dict: *mut ffi::PyObject, key: *mut ffi::PyObject) -> *mut ffi::PyOb
             }
             return value;
         }
-        held(value)
+        hold_if_needed(value)
     }
 }
 
@@ -642,11 +642,11 @@ impl<'py> DictCursor<'py> {
             if self.pos >= unsafe { ffi::PyList_Size(keys.as_ptr()) } {
                 return None;
             }
-            let key = held(unsafe { ffi::PyList_GetItem(keys.as_ptr(), self.pos) });
+            let key = hold_if_needed(unsafe { ffi::PyList_GetItem(keys.as_ptr(), self.pos) });
             self.pos += 1;
             Some((
                 key,
-                held(unsafe { ffi::PyDict_GetItem(self.dict.as_ptr(), key) }),
+                hold_if_needed(unsafe { ffi::PyDict_GetItem(self.dict.as_ptr(), key) }),
             ))
         }
     }
@@ -712,7 +712,7 @@ pub fn narrow_object<'py>(node: PyNode<'py>) -> Option<Borrowed<'py, 'py, PyDict
 pub(crate) fn probe_root(node: Borrowed<'_, '_, PyAny>) {
     match object_type(node) {
         ObjType::Str => drop(str_ref(node)),
-        ObjType::Enum => drop(resolved(node)),
+        ObjType::Enum => drop(unwrap_enum(node)),
         ObjType::Unknown => record_unsupported(node),
         _ => {}
     }
@@ -811,7 +811,7 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
             }
             Value::Object(map)
         }
-        ObjType::Enum => return py_to_value(resolved(node), depth),
+        ObjType::Enum => return py_to_value(unwrap_enum(node), depth),
     };
     Some(value)
 }
@@ -820,7 +820,7 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
 fn other_key_to_string(key: PyNode<'_>) -> String {
     match object_type(key) {
         ObjType::Enum if is_str_instance(key) => {
-            let value = resolved(key);
+            let value = unwrap_enum(key);
             if object_type(value) == ObjType::Str {
                 return str_ref(value).unwrap_or_default().to_owned();
             }
@@ -874,7 +874,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
     fn as_object(&self) -> Option<Self::Object> {
         match object_type(*self) {
             ObjType::Dict => Some(unsafe { self.cast_unchecked::<PyDict>() }),
-            ObjType::Enum => resolved(*self).as_object(),
+            ObjType::Enum => unwrap_enum(*self).as_object(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -887,7 +887,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
         match object_type(*self) {
             ObjType::List => Some(PyArray::new(*self, false)),
             ObjType::Tuple => Some(PyArray::new(*self, true)),
-            ObjType::Enum => resolved(*self).as_array(),
+            ObjType::Enum => unwrap_enum(*self).as_array(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -899,7 +899,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
     fn as_string(&self) -> Option<Cow<'py, str>> {
         match object_type(*self) {
             ObjType::Str => str_ref(*self).map(Cow::Borrowed),
-            ObjType::Enum => resolved(*self).as_string(),
+            ObjType::Enum => unwrap_enum(*self).as_string(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -919,7 +919,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
             ObjType::Decimal => number_of(*self)
                 .is_some()
                 .then_some(PyNumber { node: *self, kind }),
-            ObjType::Enum => resolved(*self).as_number(),
+            ObjType::Enum => unwrap_enum(*self).as_number(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -942,7 +942,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
         }
         match object_type(*self) {
             ObjType::Decimal => number_of(*self).is_some(),
-            ObjType::Enum => resolved(*self).is_number(),
+            ObjType::Enum => unwrap_enum(*self).is_number(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 false
@@ -954,7 +954,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
     fn as_boolean(&self) -> Option<bool> {
         match object_type(*self) {
             ObjType::Bool => Some(self.as_ptr() == types(self.py()).true_),
-            ObjType::Enum => resolved(*self).as_boolean(),
+            ObjType::Enum => unwrap_enum(*self).as_boolean(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -968,7 +968,7 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
             return true;
         }
         match object_type(*self) {
-            ObjType::Enum => resolved(*self).is_null(),
+            ObjType::Enum => unwrap_enum(*self).is_null(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 false
@@ -989,14 +989,14 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
                 record_unsupported(*self);
                 JsonType::Object
             }
-            ObjType::Enum => resolved(*self).json_type(),
+            ObjType::Enum => unwrap_enum(*self).json_type(),
         }
     }
 
     fn string_length(&self) -> Option<u64> {
         match object_type(*self) {
             ObjType::Str => Some(unsafe { ffi::PyUnicode_GetLength(self.as_ptr()) }.max(0) as u64),
-            ObjType::Enum => resolved(*self).string_length(),
+            ObjType::Enum => unwrap_enum(*self).string_length(),
             ObjType::Unknown => {
                 record_unsupported(*self);
                 None
@@ -1296,8 +1296,8 @@ fn equal_typed(
     depth: u8,
 ) -> bool {
     match (left_type, right_type) {
-        (ObjType::Enum, _) => equal_nodes(resolved(left), right, depth),
-        (_, ObjType::Enum) => equal_nodes(left, resolved(right), depth),
+        (ObjType::Enum, _) => equal_nodes(unwrap_enum(left), right, depth),
+        (_, ObjType::Enum) => equal_nodes(left, unwrap_enum(right), depth),
         (ObjType::Unknown, _) => {
             record_unsupported(left);
             false
@@ -1374,7 +1374,7 @@ fn equal_typed(
 /// as `py_to_value` does.
 fn hash_node<H: Hasher>(node: PyNode<'_>, state: &mut H, depth: u8) -> ControlFlow<()> {
     match object_type(node) {
-        ObjType::Enum => return hash_node(resolved(node), state, depth),
+        ObjType::Enum => return hash_node(unwrap_enum(node), state, depth),
         ObjType::Unknown => record_unsupported(node),
         ObjType::Null => state.write_u32(3_221_225_473),
         ObjType::Bool => (node.as_ptr() == types(node.py()).true_).hash(state),

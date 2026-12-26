@@ -373,8 +373,8 @@ fn mutual_reference_cycle_over_an_empty_scalar_terminates() {
     assert!(validator.is_valid(Jsonb::root(&instance)));
 }
 
-// A key that is not UTF-8 decodes to the replacement character, which would fold distinct keys
-// together; equality reads the stored bytes instead.
+// A key that is not UTF-8 decodes to the replacement character, which would make distinct keys
+// equal; equality reads the stored bytes instead.
 #[test_case(&[0xff], &[0xff], false; "the same invalid key twice is a duplicate")]
 #[test_case(&[0xff], &[0xfe], true; "two different invalid keys are not")]
 #[test_case("\u{fffd}".as_bytes(), &[0xff], true; "a replacement character is not the byte it stands for")]

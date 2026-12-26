@@ -195,7 +195,7 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
     (0..edges.node_count())
         .filter(|&node| {
             let component = components.of[node] as usize;
-            references.referenced(node) && memoized[component] && leads[component]
+            references.is_referenced(node) && memoized[component] && leads[component]
         })
         .map(|node| MemoNode(merged_edges.original[node]))
         .collect()
@@ -249,16 +249,16 @@ pub struct MergedEdges {
     edges: EdgeList,
     /// The node each new number stands for.
     original: Vec<u32>,
-    /// What the edges tell about each node, by its number before folding.
-    nodes: Vec<FoldedNode>,
-    /// The target before folding of each edge.
-    written: Vec<u32>,
+    /// What the edges tell about each node, by its number before merging.
+    nodes: Vec<NodeSummary>,
+    /// The target before merging of each edge.
+    targets_before_merge: Vec<u32>,
     /// The keyword of each edge.
     keywords: Vec<Keyword>,
 }
 
 #[derive(Clone, Copy)]
-struct FoldedNode {
+struct NodeSummary {
     /// The target of the node's first edge.
     target: u32,
     edges: u32,
@@ -286,7 +286,7 @@ impl MergedEdges {
     #[must_use]
     pub fn new(node_count: usize, edges: &[AppliedEdge], repeated: RepeatedEdges) -> MergedEdges {
         let mut nodes = vec![
-            FoldedNode {
+            NodeSummary {
                 target: 0,
                 edges: 0,
                 renumbered: 0,
@@ -338,7 +338,7 @@ impl MergedEdges {
         let count = total as usize;
         let mut targets = vec![0u32; count];
         let mut kinds = vec![0u8; count];
-        let mut written = vec![0u32; count];
+        let mut targets_before_merge = vec![0u32; count];
         let mut keywords = vec![Keyword::AllOf; count];
         for edge in edges {
             let from = nodes[edge.from.index()].renumbered;
@@ -357,7 +357,7 @@ impl MergedEdges {
             } else {
                 (to.renumbered, edge.kind.bits)
             };
-            written[index] = edge.to.0;
+            targets_before_merge[index] = edge.to.0;
             keywords[index] = edge.kind.keyword;
         }
         let mut merged_edges = MergedEdges {
@@ -368,7 +368,7 @@ impl MergedEdges {
             },
             original,
             nodes,
-            written,
+            targets_before_merge,
             keywords,
         };
         if repeated == RepeatedEdges::Merged {
@@ -377,7 +377,7 @@ impl MergedEdges {
         merged_edges
     }
 
-    /// Drops every edge that has the target before folding and the kind of an earlier edge of
+    /// Drops every edge that has the target before merging and the kind of an earlier edge of
     /// the same node. Edges with other kinds to the same subschema are separate paths.
     fn merge_repeated(&mut self) {
         let EdgeList {
@@ -385,10 +385,14 @@ impl MergedEdges {
             targets,
             kinds,
         } = &mut self.edges;
-        let (nodes, written, keywords) = (&mut self.nodes, &mut self.written, &mut self.keywords);
+        let (nodes, targets_before_merge, keywords) = (
+            &mut self.nodes,
+            &mut self.targets_before_merge,
+            &mut self.keywords,
+        );
         let count = starts.len() - 1;
         let repeated = (0..count).zip(1u32..).any(|(node, mark)| {
-            written[starts[node] as usize..starts[node + 1] as usize]
+            targets_before_merge[starts[node] as usize..starts[node + 1] as usize]
                 .iter()
                 .any(|&target| {
                     std::mem::replace(&mut nodes[target as usize].seen_from, mark) == mark
@@ -407,18 +411,21 @@ impl MergedEdges {
             let (start, end) = (starts[node] as usize, starts[node + 1] as usize);
             starts[node] = to_u32(kept);
             for read in start..end {
-                let (target, kind, keyword) = (written[read], kinds[read], keywords[read]);
+                let (target, kind, keyword) =
+                    (targets_before_merge[read], kinds[read], keywords[read]);
                 let seen = &mut nodes[target as usize].seen_from;
                 if *seen != mark {
                     *seen = mark;
                     first_kept[target as usize] = to_u32(kept);
                 } else if (first_kept[target as usize] as usize..kept).any(|index| {
-                    written[index] == target && kinds[index] == kind && keywords[index] == keyword
+                    targets_before_merge[index] == target
+                        && kinds[index] == kind
+                        && keywords[index] == keyword
                 }) {
                     continue;
                 }
                 targets[kept] = targets[read];
-                written[kept] = target;
+                targets_before_merge[kept] = target;
                 kinds[kept] = kind;
                 keywords[kept] = keyword;
                 kept += 1;
@@ -426,7 +433,7 @@ impl MergedEdges {
         }
         starts[count] = to_u32(kept);
         targets.truncate(kept);
-        written.truncate(kept);
+        targets_before_merge.truncate(kept);
         kinds.truncate(kept);
         keywords.truncate(kept);
     }
@@ -444,7 +451,7 @@ impl MergedEdges {
         }
     }
 
-    /// The target before folding of the edge of `node` at `position`.
+    /// The target before merging of the edge of `node` at `position`.
     ///
     /// # Panics
     ///
@@ -452,7 +459,7 @@ impl MergedEdges {
     #[must_use]
     pub fn target(&self, node: MemoNode, position: usize) -> MemoNode {
         let number = self.nodes[node.index()].renumbered as usize;
-        MemoNode(self.written[self.edges.starts[number] as usize + position])
+        MemoNode(self.targets_before_merge[self.edges.starts[number] as usize + position])
     }
 
     /// The cycle of subschemas applying to one instance that each node is on, by
@@ -534,10 +541,10 @@ impl MergedEdges {
         cycles
     }
 
-    /// The target before folding of the edge at `position` of the node numbered `node`, which
+    /// The target before merging of the edge at `position` of the node numbered `node`, which
     /// tells the types it accepts.
-    fn written(&self, node: usize, position: usize) -> MemoNode {
-        MemoNode(self.written[self.edges.starts[node] as usize + position])
+    fn target_before_merge(&self, node: usize, position: usize) -> MemoNode {
+        MemoNode(self.targets_before_merge[self.edges.starts[node] as usize + position])
     }
 }
 
@@ -716,7 +723,7 @@ impl References {
         References { flags }
     }
 
-    fn referenced(&self, node: usize) -> bool {
+    fn is_referenced(&self, node: usize) -> bool {
         self.flags[node] & BY_REFERENCE != 0
     }
 }
@@ -824,7 +831,7 @@ fn reached_twice_on_one_instance(
         }
         // Two edges revisit a cycle on one instance only through a node both run on it
         let same_step = step_index(SAME);
-        let mut same = Twice::default();
+        let mut same = ReachedBits::default();
         for row in &rows[..targets.len()] {
             same.add(row[same_step] & suspect);
         }
@@ -879,7 +886,9 @@ fn reached_twice_on_one_instance(
                 FROM_OBJECT => JsonTypeSet::from(JsonType::Object),
                 FROM_ARRAY => JsonTypeSet::from(JsonType::Array),
                 FROM_ANY => JsonTypeSet::all(),
-                _ => with_integers(nodes.accepted_types(merged_edges.written(node, position))),
+                _ => with_integers(
+                    nodes.accepted_types(merged_edges.target_before_merge(node, position)),
+                ),
             };
             reaching += 1;
         }
@@ -903,7 +912,7 @@ fn reached_twice_on_one_instance(
             }
             let types = types_at[first]
                 .intersect(types_at[second])
-                .intersect(groups.shared(first, second).types());
+                .intersect(groups.shared_instances(first, second).types());
             if types.is_empty() {
                 continue;
             }
@@ -1016,12 +1025,12 @@ fn class(slot: u8) -> Class {
 
 /// Bits reached by at least one, and by at least two, of the reaches added.
 #[derive(Clone, Copy, Default)]
-struct Twice {
+struct ReachedBits {
     once: u64,
     twice: u64,
 }
 
-impl Twice {
+impl ReachedBits {
     fn add(&mut self, reach: u64) {
         self.twice |= self.once & reach;
         self.once |= reach;
@@ -1066,7 +1075,7 @@ impl Groups {
     }
 
     /// The instances on which the edges at `first` and `second` both run.
-    fn shared(&self, first: usize, second: usize) -> SharedInstances {
+    fn shared_instances(&self, first: usize, second: usize) -> SharedInstances {
         let group = self.group_at[first];
         if group == NO_GROUP || group != self.group_at[second] {
             return SharedInstances::All;
@@ -1087,10 +1096,10 @@ impl Groups {
 /// instance, both lead into. Exact for slots; instance types and property names are left to the
 /// pair check.
 fn suspects(kinds: &[u8], reach_at: &[u64], rows: &[Row], groups: &Groups) -> u64 {
-    let mut same = Twice::default();
+    let mut same = ReachedBits::default();
     let mut grouped = 0;
     let (mut property, mut items, mut others) = (0, 0, 0);
-    let (mut pattern, mut contains) = (Twice::default(), Twice::default());
+    let (mut pattern, mut contains) = (ReachedBits::default(), ReachedBits::default());
     for (position, (&kind, &reach)) in kinds.iter().zip(reach_at).enumerate() {
         match class(kind & SLOT) {
             Class::Same if groups.group_at[position] == NO_GROUP => same.add(reach),
@@ -1111,7 +1120,7 @@ fn suspects(kinds: &[u8], reach_at: &[u64], rows: &[Row], groups: &Groups) -> u6
         | same.twice
         | same.once & grouped;
     // Edges of different groups run together, edges of one group as its lists and `apart` say
-    let mut across = Twice::default();
+    let mut across = ReachedBits::default();
     for exclusive in &groups.edges {
         let mut all = 0;
         for &position in &exclusive.positions {
@@ -1119,7 +1128,7 @@ fn suspects(kinds: &[u8], reach_at: &[u64], rows: &[Row], groups: &Groups) -> u6
         }
         across.add(all);
         for list in &exclusive.lists {
-            let mut within = Twice::default();
+            let mut within = ReachedBits::default();
             for &position in list {
                 within.add(reach_at[position]);
             }
@@ -1127,7 +1136,7 @@ fn suspects(kinds: &[u8], reach_at: &[u64], rows: &[Row], groups: &Groups) -> u6
         }
         if exclusive.apart != SharedInstances::None {
             // Apart, edges run together only on what is not an object
-            let mut within = Twice::default();
+            let mut within = ReachedBits::default();
             for &position in &exclusive.positions {
                 let row = &rows[position];
                 within.add(if exclusive.apart == SharedInstances::All {
@@ -1500,7 +1509,9 @@ impl<'g> Reaches<'g> {
         for (node, own) in self.own_bits.iter_mut().enumerate() {
             let index = self.target_index[self.components.of[node] as usize];
             *own = match (index as usize).checked_sub(batch) {
-                Some(bit) if bit < 64 && index != u32::MAX && self.references.referenced(node) => {
+                Some(bit)
+                    if bit < 64 && index != u32::MAX && self.references.is_referenced(node) =>
+                {
                     1 << bit
                 }
                 _ => 0,
