@@ -1,10 +1,12 @@
 //! Why each branch of an `anyOf` or `oneOf` accepts no value beside the schema around it.
+use std::collections::BTreeMap;
+
 use ahash::{AHashMap, AHashSet};
 use serde_json::{Map, Value};
 
 use super::{
     address, algebra, drill, kept_parts_for, union_branches, CanonicalizationContext, Kept,
-    Operand, PartKind, RecordedCause, RecordedReason, Schema, SchemaKind,
+    NodeReading, Operand, PartKind, RecordedCause, RecordedReason, Schema, SchemaKind,
 };
 use crate::canonical::{context::Allowance, ref_merge::MergedDocument};
 
@@ -31,8 +33,8 @@ pub(super) fn written(map: &Map<String, Value>, kind: PartKind) -> &[Value] {
 pub(crate) struct Explainer<'p> {
     /// The schemas holding every node a cause may name.
     pub(crate) roots: &'p [&'p Value],
-    /// What each branch accepts, by its address.
-    pub(crate) accepted: &'p AHashMap<usize, Schema>,
+    /// What each branch accepts.
+    pub(crate) accepted: &'p AHashMap<NodeReading, Schema>,
     pub(crate) kept: Kept<'p>,
     pub(crate) ctx: &'p CanonicalizationContext,
     /// Resolves the branches where the reasons were found with every body known.
@@ -45,7 +47,7 @@ type Unions<'p> = AHashMap<usize, &'p Map<String, Value>>;
 fn branches_of<'p>(cause: &RecordedCause, unions: &Unions<'p>) -> &'p [Value] {
     cause.kind.map_or(&[], |kind| {
         unions
-            .get(&cause.node)
+            .get(&cause.node.node)
             .map_or(&[], |map| written(map, kind))
     })
 }
@@ -57,14 +59,18 @@ struct Explained {
 }
 
 impl<'p> Explainer<'p> {
-    /// Explain the unions named by `reasons`, given with the address of the node each is for.
+    /// Explain the unions named by `reasons`, given with the node each is for.
     pub(crate) fn explain<'r>(
         &self,
-        reasons: impl Iterator<Item = (usize, &'r mut RecordedReason)>,
+        reasons: impl Iterator<Item = (NodeReading, &'r mut RecordedReason)>,
     ) {
-        let mut unexplained: AHashMap<usize, &mut RecordedReason> = reasons
-            .filter(|(_, reason)| reason.causes().iter().any(RecordedCause::is_union))
-            .collect();
+        let mut unexplained: AHashMap<usize, BTreeMap<usize, &mut RecordedReason>> =
+            AHashMap::default();
+        for (NodeReading { node, scope }, reason) in reasons {
+            if reason.causes().iter().any(RecordedCause::is_union) {
+                unexplained.entry(node).or_default().insert(scope, reason);
+            }
+        }
         if unexplained.is_empty() {
             return;
         }
@@ -74,7 +80,12 @@ impl<'p> Explainer<'p> {
         let mut ordered = Vec::with_capacity(unexplained.len());
         let mut pending = self.roots.to_vec();
         while let Some(value) = pending.pop() {
-            ordered.extend(unexplained.remove(&address(value)));
+            ordered.extend(
+                unexplained
+                    .remove(&address(value))
+                    .into_iter()
+                    .flat_map(BTreeMap::into_values),
+            );
             match value {
                 Value::Object(map) => {
                     if map.contains_key("anyOf") || map.contains_key("oneOf") {
@@ -118,12 +129,17 @@ impl<'p> Explainer<'p> {
                 other.branches.clear();
             }
             let together = self.accepted_together(&others);
+            let scope = causes[index].node.scope;
             for branch in branches.iter().take(*left) {
-                if let Some(explained) = self.explain_branch(branch, &others, together.as_ref()) {
+                let reading = NodeReading {
+                    node: address(branch),
+                    scope,
+                };
+                if let Some(explained) = self.explain_branch(reading, &others, together.as_ref()) {
                     inside.push((index, causes[index].branches.len(), explained.around));
                     causes[index]
                         .branches
-                        .push((address(branch), explained.reason));
+                        .push((reading.node, explained.reason));
                 }
             }
             *left -= branches.len().min(*left);
@@ -137,16 +153,16 @@ impl<'p> Explainer<'p> {
     /// that is not proven.
     fn explain_branch(
         &self,
-        branch: &Value,
+        branch: NodeReading,
         others: &[RecordedCause],
         together: Option<&Schema>,
     ) -> Option<Explained> {
-        let accepted = self.accepted.get(&address(branch))?;
+        let accepted = self.accepted.get(&branch)?;
         let accepted = self
             .resolved
             .and_then(|resolved| resolved.merge(accepted))
             .unwrap_or_else(|| accepted.clone());
-        let whole = RecordedCause::whole(address(branch), accepted.clone());
+        let whole = RecordedCause::whole(branch, accepted.clone());
         if matches!(accepted.kind(), SchemaKind::False) {
             return Some(Explained {
                 reason: RecordedReason::Empty(whole),

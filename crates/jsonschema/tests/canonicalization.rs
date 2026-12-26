@@ -1017,6 +1017,103 @@ fn every_pointer(document: &Value) -> Vec<String> {
     out
 }
 
+/// A document whose properties lead, in the order of `references`, to an item holding `value`: directly
+/// or through a resource that binds the `T` of the item to a schema of its own.
+fn reading_item(value: &Value, references: &[&str]) -> Value {
+    let mut document = json!({
+        "$id": "https://example.com/root",
+        "$defs": {
+            "Item": {
+                "$id": "https://example.com/item",
+                "$defs": {"T": {"$dynamicAnchor": "T"}},
+                "properties": {"value": value}
+            },
+            "Strings": {
+                "$id": "https://example.com/strings",
+                "$defs": {"T": {"$dynamicAnchor": "T", "type": "string"}},
+                "$ref": "item"
+            },
+            "Booleans": {
+                "$id": "https://example.com/booleans",
+                "$defs": {"T": {"$dynamicAnchor": "T", "type": "boolean"}},
+                "$ref": "item"
+            },
+            "Nothing": {
+                "$id": "https://example.com/nothing",
+                "$defs": {"T": {"$dynamicAnchor": "T", "not": {}}},
+                "$ref": "item"
+            },
+            "Integers": {
+                "$id": "https://example.com/integers",
+                "$defs": {"T": {
+                    "$dynamicAnchor": "T",
+                    "type": "integer",
+                    "dependencies": {},
+                    "unevaluatedProperties": false
+                }},
+                "$ref": "item"
+            },
+            "Conflict": {
+                "$id": "https://example.com/conflict",
+                "$defs": {
+                    "S": {"type": "string"},
+                    "T": {
+                        "$dynamicAnchor": "T",
+                        "allOf": [{"$ref": "#/$defs/S"}, {"type": "integer"}]
+                    }
+                },
+                "$ref": "item"
+            }
+        },
+        "properties": references_in_order(references)
+    });
+    document["$defs"]
+        .as_object_mut()
+        .expect("definitions are an object")
+        .retain(|name, _| name == "Item" || references.contains(&name.to_lowercase().as_str()));
+    document
+}
+
+/// The same for a tree whose `child` is the tree again, or a schema extending it that accepts
+/// nothing.
+fn reading_tree(references: &[&str]) -> Value {
+    json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$id": "https://example.com/root",
+        "$defs": {
+            "Tree": {
+                "$id": "https://example.com/tree",
+                "$recursiveAnchor": true,
+                "properties": {"child": {"$recursiveRef": "#"}}
+            },
+            "Never": {
+                "$id": "https://example.com/never",
+                "$recursiveAnchor": true,
+                "$ref": "tree",
+                "type": "string",
+                "minLength": 2,
+                "maxLength": 1
+            }
+        },
+        "properties": references_in_order(references)
+    })
+}
+
+fn references_in_order(references: &[&str]) -> Value {
+    references
+        .iter()
+        .enumerate()
+        .map(|(index, reference)| (index.to_string(), json!({"$ref": reference})))
+        .collect()
+}
+
+fn never_conflict() -> UnsatisfiableReason {
+    UnsatisfiableReason::Conflict(vec![
+        cause("/$defs/Never", &["type"]),
+        cause("/$defs/Never", &["minLength", "maxLength"]),
+    ])
+}
+
 fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     Cause {
         pointer: pointer.to_string(),
@@ -1986,6 +2083,313 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     &[("/properties/a", UnsatisfiableReason::Literal)];
     "references leading nowhere in keywords that change nothing"
 )]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["item", "strings"]),
+    &[];
+    "a dynamic reference accepting values in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["strings", "item"]),
+    &[];
+    "a dynamic reference accepting values in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["strings"]),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Strings/$defs/T", &["type"]),
+            cause("/$defs/Item/properties/value", &["type"]),
+        ])),
+    ];
+    "a dynamic reference accepting nothing in its only dynamic scope"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["strings", "booleans"]),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Booleans/$defs/T", &["type"]),
+            cause("/$defs/Item/properties/value", &["type"]),
+        ])),
+    ];
+    "a dynamic reference accepting nothing in two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["booleans", "strings"]),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Booleans/$defs/T", &["type"]),
+            cause("/$defs/Item/properties/value", &["type"]),
+        ])),
+    ];
+    "a dynamic reference accepting nothing in two dynamic scopes read in the other order"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T"}), &["item", "nothing"]),
+    &[("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"])))];
+    "a dynamic reference to false in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T"}), &["nothing", "item"]),
+    &[("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"])))];
+    "a dynamic reference to false in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T"}), &["nothing", "conflict"]),
+    &[
+        ("/$defs/Conflict/$defs/T", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Conflict/$defs/S", &["type"]),
+            cause("/$defs/Conflict/$defs/T/allOf/1", &["type"]),
+        ])),
+        (
+            "/$defs/Item/properties/value",
+            UnsatisfiableReason::Empty(cause("/$defs/Item/properties/value", &["$dynamicRef"])),
+        ),
+        ("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"]))),
+    ];
+    "a dynamic reference to false and to a schema empty only once its references resolve"
+)]
+#[test_case(
+    &reading_item(&json!({"not": {"$dynamicRef": "#T"}}), &["item", "nothing"]),
+    &[("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"])))];
+    "a negated dynamic reference to false in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"not": {"$dynamicRef": "#T"}}), &["nothing", "item"]),
+    &[("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"])))];
+    "a negated dynamic reference to false in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(
+        &json!({"unevaluatedProperties": {"type": "string"}, "properties": {
+            "inner": {"$dynamicRef": "#T", "type": "integer"}
+        }}),
+        &["item", "strings"]
+    ),
+    &[];
+    "a property beside unevaluatedProperties accepting values in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(
+        &json!({"unevaluatedProperties": {"type": "string"}, "properties": {
+            "inner": {"$dynamicRef": "#T", "type": "integer"}
+        }}),
+        &["strings", "item"]
+    ),
+    &[];
+    "a property beside unevaluatedProperties accepting values in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(
+        &json!({"unevaluatedProperties": {"type": "string"}, "properties": {
+            "inner": {"$dynamicRef": "#T", "type": "integer"}
+        }}),
+        &["strings"]
+    ),
+    &[
+        ("/$defs/Item/properties/value/properties/inner", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Strings/$defs/T", &["type"]),
+            cause("/$defs/Item/properties/value/properties/inner", &["type"]),
+        ])),
+    ];
+    "a property beside unevaluatedProperties accepting nothing in its only dynamic scope"
+)]
+#[test_case(
+    &reading_tree(&["tree", "never"]),
+    &[
+        ("/$defs/Never", never_conflict()),
+        ("/properties/1", UnsatisfiableReason::Empty(cause("/properties/1", &["$ref"]))),
+    ];
+    "a recursive reference accepting values in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_tree(&["never", "tree"]),
+    &[
+        ("/$defs/Never", never_conflict()),
+        ("/properties/0", UnsatisfiableReason::Empty(cause("/properties/0", &["$ref"]))),
+    ];
+    "a recursive reference accepting values in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_tree(&["never"]),
+    &[
+        ("/$defs/Never", never_conflict()),
+        (
+            "/$defs/Tree/properties/child",
+            UnsatisfiableReason::Empty(cause("/$defs/Tree/properties/child", &["$recursiveRef"])),
+        ),
+        ("/properties/0", UnsatisfiableReason::Empty(cause("/properties/0", &["$ref"]))),
+    ];
+    "a recursive reference accepting nothing in its only dynamic scope"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["item", "nothing"]),
+    &[
+        ("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"]))),
+    ];
+    "a dynamic reference beside a type, to a schema accepting nothing in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["nothing", "item"]),
+    &[
+        ("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"]))),
+    ];
+    "a dynamic reference beside a type, to a schema accepting nothing in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["booleans", "nothing"]),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Empty(cause("/$defs/Item/properties/value", &["$dynamicRef"]))),
+        ("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"]))),
+    ];
+    "a dynamic reference conflicting with a type in one dynamic scope and accepting nothing in the one read last"
+)]
+#[test_case(
+    &reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["nothing", "booleans"]),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Empty(cause("/$defs/Item/properties/value", &["$dynamicRef"]))),
+        ("/$defs/Nothing/$defs/T", UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"]))),
+    ];
+    "a dynamic reference conflicting with a type in one dynamic scope and accepting nothing in the one read first"
+)]
+#[test_case(
+    &reading_item(
+        &json!({
+            "$defs": {"Pair": {"$dynamicRef": "#T", "maximum": 3}},
+            "allOf": [{"$ref": "#/properties/value/$defs/Pair"}, {"type": "integer", "minimum": 5}]
+        }),
+        &["strings", "item"]
+    ),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Item/properties/value/$defs/Pair", &["$dynamicRef"]),
+            cause("/$defs/Item/properties/value/allOf/1", &["type"]),
+        ])),
+    ];
+    "parts of a referenced schema that conflict in the dynamic scope read first"
+)]
+#[test_case(
+    &reading_item(
+        &json!({
+            "$defs": {"Pair": {"$dynamicRef": "#T", "maximum": 3}},
+            "allOf": [{"$ref": "#/properties/value/$defs/Pair"}, {"type": "integer", "minimum": 5}]
+        }),
+        &["item", "strings"]
+    ),
+    &[
+        ("/$defs/Item/properties/value", UnsatisfiableReason::Conflict(vec![
+            cause("/$defs/Item/properties/value/$defs/Pair", &["$dynamicRef"]),
+            cause("/$defs/Item/properties/value/allOf/1", &["type"]),
+        ])),
+    ];
+    "parts of a referenced schema that conflict in the dynamic scope read last"
+)]
+#[test_case(
+    &reading_item(
+        &json!({"properties": {
+            "read": {"$dynamicRef": "#T"},
+            "changes nothing": {
+                "additionalProperties": true,
+                "unevaluatedProperties": {
+                    "allOf": [
+                        {"$dynamicRef": "#T"},
+                        {
+                            "type": "object",
+                            "patternProperties": {"^a": {"type": "string"}},
+                            "additionalProperties": {"type": "integer"}
+                        },
+                        {
+                            "type": "object",
+                            "patternProperties": {"^b": {"type": "string"}},
+                            "additionalProperties": {"type": "integer"}
+                        }
+                    ],
+                    "properties": {"x": {"$dynamicRef": "#T"}}
+                }
+            }
+        }}),
+        &["item", "nothing"]
+    ),
+    &[
+        (
+            "/$defs/Nothing/$defs/T",
+            UnsatisfiableReason::Empty(cause("/$defs/Nothing/$defs/T", &["not"])),
+        ),
+    ];
+    "an unevaluatedProperties that changes nothing without an exact form in one of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(
+        &json!({
+            "$defs": {"P": {"$dynamicRef": "#T", "type": "integer"}},
+            "additionalProperties": true,
+            "unevaluatedProperties": {
+                "allOf": [{"$dynamicRef": "#T"}],
+                "properties": {
+                    "x": {"$ref": "#/properties/value/$defs/P"},
+                    "y": {"$dynamicRef": "#T", "type": "integer"}
+                }
+            }
+        }),
+        &["integers", "strings"]
+    ),
+    &[("/$defs/Integers/$defs/T/unevaluatedProperties", UnsatisfiableReason::Literal)];
+    "an unevaluatedProperties that changes nothing without a form in one of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(
+        &json!({
+            "$id": "https://example.com/inner",
+            "$defs": {"T": {"$dynamicAnchor": "T", "type": "string"}},
+            "properties": {"x": {"$dynamicRef": "#T", "type": "integer"}}
+        }),
+        &["item", "inner"]
+    ),
+    &[];
+    "a resource inside another accepting nothing in the dynamic scope read last"
+)]
+#[test_case(
+    &reading_item(
+        &json!({
+            "$id": "https://example.com/inner",
+            "$defs": {"T": {"$dynamicAnchor": "T", "type": "string"}},
+            "properties": {"x": {"$dynamicRef": "#T", "type": "integer"}}
+        }),
+        &["inner", "item"]
+    ),
+    &[];
+    "a resource inside another accepting nothing in the dynamic scope read first"
+)]
+#[test_case(
+    &json!({"properties": {
+        "a": {"$ref": "#/properties/b/unevaluatedProperties/properties/x"},
+        "b": {
+            "additionalProperties": true,
+            "unevaluatedProperties": {
+                "allOf": [
+                    {
+                        "type": "object",
+                        "patternProperties": {"^a": {"type": "string"}},
+                        "additionalProperties": {"type": "integer"}
+                    },
+                    {
+                        "type": "object",
+                        "patternProperties": {"^b": {"type": "string"}},
+                        "additionalProperties": {"type": "integer"}
+                    }
+                ],
+                "properties": {"x": {"allOf": [{"type": "string"}, {"type": "integer"}]}}
+            }
+        }
+    }}),
+    &[
+        ("/properties/a", UnsatisfiableReason::Empty(cause("/properties/a", &["$ref"]))),
+        ("/properties/b/unevaluatedProperties/properties/x", UnsatisfiableReason::Conflict(vec![
+            cause("/properties/b/unevaluatedProperties/properties/x/allOf/0", &["type"]),
+            cause("/properties/b/unevaluatedProperties/properties/x/allOf/1", &["type"]),
+        ])),
+    ];
+    "a referenced subschema of an unevaluatedProperties that changes nothing and has no exact form"
+)]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
     let expected: BTreeMap<String, UnsatisfiableReason> = expected
@@ -2247,6 +2651,64 @@ fn conflict(causes: &[Cause]) -> UnsatisfiableReason {
     ];
     "in a schema under an unknown keyword"
 )]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "anyOf": [{"$dynamicRef": "#T"}, {"type": "null"}]}), &["strings", "booleans"]),
+    "/$defs/Item/properties/value",
+    &[
+        ("/$defs/Item/properties/value/anyOf/0", conflict(&[cause("/$defs/Item/properties/value", &["type"]), cause("/$defs/Booleans/$defs/T", &["type"])])),
+        ("/$defs/Item/properties/value/anyOf/1", conflict(&[cause("/$defs/Item/properties/value", &["type"]), cause("/$defs/Item/properties/value/anyOf/1", &["type"])])),
+    ];
+    "an anyOf whose branch fails for another reason in the dynamic scope read last"
+)]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "anyOf": [{"$dynamicRef": "#T"}, {"type": "null"}]}), &["booleans", "strings"]),
+    "/$defs/Item/properties/value",
+    &[
+        ("/$defs/Item/properties/value/anyOf/0", conflict(&[cause("/$defs/Item/properties/value", &["type"]), cause("/$defs/Booleans/$defs/T", &["type"])])),
+        ("/$defs/Item/properties/value/anyOf/1", conflict(&[cause("/$defs/Item/properties/value", &["type"]), cause("/$defs/Item/properties/value/anyOf/1", &["type"])])),
+    ];
+    "an anyOf whose branch fails for another reason in the dynamic scope read first"
+)]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "oneOf": [
+        {"$dynamicRef": "#T", "type": "integer"},
+        {"type": "integer"},
+        {"type": ["integer", "null"]}
+    ]}), &["strings"]),
+    "/$defs/Item/properties/value",
+    &[("/$defs/Item/properties/value/oneOf/0", UnsatisfiableReason::Empty(cause("/$defs/Item/properties/value/oneOf/0", &[])))];
+    "a oneOf branch accepting nothing in its only dynamic scope"
+)]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "oneOf": [
+        {"$dynamicRef": "#T", "type": "integer"},
+        {"type": "integer"},
+        {"type": ["integer", "null"]}
+    ]}), &["item", "strings"]),
+    "/$defs/Item/properties/value",
+    &[];
+    "a oneOf branch accepting values in the first of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "oneOf": [
+        {"$dynamicRef": "#T", "type": "integer"},
+        {"type": "integer"},
+        {"type": ["integer", "null"]}
+    ]}), &["strings", "item"]),
+    "/$defs/Item/properties/value",
+    &[];
+    "a oneOf branch accepting values in the second of two dynamic scopes"
+)]
+#[test_case(
+    &reading_item(&json!({"type": "integer", "oneOf": [
+        {"$dynamicRef": "#T", "type": "integer"},
+        {"type": "integer"},
+        {"type": ["integer", "null"]}
+    ]}), &["strings", "booleans"]),
+    "/$defs/Item/properties/value",
+    &[("/$defs/Item/properties/value/oneOf/0", UnsatisfiableReason::Empty(cause("/$defs/Item/properties/value/oneOf/0", &[])))];
+    "a oneOf branch accepting nothing in two dynamic scopes"
+)]
 fn unsatisfiable_branches_names_why_each_branch_fails(
     document: &Value,
     pointer: &str,
@@ -2385,6 +2847,28 @@ fn openapi_with_schemas(schemas: &Value) -> Value {
         .expect("a map of Schema Objects")
         .extend(schemas.as_object().expect("a map").clone());
     document
+}
+
+/// Components reading the `value` of `Item`: `Item` itself, where `T` is `own`, and one named `name`
+/// that extends it, where `T` is `other`.
+fn components_reading_item(value: &Value, own: &Value, name: &str, other: &Value) -> Value {
+    let binding = |schema: &Value| {
+        let mut schema = schema.clone();
+        schema["$dynamicAnchor"] = json!("T");
+        json!({"T": schema})
+    };
+    openapi_with_schemas(&json!({
+        "Item": {
+            "$id": "https://example.com/item",
+            "$defs": binding(own),
+            "properties": {"value": value}
+        },
+        name: {
+            "$id": "https://example.com/extending",
+            "$defs": binding(other),
+            "$ref": "item"
+        }
+    }))
 }
 
 #[test_case(
@@ -2623,6 +3107,110 @@ fn openapi_with_schemas(schemas: &Value) -> Value {
     ];
     "a dynamic reference"
 )]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "First", &json!({})),
+    &[];
+    "a dynamic reference accepting values where a component read first extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({}), "First", &json!({"type": "string"})),
+    &[];
+    "a dynamic reference accepting nothing only where a component read first extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "First", &json!({"type": "boolean"})),
+    &[("/components/schemas/Item/properties/value", conflict(&[cause("/components/schemas/First/$defs/T", &["type"]), cause("/components/schemas/Item/properties/value", &["type"])]))];
+    "a dynamic reference accepting nothing in its component and in one read first"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "First", &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false})),
+    &[];
+    "a dynamic reference to a schema without a form where a component read first extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "Last", &json!({})),
+    &[];
+    "a dynamic reference accepting values where a component read last extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({}), "Last", &json!({"type": "string"})),
+    &[];
+    "a dynamic reference accepting nothing only where a component read last extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "Last", &json!({"type": "boolean"})),
+    &[("/components/schemas/Item/properties/value", conflict(&[cause("/components/schemas/Item/$defs/T", &["type"]), cause("/components/schemas/Item/properties/value", &["type"])]))];
+    "a dynamic reference accepting nothing in its component and in one read last"
+)]
+#[test_case(
+    &components_reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &json!({"type": "string"}), "Last", &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false})),
+    &[];
+    "a dynamic reference to a schema without a form where a component read last extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"properties": {"a": {"$dynamicRef": "#T"}, "b": {"$dynamicRef": "#T", "type": "integer"}}}),
+        &json!({"type": "string"}),
+        "First",
+        &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false}),
+    ),
+    &[];
+    "a property accepting values where a component read first has no form because of the property before it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"properties": {"a": false, "b": {"$dynamicRef": "#T"}}}),
+        &json!({"type": "string"}),
+        "First",
+        &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false}),
+    ),
+    &[("/components/schemas/Item/properties/value/properties/a", UnsatisfiableReason::Literal)];
+    "a property accepting nothing where a component read first has no form because of the property after it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"properties": {"a": {"$dynamicRef": "#T"}, "b": {"$dynamicRef": "#T", "type": "integer"}}}),
+        &json!({"type": "string"}),
+        "Last",
+        &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false}),
+    ),
+    &[];
+    "a property accepting values where a component read last has no form because of the property before it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"properties": {"a": false, "b": {"$dynamicRef": "#T"}}}),
+        &json!({"type": "string"}),
+        "Last",
+        &json!({"type": "integer", "dependencies": {}, "unevaluatedProperties": false}),
+    ),
+    &[("/components/schemas/Item/properties/value/properties/a", UnsatisfiableReason::Literal)];
+    "a property accepting nothing where a component read last has no form because of the property after it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"unevaluatedProperties": {"type": "string"}, "properties": {
+            "inner": {"$dynamicRef": "#T", "type": "integer"}
+        }}),
+        &json!({"type": "string"}),
+        "First",
+        &json!({}),
+    ),
+    &[];
+    "a property beside unevaluatedProperties accepting values where a component read first extends the one holding it"
+)]
+#[test_case(
+    &components_reading_item(
+        &json!({"unevaluatedProperties": {"type": "string"}, "properties": {
+            "inner": {"$dynamicRef": "#T", "type": "integer"}
+        }}),
+        &json!({"type": "string"}),
+        "Last",
+        &json!({}),
+    ),
+    &[];
+    "a property beside unevaluatedProperties accepting values where a component read last extends the one holding it"
+)]
 #[test_case(&json!({"openapi": "3.1.0"}), &[]; "no schema objects")]
 fn prepared_openapi_document_names_why_schema_objects_accept_nothing(
     document: &Value,
@@ -2761,6 +3349,10 @@ fn prepared_openapi_document_leaves_out_the_schema_objects_that_fail(schema: &Va
     );
 }
 
+#[test_case(&reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["item", "strings"]); "a dynamic reference accepting values in the first of two dynamic scopes")]
+#[test_case(&reading_item(&json!({"$dynamicRef": "#T", "type": "integer"}), &["strings", "item"]); "a dynamic reference accepting values in the second of two dynamic scopes")]
+#[test_case(&reading_tree(&["tree", "never"]); "a recursive reference accepting values in the first of two dynamic scopes")]
+#[test_case(&reading_tree(&["never", "tree"]); "a recursive reference accepting values in the second of two dynamic scopes")]
 #[test_case(&json!({
     "$defs": {"dead": {"allOf": [{"type": "integer", "minimum": 5}, {"maximum": 3}]}},
     "type": "object",

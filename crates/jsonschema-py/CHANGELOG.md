@@ -176,6 +176,7 @@
 
 - Leaving out subschemas that accept no value in schemas with `unevaluatedProperties`, `unevaluatedItems`, several `if`/`then` branches on one property or keywords beside a `$ref`.
 - Leaving out subschemas that accept no value because of what their `$ref` leads to, when the document has a recursive definition or accepts the same values with those subschemas removed.
+- Listing subschemas that accept values, when a `$dynamicRef` or `$recursiveRef` leads to different schemas depending on the references followed to reach it.
 - Naming wrong or too few keywords in the reasons for schemas with `unevaluatedProperties`, `unevaluatedItems` or several `if`/`then` branches on one property.
 - Naming keywords in the reasons that the draft ignores.
 
