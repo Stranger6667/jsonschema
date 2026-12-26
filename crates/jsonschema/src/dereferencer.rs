@@ -16,14 +16,18 @@ fn dereference_from_registry(
     schema: &Value,
     draft: Draft,
     registry: &referencing::Registry<'_>,
+    given_registry: Option<&referencing::Registry<'_>>,
     base_uri: &Uri<String>,
 ) -> Result<Value, referencing::Error> {
     let draft = compiler::settled_draft(draft, registry, base_uri)?;
     let mut separate = AHashSet::default();
+    let mut kept = AHashSet::default();
+    let mut keeps_overridden = true;
     loop {
         let output = registry.resolver(base_uri.clone());
         let resolver = output.in_subresource(draft.create_resource_ref(schema))?;
         let mut dereferencer = Dereferencer {
+            kept,
             separate,
             ..Dereferencer::default()
         };
@@ -37,11 +41,25 @@ fn dereference_from_registry(
         let output = dereferencer.run(root)?;
         // Which references stay is known only at the end
         let repeated = dereferencer.take_repeated();
-        if repeated.is_empty() {
+        let more = if keeps_overridden {
+            dereferencer.schemas_to_keep(registry, given_registry)?
+        } else {
+            Some(AHashSet::default())
+        };
+        let Some(more) = more else {
+            // Without the kept schemas, the output may not need what they refer to
+            keeps_overridden = false;
+            kept = AHashSet::default();
+            separate = AHashSet::default();
+            continue;
+        };
+        if repeated.is_empty() && more.is_empty() {
             return dereferencer.write(output);
         }
         separate = dereferencer.separate;
         separate.extend(repeated);
+        kept = dereferencer.kept;
+        kept.extend(more);
     }
 }
 
@@ -61,10 +79,10 @@ pub(crate) fn dereference_with_options<F: Json>(
             .skip_ignored_conditionals()
             .prepare()?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
-        return dereference_from_registry(schema, draft, &registry, &base_uri);
+        return dereference_from_registry(schema, draft, &registry, config.registry, &base_uri);
     }
     let (registry, base_uri) = compiler::build_registry(config, draft, resource)?;
-    dereference_from_registry(schema, draft, &registry, &base_uri)
+    dereference_from_registry(schema, draft, &registry, None, &base_uri)
 }
 
 #[cfg(feature = "resolve-async")]
@@ -85,10 +103,10 @@ pub(crate) async fn dereference_with_options_async<F: Json>(
             .async_prepare()
             .await?;
         let base_uri = compiler::normalize_base_uri(&registry, &base_uri);
-        return dereference_from_registry(schema, draft, &registry, &base_uri);
+        return dereference_from_registry(schema, draft, &registry, config.registry, &base_uri);
     }
     let (registry, base_uri) = compiler::build_registry_async(config, draft, resource).await?;
-    dereference_from_registry(schema, draft, &registry, &base_uri)
+    dereference_from_registry(schema, draft, &registry, None, &base_uri)
 }
 
 // Most real schemas stay far below; an output of this size can take over a gigabyte
@@ -196,12 +214,7 @@ struct Reference<'a> {
 /// A `$dynamicRef` or `$recursiveRef`.
 enum DynamicReference<'a> {
     /// Leads to the same target where the output goes, so it stays as written.
-    Stays {
-        uri: &'a str,
-        target: ResourceRef<'a>,
-        /// Has the base URI inside the target.
-        resolver: usize,
-    },
+    Stays(RemainingReference<'a>),
     Moves(Box<Reference<'a>>),
 }
 
@@ -225,11 +238,15 @@ impl<'a> DynamicReference<'a> {
         let (target, inner_resolver, inner_draft) = lookup(resolver).ok()?.into_inner();
         let is_target = |found: Resolved<'_>| ptr::eq(found.contents(), target);
         if lookup(&resolvers[place.output]).is_ok_and(is_target) {
-            return Some(DynamicReference::Stays {
-                uri,
-                target: inner_draft.create_resource_ref(target),
-                resolver: resolvers.add(inner_resolver),
-            });
+            return Some(DynamicReference::Stays(RemainingReference {
+                uri: Cow::Borrowed(uri),
+                resolver: resolver.clone(),
+                target: WrittenSchema {
+                    value: target,
+                    draft: inner_draft,
+                    resolver: inner_resolver,
+                },
+            }));
         }
         let (base_uri, uri) = if resolver.lookup(uri).is_ok_and(is_target) {
             (resolver.base_uri(), Cow::Borrowed(uri))
@@ -550,6 +567,7 @@ struct Target<'a> {
     outermost: usize,
     /// The number of [`Resolvers`] in use around it.
     resolvers: usize,
+    outer_resolvers: usize,
 }
 
 /// A schema or target that waits until the value inside it is dereferenced.
@@ -593,6 +611,155 @@ struct Shared<'a> {
     values: usize,
 }
 
+/// A schema as it is written.
+#[derive(Clone)]
+struct WrittenSchema<'a> {
+    value: &'a Value,
+    draft: Draft,
+    /// Has the base URI inside `value`.
+    resolver: Resolver<'a>,
+}
+
+impl<'a> WrittenSchema<'a> {
+    fn subschemas(&self) -> impl Iterator<Item = Self> + '_ {
+        self.draft.subresources_of(self.value).filter_map(|value| {
+            let draft = self.resolver.detect_draft(self.draft, value);
+            let resource = draft.create_resource_ref(value);
+            Some(WrittenSchema {
+                value,
+                draft,
+                resolver: self.resolver.in_subresource(resource).ok()?,
+            })
+        })
+    }
+
+    fn reference(&self) -> Option<RemainingReference<'a>> {
+        let uri = self.value.get("$ref")?.as_str()?;
+        // Building the schema reports one that does not resolve
+        let (value, resolver, draft) = self.resolver.lookup(uri).ok()?.into_inner();
+        Some(RemainingReference {
+            uri: Cow::Borrowed(uri),
+            resolver: self.resolver.clone(),
+            target: WrittenSchema {
+                value,
+                draft,
+                resolver,
+            },
+        })
+    }
+}
+
+/// Where a reference that stays is. A schema can have one in two keywords, and a dynamic one leads to
+/// different targets in different copies.
+#[derive(PartialEq, Eq, Hash)]
+struct ReferencePlace {
+    schema: *const Value,
+    keyword: &'static str,
+    target: *const Value,
+}
+
+/// A reference that stays in the output.
+#[derive(Clone)]
+struct RemainingReference<'a> {
+    uri: Cow<'a, str>,
+    /// Has the base URI that `uri` resolves against.
+    resolver: Resolver<'a>,
+    target: WrittenSchema<'a>,
+}
+
+impl<'a> RemainingReference<'a> {
+    fn fragment(&self) -> &str {
+        self.uri
+            .split_once('#')
+            .map_or("", |(_, fragment)| fragment)
+    }
+
+    /// The resource that `uri` leads into.
+    fn resource(&self) -> Result<WrittenSchema<'a>, referencing::Error> {
+        let document = self.uri.split_once('#').map_or(&*self.uri, |(uri, _)| uri);
+        let document = if document.is_empty() { "#" } else { document };
+        let (value, resolver, draft) = self.resolver.lookup(document)?.into_inner();
+        Ok(WrittenSchema {
+            value,
+            draft,
+            resolver,
+        })
+    }
+
+    /// The URI that leads to copies of the target too. A JSON Pointer leads to the original.
+    fn uri_of_copies(&self) -> Option<String> {
+        let WrittenSchema {
+            value,
+            draft,
+            resolver,
+        } = &self.target;
+        match self.fragment() {
+            "" => Some(resolver.base_uri().to_string()),
+            fragment if fragment.starts_with('/') => None,
+            _ => identifier_uri(draft.create_resource_ref(value), resolver),
+        }
+    }
+}
+
+/// A schema whose `$ref` overrides the keywords beside it, so its dereferenced form lacks them.
+struct OverridingSchema<'a> {
+    schema: WrittenSchema<'a>,
+    /// The values of these keywords.
+    overridden: Vec<&'a Value>,
+}
+
+/// The values below overridden keywords, each with the index of the schema around those keywords,
+/// sorted.
+struct OverriddenValues(Vec<(*const Value, usize)>);
+
+impl OverriddenValues {
+    fn new(schemas: &[OverridingSchema<'_>]) -> Self {
+        let mut addresses = Vec::new();
+        for (index, schema) in schemas.iter().enumerate() {
+            let mut values = schema.overridden.clone();
+            while let Some(value) = values.pop() {
+                addresses.push((ptr::from_ref(value), index));
+                match value {
+                    Value::Object(object) => values.extend(object.values()),
+                    Value::Array(array) => values.extend(array),
+                    _ => {}
+                }
+            }
+        }
+        addresses.sort_unstable();
+        OverriddenValues(addresses)
+    }
+
+    /// The schemas whose `$ref` overrides `value`.
+    fn schemas_around(&self, value: &Value) -> impl Iterator<Item = usize> + '_ {
+        let value = ptr::from_ref(value);
+        let start = self.0.partition_point(|(address, _)| *address < value);
+        self.0[start..]
+            .iter()
+            .take_while(move |(address, _)| *address == value)
+            .map(|(_, index)| *index)
+    }
+}
+
+/// The references that stay in the output, with those in schemas as written.
+struct AllRemaining<'a> {
+    references: Vec<RemainingReference<'a>>,
+    /// The schemas whose references are in `references`.
+    written: AHashSet<*const Value>,
+}
+
+impl<'a> AllRemaining<'a> {
+    fn extend_from(&mut self, schema: &WrittenSchema<'a>) {
+        let mut schemas = vec![schema.clone()];
+        while let Some(schema) = schemas.pop() {
+            if self.written.insert(ptr::from_ref(schema.value)) {
+                self.references.extend(schema.reference());
+                schemas.extend(schema.subschemas());
+            }
+        }
+    }
+}
+
 /// Dereferences a schema with a stack on the heap, as references can nest schemas deeper than the
 /// call stack allows.
 #[derive(Default)]
@@ -619,12 +786,18 @@ struct Dereferencer<'a> {
     outermost: usize,
     /// The JSON values in the output.
     values: usize,
-    /// The addresses of the schemas in the root schema that the output has at the same place.
+    /// The number of [`Resolvers`] in use around the innermost target. A schema in it with a later
+    /// one is in a resource that is inlined with its identifier.
+    outer_resolvers: usize,
+    /// The schemas whose dereferenced form is where JSON Pointers to them lead.
     visited: Vec<*const Value>,
-    /// The URIs of the resources in the output.
-    resources: AHashSet<Arc<Uri<String>>>,
-    /// The targets of the references that stay, and the URIs that lead to their copies too.
-    remaining: AHashMap<*const Value, Option<String>>,
+    remaining: AHashMap<ReferencePlace, RemainingReference<'a>>,
+    overriding: Vec<OverridingSchema<'a>>,
+    /// The addresses of the schemas that stay as written, with the keywords that `$ref` overrides.
+    kept: AHashSet<*const Value>,
+    kept_schemas: Vec<WrittenSchema<'a>>,
+    /// The schemas in the output with an identifier.
+    identified: AHashSet<*const Value>,
     /// The URIs of the targets that annotations beside a reference are merged into.
     annotated: AHashSet<String>,
     /// The URIs of the targets that go under `allOf` beside annotations.
@@ -667,39 +840,25 @@ impl<'a> Dereferencer<'a> {
         Ok(())
     }
 
-    /// Records that the reference `uri` stays. `resolver` has the base URI inside its `target`.
-    fn add_remaining(&mut self, uri: &str, target: ResourceRef<'a>, resolver: usize) {
-        let target_uri = self
-            .remaining
-            .entry(ptr::from_ref(target.contents()))
-            .or_default();
-        // A JSON Pointer leads to the original, not to its copies
-        if target_uri.is_none() && !uri.contains("#/") {
-            *target_uri = identifier_uri(target, &self.resolvers[resolver]);
-        }
-    }
-
     /// The URIs in `annotated` that a reference may use, which repeats the annotations where it is.
     fn take_repeated(&mut self) -> AHashSet<String> {
         let mut annotated = mem::take(&mut self.annotated);
         if annotated.is_empty() {
             return annotated;
         }
-        self.visited.sort_unstable();
-        let resources: AHashSet<_> = self.resources.iter().map(|uri| uri.as_str()).collect();
-        let used: AHashSet<_> = self
-            .remaining
-            .values()
-            .flatten()
-            .map(String::as_str)
-            .collect();
+        let visited: AHashSet<_> = self.visited.iter().copied().collect();
         // A target outside the output has its references as written, and they can use any URI
-        let is_in_output = |(target, uri): (&*const Value, &Option<String>)| {
-            self.visited.binary_search(target).is_ok()
-                || uri.as_deref().is_some_and(|uri| resources.contains(uri))
+        let is_in_output = |reference: &RemainingReference<'_>| {
+            let target = ptr::from_ref(reference.target.value);
+            visited.contains(&target) || self.identified.contains(&target)
         };
-        if self.remaining.iter().all(is_in_output) {
-            annotated.retain(|uri| used.contains(uri.as_str()));
+        if self.remaining.values().all(is_in_output) {
+            let used: AHashSet<_> = self
+                .remaining
+                .values()
+                .filter_map(RemainingReference::uri_of_copies)
+                .collect();
+            annotated.retain(|uri| used.contains(uri));
         }
         annotated
     }
@@ -716,7 +875,7 @@ impl<'a> Dereferencer<'a> {
         match self.resolvers.descend(place.output, resource) {
             Ok(output) => {
                 if output != place.output {
-                    self.resources.insert(self.resolvers[output].base_uri());
+                    self.identified.insert(place.value);
                 }
                 place.output = output;
                 self.enter_schema(place)
@@ -755,29 +914,52 @@ impl<'a> Dereferencer<'a> {
         Ok(self.build(Built::Object(keywords)))
     }
 
+    /// Whether JSON Pointers to the value of `place` lead to its dereferenced form, which has
+    /// `base_uri` around it. They do not lead to an inlined copy.
+    fn is_original(&self, place: &Place<'a>, base_uri: &Uri<String>) -> bool {
+        place.output >= self.outer_resolvers
+            && *base_uri == *self.resolvers[place.resolver].base_uri()
+    }
+
     // Dereferences the value of `place`, whose own identifier its resolvers already follow
     fn enter_schema(&mut self, place: Place<'a>) -> Result<Step<'a>, referencing::Error> {
         let value = place.value;
-        if self.depth == 0 {
+        let address = ptr::from_ref(value);
+        let base_uri = self.resolvers[place.output].base_uri();
+        let is_original = self.is_original(&place, &base_uri);
+        if is_original && !place.is_ignored {
             self.visited.push(value);
         }
-        let Value::Object(object) = value else {
-            // Not a schema object, so it is copied as it is
-            self.count(count_values(value))?;
-            return Ok(Step::Finished(Output::Written(value)));
+        let is_kept = is_original && self.kept.contains(&address);
+        if is_kept {
+            self.kept_schemas.push(WrittenSchema {
+                value,
+                draft: place.draft,
+                resolver: self.resolvers[place.resolver].clone(),
+            });
+        }
+        let object = match value {
+            Value::Object(object) if !is_kept => object,
+            _ => {
+                self.count(count_values(value))?;
+                return Ok(Step::Finished(Output::Written(value)));
+            }
         };
         let mut dynamic = None;
         let mut static_reference = None;
         if !place.is_ignored {
-            if dynamic_keywords(place.draft)
-                .is_some_and(|keywords| object.contains_key(keywords.reference))
+            if let Some(keywords) = dynamic_keywords(place.draft)
+                .filter(|keywords| object.contains_key(keywords.reference))
             {
                 match DynamicReference::new(object, &place, &mut self.resolvers) {
-                    Some(DynamicReference::Stays {
-                        uri,
-                        target,
-                        resolver,
-                    }) => self.add_remaining(uri, target, resolver),
+                    Some(DynamicReference::Stays(reference)) => {
+                        let place = ReferencePlace {
+                            schema: address,
+                            keyword: keywords.reference,
+                            target: ptr::from_ref(reference.target.value),
+                        };
+                        self.remaining.entry(place).or_insert(reference);
+                    }
                     Some(DynamicReference::Moves(reference)) => dynamic = Some(reference),
                     None => {}
                 }
@@ -789,7 +971,6 @@ impl<'a> Dereferencer<'a> {
         // The original keeps its anchor. References and dynamic scopes that use it could lead to a
         // copy that has it too. Before 2019-09 the original in the same resource may be below a
         // keyword that `$ref` overrides, so the output may hold only copies of it.
-        let base_uri = self.resolvers[place.output].base_uri();
         let drops_anchor = self.reference_uri.as_ref() == Some(&base_uri)
             && (place.draft >= Draft::Draft201909
                 || base_uri != self.resolvers[place.resolver].base_uri());
@@ -911,8 +1092,21 @@ impl<'a> Dereferencer<'a> {
                 self.outermost = self.outermost.min(depth);
             }
             let uri = reference.uri_in(output)?;
-            let target = reference.draft.create_resource_ref(reference.target);
-            self.add_remaining(&reference.uri, target, reference.resolver);
+            self.remaining
+                .entry(ReferencePlace {
+                    schema: ptr::from_ref(schema.place.value),
+                    keyword: reference.keyword,
+                    target: address,
+                })
+                .or_insert_with(|| RemainingReference {
+                    uri: reference.uri.clone(),
+                    resolver: self.resolvers[schema.place.resolver].clone(),
+                    target: WrittenSchema {
+                        value: reference.target,
+                        draft: reference.draft,
+                        resolver: resolver.clone(),
+                    },
+                });
             return self.replace_reference(schema, &reference, Inlined::Circular(uri));
         }
         let reference_uri = output.base_uri();
@@ -936,6 +1130,7 @@ impl<'a> Dereferencer<'a> {
             resolver: reference.resolver,
             output: schema.place.output,
         };
+        let resolvers = self.resolvers.0.len();
         self.pending.push(Pending::Target(Target {
             schema,
             reference,
@@ -943,7 +1138,8 @@ impl<'a> Dereferencer<'a> {
             values: self.values,
             reference_uri: self.reference_uri.replace(reference_uri),
             outermost: mem::replace(&mut self.outermost, usize::MAX),
-            resolvers: self.resolvers.0.len(),
+            resolvers,
+            outer_resolvers: mem::replace(&mut self.outer_resolvers, resolvers),
         }));
         Ok(if needs_identifier {
             Step::EnterIdentified(place)
@@ -959,6 +1155,7 @@ impl<'a> Dereferencer<'a> {
     ) -> Result<Step<'a>, referencing::Error> {
         let address = ptr::from_ref(target.reference.target);
         self.depth -= 1;
+        self.outer_resolvers = target.outer_resolvers;
         self.targets
             .entry(address)
             .and_modify(|entered| entered.depth = None);
@@ -1006,6 +1203,9 @@ impl<'a> Dereferencer<'a> {
                     target = self.build(Built::Object(keywords));
                 }
             }
+        }
+        if schema.ignores_siblings() {
+            self.add_overriding(&schema, reference, target);
         }
         let inlined = Inlined::Target {
             schema: target,
@@ -1131,6 +1331,127 @@ impl<'a> Dereferencer<'a> {
             }
         }
         self.dereference_next(schema)
+    }
+
+    // `target` takes the place of `schema`
+    fn add_overriding(
+        &mut self,
+        schema: &Schema<'a>,
+        reference: &Reference<'a>,
+        target: Output<'a>,
+    ) {
+        let base_uri = self.resolvers[schema.place.output].base_uri();
+        if !self.is_original(&schema.place, &base_uri) {
+            return;
+        }
+        let is_object = self.is_object(target);
+        let overridden: Vec<_> = schema
+            .object
+            .iter()
+            .filter(|(keyword, _)| {
+                *keyword != "$ref" && !(is_object && schema.keeps_beside(reference, keyword))
+            })
+            .map(|(_, value)| value)
+            .collect();
+        if !overridden.is_empty() {
+            self.overriding.push(OverridingSchema {
+                schema: WrittenSchema {
+                    value: schema.place.value,
+                    draft: schema.place.draft,
+                    resolver: self.resolvers[schema.place.resolver].clone(),
+                },
+                overridden,
+            });
+        }
+    }
+
+    /// The schemas that need the keywords their `$ref` overrides, as references that stay in the
+    /// output lead below them. `None` if a kept schema refers by name to one that is not in the output.
+    fn schemas_to_keep(
+        &self,
+        registry: &referencing::Registry<'_>,
+        given_registry: Option<&referencing::Registry<'_>>,
+    ) -> Result<Option<AHashSet<*const Value>>, referencing::Error> {
+        let mut kept = AHashSet::new();
+        if self.overriding.is_empty() && self.kept.is_empty() {
+            return Ok(Some(kept));
+        }
+        let overridden = OverriddenValues::new(&self.overriding);
+        let visited: AHashSet<_> = self.visited.iter().copied().collect();
+        let mut remaining = AllRemaining {
+            references: self.remaining.values().cloned().collect(),
+            written: AHashSet::new(),
+        };
+        for schema in &self.kept_schemas {
+            remaining.extend_from(schema);
+        }
+        let mut names = Vec::new();
+        let mut documents = Vec::new();
+        let mut lacks_name = false;
+        loop {
+            let Some(reference) = remaining.references.pop() else {
+                // Building the output resolves its own references before those in documents
+                lacks_name |= !names.drain(..).all(|name| {
+                    visited.contains(&name)
+                        || self.identified.contains(&name)
+                        || remaining.written.contains(&name)
+                });
+                if documents.is_empty() {
+                    break;
+                }
+                for document in documents.drain(..) {
+                    remaining.extend_from(&document);
+                }
+                continue;
+            };
+            let target = &reference.target;
+            let resource = reference.resource()?;
+            // What the URI finds without its JSON Pointer
+            let is_pointer = reference.fragment().starts_with('/');
+            let named = if is_pointer {
+                resource.value
+            } else {
+                target.value
+            };
+            // Inlining keeps identifiers and anchors. With kept schemas, copies with an anchor may be
+            // missing
+            let has_copy = self.identified.contains(&ptr::from_ref(named))
+                || (self.kept.is_empty() && !ptr::eq(named, resource.value));
+            for index in overridden.schemas_around(target.value) {
+                let is_in_copy = has_copy
+                    && overridden
+                        .schemas_around(named)
+                        .any(|around| around == index);
+                if !is_in_copy {
+                    // The next run would find its other references too, but a chain of schemas would
+                    // take a run for each
+                    let schema = &self.overriding[index].schema;
+                    kept.insert(ptr::from_ref(schema.value));
+                    remaining.extend_from(schema);
+                }
+            }
+            // Documents have their own URI, and the given registry has all of its resources, so the
+            // output can refer to one that is not in it
+            let uri = resource.resolver.base_uri();
+            let is_document = !visited.contains(&ptr::from_ref(resource.value))
+                && (!registry.is_named_by_id(&uri)
+                    || given_registry.is_some_and(|given| given.contains_resource(uri.as_str())));
+            if !is_document {
+                names.push(ptr::from_ref(named));
+            }
+            if visited.contains(&ptr::from_ref(target.value)) {
+                // Its dereferenced form has its own remaining references
+                continue;
+            }
+            if is_document {
+                // All references in the document have to resolve
+                documents.extend([resource, target.clone()]);
+            } else if is_pointer {
+                // A name does not put its target in the output
+                remaining.extend_from(target);
+            }
+        }
+        Ok((self.kept.is_empty() || !kept.is_empty() || !lacks_name).then_some(kept))
     }
 
     // Adds `branch` to `allOf`, last, so that references to the other branches still find them
