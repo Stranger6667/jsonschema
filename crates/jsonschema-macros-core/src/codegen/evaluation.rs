@@ -1830,7 +1830,7 @@ impl Code<'_> {
                 };
                 if self.reporting {
                     return quote! {
-                        __units = __e.reported::<__J>(
+                        __units = __e.reported_leaf::<__J>(
                             __units,
                             #index,
                             &instance,
@@ -1850,7 +1850,7 @@ impl Code<'_> {
                 } else {
                     let check = format_ident!("__direct_{check}");
                     quote! {
-                        __units = __e.checked::<__J>(
+                        __units = __e.checked_leaf::<__J>(
                             __units,
                             #index,
                             #check,
@@ -2023,7 +2023,9 @@ impl Code<'_> {
                 let (names_init, child, annotations) = if *closed {
                     (
                         None,
-                        quote! { __e.rejected::<__J>(#subschema, &instance, __path, __position) },
+                        quote! {
+                            __e.false_schema_node::<__J>(#subschema, &instance, __path, __position)
+                        },
                         quote! { None },
                     )
                 } else {
@@ -2067,7 +2069,9 @@ impl Code<'_> {
                 let name = E::key_node_expr(quote! { __key });
                 let entry = &self.tree.schemas[*subschema];
                 let child = if *closed {
-                    quote! { __e.rejected::<__J>(#subschema, &instance, __path, __position) }
+                    quote! {
+                        __e.false_schema_node::<__J>(#subschema, &instance, __path, __position)
+                    }
                 } else if self.tree.units[entry.first..entry.first + entry.count]
                     .iter()
                     .all(|unit| matches!(unit, TreeUnit::Leaf(_)))
@@ -2219,7 +2223,9 @@ impl Code<'_> {
                     quote! { #items.enumerate().skip(#skip) }
                 };
                 let child = if *closed {
-                    quote! { __e.rejected::<__J>(#subschema, &instance, __path, __position) }
+                    quote! {
+                        __e.false_schema_node::<__J>(#subschema, &instance, __path, __position)
+                    }
                 } else {
                     self.child::<E>(*subschema)
                 };
@@ -2436,7 +2442,9 @@ impl Code<'_> {
                 };
                 let evaluate = Self::evaluate_fn(*subschema);
                 let child = if *closed {
-                    quote! { __e.rejected::<__J>(#subschema, &instance, __path, __position) }
+                    quote! {
+                        __e.false_schema_node::<__J>(#subschema, &instance, __path, __position)
+                    }
                 } else if *open {
                     self.child::<E>(*subschema)
                 } else {
@@ -2560,17 +2568,17 @@ impl Code<'_> {
                 let (on_holder, other_targets): (Vec<usize>, Vec<usize>) = self
                     .other_dynamic_targets(*target, anchor.as_deref(), *recursive)
                     .into_iter()
-                    .partition(|&landed| lands_on_holder(landed));
+                    .partition(|&schema| lands_on_holder(schema));
                 let anchor = anchor
                     .as_ref()
                     .map_or_else(|| quote! { None }, |anchor| quote! { Some(#anchor) });
-                let landed_nodes = other_targets.iter().map(|&landed| {
-                    let evaluate = Self::evaluate_fn(landed);
+                let other_target_nodes = other_targets.iter().map(|&schema| {
+                    let evaluate = Self::evaluate_fn(schema);
                     quote! {
-                        __e.landed::<__J>(
+                        __e.dynamic_reference_node::<__J>(
                             #index,
-                            #landed,
-                            __landing.pushed,
+                            #schema,
+                            __dynamic_target.pushed,
                             #evaluate,
                             instance,
                             __path,
@@ -2582,7 +2590,7 @@ impl Code<'_> {
                     __e.reference_node::<__J>(
                         #index,
                         #guard,
-                        __landing.pushed,
+                        __dynamic_target.pushed,
                         #evaluate,
                         instance,
                         __path,
@@ -2591,9 +2599,9 @@ impl Code<'_> {
                 };
                 if on_holder.is_empty() && !lands_on_holder(*target) {
                     return quote! {{
-                        let __landing = __e.resolve(#index, #anchor, #recursive);
-                        let __node = match __landing.schema {
-                            #(#other_targets => #landed_nodes,)*
+                        let __dynamic_target = __e.resolve(#index, #anchor, #recursive);
+                        let __node = match __dynamic_target.schema {
+                            #(#other_targets => #other_target_nodes,)*
                             _ => #static_node,
                         };
                         __units = __e.push(__units, __node);
@@ -2609,11 +2617,11 @@ impl Code<'_> {
                     }
                 });
                 quote! {{
-                    let __landing = __e.resolve(#index, #anchor, #recursive);
-                    match __landing.schema {
+                    let __dynamic_target = __e.resolve(#index, #anchor, #recursive);
+                    match __dynamic_target.schema {
                         #(
                             #other_targets => {
-                                let __node = #landed_nodes;
+                                let __node = #other_target_nodes;
                                 __units = __e.push(__units, __node);
                             }
                         )*
@@ -2635,7 +2643,7 @@ impl Code<'_> {
     ) -> BTreeSet<usize> {
         dynamic_targets(self.tree, anchor, recursive)
             .into_iter()
-            .filter(|&landed| landed != target)
+            .filter(|&schema| schema != target)
             .collect()
     }
 }
@@ -2674,8 +2682,8 @@ fn find_callable_schemas(tree: &Tree) -> Vec<bool> {
                 ..
             } => {
                 callable[*target] = true;
-                for landed in dynamic_targets(tree, anchor.as_deref(), *recursive) {
-                    callable[landed] = true;
+                for schema in dynamic_targets(tree, anchor.as_deref(), *recursive) {
+                    callable[schema] = true;
                 }
             }
             TreeUnit::Unevaluated {

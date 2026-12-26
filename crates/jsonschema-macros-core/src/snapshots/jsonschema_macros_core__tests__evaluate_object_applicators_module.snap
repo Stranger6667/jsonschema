@@ -395,7 +395,7 @@ mod __validator_impl {
                             let __child = {
                                 let mut __units = __eval::ChildList::default();
                                 __units = __e
-                                    .checked::<
+                                    .checked_leaf::<
                                         __J,
                                     >(
                                         __units,
@@ -465,7 +465,9 @@ mod __validator_impl {
                         let __path = &__member;
                         let __position = __e.position_below(__position, __path);
                         let __child = __e
-                            .rejected::<__J>(4usize, &instance, __path, __position);
+                            .false_schema_node::<
+                                __J,
+                            >(4usize, &instance, __path, __position);
                         __children = __e.push(__children, __child);
                     }
                     __units = __e
@@ -492,7 +494,7 @@ mod __validator_impl {
                         let __child = {
                             let mut __units = __eval::ChildList::default();
                             __units = __e
-                                .checked::<
+                                .checked_leaf::<
                                     __J,
                                 >(
                                     __units,

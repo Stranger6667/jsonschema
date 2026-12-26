@@ -516,7 +516,7 @@ mod __validator_impl {
                     let __child = {
                         let mut __units = __eval::ChildList::default();
                         __units = __e
-                            .checked::<
+                            .checked_leaf::<
                                 __J,
                             >(__units, 1usize, __direct_1, &instance, false, __position);
                         match instance {
@@ -542,7 +542,7 @@ mod __validator_impl {
                                         _ => {
                                             let mut __units = __eval::ChildList::default();
                                             __units = __e
-                                                .checked::<
+                                                .checked_leaf::<
                                                     __J,
                                                 >(
                                                     __units,
@@ -587,7 +587,7 @@ mod __validator_impl {
                     let __child = {
                         let mut __units = __eval::ChildList::default();
                         __units = __e
-                            .checked::<
+                            .checked_leaf::<
                                 __J,
                             >(__units, 4usize, __direct_1, &instance, false, __position);
                         match instance {
@@ -613,7 +613,7 @@ mod __validator_impl {
                                         _ => {
                                             let mut __units = __eval::ChildList::default();
                                             __units = __e
-                                                .checked::<
+                                                .checked_leaf::<
                                                     __J,
                                                 >(
                                                     __units,

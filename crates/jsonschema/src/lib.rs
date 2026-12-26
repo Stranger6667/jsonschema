@@ -5256,8 +5256,8 @@ pub mod __private {
                 !self.first_only() && reached_unfinished_match()
             }
 
-            /// Where the errors recorded next start, for one call of [`Self::reached`],
-            /// [`Self::inside`] or [`Self::within`].
+            /// Where the errors recorded next start, for one call of
+            /// [`Self::place_below_reference`], [`Self::nest_under`] or [`Self::locate_in`].
             #[inline]
             #[must_use]
             pub fn mark(&self) -> usize {
@@ -5296,7 +5296,7 @@ pub mod __private {
             /// through the reference at `site`: their evaluation paths move from `pointer` to
             /// `site`. With `base`, errors not yet located are placed in that resource, which
             /// starts `offset` bytes into their schema paths.
-            pub fn reached(
+            pub fn place_below_reference(
                 &mut self,
                 start: usize,
                 pointer: &str,
@@ -5325,14 +5325,14 @@ pub mod __private {
 
             /// The errors recorded since `start` come from the subschema in place at `site`, through
             /// the function that reports them relative to that subschema.
-            pub fn inside(&mut self, start: usize, site: &str) {
+            pub fn nest_under(&mut self, start: usize, site: &str) {
                 self.edit_since(start, |error| error.nest_under(site));
             }
 
             /// Places the errors recorded since `start` and not yet located in the resource at
             /// `base` (the default base for `None`), which starts `offset` bytes into their schema
             /// paths.
-            pub fn within(&mut self, start: usize, base: Option<&str>, offset: usize) {
+            pub fn locate_in(&mut self, start: usize, base: Option<&str>, offset: usize) {
                 if self.since(start).is_empty() && !self.keeps_sites() {
                     return;
                 }

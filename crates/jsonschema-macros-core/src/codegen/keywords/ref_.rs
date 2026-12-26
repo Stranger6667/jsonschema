@@ -485,7 +485,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
     let lookup = bound.lookup(&bound.is_valid_stack, &static_target);
     let fallback_is_valid = fallback.is_valid_token_stream();
     let site = ctx.schema_path_for_keyword(keyword);
-    let (landed_is_valid, landed_errors) = if caller.is_empty() {
+    let (dynamic_is_valid, dynamic_errors) = if caller.is_empty() {
         (
             quote! { target(instance) },
             quote! { target_errors(instance, __path, __errors, #site) },
@@ -514,7 +514,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
             }},
         )
     };
-    let guarded_is_valid = cycle_guarded_is_valid(&node_address, &landed_is_valid);
+    let guarded_is_valid = cycle_guarded_is_valid(&node_address, &dynamic_is_valid);
     let is_valid = quote! {
         {
             let __dynamic_target = #lookup;
@@ -534,7 +534,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
         ErrorsBlock::Expr(expr) => expr.clone(),
         ErrorsBlock::AlwaysValid => quote! {},
     };
-    let guarded_errors = cycle_guarded_errors(&node_address, &landed_errors);
+    let guarded_errors = cycle_guarded_errors(&node_address, &dynamic_errors);
     CompiledExpr::with_errors(
         is_valid,
         quote! {

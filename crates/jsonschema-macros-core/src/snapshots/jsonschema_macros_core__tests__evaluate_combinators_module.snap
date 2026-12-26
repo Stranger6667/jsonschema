@@ -442,7 +442,7 @@ mod __validator_impl {
                 let __child = {
                     let mut __units = __eval::ChildList::default();
                     __units = __e
-                        .checked::<
+                        .checked_leaf::<
                             __J,
                         >(__units, 0usize, __direct_0, &instance, false, __position);
                     __e.schema(1usize, Vec::new(), __units, __position)
@@ -470,7 +470,7 @@ mod __validator_impl {
                     let __child = {
                         let mut __units = __eval::ChildList::default();
                         __units = __e
-                            .checked::<
+                            .checked_leaf::<
                                 __J,
                             >(__units, 2usize, __direct_2, &instance, false, __position);
                         __e.schema(3usize, Vec::new(), __units, __position)
@@ -481,7 +481,7 @@ mod __validator_impl {
                     .unit(__units, 6usize, Vec::new(), None, __children, __position);
             }
             __units = __e
-                .checked::<
+                .checked_leaf::<
                     __J,
                 >(__units, 7usize, __direct_4, &instance, false, __position);
             let __passed = __valid_2(&instance);
@@ -506,7 +506,7 @@ mod __validator_impl {
                 let __child = {
                     let mut __units = __eval::ChildList::default();
                     __units = __e
-                        .checked::<
+                        .checked_leaf::<
                             __J,
                         >(__units, 4usize, __direct_3, &instance, false, __position);
                     __e.schema(5usize, Vec::new(), __units, __position)

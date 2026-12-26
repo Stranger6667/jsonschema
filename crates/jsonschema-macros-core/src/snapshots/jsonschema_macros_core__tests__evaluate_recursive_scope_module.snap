@@ -205,7 +205,7 @@ mod __validator_impl {
         __JSONSCHEMA_RECURSIVE_ITEM_EVAL_STACK.pop(1);
         __JSONSCHEMA_RECURSIVE_KEY_EVAL_STACK.pop(1);
         __JSONSCHEMA_RECURSIVE_STACK.pop(1);
-        __errors.reached(__start, "", None, 0usize, __site);
+        __errors.place_below_reference(__start, "", None, 0usize, __site);
         __stop
     }
     fn validate_ref_0_errors_body<'__i>(
@@ -725,15 +725,15 @@ mod __validator_impl {
                                         let __child = {
                                             let mut __units = __eval::ChildList::default();
                                             {
-                                                let __landing = __e.resolve(0usize, None, true);
-                                                let __node = match __landing.schema {
+                                                let __dynamic_target = __e.resolve(0usize, None, true);
+                                                let __node = match __dynamic_target.schema {
                                                     _ => {
                                                         __e.reference_node::<
                                                                 __J,
                                                             >(
                                                             0usize,
                                                             Some(__guard_0),
-                                                            __landing.pushed,
+                                                            __dynamic_target.pushed,
                                                             __evaluate_0,
                                                             instance,
                                                             __path,
@@ -762,7 +762,7 @@ mod __validator_impl {
                                     let __child = {
                                         let mut __units = __eval::ChildList::default();
                                         __units = __e
-                                            .checked::<
+                                            .checked_leaf::<
                                                 __J,
                                             >(
                                                 __units,
