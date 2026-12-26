@@ -59,21 +59,43 @@ jobs:
         run: python3 new/ecosystem/ecosystem.py fetch --corpus corpus
 
       - name: Build
+        id: build
         run: |
           mkdir bin
-          for side in old new; do
-            cargo build --release --manifest-path "$side/ecosystem/Cargo.toml"
-            cp target/release/canonical-ecosystem "bin/$side"
-          done
+          cargo build --release --manifest-path new/ecosystem/Cargo.toml
+          cp target/release/canonical-ecosystem bin/new
+          if cargo build --release --manifest-path old/ecosystem/Cargo.toml; then
+            cp target/release/canonical-ecosystem bin/old
+            echo "base=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::The base does not build, so there is nothing to compare the PR with."
+          fi
 
       - name: Canonicalize
+        if: steps.build.outputs.base == 'true'
         run: |
           for side in old new; do
             python3 new/ecosystem/ecosystem.py run --binary "bin/$side" --corpus corpus --output "$side.jsonl"
           done
 
+      - name: Report that the base does not build
+        if: steps.build.outputs.base != 'true'
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          mkdir report
+          {
+            echo "<!-- canonical-ecosystem -->"
+            echo "## \`canonical-ecosystem\` results"
+            echo
+            echo "The base does not build, so there is nothing to compare with."
+          } > report/comment.md
+          cat report/comment.md >> "$GITHUB_STEP_SUMMARY"
+          echo "${PR_NUMBER}" > report/pr-number
+
       - name: Report
         id: report
+        if: steps.build.outputs.base == 'true'
         env:
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
@@ -93,6 +115,7 @@ jobs:
 
       # Kept apart so the comment job downloads only the report.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.build.outputs.base == 'true'
         with:
           name: canonical-ecosystem-data
           path: |

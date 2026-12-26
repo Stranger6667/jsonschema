@@ -1054,7 +1054,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
 
     /// The number of the dynamic scope a definition in the resource of `resolver` is read under.
     fn number_scope(&mut self, bindings: &DynamicEnv, resolver: &Resolver<'_>) -> usize {
-        if self.recording == Recording::Skip || !self.dynamic_scope.tracked() {
+        if self.recording == Recording::Skip || !self.dynamic_scope.is_tracked() {
             return ROOT_SCOPE;
         }
         let resource = resolver.base_uri();
@@ -1111,7 +1111,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
                 | SchemaKind::True
                 | SchemaKind::Raw(_),
             ) => {
-                if !self.dynamic_scope.tracked() {
+                if !self.dynamic_scope.is_tracked() {
                     return;
                 }
                 ParsedNode::Undecided
@@ -1160,7 +1160,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
     /// A parse that gave up on `value` may have left subschemas unread, so each is read on its own as
     /// those of a copy are: one accepting nothing under another scope may accept values under this one.
     fn note_unfinished(&mut self, value: &Value, scope: &Scope<'a>) {
-        if self.recording == Recording::Record && self.dynamic_scope.tracked() {
+        if self.recording == Recording::Record && self.dynamic_scope.is_tracked() {
             self.notes.note_unfinished(address(value), scope);
         }
     }
