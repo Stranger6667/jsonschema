@@ -1,9 +1,10 @@
 //! Configuration and entry points for canonicalization.
 
 use std::{
+    cmp::Ordering,
     collections::{BTreeMap, BTreeSet, VecDeque},
     convert::Infallible,
-    iter,
+    iter, slice,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -671,9 +672,15 @@ impl PreparedDocument<'_> {
             .explain(
                 parsed_nodes
                     .iter_mut()
-                    .filter_map(|(node, entry)| match entry {
-                        parse::ParsedNode::Unsatisfiable(reason) => Some((*node as usize, reason)),
-                        parse::ParsedNode::Reference(_) => None,
+                    .flat_map(|(node, readings)| {
+                        readings.iter_mut().map(|reading| (*node, reading))
+                    })
+                    .filter_map(|(node, reading)| match &mut reading.value {
+                        parse::ParsedNode::Unsatisfiable(reason) => {
+                            let scope = reading.scope;
+                            Some((parse::NodeReading { node, scope }, reason))
+                        }
+                        parse::ParsedNode::Reference(_) | parse::ParsedNode::Undecided => None,
                     }),
             );
             parsed.parsed_nodes = parsed_nodes;
@@ -682,11 +689,11 @@ impl PreparedDocument<'_> {
         // `canonicalize` simplifies it; it is resolved and named the same way here.
         let mut resolved_reasons = AHashMap::default();
         if !parsed.with_reference.is_empty() {
-            let mut unresolved: AHashMap<usize, &Schema> = parsed
-                .with_reference
-                .iter()
-                .map(|(address, schema)| (*address, schema))
-                .collect();
+            let mut unresolved: AHashMap<usize, Vec<parse::InScope<&Schema>>> = AHashMap::default();
+            for (reading, schema) in &parsed.with_reference {
+                let schemas = unresolved.entry(reading.node).or_default();
+                parse::set_in_scope(schemas, reading.scope, schema);
+            }
             let whole = (!parsed.is_isolated)
                 .then(|| ref_merge::MergedDocument::of(&parsed, &context))
                 .flatten();
@@ -710,7 +717,14 @@ impl PreparedDocument<'_> {
                 for schema in &schemas {
                     resolve_nodes(schema, &unresolved, resolved, &kept, &mut found);
                 }
-                unresolved.retain(|node, _| !found.contains_key(node));
+                for (node, readings) in &mut unresolved {
+                    readings.retain(|reading| {
+                        !found.contains_key(&parse::NodeReading {
+                            node: *node,
+                            scope: reading.scope,
+                        })
+                    });
+                }
                 if explain == Explain::Branches {
                     Explainer {
                         roots: &schemas,
@@ -724,24 +738,24 @@ impl PreparedDocument<'_> {
                 resolved_reasons.extend(found);
             }
         }
+        for (reading, reason) in resolved_reasons {
+            parse::set_in_scope(
+                parsed.parsed_nodes.entry(reading.node).or_default(),
+                reading.scope,
+                parse::ParsedNode::Unsatisfiable(reason),
+            );
+        }
         let mut named = AHashSet::default();
-        let reasons = parsed
-            .parsed_nodes
-            .values()
-            .filter_map(|node| match node {
-                parse::ParsedNode::Unsatisfiable(reason) => Some(reason),
-                parse::ParsedNode::Reference(_) => None,
-            })
-            .chain(resolved_reasons.values());
-        for reason in reasons {
-            reason.for_each_node(&mut |address| {
-                named.insert(address);
-            });
+        for reading in parsed.parsed_nodes.values().flatten() {
+            if let parse::ParsedNode::Unsatisfiable(reason) = &reading.value {
+                reason.for_each_node(&mut |address| {
+                    named.insert(address);
+                });
+            }
         }
         let mut empties = Vec::new();
         let mut located = AHashMap::default();
         let reasons = Reasons {
-            resolved: &resolved_reasons,
             named: &named,
             resolver,
             format_assertion: context.format_assertion(),
@@ -761,15 +775,13 @@ impl PreparedDocument<'_> {
             );
         }
         let mut report = Report::default();
-        for (node, reason) in empties {
-            if let Emptiness::Recorded(recorded) = &reason {
-                let mut branches = BTreeMap::new();
-                resolve_branches(recorded, &node, &located, &mut branches);
-                if !branches.is_empty() {
-                    report.branches.insert(node.pointer.clone(), branches);
-                }
+        for (node, reasons) in empties {
+            let Some((reason, branches)) = choose_reason(reasons, &node, &located) else {
+                continue;
+            };
+            if !branches.is_empty() {
+                report.branches.insert(node.pointer.clone(), branches);
             }
-            let reason = resolve_reason(reason, &node, &located);
             report.reasons.insert(node.pointer, reason);
         }
         Ok(report)
@@ -1111,30 +1123,38 @@ enum Emptiness<'p> {
 /// that simplify to `false` accept no value.
 fn resolve_nodes(
     value: &Value,
-    unresolved: &AHashMap<usize, &Schema>,
+    unresolved: &AHashMap<usize, Vec<parse::InScope<&Schema>>>,
     resolved: &ref_merge::MergedDocument,
     kept: &parse::Kept<'_>,
-    out: &mut AHashMap<usize, parse::RecordedReason>,
+    out: &mut AHashMap<parse::NodeReading, parse::RecordedReason>,
 ) {
-    let address = std::ptr::from_ref(value) as usize;
-    let schema = unresolved
-        .get(&address)
-        .filter(|_| !out.contains_key(&address));
-    if let (Some(schema), Value::Object(map)) = (schema, value) {
+    let node = std::ptr::from_ref(value) as usize;
+    for entry in unresolved.get(&node).into_iter().flatten() {
+        let schema = entry.value;
+        let reading = parse::NodeReading {
+            node,
+            scope: entry.scope,
+        };
+        let Value::Object(map) = value else {
+            continue;
+        };
+        if out.contains_key(&reading) {
+            continue;
+        }
         let simplifies_to_false = resolved
             .merge(schema)
             .is_some_and(|simplified| matches!(simplified.kind(), SchemaKind::False));
         if simplifies_to_false {
             let sides: Vec<(parse::PartKind, Schema)> = kept
                 .parts
-                .get(&address)
+                .get(&reading)
                 .expect("an unresolved node kept its sides")
                 .iter()
                 .map(|(kind, side)| (*kind, resolved.merge(side).unwrap_or_else(|| side.clone())))
                 .collect();
             out.insert(
-                address,
-                parse::attribute(address, map, &sides, resolved.context(), kept),
+                reading,
+                parse::attribute(reading, map, &sides, resolved.context(), kept),
             );
         }
     }
@@ -1155,7 +1175,6 @@ fn resolve_nodes(
 
 /// What the walk over the document reads at each node.
 struct Reasons<'p> {
-    resolved: &'p AHashMap<usize, parse::RecordedReason>,
     named: &'p AHashSet<usize>,
     resolver: &'p Resolver<'p>,
     format_assertion: Option<bool>,
@@ -1180,15 +1199,15 @@ impl Located<'_> {
     }
 }
 
-/// Walk `value` alongside what the parse made of each node, collecting the empty nodes and every
-/// node a recorded cause names.
+/// Walk `value` alongside what the parse made of each node, collecting the nodes empty under every
+/// dynamic scope that reads them, with why under each, and every node a recorded cause names.
 fn locate_unsatisfiable<'v>(
     value: &'v Value,
     pointer: &mut String,
     around: Dialect,
     reasons: &Reasons<'v>,
     bodies: &mut ReferencedBodies<'v>,
-    empties: &mut Vec<(Located<'v>, Emptiness<'v>)>,
+    empties: &mut Vec<(Located<'v>, Vec<Emptiness<'v>>)>,
     located: &mut AHashMap<usize, Located<'v>>,
 ) {
     let address = std::ptr::from_ref(value) as usize;
@@ -1202,17 +1221,19 @@ fn locate_unsatisfiable<'v>(
     if reasons.named.contains(&address) {
         located.insert(address, node());
     }
-    if let Some(reason) = reasons.resolved.get(&address) {
-        empties.push((node(), Emptiness::Recorded(reason)));
-    } else {
-        match bodies.parsed.parsed_nodes.get(&std::ptr::from_ref(value)) {
-            Some(parse::ParsedNode::Unsatisfiable(reason)) => {
-                empties.push((node(), Emptiness::Recorded(reason)));
-            }
-            Some(parse::ParsedNode::Reference(key)) if bodies.is_unsatisfiable(key) => {
-                empties.push((node(), Emptiness::ReferenceBody));
-            }
-            Some(parse::ParsedNode::Reference(_)) | None => {}
+    if let Some(readings) = bodies.parsed.parsed_nodes.get(&address) {
+        let emptiness: Option<Vec<_>> = readings
+            .iter()
+            .map(|reading| match &reading.value {
+                parse::ParsedNode::Unsatisfiable(reason) => Some(Emptiness::Recorded(reason)),
+                parse::ParsedNode::Reference(key) => bodies
+                    .is_unsatisfiable(key)
+                    .then_some(Emptiness::ReferenceBody),
+                parse::ParsedNode::Undecided => None,
+            })
+            .collect();
+        if let Some(emptiness) = emptiness {
+            empties.push((node(), emptiness));
         }
     }
     let restore = pointer.len();
@@ -1236,6 +1257,27 @@ fn locate_unsatisfiable<'v>(
         }
         Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
     }
+}
+
+/// The order that picks one reason for a node with another under each dynamic scope, whatever order
+/// the document reads them in: a part accepting nothing by itself first, then by the causes.
+fn compare_reasons(left: &UnsatisfiableReason, right: &UnsatisfiableReason) -> Ordering {
+    let is_conflict = |reason: &_| matches!(reason, UnsatisfiableReason::Conflict(_));
+    is_conflict(left)
+        .cmp(&is_conflict(right))
+        .then_with(|| causes_of(left).cmp(causes_of(right)))
+}
+
+/// The pointer and keywords of every cause `reason` names.
+fn causes_of(reason: &UnsatisfiableReason) -> impl Iterator<Item = (&str, &[String])> {
+    let causes = match reason {
+        UnsatisfiableReason::Literal => &[],
+        UnsatisfiableReason::Empty(cause) => slice::from_ref(cause),
+        UnsatisfiableReason::Conflict(causes) => causes.as_slice(),
+    };
+    causes
+        .iter()
+        .map(|cause| (cause.pointer.as_str(), cause.keywords.as_slice()))
 }
 
 fn resolve_reason(
@@ -1271,22 +1313,93 @@ fn resolve_recorded(
     }
 }
 
+/// Why a branch fails under one dynamic scope.
+struct FailedBranch {
+    reason: UnsatisfiableReason,
+    /// Whether it is inside a `oneOf`, which accepts nothing either where two of its branches accept
+    /// the same values.
+    is_in_one_of: bool,
+}
+
 /// Why the branches of the unions `reason` names fail, those of the outer unions first. A branch that
 /// two others lead to through references keeps the first reason.
 fn resolve_branches(
     reason: &parse::RecordedReason,
     node: &Located<'_>,
     located: &AHashMap<usize, Located<'_>>,
-    into: &mut BTreeMap<String, UnsatisfiableReason>,
-) {
-    let mut pending = VecDeque::from([reason]);
-    while let Some(reason) = pending.pop_front() {
-        for (branch, reason) in reason.causes().iter().flat_map(|cause| &cause.branches) {
-            into.entry(located[branch].pointer.clone())
-                .or_insert_with(|| resolve_recorded(reason, node, located));
-            pending.push_back(reason);
+) -> BTreeMap<String, FailedBranch> {
+    let mut failed = BTreeMap::new();
+    let mut pending = VecDeque::from([(reason, false)]);
+    while let Some((reason, is_in_one_of)) = pending.pop_front() {
+        for cause in reason.causes() {
+            let is_in_one_of = is_in_one_of || cause.kind == Some(parse::PartKind::OneOf);
+            for (branch, reason) in &cause.branches {
+                failed
+                    .entry(located[branch].pointer.clone())
+                    .or_insert_with(|| FailedBranch {
+                        reason: resolve_recorded(reason, node, located),
+                        is_in_one_of,
+                    });
+                pending.push_back((reason, is_in_one_of));
+            }
         }
     }
+    failed
+}
+
+/// The reason to report for a node with one under each dynamic scope, and why the branches fail there.
+/// Every branch of an `anyOf` fails under the others too, as the node accepts nothing; that of a
+/// `oneOf` has to be explained under each.
+fn choose_reason(
+    reasons: Vec<Emptiness<'_>>,
+    node: &Located<'_>,
+    located: &AHashMap<usize, Located<'_>>,
+) -> Option<(UnsatisfiableReason, BTreeMap<String, UnsatisfiableReason>)> {
+    let mut found: Vec<_> = reasons
+        .into_iter()
+        .map(|reason| {
+            let branches = match reason {
+                Emptiness::Recorded(recorded) => resolve_branches(recorded, node, located),
+                Emptiness::ReferenceBody => BTreeMap::new(),
+            };
+            (resolve_reason(reason, node, located), branches)
+        })
+        .collect();
+    let chosen = (0..found.len()).min_by(|left, right| {
+        let (left_reason, left_branches) = &found[*left];
+        let (right_reason, right_branches) = &found[*right];
+        compare_reasons(left_reason, right_reason)
+            .then_with(|| compare_branches(left_branches, right_branches))
+    })?;
+    let (reason, branches) = found.swap_remove(chosen);
+    let branches = branches
+        .into_iter()
+        .filter(|(pointer, branch)| {
+            !branch.is_in_one_of || found.iter().all(|(_, others)| others.contains_key(pointer))
+        })
+        .map(|(pointer, branch)| (pointer, branch.reason))
+        .collect();
+    Some((reason, branches))
+}
+
+/// The order that picks between equal reasons: the one with more branches explained first, then by why
+/// they fail.
+fn compare_branches(
+    left: &BTreeMap<String, FailedBranch>,
+    right: &BTreeMap<String, FailedBranch>,
+) -> Ordering {
+    let by_reason = || {
+        left.iter()
+            .zip(right)
+            .map(|((left_pointer, left), (right_pointer, right))| {
+                left_pointer
+                    .cmp(right_pointer)
+                    .then_with(|| compare_reasons(&left.reason, &right.reason))
+            })
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
+    };
+    right.len().cmp(&left.len()).then_with(by_reason)
 }
 
 /// A cause naming a node the document does not hold (a rewritten object's child) falls back to
@@ -1296,7 +1409,7 @@ fn resolve_cause(
     enclosing: &Located<'_>,
     located: &AHashMap<usize, Located<'_>>,
 ) -> Cause {
-    match located.get(&cause.node) {
+    match located.get(&cause.node.node) {
         Some(node) => Cause {
             pointer: node.pointer.clone(),
             keywords: cause
