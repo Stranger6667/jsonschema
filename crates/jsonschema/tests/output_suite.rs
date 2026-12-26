@@ -4,7 +4,7 @@ use jsonschema::{
     paths::Location, validator_for, Draft, Evaluation, Keyword, PatternOptions, Registry,
     RegistryBuilder, Retrieve, Uri, ValidationError, Validator,
 };
-use locations::{known_failure, Problem, ProblemKind};
+use locations::{Problem, ProblemKind};
 use serde_json::{json, Map, Value};
 use std::{collections::BTreeSet, sync::OnceLock};
 use test_case::test_case;
@@ -57,15 +57,15 @@ fn run_output_case(test: OutputTest) {
         );
     }
     let draft = version_draft_override(version).unwrap_or_default();
-    let unexpected = locations::unexpected(&location_problems(
+    let problems = locations::one_per_line(&location_problems(
         draft,
         &prepared_schema,
         &data,
         &validator,
     ));
     assert!(
-        unexpected.is_empty(),
-        "Wrong locations for {file} (case: `{case}`, test: `{description}`):\n{unexpected}"
+        problems.is_empty(),
+        "Wrong locations for {file} (case: `{case}`, test: `{description}`):\n{problems}"
     );
     let retriever = output_schema_retriever(remotes);
 
@@ -144,21 +144,15 @@ fn located_validator(draft: Draft, base_uri: &str, schema: &Value) -> Validator 
         .expect("Valid schema")
 }
 
-#[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "min contains")]
-#[test_case(Draft::Draft202012, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!(["a", "b"]), "undecided: `minContains` and `maxContains` have no unit of their own"; "max contains")]
-fn known_location_failure(draft: Draft, schema: &Value, instance: &Value, reason: &str) {
-    let validator = located_validator(draft, BASE_URI, schema);
-    let problems = location_problems(draft, schema, instance, &validator);
-    let reasons: BTreeSet<_> = problems.iter().map(known_failure).collect();
-    assert_eq!(reasons, BTreeSet::from([Some(reason)]));
-}
-
 #[test_case("https://example.com/base.json", &json!({"$id": "https://example.com/other/id.json", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}), &json!(1), &[]; "base URI unlike the identifier")]
 #[test_case(BASE_URI, &json!({"$ref": "nested", "$defs": {"a b": {"$id": "nested", "properties": {"a%b/c~d": {"type": "string"}}}}}), &json!({"a%b/c~d": 1}), &[]; "encoded name below an identifier")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"rejectsAll": true}}}), &json!(1), &[]; "custom keyword through a reference")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$ref": "#/$defs/a/properties/x", "properties": {"x": {"properties": {"y": {"$ref": "#/$defs/s"}}}}}, "s": {"type": "string"}}}), &json!({"y": 1, "x": {"y": 1}}), &[]; "subschema in place and through a reference")]
-#[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1), &[ProblemKind::NoAbsoluteLocation, ProblemKind::WrongLocation]; "resource without an absolute location")]
+#[test_case(BASE_URI, &json!({"$ref": "json-schema:///inner", "$defs": {"a": {"$id": "json-schema:///inner", "type": "string"}}}), &json!(1), &[]; "resource without an absolute location")]
+#[test_case(BASE_URI, &json!({"properties": {"x": {"$id": "json-schema:///inner", "items": false, "allOf": [{"minItems": 2}]}}}), &json!({"x": [1]}), &[]; "keywords without an absolute location")]
 #[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "maxContains": 1}), &json!([1]), &[]; "no match beside max contains")]
+#[test_case(BASE_URI, &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a"]), &[]; "too few matches")]
+#[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"contains": {"type": "string"}, "maxContains": 1}}}), &json!(["a", "b"]), &[]; "too many matches through a reference")]
 #[test_case(BASE_URI, &json!({"propertyNames": false}), &json!({"a": 1, "b": 2}), &[]; "false property names")]
 #[test_case(BASE_URI, &json!({"propertyNames": {"$ref": "#/$defs/s"}, "$defs": {"s": {"pattern": "^a"}}}), &json!({"b": 1}), &[]; "property names through a reference")]
 #[test_case(BASE_URI, &json!({"$ref": "#/$defs/a", "$defs": {"a": {"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": true}}}), &json!(1), &[]; "boolean exclusive minimum")]

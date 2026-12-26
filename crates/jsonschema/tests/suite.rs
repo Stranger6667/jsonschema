@@ -159,15 +159,15 @@ mod tests {
                 .expect("Failed to build a schema");
 
             let problems = locations::check(&registry, root_uri, &validator, &test.data);
-            let unexpected = locations::unexpected(&problems);
+            let problems = locations::one_per_line(&problems);
             assert!(
-                unexpected.is_empty(),
+                problems.is_empty(),
                 "Wrong locations:\nCase: {}\nTest: {}\nSchema: {}\nInstance: {}\n{}",
                 test.case,
                 test.description,
                 pretty_json(&test.schema),
                 pretty_json(&test.data),
-                unexpected,
+                problems,
             );
 
             // Canonicalization must not change what a schema accepts. A `Raw` document round-trips

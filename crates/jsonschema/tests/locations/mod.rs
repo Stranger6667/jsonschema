@@ -54,22 +54,9 @@ impl fmt::Display for Problem {
     }
 }
 
-/// Why a problem is expected for now. `None` for any other problem.
-pub(crate) fn known_failure(problem: &Problem) -> Option<&'static str> {
-    match (problem.kind, &*problem.keyword) {
-        (
-            ProblemKind::WrongKeyword | ProblemKind::OnlyInOneOutput,
-            "minContains" | "maxContains",
-        ) => Some("undecided: `minContains` and `maxContains` have no unit of their own"),
-        _ => None,
-    }
-}
-
-/// The problems without a known reason, one per line.
-pub(crate) fn unexpected(problems: &[Problem]) -> String {
+pub(crate) fn one_per_line(problems: &[Problem]) -> String {
     problems
         .iter()
-        .filter(|problem| known_failure(problem).is_none())
         .map(ToString::to_string)
         .collect::<Vec<_>>()
         .join("\n")
@@ -155,10 +142,10 @@ fn last_token(location: &str) -> String {
         .unwrap_or_default()
 }
 
-fn follow<'v>(document: &'v Value, path: &Location) -> Result<Reached<&'v Value>, String> {
+fn follow<'v>(document: &'v Value, path: &str) -> Result<Reached<&'v Value>, String> {
     let mut place = document;
     let mut segments = Vec::new();
-    for token in tokens(path.as_str()) {
+    for token in tokens(path) {
         let next = child(place, &token)?;
         segments.push(segment(place, token));
         place = next;
@@ -172,6 +159,27 @@ fn is_reported_at(keyword: &str, token: &str, value: &Value) -> bool {
         "falseSchema" => value == &json!(false),
         "required" => matches!(token, "required" | "dependentRequired" | "dependencies"),
         _ => keyword == token,
+    }
+}
+
+/// Whether a unit whose location ends in `token` reports an error of `keyword`.
+fn is_reported_in_unit(keyword: &str, token: &str, value: &Value) -> bool {
+    is_reported_at(keyword, token, value) || token == "contains" && limits_contains(keyword)
+}
+
+/// Whether the keyword limits how many items `contains` matches, so its error is in that unit.
+fn limits_contains(keyword: &str) -> bool {
+    matches!(keyword, "minContains" | "maxContains")
+}
+
+/// The evaluation path of the unit that has `error`.
+fn unit_path(error: &ValidationError<'_>) -> String {
+    let path = error.evaluation_path().as_str();
+    match path.rsplit_once('/') {
+        Some((parent, _)) if limits_contains(error.kind().keyword()) => {
+            format!("{parent}/contains")
+        }
+        _ => path.to_owned(),
     }
 }
 
@@ -357,6 +365,55 @@ impl<'r> Checker<'r> {
         self.lookup(location).map(|resolved| resolved.contents())
     }
 
+    /// The schema at a location that an output unit or an error with `evaluation_path` reports.
+    fn schema_at(&self, location: &str, evaluation_path: &Location) -> Result<Place<'r>, String> {
+        if location.contains('#') {
+            self.at(location)
+        } else {
+            self.without_base_uri(location, evaluation_path.as_str(), evaluation_path)
+        }
+    }
+
+    /// The value of the keyword at such a location.
+    fn keyword_value(
+        &self,
+        location: &str,
+        evaluation_path: &Location,
+    ) -> Result<&'r Value, String> {
+        if location.contains('#') {
+            return self.keyword_at(location);
+        }
+        let parent = |path: &str| path.rsplit_once('/').map(|(parent, _)| parent.to_owned());
+        let (Some(schema), Some(evaluated)) = (parent(location), parent(evaluation_path.as_str()))
+        else {
+            return Err("no keyword".to_owned());
+        };
+        let place = self.without_base_uri(&schema, &evaluated, evaluation_path)?;
+        child(place.value, &last_token(location))
+    }
+
+    /// The schema that `evaluated` leads to. Only one under `json-schema:///` has a location
+    /// without a base URI, which counts from the resource that the last reference names.
+    fn without_base_uri(
+        &self,
+        location: &str,
+        evaluated: &str,
+        evaluation_path: &Location,
+    ) -> Result<Place<'r>, String> {
+        let place =
+            tokens(evaluated).try_fold(self.root.clone(), |place, token| place.step(&token))?;
+        let base_uri = place.resolver.base_uri();
+        if base_uri.scheme().as_str() != "json-schema" {
+            return Err(format!("no base URI in {base_uri}"));
+        }
+        let reached = follow(self.entered_resource(evaluation_path)?, location)?;
+        if std::ptr::eq(reached.place, place.value) {
+            Ok(place)
+        } else {
+            Err(format!("`{location}` leads to another place"))
+        }
+    }
+
     /// Where an evaluation path leads from the root schema.
     fn evaluated(&self, path: &Location) -> Result<Reached<&'r Value>, String> {
         let mut place = self.root.clone();
@@ -476,37 +533,35 @@ impl<'r> Checker<'r> {
             error.evaluation_path(),
             error.instance_path(),
         );
-        let Some(location) = error.absolute_keyword_location() else {
-            self.report(
-                ProblemKind::NoAbsoluteLocation,
-                keyword,
-                schema_path.as_str(),
-                error.to_string(),
-            );
-            return;
-        };
-        let location = location.as_str();
+        let evaluation_path = error.evaluation_path();
+        let absolute = error.absolute_keyword_location();
+        let location = absolute.map_or(schema_path.as_str(), |uri| uri.as_str());
         let found = if schema_path.is_empty() {
-            self.at(location).map(|place| place.value)
+            self.schema_at(location, evaluation_path)
+                .map(|place| place.value)
         } else {
-            self.keyword_at(location)
+            self.keyword_value(location, evaluation_path)
         };
         let value = match found {
             Ok(value) => value,
             Err(message) => {
-                self.report(ProblemKind::WrongLocation, keyword, location, message);
+                let kind = if absolute.is_some() {
+                    ProblemKind::WrongLocation
+                } else {
+                    ProblemKind::NoAbsoluteLocation
+                };
+                self.report(kind, keyword, location, message);
                 return;
             }
         };
         let reached = self
-            .entered_resource(error.evaluation_path())
-            .and_then(|resource| follow(resource, schema_path));
+            .entered_resource(evaluation_path)
+            .and_then(|resource| follow(resource, schema_path.as_str()));
         self.check_path(keyword, location, schema_path, reached, Some(value));
-        let evaluation_path = error.evaluation_path();
         let reached = self.evaluated(evaluation_path);
         self.check_path(keyword, location, evaluation_path, reached, Some(value));
         let instance_path = error.instance_path();
-        let reached = follow(self.instance, instance_path);
+        let reached = follow(self.instance, instance_path.as_str());
         self.check_path(keyword, location, instance_path, reached, None);
         let token = last_token(schema_path.as_str());
         let reported = innermost(error).kind().keyword();
@@ -535,11 +590,11 @@ impl<'r> Checker<'r> {
         };
         let reached = self.evaluated(evaluation_path);
         self.check_path(&keyword, location, evaluation_path, reached, Some(value));
-        let reached = follow(self.instance, unit.instance_location());
+        let reached = follow(self.instance, unit.instance_location().as_str());
         self.check_path(&keyword, location, unit.instance_location(), reached, None);
         let token = last_token(location);
         for error in unit.errors() {
-            if !is_reported_at(error.keyword(), &token, value) {
+            if !is_reported_in_unit(error.keyword(), &token, value) {
                 let message = format!("`{}` is reported at `{token}`", error.keyword());
                 self.report(
                     ProblemKind::WrongKeyword,
@@ -559,7 +614,7 @@ impl<'r> Checker<'r> {
         is_required: bool,
         failed: &mut Vec<OutputUnit<'u>>,
     ) {
-        let place = self.at(unit.schema_location());
+        let place = self.schema_at(unit.schema_location(), unit.evaluation_path());
         let found = place
             .as_ref()
             .map(|place| place.value)
@@ -590,7 +645,7 @@ impl<'r> Checker<'r> {
         is_required: bool,
         failed: &mut Vec<OutputUnit<'u>>,
     ) {
-        let found = self.keyword_at(unit.schema_location());
+        let found = self.keyword_value(unit.schema_location(), unit.evaluation_path());
         self.check_unit(unit, found);
         let is_required = is_required && !unit.valid();
         if is_required {
@@ -608,7 +663,7 @@ impl<'r> Checker<'r> {
     /// `iter_errors` and `evaluate` report the same errors at the same places.
     fn compare_errors(&mut self, errors: &[ValidationError<'_>], failed: &[OutputUnit<'_>]) {
         let is_at = |unit: &OutputUnit<'_>, error: &ValidationError<'_>| {
-            unit.evaluation_path() == error.evaluation_path()
+            unit.evaluation_path().as_str() == unit_path(error)
                 && unit.instance_location() == error.instance_path()
         };
         for error in errors {
@@ -680,7 +735,7 @@ impl<'r> Checker<'r> {
     ) {
         let (Some(schema), Ok(instance)) = (
             place.value.as_object(),
-            follow(self.instance, unit.instance_location()),
+            follow(self.instance, unit.instance_location().as_str()),
         ) else {
             return;
         };
