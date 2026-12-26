@@ -43,6 +43,7 @@ fn dereference_from_registry(
             value: schema,
             draft,
             is_ignored: false,
+            is_below_unknown_keyword: false,
             resolver: dereferencer.resolvers.add(resolver),
             output: dereferencer.resolvers.add(output),
         };
@@ -645,6 +646,9 @@ struct Place<'a> {
     /// The value never applies, and the registry may not hold its targets, so its references stay
     /// as written.
     is_ignored: bool,
+    /// The value is below a keyword that its draft does not define, so a JSON Pointer that leads
+    /// there ignores the identifiers on the way.
+    is_below_unknown_keyword: bool,
     /// Has the base URI inside `value`.
     resolver: usize,
     /// Has the base URI around the dereferenced form. It differs from the one of `resolver` inside
@@ -796,6 +800,14 @@ impl<'a> Schema<'a> {
             }
             self.position += 1;
         }
+    }
+
+    /// Whether the keyword of the value that `next_subschema` found is not in the draft. A Draft 4
+    /// schema has subschemas under keywords of later drafts too.
+    fn is_next_below_unknown_keyword(&self) -> bool {
+        self.keywords
+            .get(self.position)
+            .is_some_and(|(keyword, _)| !self.place.draft.is_known_keyword(keyword))
     }
 
     /// Puts the dereferenced form of the value that `next_subschema` found in its place.
@@ -1273,10 +1285,12 @@ impl<'a> Dereferencer<'a> {
         }
         match self.resolvers.descend(place.output, resource) {
             Ok(output) => {
-                if output != place.output {
-                    self.identified.insert(place.value);
-                }
+                let is_identified = output != place.output;
                 place.output = output;
+                if is_identified {
+                    self.identified.insert(place.value);
+                    self.add_unknown_identifier(&place);
+                }
                 self.enter_schema(place)
             }
             Err(_) => self.enter_identified(place),
@@ -1290,7 +1304,30 @@ impl<'a> Dereferencer<'a> {
             .into_inner();
         place.output = self.resolvers.add(resolver);
         self.pending.push(Pending::Identified(uri, place.draft));
+        self.add_unknown_identifier(&place);
         self.enter_schema(place)
+    }
+
+    /// JSON Pointers that lead below the value of `place` ignore its identifier, but the
+    /// dereferenced form follows it.
+    fn add_unknown_identifier(&mut self, place: &Place<'a>) {
+        if !place.is_below_unknown_keyword
+            || self.exceptions.kept.contains(&ptr::from_ref(place.value))
+        {
+            return;
+        }
+        let base_uri = self.resolvers[place.output].base_uri();
+        if self.is_original(place, &base_uri) {
+            self.overriding.push(OverridingSchema {
+                schema: WrittenSchema {
+                    value: place.value,
+                    draft: place.draft,
+                    resolver: self.resolvers[place.resolver].clone(),
+                },
+                overridden: vec![place.value],
+                is_replaced: true,
+            });
+        }
     }
 
     fn identify(
@@ -1471,6 +1508,8 @@ impl<'a> Dereferencer<'a> {
                 value,
                 draft,
                 is_ignored: place.is_ignored || is_ignored_conditional_branch(schema.object, value),
+                is_below_unknown_keyword: place.is_below_unknown_keyword
+                    || schema.is_next_below_unknown_keyword(),
                 resolver: self
                     .resolvers
                     .descend(place.resolver, draft.create_resource_ref(value))?,
@@ -1565,6 +1604,7 @@ impl<'a> Dereferencer<'a> {
             value: reference.target,
             draft: reference.draft,
             is_ignored: false,
+            is_below_unknown_keyword: false,
             resolver: reference.resolver,
             output: schema.place.output,
         };
