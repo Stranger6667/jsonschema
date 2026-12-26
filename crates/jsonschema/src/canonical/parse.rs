@@ -136,7 +136,7 @@ impl Seed {
             }
         }
         if root_key.is_none() {
-            let tied = reaching(&referrers, [Arc::from(ROOT_DEFINITION_KEY)].into());
+            let tied = with_all_referrers(&referrers, [Arc::from(ROOT_DEFINITION_KEY)].into());
             added.retain(|key, _| !tied.contains(key));
             for keys in referrers.values_mut() {
                 keys.retain(|key| !tied.contains(key));
@@ -194,7 +194,7 @@ impl Seed {
         }
         // Several keys name `root`, or a dynamic scope specializes one, and only some of them read
         // as `#`: parse again whatever reaches any.
-        let tied = reaching(&self.referrers, keys);
+        let tied = with_all_referrers(&self.referrers, keys);
         self.definitions
             .iter()
             .filter(|(key, _)| !tied.contains(*key))
@@ -212,7 +212,7 @@ fn sole_key(sources: &AHashMap<Arc<str>, usize>, root: &Value) -> Option<Arc<str
 }
 
 /// `targets` plus every key whose body reaches one of them, directly or through other bodies.
-fn reaching(referrers: &Referrers, targets: AHashSet<Arc<str>>) -> AHashSet<Arc<str>> {
+fn with_all_referrers(referrers: &Referrers, targets: AHashSet<Arc<str>>) -> AHashSet<Arc<str>> {
     let mut pending: Vec<Arc<str>> = targets.iter().cloned().collect();
     let mut tied = targets;
     while let Some(key) = pending.pop() {
@@ -851,7 +851,7 @@ enum DynamicScope {
 }
 
 impl DynamicScope {
-    fn tracked(&self) -> bool {
+    fn is_tracked(&self) -> bool {
         matches!(self, DynamicScope::Tracked)
     }
 
@@ -2074,7 +2074,7 @@ impl<'v> Keywords<'v> {
             None => None,
         };
         if matches!(keywords.reading, Reading::AdditionalItems) {
-            keywords.rare.get_or_insert_default().tail = Some(awaited(&mut parsed));
+            keywords.rare.get_or_insert_default().tail = Some(take_parsed(&mut parsed));
             return Ok(None);
         }
         // The subschema the keyword being read parses next.
@@ -2137,7 +2137,7 @@ impl<'v> Keywords<'v> {
                         None => return Ok(Some(Step::Done(None))),
                     }
                 }
-                Reading::Items => keywords.items = Some(awaited(&mut parsed)),
+                Reading::Items => keywords.items = Some(take_parsed(&mut parsed)),
                 Reading::Prefix { rest, prefix } => {
                     prefix.extend(parsed.take());
                     if let Some(schema) = rest.next() {
@@ -2149,7 +2149,7 @@ impl<'v> Keywords<'v> {
                 }
                 Reading::Contains => {
                     keywords.rare.get_or_insert_default().contains_schema =
-                        Some(awaited(&mut parsed));
+                        Some(take_parsed(&mut parsed));
                 }
                 Reading::Properties { rest, key } => {
                     if let Some(schema) = parsed.take() {
@@ -2182,13 +2182,13 @@ impl<'v> Keywords<'v> {
                 }
                 Reading::PropertyNames => {
                     keywords.rare.get_or_insert_default().property_names =
-                        Some(awaited(&mut parsed));
+                        Some(take_parsed(&mut parsed));
                 }
                 // A schema accepting everything says nothing about a key, so `true`/`{}` leaves no
                 // trace; one accepting nothing forbids the unmatched keys, which the key constraint
                 // holds; anything in between exempts the named keys and constrains the rest.
                 Reading::AdditionalProperties => {
-                    let schema = awaited(&mut parsed);
+                    let schema = take_parsed(&mut parsed);
                     match schema.kind() {
                         SchemaKind::True => {}
                         SchemaKind::False => keywords.forbid_unmatched_keys = true,
@@ -2210,13 +2210,16 @@ impl<'v> Keywords<'v> {
                     }
                 }
                 Reading::If => {
-                    keywords.rare.get_or_insert_default().if_schema = Some(awaited(&mut parsed));
+                    keywords.rare.get_or_insert_default().if_schema =
+                        Some(take_parsed(&mut parsed));
                 }
                 Reading::Then => {
-                    keywords.rare.get_or_insert_default().then_schema = Some(awaited(&mut parsed));
+                    keywords.rare.get_or_insert_default().then_schema =
+                        Some(take_parsed(&mut parsed));
                 }
                 Reading::Else => {
-                    keywords.rare.get_or_insert_default().else_schema = Some(awaited(&mut parsed));
+                    keywords.rare.get_or_insert_default().else_schema =
+                        Some(take_parsed(&mut parsed));
                 }
                 Reading::Dependencies { rest, key } => {
                     if let Some(schema) = parsed.take() {
@@ -2264,12 +2267,14 @@ impl<'v> Keywords<'v> {
                     }
                 }
                 Reading::DoubleNegation => {
-                    keywords.parts.push((PartKind::Not, awaited(&mut parsed)));
+                    keywords
+                        .parts
+                        .push((PartKind::Not, take_parsed(&mut parsed)));
                 }
                 // The negation of the `not` body, when the IR can express it; an inexpressible
                 // negation keeps the whole document raw.
                 Reading::Not => {
-                    let child = awaited(&mut parsed);
+                    let child = take_parsed(&mut parsed);
                     match negate::negate_in_place(&child, &state.definitions, ctx) {
                         Some(negation) => keywords.parts.push((PartKind::Not, negation)),
                         None => return Ok(Some(Step::Done(None))),
@@ -3010,7 +3015,7 @@ impl<'v> Keywords<'v> {
 }
 
 /// The schema a keyword being read waited for.
-fn awaited(parsed: &mut Option<Schema>) -> Schema {
+fn take_parsed(parsed: &mut Option<Schema>) -> Schema {
     parsed
         .take()
         .expect("a keyword being read has its subschema parsed")
@@ -3236,7 +3241,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
         // An untracked attempt stops before resolving a dynamic reference. Re-running it with the
         // scope tracked gives every reachable target the environment-specialized key it requires.
         let has_dynamic_reference = has_dynamic_reference(map, self.scope.draft());
-        if !state.dynamic_scope.tracked() && has_dynamic_reference {
+        if !state.dynamic_scope.is_tracked() && has_dynamic_reference {
             state.dynamic_scope.request_tracking();
             return Ok(Step::Done(None));
         }
@@ -3387,7 +3392,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                         continue;
                     };
                     debug_assert!(
-                        state.dynamic_scope.tracked(),
+                        state.dynamic_scope.is_tracked(),
                         "a dynamic reference is only resolved with the dynamic scope tracked"
                     );
                     resolve_dynamic_reference(reference, &self.scope, state)?
@@ -3403,7 +3408,7 @@ impl<'v, 'a: 'v> PendingSchema<'v, 'a> {
                         continue;
                     };
                     debug_assert!(
-                        state.dynamic_scope.tracked(),
+                        state.dynamic_scope.is_tracked(),
                         "a recursive reference is only resolved with the dynamic scope tracked"
                     );
                     // 2019-09 constrains the value to `#`, and the empty reference resolves to the same
@@ -5507,7 +5512,7 @@ fn reference_to_definition<'a>(
         }
     }
     let target_resolver = &target_scope.resolver;
-    let env = if state.dynamic_scope.tracked() {
+    let env = if state.dynamic_scope.is_tracked() {
         dynamic_scope_digest(target_resolver)?
     } else {
         empty_environment()
@@ -5707,7 +5712,7 @@ fn register_definition(
     state: &mut ParseState<'_, '_>,
 ) -> Registered {
     debug_assert!(
-        state.dynamic_scope.tracked() || env.is_empty(),
+        state.dynamic_scope.is_tracked() || env.is_empty(),
         "an untracked parse keeps the digest empty"
     );
     // One target reached along two dynamic paths canonicalizes two ways, so a URI alone cannot key

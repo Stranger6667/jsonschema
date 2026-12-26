@@ -65,11 +65,12 @@ impl MergedDocument {
             return None;
         }
         // Bails on a cycle: a partly merged cycle is meaningless, and an acyclic map is what lets
-        // `algebra::resolved` walk without a visited set. The order puts each body after the
-        // bodies it references, so one pass suffices instead of one round per level of the chain.
+        // `algebra::follow_references` walk without a visited set. The order puts each body after
+        // the bodies it references, so one pass suffices instead of one round per level of the
+        // chain.
         let order = emptiness::dependency_order(&parsed.definitions)?;
         let plain = ctx.fresh();
-        let mut resolving = reading(&parsed.definitions, ctx);
+        let mut resolving = resolving_context(&parsed.definitions, ctx);
         for uri in order {
             let body = resolving
                 .targets()
@@ -79,7 +80,7 @@ impl MergedDocument {
             let merged = merge_until_stable(&body, resolving.targets(), &resolving, &plain);
             // An approximated result is not a canonical form; keep what the parse built. Both
             // contexts are checked, since the union merges run against `plain`.
-            if approximated(&resolving) || approximated(&plain) {
+            if needed_approximation(&resolving) || needed_approximation(&plain) {
                 return None;
             }
             if merged == body {
@@ -115,7 +116,7 @@ impl MergedDocument {
             }
         }
         let mut document = Self {
-            resolving: reading(&definitions, ctx)
+            resolving: resolving_context(&definitions, ctx)
                 .within(MERGE_BUDGET.saturating_mul(u64::try_from(roots).unwrap_or(u64::MAX))),
             plain: ctx.fresh(),
             is_partial: true,
@@ -164,8 +165,8 @@ impl MergedDocument {
     }
 }
 
-/// `merged` until it stops changing, since one round's rebuilt leaves can hold `allOf`s the next
-/// round merges.
+/// `merge_nested_all_of` until it stops changing, since one round's rebuilt leaves can hold
+/// `allOf`s the next round merges.
 fn merge_until_stable(
     schema: &Schema,
     definitions: &DefinitionMap,
@@ -174,8 +175,8 @@ fn merge_until_stable(
 ) -> Schema {
     let mut current = schema.clone();
     for _ in 0..MERGE_ROUNDS {
-        let next = merged(&current, definitions, ctx, plain);
-        if approximated(ctx) || approximated(plain) || next == current {
+        let next = merge_nested_all_of(&current, definitions, ctx, plain);
+        if needed_approximation(ctx) || needed_approximation(plain) || next == current {
             return next;
         }
         current = next;
@@ -184,12 +185,15 @@ fn merge_until_stable(
 }
 
 /// Whether this run had to approximate anything.
-fn approximated(ctx: &CanonicalizationContext) -> bool {
+fn needed_approximation(ctx: &CanonicalizationContext) -> bool {
     ctx.saw_inexact_intersection() || ctx.outgrew_distribution()
 }
 
 /// A context that resolves references through `definitions`, which hold no cycle.
-fn reading(definitions: &DefinitionMap, ctx: &CanonicalizationContext) -> CanonicalizationContext {
+fn resolving_context(
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+) -> CanonicalizationContext {
     ctx.fresh()
         .within(MERGE_BUDGET)
         .resolving(Arc::new(definitions.clone()), BTreeSet::new())
@@ -272,7 +276,7 @@ fn mergeable(schema: &Schema) -> bool {
 /// `ctx` resolves references, which lets an `allOf` merge. `plain` does not; the union
 /// and negation steps run against it, since a resolving union would replace a branch with the
 /// schema it references, which the parse never does.
-fn merged(
+fn merge_nested_all_of(
     schema: &Schema,
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
@@ -280,7 +284,7 @@ fn merged(
 ) -> Schema {
     match schema.kind() {
         SchemaKind::AllOf(branches) => {
-            let merged_branches = each(branches.as_slice(), definitions, ctx, plain);
+            let merged_branches = merge_each(branches.as_slice(), definitions, ctx, plain);
             // Nothing changed below and no branch resolves: leave it alone.
             if merged_branches == branches.as_slice()
                 && !merged_branches
@@ -295,14 +299,14 @@ fn merged(
                 .unwrap_or_else(|| schema.clone())
         }
         SchemaKind::AnyOf(branches) => {
-            let union = each(branches.as_slice(), definitions, ctx, plain);
+            let union = merge_each(branches.as_slice(), definitions, ctx, plain);
             if union == branches.as_slice() {
                 return schema.clone();
             }
             algebra::union(union, plain)
         }
         SchemaKind::OneOf(branches) => {
-            let choice = each(branches, definitions, ctx, plain);
+            let choice = merge_each(branches, definitions, ctx, plain);
             // Built the way the parse builds a `oneOf`: merging can leave branches repeated or
             // disjoint where the parse saw neither, and the output must reduce as its re-parse
             // would.
@@ -316,7 +320,7 @@ fn merged(
             .unwrap_or_else(|| schema.clone())
         }
         SchemaKind::Not(inner) => {
-            let body = merged(inner, definitions, ctx, plain);
+            let body = merge_nested_all_of(inner, definitions, ctx, plain);
             if body == *inner {
                 return schema.clone();
             }
@@ -330,16 +334,16 @@ fn merged(
             let items = ArrayLeaf {
                 lengths: leaf.lengths.clone(),
                 distinctness: leaf.distinctness,
-                prefix: each(&leaf.prefix, definitions, ctx, plain),
+                prefix: merge_each(&leaf.prefix, definitions, ctx, plain),
                 items: leaf
                     .items
                     .as_ref()
-                    .map(|schema| merged(schema, definitions, ctx, plain)),
+                    .map(|schema| merge_nested_all_of(schema, definitions, ctx, plain)),
                 contains: leaf
                     .contains
                     .iter()
                     .map(|contains| ContainsConstraint {
-                        schema: merged(&contains.schema, definitions, ctx, plain),
+                        schema: merge_nested_all_of(&contains.schema, definitions, ctx, plain),
                         minimum: contains.minimum.clone(),
                         maximum: contains.maximum.clone(),
                     })
@@ -366,7 +370,10 @@ fn merged(
                 PropertyMap::from_sorted(
                     map.iter()
                         .map(|(key, schema)| {
-                            (Arc::clone(key), merged(schema, definitions, ctx, plain))
+                            (
+                                Arc::clone(key),
+                                merge_nested_all_of(schema, definitions, ctx, plain),
+                            )
                         })
                         .collect(),
                 )
@@ -380,7 +387,7 @@ fn merged(
                 additional: leaf
                     .additional
                     .as_ref()
-                    .map(|schema| merged(schema, definitions, ctx, plain)),
+                    .map(|schema| merge_nested_all_of(schema, definitions, ctx, plain)),
                 violations: leaf.violations.clone(),
             };
             if keys == *leaf {
@@ -407,7 +414,7 @@ fn merged(
     }
 }
 
-fn each(
+fn merge_each(
     branches: &[Schema],
     definitions: &DefinitionMap,
     ctx: &CanonicalizationContext,
@@ -415,7 +422,7 @@ fn each(
 ) -> Vec<Schema> {
     branches
         .iter()
-        .map(|branch| merged(branch, definitions, ctx, plain))
+        .map(|branch| merge_nested_all_of(branch, definitions, ctx, plain))
         .collect()
 }
 

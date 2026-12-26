@@ -463,12 +463,12 @@ pub(crate) fn covers(outer: &Schema, inner: &Schema, ctx: &CanonicalizationConte
     let (SchemaKind::Reference(_), SchemaKind::Reference(_)) = (outer.kind(), inner.kind()) else {
         return verdict;
     };
-    let outer = algebra::resolved(outer.clone(), ctx);
-    let inner = algebra::resolved(inner.clone(), ctx);
+    let outer = algebra::follow_references(outer.clone(), ctx);
+    let inner = algebra::follow_references(inner.clone(), ctx);
     match (outer.kind(), inner.kind()) {
         // Skip a pair the intersection above already tried inside an enclosing proof.
         (SchemaKind::Reference(outer), SchemaKind::Reference(inner))
-            if !ctx.attempted(inner, outer) && contained_by_assumption(outer, inner, ctx) =>
+            if !ctx.was_attempted(inner, outer) && contained_by_assumption(outer, inner, ctx) =>
         {
             Verdict::Accepts
         }
@@ -480,11 +480,11 @@ pub(crate) fn covers(outer: &Schema, inner: &Schema, ctx: &CanonicalizationConte
 /// `outer` covers it without intersecting the two unions as wholes. `false` proves nothing: a
 /// branch may still be covered by several outer branches together.
 fn covers_branch_by_branch(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> bool {
-    let inner = algebra::resolved(inner.clone(), ctx);
+    let inner = algebra::follow_references(inner.clone(), ctx);
     let Some(branches) = algebra::union_branches(&inner, ctx) else {
         return false;
     };
-    let outer = algebra::resolved(outer.clone(), ctx);
+    let outer = algebra::follow_references(outer.clone(), ctx);
     let candidates = algebra::union_branches(&outer, ctx).unwrap_or_else(|| vec![outer]);
     let count = candidates.len();
     branches.iter().enumerate().all(|(index, branch)| {
@@ -500,7 +500,7 @@ fn covers_branch_by_branch(outer: &Schema, inner: &Schema, ctx: &Canonicalizatio
 }
 
 fn covers_as_written(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> Verdict {
-    match intersected(outer, inner, ctx) {
+    match intersection_and_inner(outer, inner, ctx) {
         Some((intersection, inner)) if intersection == inner => Verdict::Accepts,
         _ => Verdict::Unknown,
     }
@@ -522,7 +522,7 @@ pub(crate) fn covers_through_pointers(
     if rename::replace_references(outer, &targets) == rename::replace_references(inner, &targets) {
         return Verdict::Accepts;
     }
-    let Some((intersection, inner)) = intersected(outer, inner, ctx) else {
+    let Some((intersection, inner)) = intersection_and_inner(outer, inner, ctx) else {
         return Verdict::Unknown;
     };
     if rename::replace_references(&intersection, &targets)
@@ -546,7 +546,7 @@ pub(crate) fn read_through_pointers(schema: &Schema, ctx: &CanonicalizationConte
 
 /// The intersection of the two beside `inner`, each read through the pointer it is; getting
 /// `inner` back proves `outer` covers it. `None` where the intersection proves nothing.
-fn intersected(
+fn intersection_and_inner(
     outer: &Schema,
     inner: &Schema,
     ctx: &CanonicalizationContext,
@@ -569,9 +569,9 @@ fn intersected(
     }
     // Both sides are compared through what their pointers name, or a pointer would never be found
     // to cover what it names - itself included.
-    let inner = algebra::resolved(inner.clone(), ctx);
+    let inner = algebra::follow_references(inner.clone(), ctx);
     Some((
-        algebra::resolved(intersection, ctx),
+        algebra::follow_references(intersection, ctx),
         algebra::disjoint_one_of(&inner, ctx).unwrap_or(inner),
     ))
 }

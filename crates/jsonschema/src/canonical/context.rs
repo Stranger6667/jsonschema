@@ -461,7 +461,7 @@ impl CanonicalizationContext {
     /// Note that a nested proof of `inner` inside `outer` starts under the assumptions in force.
     pub(crate) fn note_attempt(&self, inner: &Arc<str>, outer: &Arc<str>) {
         debug_assert!(self.assumes_any(), "nested proofs start inside a proof");
-        if !self.attempted(inner, outer) {
+        if !self.was_attempted(inner, outer) {
             self.attempted
                 .borrow_mut()
                 .push((Arc::clone(inner), Arc::clone(outer)));
@@ -469,7 +469,7 @@ impl CanonicalizationContext {
     }
 
     /// Whether a nested proof of `inner` inside `outer` already ran under the assumptions in force.
-    pub(crate) fn attempted(&self, inner: &Arc<str>, outer: &Arc<str>) -> bool {
+    pub(crate) fn was_attempted(&self, inner: &Arc<str>, outer: &Arc<str>) -> bool {
         self.assumes_any()
             && self
                 .attempted

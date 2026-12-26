@@ -39,8 +39,8 @@ pub(crate) fn intersect(left: Schema, right: Schema, ctx: &CanonicalizationConte
     let (left, right, pointers) = if (!left_names && !right_names) || left == right {
         (left, right, Pointers::default())
     } else {
-        let left_target = resolved(left.clone(), ctx);
-        let right_target = resolved(right.clone(), ctx);
+        let left_target = follow_references(left.clone(), ctx);
+        let right_target = follow_references(right.clone(), ctx);
         let pointers = Pointers {
             left: left_names.then(|| (left, left_target.clone())),
             right: right_names.then(|| (right, right_target.clone())),
@@ -103,7 +103,7 @@ impl Pointers {
 /// The schema a `$ref` points to, following a chain to the end. Returns `schema` unchanged where
 /// the run resolves no references, or the target is unknown. No visited set is needed: the context
 /// declines a target on a cycle, which ends the walk.
-pub(crate) fn resolved(schema: Schema, ctx: &CanonicalizationContext) -> Schema {
+pub(crate) fn follow_references(schema: Schema, ctx: &CanonicalizationContext) -> Schema {
     let mut current = schema;
     while let SchemaKind::Reference(uri) = current.kind() {
         let Some(target) = ctx.definition(uri) else {
@@ -477,7 +477,7 @@ fn without_disjoint_branches(
         return None;
     }
     let definitions = ctx.definitions()?;
-    let excluded = resolved(excluded.clone(), ctx);
+    let excluded = follow_references(excluded.clone(), ctx);
     let SchemaKind::AnyOf(branches) = excluded.kind() else {
         return None;
     };
@@ -3688,7 +3688,7 @@ fn narrow_branch_entries(
     if !narrowed {
         return None;
     }
-    Some(conjoin(rebuilt, ctx))
+    Some(intersect_all(rebuilt, ctx))
 }
 
 /// Whether the values one alternative adds - this branch with the entry of `leaf`, its member at
@@ -3708,7 +3708,7 @@ fn alternative_is_covered(
         .properties
         .insert(Arc::clone(key), alternative.clone());
     restricted[slot] = object_leaf(pinned, ctx);
-    let piece = conjoin(restricted, ctx);
+    let piece = intersect_all(restricted, ctx);
     holds_exactly(ctx, || {
         branches
             .iter()
@@ -3750,7 +3750,7 @@ fn drop_covered_all_ofs(branches: &mut Vec<Schema>, ctx: &CanonicalizationContex
 }
 
 /// The values every member accepts, built through the algebra so the result stays in normal form.
-fn conjoin(members: Vec<Schema>, ctx: &CanonicalizationContext) -> Schema {
+fn intersect_all(members: Vec<Schema>, ctx: &CanonicalizationContext) -> Schema {
     members.into_iter().fold(Schema::truthy(), |held, member| {
         intersect(held, member, ctx)
     })
@@ -4018,7 +4018,7 @@ pub(crate) fn array_leaf(mut leaf: ArrayLeaf, ctx: &CanonicalizationContext) -> 
             // e.g.  {"type": "array", "contains": {"type": "boolean"}, "minContains": 3, "uniqueItems": true}
             //       =>  false
             if leaf.contains.iter().any(|requirement| {
-                resolved(requirement.schema.clone(), ctx)
+                follow_references(requirement.schema.clone(), ctx)
                     .kind()
                     .finite_domain_size()
                     .is_some_and(|domain| {
@@ -4321,7 +4321,7 @@ fn distinct_max_length(
     leaf: &ArrayLeaf,
     ctx: &CanonicalizationContext,
 ) -> Option<BoundCardinality> {
-    let tail = resolved(leaf.items.clone()?, ctx);
+    let tail = follow_references(leaf.items.clone()?, ctx);
     let domain = tail.kind().finite_domain_size()?;
     let independent = leaf
         .prefix
@@ -4711,7 +4711,7 @@ fn restrict_array_member(
                 }
                 // Compared through what a pointer names, or the pin handed back as the pointer
                 // that names it would read as a narrowing that never happened.
-                if resolved(entry.clone(), ctx) != pin {
+                if follow_references(entry.clone(), ctx) != pin {
                     full = false;
                 }
                 entry
@@ -5438,7 +5438,7 @@ fn accepts_one_value(
         ctx.record_inexact_intersection();
         return Verdict::Unknown;
     }
-    let accepted = resolved(intersection, ctx);
+    let accepted = follow_references(intersection, ctx);
     if accepted != member {
         // An intersection that kept a pointer beside the value differs from the value in form
         // alone, which rejects nothing: whether the target accepts the value is still open.
@@ -6384,7 +6384,7 @@ fn restrict_object_member(
             }
             // Compared through what a pointer names, or the pin handed back as the pointer that
             // names it would read as a narrowing that never happened.
-            if resolved(entry.clone(), ctx) != pin {
+            if follow_references(entry.clone(), ctx) != pin {
                 full = false;
             }
             entry
