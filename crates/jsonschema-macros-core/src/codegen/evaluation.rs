@@ -600,10 +600,8 @@ impl Tree {
                 let schema = self.add(ctx, subschema, location.clone())?;
                 // A bound that is not a count fails the build in the validation code.
                 let bound = |keyword: &str| {
-                    keywords
-                        .get(keyword)
-                        .filter(|_| ctx.draft.supports_contains_bounds_keyword())
-                        .and_then(|value| parse_nonnegative_integer_keyword(ctx.draft, value).ok())
+                    parse_nonnegative_integer_keyword(ctx.draft, ctx.keyword(keywords, keyword)?)
+                        .ok()
                 };
                 let min = bound("minContains");
                 units.push(TreeUnit::Contains {
