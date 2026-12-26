@@ -1425,6 +1425,20 @@ fn precompute_property_pattern_indices<R: RegexEngine, F: Json>(
     result
 }
 
+fn properties_not_an_object<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    properties: &'a Value,
+) -> ValidationError<'a> {
+    let location = ctx.location().join("properties");
+    ValidationError::single_type_error(
+        location.clone(),
+        location,
+        Location::new(),
+        LazyInstance::Ready(Cow::Borrowed(properties)),
+        JsonType::Object,
+    )
+}
+
 /// Compiles `additionalProperties` beside `properties` alone.
 fn compile_with_properties<'a, F: Json>(
     ctx: &compiler::Context<F>,
@@ -1432,14 +1446,7 @@ fn compile_with_properties<'a, F: Json>(
     schema: &'a Value,
 ) -> CompilationResult<'a, F> {
     let Value::Object(map) = properties else {
-        let location = ctx.location().clone();
-        return Err(ValidationError::compile_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(properties)),
-            "Unexpected type",
-        ));
+        return Err(properties_not_an_object(ctx, properties));
     };
     if map.len() < HASHMAP_THRESHOLD {
         build_with_properties(ctx, compile_small_map(ctx, map)?, schema)
@@ -1525,16 +1532,7 @@ where
 {
     let properties = match properties {
         Some(Value::Object(map)) => Some(map),
-        Some(properties) => {
-            let location = ctx.location().join("properties");
-            return Some(Err(ValidationError::compile_error(
-                location.clone(),
-                location,
-                Location::new(),
-                LazyInstance::Ready(Cow::Borrowed(properties)),
-                "Unexpected type",
-            )));
-        }
+        Some(properties) => return Some(Err(properties_not_an_object(ctx, properties))),
         None => None,
     };
     if let Value::Bool(false) = schema {
@@ -2615,8 +2613,12 @@ mod tests {
 
     #[test_case(&json!({"additionalProperties": 5}), "5 is not of types \"boolean\", \"object\"", "/additionalProperties"; "not schema")]
     #[test_case(&json!({"patternProperties": 5, "additionalProperties": false}), "5 is not of type \"object\"", "/patternProperties"; "pattern properties not object")]
-    #[test_case(&json!({"properties": 5, "patternProperties": {"a": {}}, "additionalProperties": false}), "Unexpected type", "/properties"; "properties not object with patterns and false")]
-    #[test_case(&json!({"properties": 5, "patternProperties": {"a": {}}, "additionalProperties": {}}), "Unexpected type", "/properties"; "properties not object with patterns and schema")]
+    #[test_case(&json!({"properties": 5, "patternProperties": {"a": {}}, "additionalProperties": false}), "5 is not of type \"object\"", "/properties"; "properties not object with patterns and false")]
+    #[test_case(&json!({"properties": 5, "patternProperties": {"a": {}}, "additionalProperties": {}}), "5 is not of type \"object\"", "/properties"; "properties not object with patterns and schema")]
+    #[test_case(&json!({"properties": 5, "additionalProperties": false}), "5 is not of type \"object\"", "/properties"; "properties not object and false")]
+    #[test_case(&json!({"properties": 5, "additionalProperties": {}}), "5 is not of type \"object\"", "/properties"; "properties not object and schema")]
+    #[test_case(&json!({"properties": 5, "additionalProperties": false, "required": ["a"]}), "5 is not of type \"object\"", "/properties"; "properties not object with one required name")]
+    #[test_case(&json!({"properties": 5, "additionalProperties": false, "required": ["a", "b"]}), "5 is not of type \"object\"", "/properties"; "properties not object with required names")]
     fn malformed(schema: &Value, message: &str, location: &str) {
         for options in regex_engine_options() {
             tests_util::assert_compile_error_with(&options, schema, message, location);
