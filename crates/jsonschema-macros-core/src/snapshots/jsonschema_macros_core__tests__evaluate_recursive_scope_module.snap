@@ -260,38 +260,42 @@ mod __validator_impl {
                                 true
                             }) {
                                 let __path = &__path.push("child");
-                                if {
-                                    let __dynamic_target = __JSONSCHEMA_RECURSIVE_STACK
-                                        .with(|stack| {
-                                            let mut selected = None;
-                                            for (target, is_anchor) in stack.iter() {
-                                                if *is_anchor {
-                                                    if *target as usize != validate_ref_0 as usize {
-                                                        selected = Some(*target);
+                                if __unfinished::condition(
+                                    "/properties/child/if",
+                                    __path,
+                                    || {
+                                        let __dynamic_target = __JSONSCHEMA_RECURSIVE_STACK
+                                            .with(|stack| {
+                                                let mut selected = None;
+                                                for (target, is_anchor) in stack.iter() {
+                                                    if *is_anchor {
+                                                        if *target as usize != validate_ref_0 as usize {
+                                                            selected = Some(*target);
+                                                        }
+                                                        break;
                                                     }
-                                                    break;
+                                                }
+                                                selected
+                                            });
+                                        if let Some(target) = __dynamic_target {
+                                            {
+                                                let __mark = (
+                                                    target as usize,
+                                                    std::ptr::from_ref(instance) as usize,
+                                                );
+                                                if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
+                                                    let __valid = target(instance);
+                                                    __JSONSCHEMA_VALIDATE_MARK.pop(1);
+                                                    __valid
+                                                } else {
+                                                    true
                                                 }
                                             }
-                                            selected
-                                        });
-                                    if let Some(target) = __dynamic_target {
-                                        {
-                                            let __mark = (
-                                                target as usize,
-                                                std::ptr::from_ref(instance) as usize,
-                                            );
-                                            if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
-                                                let __valid = target(instance);
-                                                __JSONSCHEMA_VALIDATE_MARK.pop(1);
-                                                __valid
-                                            } else {
-                                                true
-                                            }
+                                        } else {
+                                            validate_ref_0(instance)
                                         }
-                                    } else {
-                                        validate_ref_0(instance)
-                                    }
-                                } {
+                                    },
+                                ) {
                                     match instance {
                                         __Value::Object(obj) => {
                                             if let Some(__e) = '__first_error: {
@@ -494,38 +498,42 @@ mod __validator_impl {
                                     true
                                 }) {
                                     let __path = &__path.push("child");
-                                    if {
-                                        let __dynamic_target = __JSONSCHEMA_RECURSIVE_STACK
-                                            .with(|stack| {
-                                                let mut selected = None;
-                                                for (target, is_anchor) in stack.iter() {
-                                                    if *is_anchor {
-                                                        if *target as usize != validate_ref_0 as usize {
-                                                            selected = Some(*target);
+                                    if __unfinished::condition(
+                                        "/properties/child/if",
+                                        __path,
+                                        || {
+                                            let __dynamic_target = __JSONSCHEMA_RECURSIVE_STACK
+                                                .with(|stack| {
+                                                    let mut selected = None;
+                                                    for (target, is_anchor) in stack.iter() {
+                                                        if *is_anchor {
+                                                            if *target as usize != validate_ref_0 as usize {
+                                                                selected = Some(*target);
+                                                            }
+                                                            break;
                                                         }
-                                                        break;
+                                                    }
+                                                    selected
+                                                });
+                                            if let Some(target) = __dynamic_target {
+                                                {
+                                                    let __mark = (
+                                                        target as usize,
+                                                        std::ptr::from_ref(instance) as usize,
+                                                    );
+                                                    if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
+                                                        let __valid = target(instance);
+                                                        __JSONSCHEMA_VALIDATE_MARK.pop(1);
+                                                        __valid
+                                                    } else {
+                                                        true
                                                     }
                                                 }
-                                                selected
-                                            });
-                                        if let Some(target) = __dynamic_target {
-                                            {
-                                                let __mark = (
-                                                    target as usize,
-                                                    std::ptr::from_ref(instance) as usize,
-                                                );
-                                                if __JSONSCHEMA_VALIDATE_MARK.enter(__mark) {
-                                                    let __valid = target(instance);
-                                                    __JSONSCHEMA_VALIDATE_MARK.pop(1);
-                                                    __valid
-                                                } else {
-                                                    true
-                                                }
+                                            } else {
+                                                validate_ref_0(instance)
                                             }
-                                        } else {
-                                            validate_ref_0(instance)
-                                        }
-                                    } {
+                                        },
+                                    ) {
                                         match instance {
                                             __Value::Object(obj) => {
                                                 if let Some(__e) = '__first_error: {

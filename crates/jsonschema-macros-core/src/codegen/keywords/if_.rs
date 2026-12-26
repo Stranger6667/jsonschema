@@ -35,7 +35,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     }
 
     let if_is_valid = if_check.is_valid_token_stream();
-    let holds = if ctx.may_leave_matches_unfinished() {
+    let holds = if ctx.may_reach_unfinished_matches() {
         let schema_path = ctx.schema_path_for_keyword("if");
         quote! { __unfinished::condition(#schema_path, __path, || #if_is_valid) }
     } else {
