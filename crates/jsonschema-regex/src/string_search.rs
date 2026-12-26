@@ -972,9 +972,11 @@ mod tests {
                 .collect()
         };
         let (matching_regexes, failing_regexes) = (compile(&matching), compile(&failing));
+        // `is_match` misses the match that `find` returns for `[^a]|(?-u:\B)` in "a\u{E9}a"
+        let has_match = |regex: &Regex, text: &str| regex.find(text).is_some();
         let is_such = |text: &str| {
-            matching_regexes.iter().all(|regex| regex.is_match(text))
-                && !failing_regexes.iter().any(|regex| regex.is_match(text))
+            matching_regexes.iter().all(|regex| has_match(regex, text))
+                && !failing_regexes.iter().any(|regex| has_match(regex, text))
         };
         let shortest = strings_up_to(4).into_iter().find(|text| is_such(text));
         let matching: Vec<&str> = matching.iter().map(String::as_str).collect();
