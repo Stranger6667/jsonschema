@@ -11570,6 +11570,123 @@ fn many_same_length_known_names_match_runtime(extra: Option<&str>) {
     );
 }
 
+struct RunOnDrop(Box<dyn Fn()>);
+
+impl Drop for RunOnDrop {
+    fn drop(&mut self) {
+        (self.0)();
+    }
+}
+
+thread_local! {
+    static AT_THREAD_EXIT: std::cell::RefCell<Option<RunOnDrop>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+// The results of `run` in a thread and in a destructor of that thread, which drops what `run` kept
+// for the thread first.
+fn before_and_at_thread_exit<T: Send + 'static>(run: impl Fn() -> T + Send + 'static) -> Vec<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let run = std::rc::Rc::new(move || sender.send(run()).expect("the test receives it"));
+        AT_THREAD_EXIT.set(Some(RunOnDrop(Box::new({
+            let run = std::rc::Rc::clone(&run);
+            move || run()
+        }))));
+        run();
+    })
+    .join()
+    .expect("the thread exits");
+    receiver.iter().collect()
+}
+
+fn error_report(error: &jsonschema::ValidationError<'_>) -> serde_json::Value {
+    serde_json::json!([
+        error.to_string(),
+        error.schema_path().as_str(),
+        error.evaluation_path().as_str(),
+        error.instance_path().as_str(),
+    ])
+}
+
+#[jsonschema::validator(
+    schema = r#"{"properties":{"a":{"items":{"properties":{"b":{"type":"string"}}}}}}"#
+)]
+struct LocatedErrors;
+
+#[jsonschema::validator(schema = r#"{"items":{"format":"uri"}}"#, draft = Draft7)]
+struct UriFormats;
+
+#[jsonschema::validator(schema = r#"{"format":"regex"}"#, draft = Draft7)]
+struct RegexFormat;
+
+#[test_case(LocatedErrors::is_valid, LocatedErrors::validate, LocatedErrors::iter_errors, LocatedErrors::evaluate, serde_json::json!({"a": [{"b": 1}]}) ; "error_locations")]
+#[test_case(UriFormats::is_valid, UriFormats::validate, UriFormats::iter_errors, UriFormats::evaluate, serde_json::json!(["https://example.com", "not a uri"]) ; "uri_formats")]
+#[test_case(RegexFormat::is_valid, RegexFormat::validate, RegexFormat::iter_errors, RegexFormat::evaluate, serde_json::json!("[a") ; "regex_format")]
+#[test_case(EngineSyntaxRegexFormatValidator::is_valid, EngineSyntaxRegexFormatValidator::validate, EngineSyntaxRegexFormatValidator::iter_errors, EngineSyntaxRegexFormatValidator::evaluate, serde_json::json!("(?<=a)b") ; "regex_format_of_the_engine")]
+#[test_case(RefCycleThroughUnevaluatedProperties::is_valid, RefCycleThroughUnevaluatedProperties::validate, RefCycleThroughUnevaluatedProperties::iter_errors, RefCycleThroughUnevaluatedProperties::evaluate, serde_json::json!({"child": {"other": 0}}) ; "ref_cycle_unevaluated_properties")]
+#[test_case(RefCycleThroughUnevaluatedItems::is_valid, RefCycleThroughUnevaluatedItems::validate, RefCycleThroughUnevaluatedItems::iter_errors, RefCycleThroughUnevaluatedItems::evaluate, serde_json::json!([[[], 0]]) ; "ref_cycle_unevaluated_items")]
+#[test_case(DynamicRefCycleThroughUnevaluatedProperties::is_valid, DynamicRefCycleThroughUnevaluatedProperties::validate, DynamicRefCycleThroughUnevaluatedProperties::iter_errors, DynamicRefCycleThroughUnevaluatedProperties::evaluate, serde_json::json!({"other": 0}) ; "dynamic_ref_cycle_unevaluated_properties")]
+#[test_case(DynamicRefCycleThroughUnevaluatedItems::is_valid, DynamicRefCycleThroughUnevaluatedItems::validate, DynamicRefCycleThroughUnevaluatedItems::iter_errors, DynamicRefCycleThroughUnevaluatedItems::evaluate, serde_json::json!([0]) ; "dynamic_ref_cycle_unevaluated_items")]
+#[test_case(RefCycleUnderTwoDynamicScopes::is_valid, RefCycleUnderTwoDynamicScopes::validate, RefCycleUnderTwoDynamicScopes::iter_errors, RefCycleUnderTwoDynamicScopes::evaluate, serde_json::json!({"a": {"b": 1, "c": 2}}) ; "dynamic_scopes")]
+#[test_case(RefCycleUnderTwoRecursiveScopes::is_valid, RefCycleUnderTwoRecursiveScopes::validate, RefCycleUnderTwoRecursiveScopes::iter_errors, RefCycleUnderTwoRecursiveScopes::evaluate, serde_json::json!({"a": {"b": 1, "c": 2}}) ; "recursive_scopes")]
+#[test_case(DynamicAnchorBoundToStringsThenNumbers::is_valid, DynamicAnchorBoundToStringsThenNumbers::validate, DynamicAnchorBoundToStringsThenNumbers::iter_errors, DynamicAnchorBoundToStringsThenNumbers::evaluate, serde_json::json!({"c": {"c": {"x": 1}}}) ; "dynamic_anchor_bound_twice")]
+#[test_case(RecursiveUnevaluatedPropertiesValidator::is_valid, RecursiveUnevaluatedPropertiesValidator::validate, RecursiveUnevaluatedPropertiesValidator::iter_errors, RecursiveUnevaluatedPropertiesValidator::evaluate, serde_json::json!({"child": {"other": 0}}) ; "recursive_ref_unevaluated_properties")]
+#[test_case(RecursiveUnevaluatedItemsValidator::is_valid, RecursiveUnevaluatedItemsValidator::validate, RecursiveUnevaluatedItemsValidator::iter_errors, RecursiveUnevaluatedItemsValidator::evaluate, serde_json::json!([1, ["a"]]) ; "recursive_ref_unevaluated_items")]
+#[test_case(UnfinishedNotOverMatchValidator::is_valid, UnfinishedNotOverMatchValidator::validate, UnfinishedNotOverMatchValidator::iter_errors, UnfinishedNotOverMatchValidator::evaluate, serde_json::json!("abc") ; "unfinished_match")]
+#[test_case(UnfinishedAnyOfNegationValidator::is_valid, UnfinishedAnyOfNegationValidator::validate, UnfinishedAnyOfNegationValidator::iter_errors, UnfinishedAnyOfNegationValidator::evaluate, serde_json::json!("abc") ; "unfinished_match_accepted")]
+#[test_case(UnfinishedSharedErrorValidator::is_valid, UnfinishedSharedErrorValidator::validate, UnfinishedSharedErrorValidator::iter_errors, UnfinishedSharedErrorValidator::evaluate, serde_json::json!("abc") ; "unfinished_match_with_a_shared_error")]
+#[cfg_attr(feature = "arbitrary-precision", test_case(ArbitraryPrecisionMinimumValidator::is_valid, ArbitraryPrecisionMinimumValidator::validate, ArbitraryPrecisionMinimumValidator::iter_errors, ArbitraryPrecisionMinimumValidator::evaluate, serde_json::json!(1) ; "minimum_past_u64"))]
+#[cfg_attr(feature = "arbitrary-precision", test_case(ArbitraryPrecisionMultipleOfBigFracValidator::is_valid, ArbitraryPrecisionMultipleOfBigFracValidator::validate, ArbitraryPrecisionMultipleOfBigFracValidator::iter_errors, ArbitraryPrecisionMultipleOfBigFracValidator::evaluate, serde_json::json!(0.25) ; "fractional_multiple_of"))]
+#[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+fn test_results_at_thread_exit(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    instance: serde_json::Value,
+) {
+    let report = move || {
+        serde_json::json!([
+            is_valid(&instance),
+            validate(&instance).err().as_ref().map(error_report),
+            iter_errors(&instance)
+                .map(|error| error_report(&error))
+                .collect::<Vec<_>>(),
+            evaluation_outputs(&evaluate(&instance)),
+        ])
+    };
+    let expected = report();
+    assert_eq!(
+        before_and_at_thread_exit(report),
+        [expected.clone(), expected]
+    );
+}
+
+// `either` runs `tree` on one instance under a scope binding `leaf` to strings, then to numbers.
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$id":"https://example.com/root","$ref":"either","$defs":{"either":{"$id":"either","oneOf":[{"$ref":"strings"},{"$ref":"numbers"}],"properties":{"either":{"$ref":"#"}},"patternProperties":{"^either":{"$ref":"#"}}},"strings":{"$id":"strings","$ref":"tree","$defs":{"leaf":{"$dynamicAnchor":"leaf","type":"string"}}},"numbers":{"$id":"numbers","$ref":"tree","$defs":{"leaf":{"$dynamicAnchor":"leaf","type":"number"}}},"tree":{"$id":"tree","properties":{"c":{"$ref":"#"}},"patternProperties":{"^c":{"$ref":"#"}},"additionalProperties":{"$dynamicRef":"#leaf"},"$defs":{"leaf":{"$dynamicAnchor":"leaf"}}}}}"##
+)]
+struct RefCycleOverTwoDynamicScopes;
+
+// Without the results kept for the run, the work grows by a constant factor at every level. Each
+// result answers for its dynamic scope alone.
+#[test_case(DynamicScopeNestedThenSameInstance::is_valid, chain_of_c(64) ; "dynamic_nested_then_same_instance")]
+#[test_case(DynamicScopeTwoPaths::is_valid, chain_of_c(64) ; "dynamic_two_paths")]
+#[test_case(RecursiveScopeTwoPaths::is_valid, chain_of_c(64) ; "recursive_two_paths")]
+#[test_case(NestedThenSameInstanceTwoPaths::is_valid, chain_of_c(64) ; "ref_nested_then_same_instance")]
+#[test_case(SharedTargetsInAllOf::is_valid, serde_json::json!(1) ; "shared_targets_on_a_number")]
+#[test_case(PatternTargetsUnderUnevaluatedProperties::is_valid, serde_json::json!({"p": 1, "x": 2}) ; "unevaluated_properties")]
+#[test_case(ContainsTargetsUnderUnevaluatedItems::is_valid, serde_json::json!([1, 2]) ; "unevaluated_items")]
+#[test_case(RefCycleOverTwoDynamicScopes::is_valid, chain_of_c_to(8, serde_json::json!("a")) ; "two_dynamic_scopes")]
+#[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+fn test_ref_cycle_keeps_results_at_thread_exit(is_valid: IsValidFn, instance: serde_json::Value) {
+    assert_eq!(
+        before_and_at_thread_exit(move || is_valid(&instance)),
+        [true, true]
+    );
+}
+
 #[jsonschema::validator(schema = r#"{"$id":"json-schema://example.com/schema","type":"integer"}"#)]
 struct InternalSchemeWithHost;
 

@@ -42,18 +42,14 @@ mod __validator_impl {
     }
     #[inline]
     fn __cached_iri_reference(s: &str) -> bool {
-        __JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE
-            .with_borrow_mut(|cache| {
-                if let Some(&valid) = cache.get(s) {
-                    return valid;
-                }
-                let valid = __fmt::is_valid_iri_reference(s);
-                cache.insert(Box::from(s), valid);
-                valid
-            })
+        __fmt::cached(
+            &__JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE,
+            s,
+            __fmt::is_valid_iri_reference,
+        )
     }
     pub(super) fn is_valid(instance: &__Value) -> bool {
-        __JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE.with_borrow_mut(|cache| cache.clear());
+        __fmt::clear(&__JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE);
         match instance {
             __Value::String(s) => __cached_iri_reference(s),
             _ => false,
@@ -64,7 +60,7 @@ mod __validator_impl {
         __path: &__paths::LazyLocation,
         __errors: &mut __err::Errors<'__i>,
     ) -> bool {
-        __JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE.with_borrow_mut(|cache| cache.clear());
+        __fmt::clear(&__JSONSCHEMA_IRI_REFERENCE_FORMAT_CACHE);
         match instance {
             __Value::String(s) => {
                 if let Some(__e) = '__first_error: {

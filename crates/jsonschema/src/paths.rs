@@ -59,17 +59,28 @@ thread_local! {
 /// `Arc::from(String)` would allocate a second time and copy, so format into a reused
 /// buffer instead. `write` must not build a location itself - that panics on the borrow.
 #[inline]
-pub(crate) fn build_arc_str(capacity: usize, write: impl FnOnce(&mut String)) -> Arc<str> {
-    LOCATION_BUFFER.with_borrow_mut(|buffer| {
-        buffer.clear();
-        buffer.reserve(capacity);
-        write(buffer);
-        Arc::from(buffer.as_str())
-    })
+pub(crate) fn build_arc_str(capacity: usize, write: impl Fn(&mut String)) -> Arc<str> {
+    LOCATION_BUFFER
+        .try_with(|buffer| {
+            let mut buffer = buffer.borrow_mut();
+            buffer.clear();
+            buffer.reserve(capacity);
+            write(&mut buffer);
+            Arc::from(buffer.as_str())
+        })
+        .unwrap_or_else(|_| build_arc_str_at_exit(write))
+}
+
+/// [`build_arc_str`] once the exiting thread dropped the buffer.
+#[cold]
+fn build_arc_str_at_exit(write: impl Fn(&mut String)) -> Arc<str> {
+    let mut buffer = String::new();
+    write(&mut buffer);
+    Arc::from(buffer)
 }
 
 #[inline]
-fn build_location(capacity: usize, write: impl FnOnce(&mut String)) -> Location {
+fn build_location(capacity: usize, write: impl Fn(&mut String)) -> Location {
     Location(build_arc_str(capacity, write))
 }
 

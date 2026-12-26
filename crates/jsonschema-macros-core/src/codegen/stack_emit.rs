@@ -7,16 +7,10 @@ use super::helpers::DynamicAnchorBinding;
 macro_rules! define_recursive_ops {
     ($stack:ident, $push:ident, $pop:ident) => {
         pub(crate) fn $push(fn_ident: &Ident, is_recursive_anchor: bool) -> TokenStream {
-            quote! {
-                $stack.with(|stack| {
-                    stack.borrow_mut().push((#fn_ident, #is_recursive_anchor));
-                });
-            }
+            quote! { $stack.push((#fn_ident, #is_recursive_anchor)); }
         }
         pub(crate) fn $pop() -> TokenStream {
-            quote! {
-                $stack.with(|stack| { stack.borrow_mut().pop(); });
-            }
+            quote! { $stack.pop(1); }
         }
     };
 }
@@ -24,24 +18,13 @@ macro_rules! define_recursive_ops {
 macro_rules! define_dynamic_ops {
     ($stack:ident, $push:ident, $pop_n:ident) => {
         pub(crate) fn $push(anchor: &str, fn_ident: &Ident) -> TokenStream {
-            quote! {
-                $stack.with(|stack| {
-                    stack.borrow_mut().push((#anchor, #fn_ident));
-                });
-            }
+            quote! { $stack.push((#anchor, #fn_ident)); }
         }
         pub(crate) fn $pop_n(count: usize) -> TokenStream {
             if count == 0 {
                 return quote! {};
             }
-            quote! {
-                $stack.with(|stack| {
-                    let mut stack = stack.borrow_mut();
-                    for _ in 0..#count {
-                        stack.pop();
-                    }
-                });
-            }
+            quote! { $stack.pop(#count); }
         }
     };
 }
@@ -197,7 +180,7 @@ pub(crate) fn dynamic_scope_fn(names: &[&str], looked_up: &BTreeSet<String>) -> 
         let count = names.len();
         let positions = (slots..slots + count).map(proc_macro2::Literal::usize_unsuffixed);
         scans.push(quote! {
-            #stack.with_borrow(|stack| {
+            #stack.with(|stack| {
                 let mut unbound = #count;
                 for (anchor, target) in stack.iter() {
                     let slot = match *anchor {
@@ -227,7 +210,7 @@ pub(crate) fn dynamic_scope_fn(names: &[&str], looked_up: &BTreeSet<String>) -> 
         let stack = format_ident!("{stack}");
         let slot = proc_macro2::Literal::usize_unsuffixed(slots);
         scans.push(quote! {
-            #stack.with_borrow(|stack| {
+            #stack.with(|stack| {
                 for (target, anchored) in stack.iter() {
                     if *anchored {
                         __bindings[#slot] = *target as usize;

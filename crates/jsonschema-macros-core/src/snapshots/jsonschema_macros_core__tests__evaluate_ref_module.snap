@@ -36,12 +36,28 @@ mod __validator_impl {
     use __sj::Value as __Value;
     use std::sync::LazyLock as __Lazy;
     type __Map = __sj::Map<String, __Value>;
-    std::thread_local! {
-        static __JSONSCHEMA_VALIDATE_MARK : std::cell::RefCell < Vec < (usize, usize) >>
-        = std::cell::RefCell::new(Vec::new()); static __JSONSCHEMA_EVAL_MARK :
-        std::cell::RefCell < Vec < (usize, usize) >> =
-        std::cell::RefCell::new(Vec::new());
-    }
+    static __JSONSCHEMA_VALIDATE_MARK: jsonschema::__private::stacks::Stack<
+        (usize, usize),
+    > = {
+        std::thread_local! {
+            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
+            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
+            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
+            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
+        }
+        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
+    };
+    static __JSONSCHEMA_EVAL_MARK: jsonschema::__private::stacks::Stack<
+        (usize, usize),
+    > = {
+        std::thread_local! {
+            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
+            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
+            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
+            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
+        }
+        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
+    };
     fn validate_ref_1(instance: &__Value) -> bool {
         match instance {
             __Value::Number(n) => __types::is_integer(n),

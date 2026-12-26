@@ -1487,14 +1487,104 @@ impl<F: Json> std::ops::Index<&str> for ValidatorMap<F> {
 #[cfg(test)]
 mod tests {
     use crate::{
-        error::ValidationError, keywords::custom::Keyword, paths::Location, Draft, PatternOptions,
-        Validator, ValidatorMap,
+        canonical, error::ValidationError, keywords::custom::Keyword, paths::Location,
+        tests_util::before_and_at_thread_exit, Draft, PatternOptions, PatternSyntax, Validator,
+        ValidatorMap,
     };
+    #[cfg(feature = "jsonb")]
+    use crate::{json::jsonb::take_pending_error, json::Jsonb};
     use fancy_regex::Regex;
+    #[cfg(feature = "jsonb")]
+    use jsonschema_value::jsonb::encode::{encode, encode_nested_arrays};
     use jsonschema_value::num_cmp::NumCmp;
     use serde_json::{json, Map, Value};
     use std::sync::LazyLock;
     use test_case::test_case;
+
+    #[test_case(&json!({"properties": {"a": {"type": "string"}}}), json!({"a": 1}) ; "nested error")]
+    #[test_case(&json!({"propertyNames": {"minLength": 2}}), json!({"a": 1}) ; "property names")]
+    #[test_case(&json!({"format": "regex"}), json!("(?<=a)b") ; "regex format")]
+    #[test_case(&json!({"$defs": {"known": {"properties": {"a": true}}}, "$ref": "#/$defs/known", "unevaluatedProperties": false}), json!({"a": 1, "b": 1}) ; "unevaluated properties")]
+    #[test_case(&json!({"$defs": {"known": {"prefixItems": [true]}}, "$ref": "#/$defs/known", "unevaluatedItems": false}), json!([1, 2]) ; "unevaluated items")]
+    #[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+    fn results_at_thread_exit(schema: &Value, instance: Value) {
+        let validator = crate::options()
+            .with_pattern_options(PatternOptions::regex().syntax(PatternSyntax::Engine))
+            .should_validate_formats(true)
+            .build(schema)
+            .expect("valid schema");
+        let report = move || {
+            let error_report = |error: &ValidationError<'_>| {
+                json!([
+                    error.to_string(),
+                    error.schema_path().as_str(),
+                    error.instance_path().as_str()
+                ])
+            };
+            let errors: Vec<_> = validator.iter_errors(&instance).collect();
+            json!([
+                validator.is_valid(&instance),
+                validator
+                    .validate(&instance)
+                    .err()
+                    .as_ref()
+                    .map(error_report),
+                errors.iter().map(error_report).collect::<Vec<_>>(),
+                validator.evaluate(&instance).hierarchical(),
+            ])
+        };
+        let expected = report();
+        assert_eq!(expected[0], json!(false));
+        assert_eq!(
+            before_and_at_thread_exit(report),
+            [expected.clone(), expected]
+        );
+    }
+
+    #[test_case(json!({"allOf": [true, {"properties": {"a": true}}]}), json!({"$schema": "https://json-schema.org/draft/2020-12/schema"}) ; "accepts everything")]
+    #[test_case(json!({"allOf": [false, {"type": "string"}]}), json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}}) ; "rejects everything")]
+    #[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+    fn canonicalize_at_thread_exit(schema: Value, expected: Value) {
+        let canonicalize = move || {
+            canonical::options()
+                .canonicalize(&schema)
+                .expect("canonicalizes")
+                .to_json_schema()
+        };
+        assert_eq!(
+            before_and_at_thread_exit(canonicalize),
+            [expected.clone(), expected]
+        );
+    }
+
+    #[cfg(feature = "jsonb")]
+    #[test]
+    #[cfg_attr(target_arch = "wasm32", ignore = "wasm targets have no threads")]
+    fn jsonb_results_at_thread_exit() {
+        let validator = crate::options_for::<Jsonb>()
+            .build(&json!({"type": "object", "propertyNames": {"minLength": 2}}))
+            .expect("valid schema");
+        let report = move || {
+            let instance = encode(&json!({"a": 1}));
+            let nested = encode_nested_arrays(200);
+            let error = validator
+                .validate(Jsonb::root(&nested))
+                .expect_err("an array is not an object");
+            let _ = error.instance();
+            (
+                validator.is_valid(Jsonb::root(&instance)),
+                take_pending_error(),
+            )
+        };
+        let expected = (
+            false,
+            Some("Exceeded maximum nesting depth (128)".to_owned()),
+        );
+        assert_eq!(
+            before_and_at_thread_exit(report),
+            [expected.clone(), expected]
+        );
+    }
 
     #[test]
     fn evaluation_paths_match_across_cache_threshold() {

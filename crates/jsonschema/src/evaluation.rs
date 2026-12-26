@@ -2386,6 +2386,7 @@ pub mod generated {
         RunUnits,
     };
     use crate::{
+        __private::stacks::Stack,
         compiler::resolve_absolute_location,
         error::ValidationErrorKind,
         json::{Array, NodeIdentity},
@@ -2403,7 +2404,6 @@ pub mod generated {
         cell::{Cell, RefCell},
         collections::hash_map::Entry,
         sync::{Arc, OnceLock},
-        thread::LocalKey,
     };
 
     /// The locations a generated `evaluate` reports at, as the generator writes them in JSON: one
@@ -2533,22 +2533,12 @@ pub mod generated {
     /// already: the instance is being validated against the target. Without, pops the last mark.
     /// The generated code's own references to the target share its mark.
     #[must_use]
-    pub fn guard(
-        marks: &'static LocalKey<RefCell<Vec<(usize, usize)>>>,
-        mark: (usize, usize),
-        enter: bool,
-    ) -> bool {
-        marks.with_borrow_mut(|marks| {
-            if !enter {
-                marks.pop();
-                false
-            } else if marks.contains(&mark) {
-                true
-            } else {
-                marks.push(mark);
-                false
-            }
-        })
+    pub fn guard(marks: &Stack<(usize, usize)>, mark: (usize, usize), enter: bool) -> bool {
+        if enter {
+            return !marks.enter(mark);
+        }
+        marks.pop(1);
+        false
     }
 
     /// The `minContains` and `maxContains` beside a `contains`.
