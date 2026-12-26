@@ -4527,7 +4527,7 @@ pub mod __private {
             if let Some(evaluated) = found {
                 return evaluated;
             }
-            let evaluated = counted(|| target(instance, object, key));
+            let evaluated = compute_check(|| target(instance, object, key));
             if let Some(evaluated) = evaluated.kept {
                 with_memo(|memo| {
                     memo.key_results
@@ -4558,7 +4558,7 @@ pub mod __private {
             if let Some(evaluated) = found {
                 return evaluated;
             }
-            let evaluated = counted(|| target(instance, array, index, item));
+            let evaluated = compute_check(|| target(instance, array, index, item));
             if let Some(evaluated) = evaluated.kept {
                 with_memo(|memo| {
                     memo.item_results
@@ -4570,20 +4570,20 @@ pub mod __private {
         }
 
         /// A computed evaluation check.
-        struct Counted {
+        struct ComputedCheck {
             value: bool,
             /// `value`, when it costs enough to keep and no re-entry was cut short computing it.
             kept: Option<bool>,
         }
 
         #[inline]
-        fn counted(compute: impl FnOnce() -> bool) -> Counted {
+        fn compute_check(compute: impl FnOnce() -> bool) -> ComputedCheck {
             let visit = VISITS.get();
             VISITS.set(visit.wrapping_add(1));
             let cuts = CUTS.get();
             let value = compute();
             let keep = VISITS.get().wrapping_sub(visit) >= MEMO_MIN_VISITS && CUTS.get() == cuts;
-            Counted {
+            ComputedCheck {
                 value,
                 kept: keep.then_some(value),
             }

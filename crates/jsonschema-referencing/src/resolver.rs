@@ -252,7 +252,7 @@ impl<'r> Resolver<'r> {
             } => {
                 // A pointer that lands in an embedded resource also leaves the current one.
                 let leaves = target.document != self.base_uri || *base_uri != target.document;
-                let resolver = self.moved(Arc::clone(base_uri), leaves);
+                let resolver = self.with_base_uri(Arc::clone(base_uri), leaves);
                 Resolved::new(contents, resolver, *draft)
             }
             TargetKind::DynamicAnchor { resource, .. } => Resolved::new(
@@ -414,7 +414,7 @@ impl<'r> Resolver<'r> {
     /// which matters only when it declares a `$dynamicAnchor` no resource in the scope declares.
     pub(crate) fn dynamic_ref_lands_in(&self, landed: Arc<Uri<String>>) -> Self {
         let leaves = landed != self.base_uri && self.adds_dynamic_anchors();
-        self.moved(landed, leaves)
+        self.with_base_uri(landed, leaves)
     }
     /// Whether the resource at the base URI declares a `$dynamicAnchor` no resource in the dynamic
     /// scope declares.
@@ -486,12 +486,12 @@ impl<'r> Resolver<'r> {
     #[inline]
     fn evolve(&self, base_uri: Arc<Uri<String>>) -> Resolver<'r> {
         let leaves = base_uri != self.base_uri;
-        self.moved(base_uri, leaves)
+        self.with_base_uri(base_uri, leaves)
     }
     /// This resolver based at `base_uri`; the current resource joins the dynamic scope when the
     /// scope is empty or `leaves` is set.
     #[inline]
-    fn moved(&self, base_uri: Arc<Uri<String>>, leaves: bool) -> Resolver<'r> {
+    fn with_base_uri(&self, base_uri: Arc<Uri<String>>, leaves: bool) -> Resolver<'r> {
         if !self.base_uri.as_str().is_empty() && (self.scopes.is_empty() || leaves) {
             Resolver {
                 registry: self.registry,

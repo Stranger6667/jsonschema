@@ -1715,7 +1715,7 @@ impl<'a> OutputUnit<'a> {
 
     /// The shared unit at `unit` of run `run`.
     #[inline]
-    fn shared(&self, run: u32, unit: u32) -> &'a RunUnit {
+    fn shared_unit(&self, run: u32, unit: u32) -> &'a RunUnit {
         let arena = self.arena;
         &arena.shared_units(arena.run(run).units)[unit as usize]
     }
@@ -1734,7 +1734,7 @@ impl<'a> OutputUnit<'a> {
     pub fn evaluation_path(&self) -> &'a Location {
         match self.unit {
             Unit::Node(index) => &self.arena.node(index).keyword_location,
-            Unit::RunItem { run, unit, .. } => &self.shared(run, unit).evaluation_path,
+            Unit::RunItem { run, unit, .. } => &self.shared_unit(run, unit).evaluation_path,
         }
     }
     /// The keyword's absolute URI when it has one, otherwise its JSON Pointer (`schemaLocation`).
@@ -1743,7 +1743,7 @@ impl<'a> OutputUnit<'a> {
     pub fn schema_location(&self) -> &'a str {
         match self.unit {
             Unit::Node(index) => &self.arena.node(index).schema_location,
-            Unit::RunItem { run, unit, .. } => &self.shared(run, unit).schema_location,
+            Unit::RunItem { run, unit, .. } => &self.shared_unit(run, unit).schema_location,
         }
     }
     /// The location in the instance this unit evaluated (`instanceLocation`).
@@ -3292,7 +3292,7 @@ pub mod generated {
         ) -> ChildList {
             let reference = self.built.units[unit].reference;
             let pushed = if self.built.keeps_scope {
-                self.pushed(reference.leaves, reference.caller)
+                self.resource_to_push(reference.leaves, reference.caller)
             } else {
                 None
             };
@@ -3388,7 +3388,7 @@ pub mod generated {
                 target, function, ..
             } = self.built.units[unit].reference;
             self.enter_reference(unit, target, pushed);
-            let guarded = guard.filter(|_| self.compiling(function));
+            let guarded = guard.filter(|_| self.is_inside_function(function));
             let node = if guarded.is_some_and(|guard| guard(&instance, true)) {
                 self.reentered(target, position)
             } else {
@@ -3542,7 +3542,7 @@ pub mod generated {
 
         /// Whether the evaluation is in code the generator emitted inside the code at `function`,
         /// so that code guards its references to it.
-        fn compiling(&self, function: usize) -> bool {
+        fn is_inside_function(&self, function: usize) -> bool {
             let mut current = self.function;
             while let Some(index) = current {
                 if index == function {
@@ -3568,7 +3568,7 @@ pub mod generated {
         /// The resource a static reference in the resource `caller` adds to the dynamic scope: the
         /// caller's, when the scope is empty or the reference `leaves` it.
         #[inline]
-        fn pushed(&self, leaves: bool, caller: usize) -> Option<usize> {
+        fn resource_to_push(&self, leaves: bool, caller: usize) -> Option<usize> {
             (self.scope.is_empty() || leaves).then_some(caller)
         }
 
@@ -3608,7 +3608,7 @@ pub mod generated {
             let Some(name) = anchor else {
                 return Landing {
                     schema: target,
-                    pushed: self.pushed(leaves, caller),
+                    pushed: self.resource_to_push(leaves, caller),
                 };
             };
             // The outermost resource with that anchor in the scope or the caller's. Landing in
@@ -3627,11 +3627,11 @@ pub mod generated {
             match found {
                 Some((schema, resource)) => Landing {
                     schema,
-                    pushed: self.pushed(resource != caller, caller),
+                    pushed: self.resource_to_push(resource != caller, caller),
                 },
                 None => Landing {
                     schema: target,
-                    pushed: self.pushed(leaves, caller),
+                    pushed: self.resource_to_push(leaves, caller),
                 },
             }
         }

@@ -80,7 +80,7 @@ impl LocationBelowNode {
 
     /// `location` is this one with a segment appended.
     #[inline]
-    pub(crate) fn joined(self, location: &str) -> LocationBelowNode {
+    pub(crate) fn with_segment(self, location: &str) -> LocationBelowNode {
         LocationBelowNode {
             keyword_end: if self.segments == 0 {
                 location.len()
@@ -172,7 +172,7 @@ impl Recording {
         self.stack.pop();
     }
 
-    pub(crate) fn unevaluated(&mut self) {
+    pub(crate) fn mark_unevaluated(&mut self) {
         self.unevaluated = true;
     }
 

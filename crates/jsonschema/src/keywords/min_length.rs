@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn invalid_sibling_still_reported() {
-        // An unusable bound keeps its own error instead of being folded away.
+        // An unusable bound keeps its own error instead of being merged.
         assert!(crate::validator_for(&json!({"minLength": 1, "maxLength": -1})).is_err());
         assert!(crate::validator_for(&json!({"minLength": -1, "maxLength": 1})).is_err());
     }
