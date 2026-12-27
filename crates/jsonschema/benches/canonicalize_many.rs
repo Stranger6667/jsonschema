@@ -179,6 +179,7 @@ mod bench {
             ("fhir", vec![read_json(FHIR_SCHEMA)]),
             ("one_of_objects", vec![one_of_objects()]),
             ("one_of_wide_objects", vec![one_of_wide_objects()]),
+            ("definitions", vec![definitions()]),
         ] {
             c.bench_function(&format!("unsatisfiable/{name}"), |b| {
                 b.iter_with_large_drop(|| {
@@ -319,6 +320,111 @@ mod bench {
                 object(&["user", "admin", "service"], &first, 23),
                 object(&["service", "bot"], &second, 14),
             ]
+        })
+    }
+
+    /// The component schemas of an API description: 300 definitions that reference earlier ones
+    /// only, so the document has no cycle. Most are plain objects with 5 to 20 properties: scalars,
+    /// `enum`s, nullable fields, references and arrays of references. Every 33rd extends an
+    /// earlier object through `allOf`, and every 50th is a `oneOf` of two tagged objects. The root
+    /// is an `anyOf` of references to all of them.
+    fn definitions() -> Value {
+        const COUNT: usize = 300;
+        const PATTERNS: [&str; 6] = [
+            "^[A-Z]{2}$",
+            "^[a-z0-9-]+$",
+            "^\\+?[0-9]{7,15}$",
+            "^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}$",
+            "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+            "^v[0-9]+(\\.[0-9]+){0,2}$",
+        ];
+        // A fixed pseudo-random choice below `bound`, so the document is the same on every run.
+        fn pick(index: usize, salt: usize, bound: usize) -> usize {
+            let mut x = (index as u64) << 32 | salt as u64;
+            x = x.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            x = (x ^ (x >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            x = (x ^ (x >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            x ^= x >> 31;
+            usize::try_from(x % bound as u64).expect("below a `usize` bound")
+        }
+        fn name(index: usize) -> String {
+            format!("Model{index:03}")
+        }
+        fn reference(index: usize) -> Value {
+            json!({"$ref": format!("#/$defs/{}", name(index))})
+        }
+        fn field(index: usize, salt: usize) -> Value {
+            // References point to earlier definitions only.
+            let target = (index > 0).then(|| pick(index, salt + 1000, index));
+            match (pick(index, salt, 12), target) {
+                (2, _) => json!({"type": "string", "format": "date-time"}),
+                (3, _) => json!({"type": "integer", "minimum": 0}),
+                (4, _) => json!({"type": "boolean"}),
+                (5, _) => {
+                    let values: Vec<String> = (0..3 + pick(index, salt + 2000, 3))
+                        .map(|value| format!("value_{}_{value}", pick(index, salt, 7)))
+                        .collect();
+                    json!({"type": "string", "enum": values})
+                }
+                (6, _) => json!({"type": ["string", "null"], "maxLength": 255}),
+                (7, Some(target)) => reference(target),
+                (8, Some(target)) => json!({"type": "array", "items": reference(target)}),
+                (9, Some(target)) => json!({"anyOf": [reference(target), {"type": "null"}]}),
+                (10, _) => json!({
+                    "type": "string",
+                    "pattern": PATTERNS[pick(index, salt + 3000, PATTERNS.len())],
+                }),
+                (11, _) => json!({"type": "number"}),
+                _ => json!({"type": "string"}),
+            }
+        }
+        // An object with `id` and 4 to 19 more properties, about a third of them required.
+        fn object(index: usize, salt: usize, prefix: &str) -> Value {
+            let mut properties = serde_json::Map::new();
+            let mut required = vec![json!("id")];
+            properties.insert("id".to_string(), json!({"type": "string"}));
+            for key in 0..4 + pick(index, salt, 16) {
+                let field_name = format!("{prefix}_{key}");
+                if pick(index, salt + 100 + key, 3) == 0 {
+                    required.push(json!(field_name));
+                }
+                properties.insert(field_name, field(index, salt + 200 + key));
+            }
+            json!({"type": "object", "properties": properties, "required": required})
+        }
+        let definitions: serde_json::Map<String, Value> = (0..COUNT)
+            .map(|index| {
+                let body = if index % 33 == 32 {
+                    // Extends a plain object, so the `allOf` merges into one object leaf.
+                    let mut base = pick(index, 1, index);
+                    while base % 33 == 32 || base % 50 == 25 {
+                        base -= 1;
+                    }
+                    let mut extension = object(index, 0, "extra");
+                    extension["required"] = json!(["kind"]);
+                    extension["properties"]["kind"] = json!({"type": "string"});
+                    json!({"allOf": [reference(base), extension]})
+                } else if index % 50 == 25 {
+                    let mut first = object(index, 0, "field");
+                    first["properties"]["type"] = json!({"const": "first"});
+                    let mut second = object(index, 1, "field");
+                    second["properties"]["type"] = json!({"const": "second"});
+                    for variant in [&mut first, &mut second] {
+                        variant["required"]
+                            .as_array_mut()
+                            .expect("an object lists its required keys")
+                            .push(json!("type"));
+                    }
+                    json!({"oneOf": [first, second]})
+                } else {
+                    object(index, 0, "field")
+                };
+                (name(index), body)
+            })
+            .collect();
+        json!({
+            "$defs": definitions,
+            "anyOf": (0..COUNT).map(reference).collect::<Vec<_>>(),
         })
     }
 
