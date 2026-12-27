@@ -506,6 +506,76 @@ fn covers_as_written(outer: &Schema, inner: &Schema, ctx: &CanonicalizationConte
     }
 }
 
+/// [`covers`] for a `piece` cut from an object, one of many the caller asks about once each. The
+/// piece has every key `outer` requires.
+pub(crate) fn covers_piece(outer: &Schema, piece: &Schema, ctx: &CanonicalizationContext) -> bool {
+    if let (SchemaKind::Object(this), SchemaKind::Object(other)) = (outer.kind(), piece.kind()) {
+        if is_plain(this.get()) && is_plain(other.get()) {
+            // The pair costs what intersecting it would, so the walk over the pieces gives up at
+            // the same size either way.
+            return ctx.take_intersection()
+                && intersection_keeps_object(this.get(), other.get(), ctx)
+                && !adds_unchecked_keyword(outer, piece, ctx);
+        }
+    }
+    covers(outer, piece, ctx) == Verdict::Accepts
+}
+
+/// Whether the object holds no keyword but `required`, `properties` and the size bounds.
+fn is_plain(leaf: &ObjectLeaf) -> bool {
+    leaf.property_names.is_none()
+        && leaf.pattern_properties.is_empty()
+        && leaf.additional.is_none()
+        && leaf.violations.is_empty()
+}
+
+/// Whether intersecting the two plain objects gives `inner` back, decided part by part: `inner` may
+/// be one of many cut from a wide object, and each intersection would be another copy of it.
+// e.g.  outer {"properties": {"a": {"type": "string"}}}
+//       inner {"properties": {"a": {"const": "x"}, "b": {"type": "null"}}, "required": ["b"]}
+//       =>  true: "a" keeps its entry, and `outer` says nothing about the rest
+fn intersection_keeps_object(
+    outer: &ObjectLeaf,
+    inner: &ObjectLeaf,
+    ctx: &CanonicalizationContext,
+) -> bool {
+    let is_required = |key: &Arc<str>| inner.required.binary_search(key).is_ok();
+    debug_assert!(
+        outer.required.iter().all(is_required),
+        "a piece missing a key the other object requires is passed over before the two are compared"
+    );
+    // A minimum the required keys already reach is dropped from the intersection.
+    let sizes = inner.sizes.clone().intersect(outer.sizes.clone());
+    let required_count = inner.required_count();
+    if sizes.maximum != inner.sizes.maximum
+        || (sizes.minimum != inner.sizes.minimum
+            && sizes
+                .minimum
+                .as_ref()
+                .is_some_and(|minimum| *minimum > required_count))
+    {
+        return false;
+    }
+    // Required keys filling `maxProperties` leave no other key an object could hold.
+    let holds_required_alone = sizes.maximum == Some(required_count);
+    // An entry only `outer` has is new to `inner`, which takes no intersection to see.
+    if outer.properties.keys().any(|key| {
+        !inner.properties.contains_key(key) && (!holds_required_alone || is_required(key))
+    }) {
+        return false;
+    }
+    algebra::computed_exactly(ctx, || {
+        outer.properties.iter().all(|(key, entry)| {
+            inner.properties.get(key).is_none_or(|held| {
+                entry == held
+                    || matches!(held.kind(), SchemaKind::False)
+                    || algebra::intersect(entry.clone(), held.clone(), ctx) == *held
+            })
+        })
+    })
+    .unwrap_or(false)
+}
+
 /// [`covers`] with every pointer read as the target it names, so a pointer and a copy of its
 /// target compare as equal.
 pub(crate) fn covers_through_pointers(
@@ -544,6 +614,14 @@ pub(crate) fn read_through_pointers(schema: &Schema, ctx: &CanonicalizationConte
     rename::replace_references(schema, &targets)
 }
 
+/// Whether `outer` holds a keyword no checker covers and `inner` does not. Such a keyword reads as
+/// satisfied, so getting `inner` back from the intersection would prove a containment a validator
+/// with that checker does not have.
+fn adds_unchecked_keyword(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> bool {
+    let unchecked = algebra::uncheckable_string_keywords(outer, ctx);
+    !unchecked.is_empty() && !unchecked.is_subset(&algebra::uncheckable_string_keywords(inner, ctx))
+}
+
 /// The intersection of the two beside `inner`, each read through the pointer it is; getting
 /// `inner` back proves `outer` covers it. `None` where the intersection proves nothing.
 fn intersection_and_inner(
@@ -551,13 +629,7 @@ fn intersection_and_inner(
     inner: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Option<(Schema, Schema)> {
-    // A keyword no checker covers reads here as satisfied, so the equality would prove a
-    // containment a validator with that checker does not have - unless `inner` has those keywords
-    // too, so its own values satisfy them.
-    let unchecked = algebra::uncheckable_string_keywords(outer, ctx);
-    if !unchecked.is_empty()
-        && !unchecked.is_subset(&algebra::uncheckable_string_keywords(inner, ctx))
-    {
+    if adds_unchecked_keyword(outer, inner, ctx) {
         return None;
     }
     let (intersection, inexact) =
