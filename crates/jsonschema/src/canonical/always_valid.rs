@@ -81,9 +81,10 @@ pub(super) fn find(
 }
 
 /// Kinds of JSON values. Numbers fall into three, as Draft 4 and later drafts disagree on whether
-/// `1.0` is an integer.
+/// `1.0` is an integer. Arrays and objects fall into two, as an empty one has no unevaluated items
+/// or properties whatever the schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Kinds(u8);
+struct Kinds(u16);
 
 impl Kinds {
     const NONE: Self = Self(0);
@@ -95,12 +96,16 @@ impl Kinds {
     const WHOLE_WITH_FRACTION: Self = Self(1 << 3);
     const FRACTIONAL: Self = Self(1 << 4);
     const STRING: Self = Self(1 << 5);
-    const ARRAY: Self = Self(1 << 6);
-    const OBJECT: Self = Self(1 << 7);
+    const EMPTY_ARRAY: Self = Self(1 << 6);
+    const NON_EMPTY_ARRAY: Self = Self(1 << 7);
+    const EMPTY_OBJECT: Self = Self(1 << 8);
+    const NON_EMPTY_OBJECT: Self = Self(1 << 9);
+    const ARRAY: Self = Self::EMPTY_ARRAY.or(Self::NON_EMPTY_ARRAY);
+    const OBJECT: Self = Self::EMPTY_OBJECT.or(Self::NON_EMPTY_OBJECT);
     const NUMBER: Self = Self::INTEGER
         .or(Self::WHOLE_WITH_FRACTION)
         .or(Self::FRACTIONAL);
-    const ALL: Self = Self(u8::MAX);
+    const ALL: Self = Self((1 << 10) - 1);
 
     const fn or(self, other: Self) -> Self {
         Self(self.0 | other.0)
@@ -111,7 +116,7 @@ impl Kinds {
     }
 
     const fn others(self) -> Self {
-        Self(!self.0)
+        Self(Self::ALL.0 & !self.0)
     }
 
     const fn holds(self, other: Self) -> bool {
@@ -666,7 +671,14 @@ impl<'a, 'c> Graph<'a, 'c> {
                 Value::Number(_),
             ) => Proven::about(Kinds::NUMBER, false),
 
-            ("minItems", Value::Number(_)) => Proven::about(Kinds::ARRAY, is_zero(entry)),
+            ("minItems", Value::Number(_)) => {
+                let checked = if is_one(entry) {
+                    Kinds::EMPTY_ARRAY
+                } else {
+                    Kinds::ARRAY
+                };
+                Proven::about(checked, is_zero(entry))
+            }
             ("maxItems", Value::Number(_)) => Proven::about(Kinds::ARRAY, false),
             ("uniqueItems", Value::Bool(is_unique)) => Proven::about(Kinds::ARRAY, !is_unique),
             ("additionalItems", _) if !map.get("items").is_some_and(Value::is_array) => {
@@ -688,13 +700,21 @@ impl<'a, 'c> Graph<'a, 'c> {
                     && map.get("minContains").is_some_and(is_zero)
                 {
                     Proven::ACCEPTS_ALL
-                } else if self.subschema(entry).rejects_all() {
-                    Proven {
-                        accepted: Kinds::ARRAY.others(),
-                        rejected: Kinds::ARRAY,
-                    }
                 } else {
-                    Proven::about(Kinds::ARRAY, false)
+                    let item = self.subschema(entry);
+                    let checked = if item.accepts_all() {
+                        Kinds::EMPTY_ARRAY
+                    } else {
+                        Kinds::ARRAY
+                    };
+                    Proven {
+                        accepted: checked.others(),
+                        rejected: if item.rejects_all() {
+                            Kinds::ARRAY
+                        } else {
+                            Kinds::NONE
+                        },
+                    }
                 }
             }
             ("minContains", Value::Number(_)) => Proven::about(
@@ -707,7 +727,14 @@ impl<'a, 'c> Graph<'a, 'c> {
                     .is_none_or(|contains| self.subschema(contains).rejects_all()),
             ),
 
-            ("minProperties", Value::Number(_)) => Proven::about(Kinds::OBJECT, is_zero(entry)),
+            ("minProperties", Value::Number(_)) => {
+                let checked = if is_one(entry) {
+                    Kinds::EMPTY_OBJECT
+                } else {
+                    Kinds::OBJECT
+                };
+                Proven::about(checked, is_zero(entry))
+            }
             ("maxProperties", Value::Number(_)) => Proven::about(Kinds::OBJECT, false),
             ("required", Value::Array(names)) => Proven::about(Kinds::OBJECT, names.is_empty()),
             ("patternProperties", Value::Object(entries))
@@ -812,7 +839,7 @@ impl<'a, 'c> Graph<'a, 'c> {
         if !draft.is_known_keyword("unevaluatedItems") {
             return Kinds::NONE;
         }
-        let mut evaluated = Kinds::NONE;
+        let mut evaluated = Kinds::EMPTY_ARRAY.or(Kinds::EMPTY_OBJECT);
         for (key, entry) in map {
             if except != Some(key) {
                 evaluated = evaluated.or(self.evaluated_by_keyword(schema, map, key, entry));
@@ -1109,6 +1136,14 @@ fn is_zero(count: &Value) -> bool {
         return false;
     };
     BoundCardinality::from_number(number).is_some_and(|count| count.is_zero())
+}
+
+/// Whether a count keyword is written as one.
+fn is_one(count: &Value) -> bool {
+    let Value::Number(number) = count else {
+        return false;
+    };
+    BoundCardinality::from_number(number).is_some_and(|count| count == BoundCardinality::from(1))
 }
 
 /// A keyword accepting `values` alone. Only `null` and the booleans are kinds such a list can hold
