@@ -1,5 +1,10 @@
 //! Set algebra over canonical IR nodes.
-use std::{cell::Cell, collections::BTreeSet, ops::ControlFlow, sync::Arc};
+use std::{
+    cell::{Cell, OnceCell},
+    collections::BTreeSet,
+    ops::ControlFlow,
+    sync::Arc,
+};
 
 use ahash::{AHashMap, AHashSet};
 use serde_json::Value;
@@ -5409,6 +5414,7 @@ fn accepts_in_form(
         uncheckable,
         form,
         ctx,
+        &OnceCell::new(),
         &mut TargetVerdicts::new(),
     )
 }
@@ -5418,28 +5424,33 @@ fn accepts_in_form(
 /// would check the value against the same target many times.
 type TargetVerdicts = AHashMap<Arc<str>, Verdict>;
 
-/// [`accepts_in_form`] with the targets already read against `value`.
+/// [`accepts_in_form`] with the targets already read against `value`. `member` is `value` as a
+/// `const` node, built once for every schema of the walk: a large value would otherwise be copied
+/// for each one.
 fn accepts_one_value(
     schema: &Schema,
     value: &Value,
     uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
+    member: &OnceCell<Schema>,
     targets: &mut TargetVerdicts,
 ) -> Verdict {
     // The intersection below reads no target on a cycle, so a schema naming one is read against
     // the value keyword by keyword.
     if holds_unreadable_reference(schema, ctx) {
-        return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
+        return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, member, targets);
     }
     // Intersecting with a negation first expands it to one branch per property of the negated object.
     if matches!(schema.kind(), SchemaKind::Not(_)) {
-        let verdict = accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
+        let verdict =
+            accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, member, targets);
         if verdict != Verdict::Unknown {
             return verdict;
         }
     }
-    let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
+    let node =
+        member.get_or_init(|| Schema::new(SchemaKind::Const(CanonicalJson::from_value(value))));
     // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
     // its integer form (a typed group), which is less than the member accepts - the
     // member `1` also matches `1.0`, which an integer-typed property schema rejects.
@@ -5447,17 +5458,25 @@ fn accepts_one_value(
     // of the schema it references would read as a strictly narrower set than the member.
     // Out of intersections the result is `true`, which is wider than the member rather than
     // narrower - no refutation at all. Recorded again so the caller reads the approximation too.
-    let (intersection, inexact) = ctx.probe(|| intersect(schema.clone(), member.clone(), ctx));
+    let (intersection, inexact) = ctx.probe(|| intersect(schema.clone(), node.clone(), ctx));
     if inexact {
         ctx.record_inexact_intersection();
         return Verdict::Unknown;
     }
     let accepted = follow_references(intersection, ctx);
-    if accepted != member {
+    if accepted != *node {
         // An intersection that kept a pointer beside the value differs from the value in form
         // alone, which rejects nothing: whether the target accepts the value is still open.
         if contains_reference(&accepted) {
-            return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
+            return accepts_keyword_by_keyword(
+                schema,
+                value,
+                uncheckable,
+                form,
+                ctx,
+                member,
+                targets,
+            );
         }
         if matches!(form, NumberForm::Both) || ctx.integer_valued_numbers_are_integers() {
             return Verdict::Rejects;
@@ -5486,10 +5505,11 @@ fn accepts_keyword_by_keyword(
     uncheckable: UncheckableKeyword,
     form: NumberForm,
     ctx: &CanonicalizationContext,
+    member: &OnceCell<Schema>,
     targets: &mut TargetVerdicts,
 ) -> Verdict {
     let accepts = |schema: &Schema, targets: &mut TargetVerdicts| {
-        accepts_one_value(schema, value, uncheckable, form, ctx, targets)
+        accepts_one_value(schema, value, uncheckable, form, ctx, member, targets)
     };
     match schema.kind() {
         SchemaKind::Reference(uri) => {
