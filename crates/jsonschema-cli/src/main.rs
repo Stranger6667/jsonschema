@@ -18,8 +18,7 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
     canonical::{CanonicalSchema, CanonicalView, Containment, RawReason, UnknownContainmentReason},
     json::{Node, SerdeJson},
-    meta::MetaValidator,
-    Retrieve, ValidationError,
+    Retrieve,
 };
 use percent_encoding::{percent_encode, AsciiSet, CONTROLS};
 use serde_json::{json, Value};
@@ -903,7 +902,8 @@ fn output_schema_validation(
     retrieval: Retrieval<'_>,
 ) -> Result<Verdict, Box<dyn std::error::Error>> {
     // First validate against meta-schema
-    let meta_validator = schema_options.meta_validator(schema_json)?;
+    let options = schema_options.apply(options_for_schema(schema_path, retrieval)?);
+    let meta_validator = options.meta_validator_for(schema_json)?;
     let evaluation = meta_validator.evaluate(schema_json);
     let flag_output = evaluation.flag();
 
@@ -911,7 +911,6 @@ fn output_schema_validation(
     // to check that all referenced schemas are valid
     if flag_output.valid {
         // Just try to build - if it fails, the error propagates naturally
-        let options = schema_options.apply(options_for_schema(schema_path, retrieval)?);
         options.build(schema_json)?;
     }
 
@@ -950,8 +949,9 @@ fn validate_schema_meta(
     if matches!(output, Output::Text) {
         // Text output mode
         // First validate the schema structure against its meta-schema
-        let meta_result = schema_options
-            .meta_validator(&schema_json)
+        let options = schema_options.apply(options_for_schema(schema_path, retrieval)?);
+        let meta_result = options
+            .meta_validator_for(&schema_json)
             .and_then(|validator| validator.validate(&schema_json));
         if let Err(error) = meta_result {
             out!("Schema is invalid. Error: {error}");
@@ -959,7 +959,6 @@ fn validate_schema_meta(
         }
 
         // Then try to build a validator to check that all referenced schemas are also valid
-        let options = schema_options.apply(options_for_schema(schema_path, retrieval)?);
         match options.build(&schema_json) {
             Ok(_) => {
                 if !errors_only {
@@ -1094,20 +1093,6 @@ struct SchemaOptions<'a> {
 }
 
 impl SchemaOptions<'_> {
-    fn meta_validator(
-        self,
-        schema: &Value,
-    ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
-        Ok(match self.draft {
-            Some(Draft::Draft4) => jsonschema::draft4::meta::validator(),
-            Some(Draft::Draft6) => jsonschema::draft6::meta::validator(),
-            Some(Draft::Draft7) => jsonschema::draft7::meta::validator(),
-            Some(Draft::Draft201909) => jsonschema::draft201909::meta::validator(),
-            Some(Draft::Draft202012) => jsonschema::draft202012::meta::validator(),
-            None => jsonschema::meta::validator_for(schema)?,
-        })
-    }
-
     fn apply(
         self,
         mut options: jsonschema::ValidationOptions<'_>,

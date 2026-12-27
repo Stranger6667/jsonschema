@@ -92,6 +92,7 @@
 
 - `$ref` failing with `error sending request` when the server closes a connection kept from an earlier request.
 - `timeout` in `HttpOptions` restarting for the response body instead of covering the whole request.
+- **CLI**: `jsonschema-cli validate` without an instance fetching a custom meta-schema despite `--offline`, and ignoring `--timeout`, `--connect-timeout`, `-k` and `--cacert` for it.
 
 #### `bundle`
 
