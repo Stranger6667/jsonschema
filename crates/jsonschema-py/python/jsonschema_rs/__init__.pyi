@@ -246,6 +246,8 @@ def is_valid(
         False
 
     To validate many instances against one schema, use `validator_for(schema).is_valid`.
+
+    :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
     """
     ...
 
@@ -274,6 +276,8 @@ def validate(
         ValidationError: 3 is less than the minimum of 5
 
     To validate many instances against one schema, use `validator_for(schema).validate`.
+
+    :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
     """
     ...
 
@@ -301,6 +305,8 @@ def iter_errors(
         3 is less than the minimum of 5
 
     To validate many instances against one schema, use `validator_for(schema).iter_errors`.
+
+    :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
     """
     ...
 
@@ -329,6 +335,8 @@ def evaluate(
     False
     >>> print(evaluation.errors()[0]["error"])
     "oops" is not of type "integer"
+
+    :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
     """
     ...
 
@@ -589,6 +597,8 @@ class Validator:
         >>> validator = validator_for({"minimum": 5})
         >>> validator.is_valid(3)
         False
+
+        :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
         """
         ...
     def validate(self, instance: Any) -> None:
@@ -598,6 +608,8 @@ class Validator:
         >>> validator.validate(3)
         ...
         ValidationError: 3 is less than the minimum of 5
+
+        :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
         """
         ...
     def iter_errors(self, instance: Any) -> Iterator[ValidationError]:
@@ -606,6 +618,8 @@ class Validator:
         >>> validator = validator_for({"minimum": 5})
         >>> print(next(validator.iter_errors(3)).message)
         3 is less than the minimum of 5
+
+        :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
         """
         ...
     def evaluate(self, instance: Any) -> Evaluation:
@@ -614,6 +628,8 @@ class Validator:
         >>> validator = validator_for({"type": "integer"})
         >>> validator.evaluate("oops").flag()["valid"]
         False
+
+        :raises ValueError: if converting a nested Python value reaches the 255-level recursion limit.
         """
         ...
     def __repr__(self) -> str: ...
