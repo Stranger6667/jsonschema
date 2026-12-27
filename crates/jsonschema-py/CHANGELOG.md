@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-27
+
 ### Added
 
 - `canonical.StringView.encoded_contents` for the media types a string must have once decoded from its `contentEncoding`.
@@ -2245,7 +2247,8 @@
 ## 0.1.0 - 2020-06-09
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.67.0...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/python-v0.68.0...HEAD
+[0.68.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.67.0...python-v0.68.0
 [0.67.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.1...python-v0.67.0
 [0.66.1]: https://github.com/Stranger6667/jsonschema/compare/python-v0.66.0...python-v0.66.1
 [0.66.0]: https://github.com/Stranger6667/jsonschema/compare/python-v0.65.0...python-v0.66.0
