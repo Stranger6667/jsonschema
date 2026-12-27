@@ -5,6 +5,7 @@ on:
     branches:
       - "master"
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "crates/**"
       - "!crates/jsonschema-py/tests-py/**"
@@ -14,12 +15,14 @@ on:
       - ".github/workflows/codspeed.yml"
   workflow_dispatch:
 
+# Another label starts a run that skips every job; its own group keeps it from cancelling this one.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: "${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'ci: full' }}"
   cancel-in-progress: true
 
 jobs:
   rust:
+    if: "github.event.action != 'labeled' || github.event.label.name == 'ci: full'"
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -83,7 +86,12 @@ jobs:
           mode: "simulation"
           token: ${{ secrets.CODSPEED_TOKEN }}
 
+  # CodSpeed combines results only within one workflow, so these jobs stay here instead of `full.yml`.
   rust-memory:
+    if: &all-benchmarks >-
+      github.event_name != 'pull_request'
+      || (github.event.action != 'labeled' || github.event.label.name == 'ci: full')
+      && (startsWith(github.head_ref, 'perf/') || contains(github.event.pull_request.labels.*.name, 'ci: full'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:
@@ -125,6 +133,7 @@ jobs:
           token: ${{ secrets.CODSPEED_TOKEN }}
 
   python:
+    if: *all-benchmarks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     name: "Run benchmarks (python)"
@@ -159,6 +168,7 @@ jobs:
           token: ${{ secrets.CODSPEED_TOKEN }}
 
   ruby:
+    if: *all-benchmarks
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     strategy:

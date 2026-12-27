@@ -1,24 +1,8 @@
 name: Python Release Verify
 
+# Called by `full.yml`.
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "!crates/jsonschema-rb/**"
-      - "!crates/benchmark/**"
-      - "!crates/*/benches/**"
-      - "!crates/benchmark-suite/**"
-      - "!crates/jsonschema-bench-*/**"
-      - "Cargo.toml"
-      - ".cargo/**"
-      - ".github/workflows/python-release-verify.yml"
-  push:
-    branches:
-      - master
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  workflow_call:
 
 defaults:
   run:

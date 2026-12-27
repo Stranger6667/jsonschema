@@ -1,0 +1,289 @@
+name: Full
+
+# Jobs too slow for every pull request. They run on master and on pull requests labelled `ci: full`;
+# changes to a binding also run the jobs of that binding.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled]
+  push:
+    branches:
+      - master
+
+# Another label starts a run that skips every job; its own group keeps it from cancelling this one.
+concurrency:
+  group: "${{ github.workflow }}-${{ github.ref }}-${{ github.event.action == 'labeled' && github.event.label.name != 'ci: full' }}"
+  cancel-in-progress: true
+
+# Line tables keep panic locations; full debug info inflates `target/` and every cache built from it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+
+  plan:
+    name: Select jobs
+    if: "github.event.action != 'labeled' || github.event.label.name == 'ci: full'"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    outputs:
+      full: ${{ steps.select.outputs.full }}
+      python: ${{ steps.select.outputs.python }}
+      ruby: ${{ steps.select.outputs.ruby }}
+    steps:
+      - name: Select jobs
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FULL: "${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci: full') }}"
+          FILES_URL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files
+        run: |
+          files=""
+          if [ "$FULL" != "true" ]; then
+            files=$(gh api --paginate "$FILES_URL?per_page=100" --jq '
+              .[].filename | select(test("[.]md$|^crates/[^/]+/bench(es)?/|/codspeed-[^/]+[.]yml$") | not)')
+          fi
+          changed() {
+            [ "$FULL" = "true" ] || grep -q "^$1/" <<< "$files"
+          }
+          {
+            echo "full=$FULL"
+            echo "python=$(changed crates/jsonschema-py && echo true || echo false)"
+            echo "ruby=$(changed crates/jsonschema-rb && echo true || echo false)"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  test-native:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-11-arm]
+
+    name: Test on ${{ matrix.os }}
+    uses: ./.github/workflows/native-tests.yml
+    with:
+      os: ${{ matrix.os }}
+
+  test-cross:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - s390x-unknown-linux-gnu  # big-endian;
+
+    name: Test on ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-all-crates: "true"
+          key: ${{ matrix.target }}
+
+      - name: Install cross
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: cross
+
+      - name: Run tests on ${{ matrix.target }}
+        env:
+          CROSS_CONTAINER_OPTS: >-
+            --env XDG_CACHE_HOME=/tmp/.cache
+            --env XDG_DATA_HOME=/tmp/.local/share
+        # Everything except `pyo3`: the cross image has no libpython to link test binaries against.
+        # Doctests and canonicalization tests are left out: none of them covers endianness-specific
+        # code, and under emulation doctests need a `rustc` invocation each while canonicalization
+        # tests take most of an hour. Test targets are named one by one to leave out the latter.
+        run: >
+          cross test --target ${{ matrix.target }} --no-fail-fast
+          --features conformance,resolve-http,resolve-file,resolve-async,tls-aws-lc-rs,tls-ring,arbitrary-precision,macros,reqwest,jsonb,json-text -p jsonschema
+          --lib --test annotation_suite --test bundle --test codegen --test custom_representation --test dereference
+          --test jsonb --test leak --test output_suite --test ref_chain --test suite
+          -- --skip canonical::
+
+      - name: Test jsonb and JSON text on ${{ matrix.target }}
+        env:
+          CROSS_CONTAINER_OPTS: >-
+            --env XDG_CACHE_HOME=/tmp/.cache
+            --env XDG_DATA_HOME=/tmp/.local/share
+        # Reads `jsonb-corpus-be.tsv`, captured from a PostgreSQL server on this architecture.
+        run: cross test --target ${{ matrix.target }} --tests --no-fail-fast --features jsonb-testkit,json-text,conformance -p jsonschema-value
+
+  test-python:
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            python-versions: '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]'
+            pypy: true
+          - os: windows-2025
+            python-versions: '["3.10", "3.11", "3.12", "3.13", "3.14", "3.15"]'
+            pypy: true
+          # Windows ARM64 has no CPython release before 3.11, and no PyPy release.
+          - os: windows-11-arm
+            python-versions: '["3.11", "3.12", "3.13", "3.14", "3.15"]'
+            pypy: false
+
+    name: Test Python on ${{ matrix.os }}
+    uses: ./.github/workflows/python-tests.yml
+    with:
+      os: ${{ matrix.os }}
+      python-versions: ${{ matrix.python-versions }}
+      pypy: ${{ matrix.pypy }}
+
+  test-python-freethreaded:
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025, windows-11-arm]
+        python-version: ['3.14t', '3.15t']
+
+    name: Test Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    # Fat LTO with a single codegen unit is for published wheels; tests do not need it.
+    env:
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Python ${{ matrix.python-version }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ matrix.python-version }}
+          allow-prereleases: true
+
+      - name: Build wheel
+        uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          args: --release -m crates/jsonschema-py/Cargo.toml --out crates/jsonschema-py/dist --interpreter ${{ steps.python.outputs.python-path }}
+
+      - name: Test wheel
+        shell: bash
+        run: |
+          uv venv --python '${{ steps.python.outputs.python-path }}'
+          uv pip install crates/jsonschema-py/dist/*.whl
+          uv run --with pytest --with hypothesis --with crates/jsonschema-testsuite-pyo3 pytest crates/jsonschema-py/tests-py
+
+  test-python-musllinux:
+    needs: plan
+    if: needs.plan.outputs.python == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64
+            arch: amd64
+          - target: aarch64
+            arch: aarch64
+    name: Test Python musllinux on ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Python 3.10
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.10'
+
+      - name: Build wheel
+        uses: messense/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          target: ${{ matrix.target }}
+          manylinux: musllinux_1_2
+          args: -m crates/jsonschema-py/Cargo.toml --out dist
+
+      - uses: uraimo/run-on-arch-action@9893a0f995e5148dcc313ba661820f3992cffcc1 # v3.3
+        name: Install and test wheel on Alpine
+        with:
+          base_image: '--platform=linux/${{ matrix.arch }} python:3.10-alpine'
+          githubToken: ${{ github.token }}
+          shell: /bin/sh
+          install: apk add --no-cache py3-pip
+          run: |
+            pip install dist/*.whl --break-system-packages
+            python -c "import jsonschema_rs; assert jsonschema_rs.is_valid({'type': 'string'}, 'foo')"
+
+  python-release-verify:
+    needs: plan
+    if: needs.plan.outputs.full == 'true'
+    name: Python release
+    uses: ./.github/workflows/python-release-verify.yml
+
+  test-ruby:
+    needs: plan
+    if: needs.plan.outputs.ruby == 'true'
+    name: Test Ruby on macos-15
+    uses: ./.github/workflows/ruby-tests.yml
+    with:
+      os: macos-15
+
+  # Windows is the only supported gem platform where `long` is 32 bits, so it is the only one that
+  # rejects `c_long` values used as `i64`. No other job compiles the extension for that target.
+  test-ruby-cross-windows:
+    needs: plan
+    if: needs.plan.outputs.ruby == 'true'
+    name: Ruby Cross-compile (x64-mingw-ucrt)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: "3.4"
+
+      - name: Expose Gemfile.lock for rb-sys-dock version detection
+        run: cp crates/jsonschema-rb/Gemfile.lock Gemfile.lock
+
+      # socket2 0.6.6 does not compile for `x86_64-pc-windows-gnu`
+      - name: Pin socket2
+        run: cargo update -p socket2 --precise 0.6.5
+
+      # A single version stages the extension at `lib/jsonschema/jsonschema_rb.so`, which the gem
+      # task then satisfies with a host build against the cross target. Two or more versions stage
+      # under per-ABI directories instead, so nothing pulls the host Ruby in.
+      - name: Cross-compile gem
+        uses: oxidize-rb/actions/cross-gem@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
+        with:
+          platform: x64-mingw-ucrt
+          ruby-versions: "3.4,4.0"
+          working-directory: crates/jsonschema-rb

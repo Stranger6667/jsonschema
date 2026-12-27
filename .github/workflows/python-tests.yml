@@ -11,6 +11,10 @@ on:
         description: JSON array of CPython versions to test, oldest first.
         required: true
         type: string
+      pypy:
+        description: Whether PyPy has a release for this OS.
+        required: true
+        type: boolean
 
 # Fat LTO with a single codegen unit is for published wheels; tests do not need it.
 env:
@@ -110,4 +114,32 @@ jobs:
         run: |
           uv pip install mypy
           uv run --no-project python -m mypy.stubtest jsonschema_rs --allowlist stubtest-allowlist.txt
+        working-directory: crates/jsonschema-py
+
+  # PyPy cannot load abi3 extensions, so it builds both from source.
+  test-pypy:
+    if: inputs.pypy
+    name: Test Python pypy3.11 on ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install PyPy 3.11
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: pypy3.11
+
+      - name: Build extensions and run tests
+        run: uvx --with=".[tests]" --with=../jsonschema-testsuite-pyo3 --python='${{ steps.python.outputs.python-path }}' pytest tests-py
         working-directory: crates/jsonschema-py
