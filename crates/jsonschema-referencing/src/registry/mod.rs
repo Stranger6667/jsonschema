@@ -180,20 +180,9 @@ impl<'a> RegistryBuilder<'a> {
         'a: 'b,
     {
         let parsed = uri::from_str(uri.as_ref().trim_end_matches('#'))?;
-        let mut pending: AHashMap<Uri<String>, PendingResource<'b>> =
-            self.pending.into_iter().collect();
-        input::private::Sealed::insert_into(resource, &mut pending, parsed);
-        Ok(RegistryBuilder {
-            baseline: self.baseline,
-            pending,
-            references: self.references,
-            retriever: self.retriever,
-            #[cfg(feature = "retrieve-async")]
-            async_retriever: self.async_retriever,
-            draft: self.draft,
-            skip_ignored_conditionals: self.skip_ignored_conditionals,
-            retrieve_known_draft_meta_schemas: self.retrieve_known_draft_meta_schemas,
-        })
+        let mut builder: RegistryBuilder<'b> = self;
+        input::private::Sealed::insert_into(resource, &mut builder.pending, parsed);
+        Ok(builder)
     }
 
     /// Add multiple resources to the registry builder.
@@ -208,17 +197,7 @@ impl<'a> RegistryBuilder<'a> {
         U: AsRef<str>,
         T: IntoRegistryResource<'b>,
     {
-        let mut builder = RegistryBuilder {
-            baseline: self.baseline,
-            pending: self.pending.into_iter().collect(),
-            references: self.references,
-            retriever: self.retriever,
-            #[cfg(feature = "retrieve-async")]
-            async_retriever: self.async_retriever,
-            draft: self.draft,
-            skip_ignored_conditionals: self.skip_ignored_conditionals,
-            retrieve_known_draft_meta_schemas: self.retrieve_known_draft_meta_schemas,
-        };
+        let mut builder: RegistryBuilder<'b> = self;
         for (uri, resource) in pairs {
             builder = builder.add(uri, resource)?;
         }
