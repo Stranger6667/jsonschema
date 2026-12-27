@@ -1,0 +1,79 @@
+name: Native tests
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+# Line tables keep panic locations; full debug info inflates `target/` and every cache built from it.
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+
+jobs:
+  test-native:
+    name: Test workspace
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 30
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-all-crates: "true"
+          key: ${{ inputs.os }}
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        if: runner.os == 'Windows'
+
+      # `jsonschema-value` is excluded here because `--all-features` runs its pyo3 and magnus test
+      # binaries, which link an interpreter. They run per-representation instead: pyo3 below, and
+      # magnus in the Ruby job, where a matching Ruby is set up.
+      # `benchmark-suite` only carries benchmarks for other validators (valico, jsonschema-valid,
+      # boon) and has no tests, so building it here costs ~30 extra dependency crates for nothing.
+      # The trybuild UI test does not depend on the platform, so it stays off the scarcer macOS runners.
+      - name: Test workspace (Linux and macOS)
+        if: runner.os != 'Windows'
+        run: cargo test --no-fail-fast --all-features --workspace --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus ${{ runner.os == 'macOS' && '-- --skip ui_compile_failures' || '' }}
+
+      # `rb-sys` builds against the Ruby the host provides, and the MSVC runner has none to link,
+      # so `magnus` is named out rather than reached through `--all-features`. The feature carries
+      # no platform restriction of its own - the gem cross-builds it for `x64-mingw-ucrt`.
+      # `--tests` leaves out doctests and examples, and the trybuild UI test is skipped: all three
+      # compile a fresh crate graph per case, which the Windows runner cannot fit into the job
+      # timeout, and none of them depends on the platform.
+      - name: Test workspace (Windows)
+        if: runner.os == 'Windows'
+        run: >
+          cargo test --no-fail-fast --workspace --tests
+          --exclude jsonschema-py --exclude jsonschema-rb --exclude jsonschema-value --exclude benchmark-suite --exclude jsonschema-testsuite-pyo3 --exclude jsonschema-bench-pyo3 --exclude jsonschema-testsuite-magnus --exclude jsonschema-bench-magnus --exclude jsonschema-example-pyo3 --exclude jsonschema-example-magnus
+          --features jsonschema/conformance,jsonschema/resolve-http,jsonschema/resolve-file,jsonschema/resolve-async,jsonschema/tls-aws-lc-rs,jsonschema/tls-ring,jsonschema/arbitrary-precision,jsonschema/macros,jsonschema/pyo3,jsonschema/jsonb,jsonschema/json-text,referencing/retrieve-async,jsonschema-macros/arbitrary-precision,jsonschema-macros/float-roundtrip
+          -- --skip ui_compile_failures
+
+      - name: Test jsonschema-value with arbitrary-precision
+        run: cargo test --no-fail-fast -p jsonschema-value --features "pyo3-tests,conformance,arbitrary-precision,macros,jsonb-testkit,json-text"
+
+      # The only run of the crate's default feature set, where numbers past `f64` take the
+      # digit-based fallbacks instead of the exact arithmetic `arbitrary-precision` brings.
+      - name: Test jsonschema-value without arbitrary-precision
+        run: cargo test --no-fail-fast -p jsonschema-value --features "conformance,macros,jsonb-testkit,json-text"
+
+      # `serde_json` features enabled by another crate while `jsonschema`'s own stay off.
+      - name: Test with serde_json features enabled by another crate
+        run: cargo test --no-fail-fast --manifest-path crates/jsonschema-unified-serde-json/Cargo.toml
+
+      # Every other job enabling `jsonb` or `json-text` also enables `arbitrary-precision`. The feature
+      # set rebuilds `jsonschema` from scratch and nothing in it is platform-specific, so only Linux runs it.
+      - name: Test jsonschema with jsonb and json-text, without arbitrary-precision
+        if: runner.os == 'Linux'
+        run: cargo test --no-fail-fast -p jsonschema --features jsonb,json-text,macros --test jsonb --test suite
