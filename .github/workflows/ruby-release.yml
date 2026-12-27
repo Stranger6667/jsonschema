@@ -19,7 +19,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       supported-ruby-platforms: ${{ steps.parse.outputs.supported-ruby-platforms }}
-      stable-ruby-versions: ${{ steps.parse.outputs.stable-ruby-versions }}
     steps:
       - id: fetch
         uses: oxidize-rb/actions/fetch-ci-data@ec90b4aa48795518d79be3f5cc478d1d7ccd02a8 # v1.5.0
@@ -33,13 +32,10 @@ jobs:
               - arm-linux-musl
               - x64-mingw32
               - aarch64-mingw-ucrt
-          stable-ruby-versions: |
-            exclude:
-              - head
+          stable-ruby-versions: "false"
       - id: parse
         run: |
           echo "supported-ruby-platforms=$(echo '${{ steps.fetch.outputs.result }}' | jq -c '."supported-ruby-platforms"')" >> "$GITHUB_OUTPUT"
-          echo "stable-ruby-versions=$(echo '${{ steps.fetch.outputs.result }}' | jq -r '."stable-ruby-versions" | join(",")')" >> "$GITHUB_OUTPUT"
 
   build:
     name: Build (${{ matrix.platform }})
@@ -69,7 +65,8 @@ jobs:
         id: cross-gem
         with:
           platform: ${{ matrix.platform }}
-          ruby-versions: ${{ needs.ci-data.outputs.stable-ruby-versions }}
+          # Every version listed here must be available in the `rb-sys-dock` images
+          ruby-versions: "3.3,3.4,4.0"
           working-directory: crates/jsonschema-rb
 
       - name: Smoke test (x86_64-linux only)
