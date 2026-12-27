@@ -39,6 +39,11 @@ pub fn resolve_against(base: &Uri<&str>, uri: &str) -> Result<Uri<String>, Error
 ///
 /// Returns an error if the input string does not conform to URI-reference from RFC 3986.
 pub fn from_str(uri: &str) -> Result<Uri<String>, Error> {
+    // Every schema without an absolute `$id` or a base URI is registered under the default root,
+    // which is already normalized.
+    if uri == DEFAULT_ROOT_URI_STR {
+        return Ok(DEFAULT_ROOT_URI.clone());
+    }
     let uriref = UriRef::parse(uri)
         .map_err(|error| Error::uri_reference_parsing_error(uri, error))?
         .normalize();
@@ -57,8 +62,10 @@ pub fn is_relative(uri: &str) -> bool {
     !uri.starts_with('#') && UriRef::parse(uri).is_ok_and(|uri| !uri.has_scheme())
 }
 
+const DEFAULT_ROOT_URI_STR: &str = "json-schema:///";
+
 pub(crate) static DEFAULT_ROOT_URI: LazyLock<Uri<String>> =
-    LazyLock::new(|| Uri::parse("json-schema:///".to_string()).expect("Invalid URI"));
+    LazyLock::new(|| Uri::parse(DEFAULT_ROOT_URI_STR.to_string()).expect("Invalid URI"));
 
 pub type EncodedString = EStr<Fragment>;
 /// Reusable buffer for building a percent-encoded fragment.
@@ -71,4 +78,18 @@ pub fn pointer_reference(pointer: &str) -> String {
     let mut fragment = EncodedBuffer::new();
     fragment.encode_str::<Path>(pointer);
     format!("#{}", fragment.as_str())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_root_is_parsed_like_any_uri() {
+        let parsed = UriRef::parse(DEFAULT_ROOT_URI_STR)
+            .expect("valid")
+            .normalize();
+        let parsed = Uri::try_from(parsed).expect("absolute");
+        assert_eq!(from_str(DEFAULT_ROOT_URI_STR).expect("valid"), parsed);
+    }
 }

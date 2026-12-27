@@ -1,8 +1,10 @@
 // `pub` only for the `__private` re-export consumed by generated code.
 #![allow(clippy::must_use_candidate, clippy::missing_errors_doc)]
 
-use crate::error::ValidationError;
-use ahash::AHashMap;
+use crate::{
+    error::ValidationError,
+    hash::{AHashMap, ProcessState},
+};
 use data_encoding::{BASE32, BASE32HEX, BASE64, BASE64URL, HEXUPPER_PERMISSIVE};
 use std::sync::LazyLock;
 
@@ -84,7 +86,7 @@ pub(crate) static DEFAULT_CONTENT_ENCODING_CHECKS_AND_CONVERTERS: LazyLock<
     AHashMap<&'static str, (ContentEncodingCheckType, ContentEncodingConverterType)>,
 > = LazyLock::new(|| {
     let mut map: AHashMap<&'static str, (ContentEncodingCheckType, ContentEncodingConverterType)> =
-        AHashMap::with_capacity(5);
+        AHashMap::with_capacity_and_hasher(5, ProcessState::default());
     map.insert("base64", (is_base64, from_base64));
     map.insert("base64url", (is_base64url, from_base64url));
     map.insert("base32", (is_base32, from_base32));

@@ -5,6 +5,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::{Annotations, ChildList, EvaluationNode, InstancePosition},
+    hash::AHashMap,
     keywords::{
         helpers::{false_schema_unit, unit_over, SchemaSite},
         CompilationResult,
@@ -23,7 +24,6 @@ use crate::{
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, LazyInstance, Node, Object,
 };
-use ahash::AHashMap;
 use referencing::Vocabulary;
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -1401,7 +1401,7 @@ fn precompute_property_pattern_indices<R: RegexEngine, F: Json>(
     property_names: impl Iterator<Item = impl AsRef<str> + Clone + Into<String>>,
     patterns: &[(R, SchemaNode<F>)],
 ) -> AHashMap<String, Box<[PatternIndex]>> {
-    let mut result = AHashMap::new();
+    let mut result = AHashMap::default();
     for prop_name in property_names {
         let matching_indices: Vec<PatternIndex> = patterns
             .iter()

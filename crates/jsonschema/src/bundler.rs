@@ -3,9 +3,9 @@ use std::{collections::VecDeque, iter, mem, ptr, sync::Arc};
 use crate::{
     canonical::{emit::schema_uri, parse::resource_uri},
     compiler,
+    hash::{AHashMap, AHashSet},
     options::ValidationOptions,
 };
-use ahash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
@@ -39,7 +39,7 @@ fn bundle_from_registry(
         walker.walk_meta_schemas()?;
         Ok::<_, referencing::Error>(walker)
     };
-    let mut walker = walk_root(AHashSet::new())?;
+    let mut walker = walk_root(AHashSet::default())?;
     // An identifier takes effect only after `$ref` moves, which changes where references lead
     let moves_root = walker.needs_root_identifier && is_only_reference(schema, draft);
     if moves_root {

@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use jsonschema_value::Json;
 #[cfg(feature = "resolve-async")]
 use referencing::AsyncRetrieve;
@@ -1911,7 +1911,7 @@ impl<'a> Dereferencer<'a> {
         let visited: AHashSet<_> = self.visited.iter().copied().collect();
         let mut remaining = AllRemaining {
             references: self.remaining.values().cloned().collect(),
-            written: AHashSet::new(),
+            written: AHashSet::default(),
         };
         for schema in &self.written {
             remaining.extend_from(schema);

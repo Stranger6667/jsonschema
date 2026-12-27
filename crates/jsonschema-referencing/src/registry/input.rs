@@ -1,7 +1,7 @@
 //! Input normalization for resources entering the registry.
 use std::sync::Arc;
 
-use ahash::AHashMap;
+use crate::hash::AHashMap;
 use fluent_uri::Uri;
 use serde_json::Value;
 
@@ -21,7 +21,7 @@ pub(crate) enum PendingResource<'a> {
 }
 
 pub(crate) mod private {
-    use ahash::AHashMap;
+    use crate::hash::AHashMap;
     use fluent_uri::Uri;
 
     use super::PendingResource;

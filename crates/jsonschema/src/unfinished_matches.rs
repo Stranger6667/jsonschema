@@ -4,7 +4,7 @@
 //! each combination of outcomes, and only what every combination agrees on is reported.
 use std::{borrow::Cow, cmp::Reverse, mem};
 
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use serde_json::Value;
 
 use crate::{

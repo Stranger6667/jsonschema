@@ -2,7 +2,7 @@
 //!
 //! The cycle guard accepts a target entered again on its instance, so what a target on such a
 //! cycle gives depends on the targets the guard holds for the instance.
-use ahash::AHashMap;
+use crate::hash::AHashMap;
 
 use crate::NodeIdentity;
 

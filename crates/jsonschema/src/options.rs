@@ -5,6 +5,7 @@ use crate::{
         DEFAULT_CONTENT_ENCODING_CHECKS_AND_CONVERTERS,
     },
     content_media_type::{ContentMediaTypeCheckType, DEFAULT_CONTENT_MEDIA_TYPE_CHECKS},
+    hash::{AHashMap, AHashSet},
     keywords::{
         custom::KeywordFactory,
         format::{builtin_format, builtin_formats, CustomFormat},
@@ -15,7 +16,6 @@ use crate::{
     retriever::DefaultRetriever,
     Json, Keyword, SerdeJson, ValidationError, Validator,
 };
-use ahash::{AHashMap, AHashSet};
 use email_address::Options as EmailAddressOptions;
 use referencing::{Draft, Retrieve};
 use serde_json::{Number, Value};
@@ -1177,16 +1177,8 @@ impl PatternCache {
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         let compiled = self.lock();
-        compiled
-            .fancy
-            .values()
-            .map(|patterns| patterns.len())
-            .sum::<usize>()
-            + compiled
-                .standard
-                .values()
-                .map(|patterns| patterns.len())
-                .sum::<usize>()
+        compiled.fancy.values().map(AHashMap::len).sum::<usize>()
+            + compiled.standard.values().map(AHashMap::len).sum::<usize>()
     }
 }
 

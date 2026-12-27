@@ -3,7 +3,7 @@ use std::{
     sync::Arc,
 };
 
-use ahash::AHashMap;
+use crate::hash::AHashMap;
 use fluent_uri::Uri;
 use hashbrown::{Equivalent, HashMap};
 use parking_lot::{RwLock, RwLockUpgradableReadGuard};

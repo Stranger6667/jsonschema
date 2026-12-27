@@ -1,7 +1,7 @@
 // `pub` only for the `__private` re-export consumed by generated code.
 #![allow(clippy::must_use_candidate)]
 
-use ahash::AHashMap;
+use crate::hash::{AHashMap, ProcessState};
 use serde_json::{from_str, Value};
 use std::sync::LazyLock;
 
@@ -14,7 +14,8 @@ pub fn is_json(instance_string: &str) -> bool {
 pub(crate) static DEFAULT_CONTENT_MEDIA_TYPE_CHECKS: LazyLock<
     AHashMap<&'static str, ContentMediaTypeCheckType>,
 > = LazyLock::new(|| {
-    let mut map: AHashMap<&'static str, ContentMediaTypeCheckType> = AHashMap::with_capacity(1);
+    let mut map: AHashMap<&'static str, ContentMediaTypeCheckType> =
+        AHashMap::with_capacity_and_hasher(1, ProcessState::default());
     map.insert("application/json", is_json);
     map
 });
