@@ -4906,5 +4906,154 @@
       {"data": {"x": 1, "q": 1, "y": 2}, "valid": true},
       {"data": {"q": 1, "y": 2}, "valid": false}
     ]
+  },
+  {
+    "description": "a negated leaf of only required keys and properties breaks at one key per branch",
+    "schema": {"not": {"type": "object", "required": ["a", "b"], "properties": {"a": {"type": "string"}, "c": {"type": "integer"}}}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"a": {"type": ["null", "boolean", "number", "array", "object"]}}},
+        {"type": "object", "properties": {"b": false}},
+        {"type": "object", "required": ["c"], "properties": {"c": {"anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "number", "not": {"multipleOf": 1}}]}}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": "s", "b": 1}, "valid": false},
+      {"data": {"a": "s", "b": 1, "c": 2}, "valid": false},
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": true},
+      {"data": {"a": "s"}, "valid": true},
+      {"data": {"a": "s", "b": 1, "c": 1.5}, "valid": true},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf with a size bound breaks at the bound as well as at each key",
+    "schema": {"not": {"type": "object", "required": ["a"], "properties": {"a": {"type": "string"}}, "maxProperties": 1}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"a": {"type": ["null", "boolean", "number", "array", "object"]}}},
+        {"type": "object", "minProperties": 2}
+      ]
+    },
+    "tests": [
+      {"data": {"a": "s"}, "valid": false},
+      {"data": {"a": "s", "b": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf with propertyNames breaks at a name as well as at each key",
+    "schema": {"not": {"type": "object", "required": ["a"], "propertyNames": {"enum": ["a"]}}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "not": {"propertyNames": {"const": "a"}}},
+        {"type": "object", "properties": {"a": false}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": 1}, "valid": false},
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated closed leaf breaks at an undeclared key as well as at each declared one",
+    "schema": {"not": {"type": "object", "properties": {"a": {"type": "string"}}, "additionalProperties": false, "required": ["a"]}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "not": {"propertyNames": {"const": "a"}}},
+        {"type": "object", "properties": {"a": {"type": ["null", "boolean", "number", "array", "object"]}}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": "s"}, "valid": false},
+      {"data": {"a": "s", "b": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf with a pattern entry breaks at a matching key as well as at each named one",
+    "schema": {"not": {"type": "object", "properties": {"a": {"type": "string"}}, "patternProperties": {"^a": {"type": "string"}}}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "not": {"patternProperties": {"^a": {"type": "string"}}}},
+        {"type": "object", "required": ["a"], "properties": {"a": {"type": ["null", "boolean", "number", "array", "object"]}}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": "s"}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": {"ab": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf requiring a key that breaks propertyNames breaks at each key and at the names",
+    "schema": {"not": {"type": "object", "not": {"propertyNames": {"maxLength": 1}}, "required": ["a"]}},
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"a": false}},
+        {"type": "object", "propertyNames": {"type": "string", "maxLength": 1}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": 1, "bb": 1}, "valid": false},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"bb": 1}, "valid": true},
+      {"data": {}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf requiring a key under a reference keeps the reference symbolic",
+    "schema": {"$defs": {"t": {"type": "object", "properties": {"c": {"$ref": "#/$defs/t"}}}}, "not": {"type": "object", "required": ["a", "b"], "properties": {"a": {"$ref": "#/$defs/t"}, "b": {"type": "string"}}}},
+    "expected": {
+      "$defs": {"t": {"type": "object", "properties": {"c": {"$ref": "#/$defs/t"}}}},
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"a": {"not": {"$ref": "#/$defs/t"}}}},
+        {"type": "object", "properties": {"b": {"type": ["null", "boolean", "number", "array", "object"]}}}
+      ]
+    },
+    "tests": [
+      {"data": {"a": {}, "b": "s"}, "valid": false},
+      {"data": {"a": 1, "b": "s"}, "valid": true},
+      {"data": {"a": {}, "b": 1}, "valid": true},
+      {"data": {"b": "s"}, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated leaf with an optional key under a reference requires the key in its branch",
+    "schema": {"$defs": {"t": {"type": "object", "properties": {"c": {"$ref": "#/$defs/t"}}}}, "not": {"type": "object", "required": ["b"], "properties": {"a": {"$ref": "#/$defs/t"}, "b": {"type": "string"}}}},
+    "expected": {
+      "$defs": {"t": {"type": "object", "properties": {"c": {"$ref": "#/$defs/t"}}}},
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": ["null", "boolean", "number", "string", "array"]},
+        {"type": "object", "properties": {"b": {"type": ["null", "boolean", "number", "array", "object"]}}},
+        {"type": "object", "required": ["a"], "properties": {"a": {"not": {"$ref": "#/$defs/t"}}}}
+      ]
+    },
+    "tests": [
+      {"data": {"b": "s"}, "valid": false},
+      {"data": {"a": {}, "b": "s"}, "valid": false},
+      {"data": {"a": 1, "b": "s"}, "valid": true},
+      {"data": {}, "valid": true}
+    ]
   }
 ]

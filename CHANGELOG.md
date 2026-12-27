@@ -219,6 +219,7 @@
 - `CanonicalSchema::satisfiability` up to 50x faster, with up to 140x lower peak memory, for an object schema beside `not` with a closed object of many properties.
 - `CanonicalSchema::covers` and `CanonicalSchema::subtract` up to 130x faster for string `enum`s with many values.
 - `PreparedDocument::unsatisfiable` up to 100x faster for long chains of definitions that only reference the next one.
+- `PreparedDocument::unsatisfiable` and `PreparedDocument::unsatisfiable_branches` up to 35% faster for a `oneOf` of object branches that overlap.
 
 ## [0.67.0] - 2026-12-20
 
