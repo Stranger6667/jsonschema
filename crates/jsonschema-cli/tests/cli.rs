@@ -861,6 +861,36 @@ fn test_validate_invalid_schema() {
     assert!(stdout.contains("Schema is invalid"));
 }
 
+#[test_case("text", &["--draft", "4"], r#"{"maximum": 10, "exclusiveMaximum": true}"#, 0; "draft 4 syntax as text")]
+#[test_case("flag", &["--draft", "4"], r#"{"maximum": 10, "exclusiveMaximum": true}"#, 0; "draft 4 syntax as flag")]
+#[test_case("flag", &["--draft", "4"], r#"{"exclusiveMaximum": 5}"#, 1; "later draft syntax as flag")]
+#[test_case("text", &["--draft", "4"], "true", 1; "draft 4 boolean schema as text")]
+#[test_case("flag", &["--draft", "4"], "true", 1; "draft 4 boolean schema as flag")]
+#[test_case("text", &["--draft", "7", "--no-assert-format"], r#"{"definitions": {"a": {"pattern": "["}}}"#, 1; "invalid pattern as text")]
+#[test_case("flag", &["--draft", "7", "--no-assert-format"], r#"{"definitions": {"a": {"pattern": "["}}}"#, 1; "invalid pattern as flag")]
+#[test_case("flag", &["--draft", "6"], r#"{"propertyNames": 5}"#, 1; "draft 6 checks propertyNames")]
+#[test_case("flag", &["--draft", "6"], r#"{"if": 5}"#, 0; "draft 6 ignores if")]
+#[test_case("flag", &["--draft", "7"], r#"{"if": 5}"#, 1; "draft 7 checks if")]
+#[test_case("flag", &["--draft", "7"], r#"{"dependentRequired": 5}"#, 0; "draft 7 ignores dependentRequired")]
+#[test_case("flag", &["--draft", "2019"], r#"{"dependentRequired": 5}"#, 1; "draft 2019 checks dependentRequired")]
+#[test_case("flag", &["--draft", "2019"], r#"{"prefixItems": 5}"#, 0; "draft 2019 ignores prefixItems")]
+#[test_case("flag", &["--draft", "2020"], r#"{"prefixItems": 5}"#, 1; "draft 2020 checks prefixItems")]
+fn test_schema_only_validation_uses_the_given_draft(
+    output_format: &str,
+    flags: &[&str],
+    schema: &str,
+    expected: i32,
+) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", schema);
+
+    cli()
+        .args(["validate", &schema, "--output", output_format])
+        .args(flags)
+        .assert()
+        .code(expected);
+}
+
 #[test_case(Some("42"), "flag"; "with an instance as flag")]
 #[test_case(Some("42"), "list"; "with an instance as list")]
 #[test_case(Some("42"), "hierarchical"; "with an instance as hierarchical")]

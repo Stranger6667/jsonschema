@@ -24,6 +24,7 @@
 - Missing `contains` annotation in Draft 2020-12 for valid arrays without a matching item.
 - Process abort when validating from the destructor of a thread-local while its thread exits.
 - `JsonText::parse` reserving up to 8 times as much memory as a large document takes.
+- **CLI**: `jsonschema-cli validate --draft` without an instance checking the schema against the meta-schema that `$schema` names instead of the given draft.
 
 #### Keywords
 
