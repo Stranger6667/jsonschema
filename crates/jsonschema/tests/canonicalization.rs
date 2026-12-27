@@ -6141,6 +6141,33 @@ fn uncheckable_format_keeps_the_value_beside_the_leaf(leaf: &Value, instance: &V
     assert!(build(&canonical.to_json_schema()).is_valid(instance));
 }
 
+#[test_case(&json!({"type": "string", "format": "only-ok"}), &json!("nope"); "string")]
+#[test_case(&json!({"type": "array", "contains": {"type": "string", "format": "only-ok"}}), &json!(["nope"]); "array element")]
+fn uncheckable_format_keeps_a_branch_two_siblings_would_take_together(
+    entry: &Value,
+    value: &Value,
+) {
+    let schema = json!({"anyOf": [
+        {"type": "object", "required": ["b"]},
+        {"type": "object", "properties": {"b": false, "c": entry}},
+        {"type": "object", "required": ["a"], "properties": {"c": {"const": value}}}
+    ]});
+    let canonical = options()
+        .should_validate_formats(true)
+        .canonicalize(&schema)
+        .expect("canonicalizes");
+    let build = |value: &Value| {
+        ::jsonschema::options()
+            .with_format("only-ok", |text: &str| text == "ok")
+            .should_validate_formats(true)
+            .build(value)
+            .expect("builds")
+    };
+    let instance = json!({"a": 1, "c": value});
+    assert!(build(&schema).is_valid(&instance));
+    assert!(build(&canonical.to_json_schema()).is_valid(&instance));
+}
+
 #[test_case("uri", "uri-reference"; "a URI is a URI reference")]
 #[test_case("iri", "iri-reference"; "an IRI is an IRI reference")]
 fn covers_a_format_inside_its_reference_format(absolute: &str, reference: &str) {

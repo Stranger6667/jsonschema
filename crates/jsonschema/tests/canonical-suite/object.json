@@ -915,7 +915,7 @@
     ]
   },
   {
-    "description": "a branch stays when an uncheckable format decides whether a sibling takes the rest of it",
+    "description": "a branch goes when a sibling with an uncheckable format takes its objects without that key",
     "schema": {
       "anyOf": [
         {"type": "object", "properties": {"c": {"type": "string", "format": "unknown"}}},
@@ -928,7 +928,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "anyOf": [
         {"type": "object", "properties": {"c": {"type": "string", "format": "unknown"}}},
-        {"type": "object", "required": ["a"]},
         {"type": "object", "minProperties": 2}
       ]
     },

@@ -514,8 +514,7 @@ pub(crate) fn covers_piece(outer: &Schema, piece: &Schema, ctx: &Canonicalizatio
             // The pair costs what intersecting it would, so the walk over the pieces gives up at
             // the same size either way.
             return ctx.take_intersection()
-                && intersection_keeps_object(this.get(), other.get(), ctx)
-                && !adds_unchecked_keyword(outer, piece, ctx);
+                && intersection_keeps_object(this.get(), other.get(), ctx);
         }
     }
     covers(outer, piece, ctx) == Verdict::Accepts
@@ -614,14 +613,6 @@ pub(crate) fn read_through_pointers(schema: &Schema, ctx: &CanonicalizationConte
     rename::replace_references(schema, &targets)
 }
 
-/// Whether `outer` holds a keyword no checker covers and `inner` does not. Such a keyword reads as
-/// satisfied, so getting `inner` back from the intersection would prove a containment a validator
-/// with that checker does not have.
-fn adds_unchecked_keyword(outer: &Schema, inner: &Schema, ctx: &CanonicalizationContext) -> bool {
-    let unchecked = algebra::uncheckable_string_keywords(outer, ctx);
-    !unchecked.is_empty() && !unchecked.is_subset(&algebra::uncheckable_string_keywords(inner, ctx))
-}
-
 /// The intersection of the two beside `inner`, each read through the pointer it is; getting
 /// `inner` back proves `outer` covers it. `None` where the intersection proves nothing.
 fn intersection_and_inner(
@@ -629,11 +620,13 @@ fn intersection_and_inner(
     inner: &Schema,
     ctx: &CanonicalizationContext,
 ) -> Option<(Schema, Schema)> {
-    if adds_unchecked_keyword(outer, inner, ctx) {
+    let ((intersection, inexact), unchecked) =
+        ctx.probe_unchecked(|| ctx.probe(|| algebra::intersect(outer.clone(), inner.clone(), ctx)));
+    // A keyword no checker covers read as satisfied would prove a containment a validator with
+    // that checker does not have.
+    if unchecked {
         return None;
     }
-    let (intersection, inexact) =
-        ctx.probe(|| algebra::intersect(outer.clone(), inner.clone(), ctx));
     // An intersection this call could only approximate may be wider than the real one, which would
     // make the equality prove nothing.
     if inexact {
