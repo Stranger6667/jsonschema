@@ -176,7 +176,11 @@ RSpec.describe "JSONSchema::Canonical.find_always_valid" do
     ["a keyword beside others", { "type" => "string", "minLength" => 0 }, [], ["/minLength"]],
     ["a property", { "properties" => { "a" => {}, "b" => { "type" => "null" } } }, ["/properties/a"], []],
     ["a keyword over a subschema", { "not" => false }, [""], ["/not"]],
-    ["a subschema under a keyword", { "not" => {} }, ["/not"], []]
+    ["a subschema under a keyword", { "not" => {} }, ["/not"], []],
+    ["a property beside one with an invalid pattern",
+     { "$schema" => "http://json-schema.org/draft-07/schema#",
+       "properties" => { "a" => { "pattern" => "(" }, "b" => {} } },
+     ["/properties/b"], []]
   ].each do |description, schema, subschemas, keywords|
     it "finds #{description}" do
       found = JSONSchema::Canonical.find_always_valid(schema)

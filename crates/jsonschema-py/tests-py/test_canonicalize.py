@@ -1291,6 +1291,14 @@ def test_find_unsatisfiable_reports_an_invalid_pattern(find):
         ({"properties": {"a": {}, "b": {"type": "null"}}}, {"/properties/a"}, set()),
         ({"not": False}, {""}, {"/not"}),
         ({"not": {}}, {"/not"}, set()),
+        (
+            {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "properties": {"a": {"pattern": "("}, "b": {}},
+            },
+            {"/properties/b"},
+            set(),
+        ),
     ],
     ids=[
         "a boolean schema",
@@ -1298,6 +1306,7 @@ def test_find_unsatisfiable_reports_an_invalid_pattern(find):
         "a property",
         "a keyword over a subschema",
         "a subschema under a keyword",
+        "a property beside one with an invalid pattern",
     ],
 )
 def test_find_always_valid(schema, subschemas, keywords):

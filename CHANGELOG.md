@@ -17,6 +17,7 @@
 
 - **BREAKING**: `canonical::StringView` to carry `encoded_contents`, the media types a string must have once decoded from its `contentEncoding`. Patterns that list its fields need the new one or `..`.
 - **BREAKING**: `ReferencingError` to have `DereferencedSchemaTooLarge` and `DereferencedSchemaTooDeep` variants. Exhaustive matches on it need the new variants or `_`.
+- Invalid `pattern` in a Draft 4, 6 or 7 document to be an error of `PreparedDocument::canonicalize`, `canonicalize_at` and `unsatisfiable` instead of `CanonicalizeOptions::prepare`.
 
 ### Fixed
 
