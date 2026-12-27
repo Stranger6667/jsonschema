@@ -883,6 +883,62 @@
     ]
   },
   {
+    "description": "a branch goes when the key it requires reaches the minimum of a sibling",
+    "schema": {
+      "anyOf": [
+        {"type": "object", "required": ["a", "c"]},
+        {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "properties": {"c": {"type": "integer"}}
+        },
+        {"type": "object", "maxProperties": 1, "required": ["b"]}
+      ]
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": "object", "required": ["a", "c"]},
+        {
+          "type": "object",
+          "minProperties": 1,
+          "maxProperties": 3,
+          "properties": {"c": {"type": "integer"}}
+        }
+      ]
+    },
+    "tests": [
+      {"data": {"b": 1}, "valid": true},
+      {"data": {"a": 1, "c": "x"}, "valid": true},
+      {"data": {"c": "x"}, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch stays when an uncheckable format decides whether a sibling takes the rest of it",
+    "schema": {
+      "anyOf": [
+        {"type": "object", "properties": {"c": {"type": "string", "format": "unknown"}}},
+        {"type": "object", "required": ["a"]},
+        {"type": "object", "minProperties": 2}
+      ]
+    },
+    "validate_formats": true,
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": "object", "properties": {"c": {"type": "string", "format": "unknown"}}},
+        {"type": "object", "required": ["a"]},
+        {"type": "object", "minProperties": 2}
+      ]
+    },
+    "tests": [
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"b": 1, "c": 1}, "valid": true},
+      {"data": {"c": 1}, "valid": false}
+    ]
+  },
+  {
     "description": "jointly covered larger objects remove a two-property maximum",
     "schema": {
       "anyOf": [

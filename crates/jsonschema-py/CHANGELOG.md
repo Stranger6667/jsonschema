@@ -191,7 +191,7 @@
 
 - `iter_errors` up to 1.5x faster for instances with many errors.
 - `canonicalize()` up to 30% faster for an `anyOf` of objects with thousands of `required` keys.
-- `canonicalize` up to 40% faster, with up to 5x lower peak memory, for an object schema beside `not` with a closed object of many properties.
+- `canonicalize` up to 5x faster, with up to 6x lower peak memory, for an object schema beside `not` with a closed object of many properties.
 - `CanonicalSchema.satisfiability()` up to 50x faster, with up to 140x lower peak memory, for an object schema beside `not` with a closed object of many properties.
 - `CanonicalSchema.covers()` and `CanonicalSchema.subtract()` up to 130x faster for string `enum`s with many values.
 - `canonical.find_unsatisfiable` up to 100x faster for long chains of definitions that only reference the next one.

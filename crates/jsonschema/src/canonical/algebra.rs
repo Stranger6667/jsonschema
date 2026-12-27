@@ -2634,7 +2634,7 @@ fn split_piece_is_covered_by_halves(
             continue;
         }
         any_within_reach = true;
-        if containment::covers(leaf, &schema, ctx) == Verdict::Accepts {
+        if containment::covers_piece(leaf, &schema, ctx) {
             return true;
         }
     }
