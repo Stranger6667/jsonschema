@@ -9,13 +9,13 @@ use crate::{
         Annotations, ChildList, ErrorDescription, Evaluation, EvaluationArena, EvaluationNode,
         InstancePosition,
     },
+    hash::{AHashMap, AHashSet, ProcessState},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     regex::{RegexEngine, RegexError},
     unfinished_matches::{self, assume_each_outcome, MatchAssumptions, MatchSite},
     Draft, Json, Node, NodeIdentity, SerdeJson, ValidationError, ValidationOptions,
 };
-use ahash::{AHashMap, AHashSet};
 use referencing::Uri;
 use serde_json::Value;
 
@@ -475,7 +475,8 @@ impl ValidationContext {
     #[cold]
     #[inline(never)]
     fn count_guarded_instances(&mut self) {
-        let mut counts = AHashMap::with_capacity(self.validating.len());
+        let mut counts =
+            AHashMap::with_capacity_and_hasher(self.validating.len(), ProcessState::default());
         for &(_, identity) in &self.validating {
             *counts.entry(identity).or_insert(0) += 1;
         }
@@ -827,7 +828,7 @@ impl ValidationContext {
         match key {
             MemoKey::Container(identity) => {
                 self.is_valid_cache
-                    .get_or_insert_with(AHashMap::new)
+                    .get_or_insert_with(AHashMap::default)
                     .insert((node_id, identity), result);
             }
             MemoKey::Scalar(scope) => self.cache_scalar_result(node_id, scope, result),
@@ -838,7 +839,7 @@ impl ValidationContext {
     fn cache_scalar_result(&mut self, node_id: usize, scope: u64, result: bool) {
         self.lazy()
             .scalar_results
-            .get_or_insert_with(AHashMap::new)
+            .get_or_insert_with(AHashMap::default)
             .insert((node_id, scope), result);
     }
 
@@ -909,7 +910,7 @@ impl ValidationContext {
         let result = check(pattern);
         self.lazy()
             .regex_validity_cache
-            .get_or_insert_with(AHashMap::new)
+            .get_or_insert_with(AHashMap::default)
             .insert(pattern.to_owned(), result);
         result
     }

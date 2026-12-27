@@ -1,6 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
+    hash::AHashSet,
     keywords::{CompilationResult, NotNullable, Nullability, Nullable},
     paths::{LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName},
@@ -8,7 +9,6 @@ use crate::{
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
 };
-use ahash::AHashSet;
 use jsonschema_value::JsonNumber;
 use serde_json::{Map, Value};
 use std::{borrow::Cow, marker::PhantomData, sync::Arc};

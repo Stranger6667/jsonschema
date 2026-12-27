@@ -1034,6 +1034,7 @@ pub(crate) mod dereferencer;
 pub mod error;
 mod evaluation;
 pub mod formats;
+mod hash;
 pub(crate) use jsonschema_value::{
     cmp, numeric, unique, Array, Json, LazyInstance, Node, NodeIdentity, Object, SerdeJson,
 };

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance
+
+- Building a validator up to 20% faster for small schemas such as `true` or `{"type": "string"}`, where most of the time is the fixed cost of a build.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added

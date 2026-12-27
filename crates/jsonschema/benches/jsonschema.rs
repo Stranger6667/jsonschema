@@ -2,7 +2,7 @@
 mod bench {
     use std::{collections::BTreeMap, hint::black_box};
 
-    pub(crate) use benchmark::Benchmark;
+    pub(crate) use benchmark::{read_json, Benchmark, SMALL_SCHEMAS};
     pub(crate) use codspeed_criterion_compat::{criterion_group, BenchmarkId, Criterion};
     pub(crate) use jsonschema::{Registry, RegistryBuilder};
     pub(crate) use serde_json::{json, Value};
@@ -141,11 +141,51 @@ mod bench {
 
     const DOCUMENTS: usize = 100;
 
+    // API tools build one validator per parameter or property schema, so a build's fixed cost
+    // matters more than its cost per keyword.
+    pub(crate) fn run_small_schema_benchmarks(c: &mut Criterion) {
+        let fixture = read_json(SMALL_SCHEMAS);
+        for name in ["parameters", "properties"] {
+            // Some fixture schemas refer to definitions of the document they come from.
+            let schemas: Vec<&Value> = fixture[name]
+                .as_array()
+                .expect("the fixture holds this bucket")
+                .iter()
+                .filter(|schema| jsonschema::validator_for(schema).is_ok())
+                .collect();
+            c.bench_function(&format!("build_many/{name}"), |b| {
+                b.iter_with_large_drop(|| {
+                    schemas
+                        .iter()
+                        .map(|schema| jsonschema::validator_for(schema).expect("Valid schema"))
+                        .collect::<Vec<_>>()
+                });
+            });
+        }
+        bench_build(c, "true", &json!(true));
+        let schema = json!({"type": "string"});
+        bench_build(c, "type_string", &schema);
+        c.bench_function("build/type_string_16_formats", |b| {
+            b.iter_with_large_drop(|| {
+                (0..CUSTOM_FORMATS)
+                    .fold(jsonschema::options(), |options, index| {
+                        options
+                            .with_format(format!("custom-{index}"), |value: &str| !value.is_empty())
+                    })
+                    .build(&schema)
+                    .expect("Valid schema")
+            });
+        });
+    }
+
+    const CUSTOM_FORMATS: usize = 16;
+
     criterion_group!(
         jsonschema,
         run_benchmarks,
         run_synthetic_benchmarks,
-        run_multi_document_benchmarks
+        run_multi_document_benchmarks,
+        run_small_schema_benchmarks
     );
 }
 

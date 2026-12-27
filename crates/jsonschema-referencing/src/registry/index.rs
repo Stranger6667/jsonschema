@@ -1,7 +1,7 @@
 //! Lookup structures produced by the build pass.
 use std::{num::NonZeroUsize, sync::Arc};
 
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use fluent_uri::Uri;
 
 use serde_json::Value;

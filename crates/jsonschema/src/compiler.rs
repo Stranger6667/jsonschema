@@ -2,6 +2,7 @@ use crate::{
     content_encoding::{ContentEncodingCheckType, ContentEncodingConverterType},
     content_media_type::ContentMediaTypeCheckType,
     evaluation::Annotations,
+    hash::{AHashMap, AHashSet, ProcessState},
     keywords::{
         self,
         custom::{CustomKeyword, KeywordFactory},
@@ -19,7 +20,6 @@ use crate::{
     types::{JsonType, JsonTypeSet},
     Json, LazyInstance, SerdeJson, ValidationError, Validator, ValidatorMap,
 };
-use ahash::{AHashMap, AHashSet};
 use jsonschema_graph::{Keyword as EdgeKeyword, MemoNode};
 use referencing::{
     uri, write_escaped_str, Draft, List, OpenApi, Registry, RegistryBuilder, Resolved, Resolver,
@@ -516,18 +516,21 @@ impl<F: Json> SharedContextState<'_, F> {
     /// `capacity` pre-sizes the per-location node cache to avoid rehashing during a build.
     fn new(capacity: usize) -> Self {
         Self {
-            seen: RefCell::new(AHashSet::new()),
-            location_nodes: RefCell::new(AHashMap::with_capacity(capacity)),
-            target_nodes: RefCell::new(AHashMap::new()),
-            target_placeholders: RefCell::new(AHashMap::new()),
-            deferred_placeholders: RefCell::new(AHashMap::new()),
-            pending_property_validators_by_schema: RefCell::new(AHashMap::new()),
-            pending_items_validators_by_schema: RefCell::new(AHashMap::new()),
-            property_validators_by_target: RefCell::new(AHashMap::new()),
-            items_validators_by_target: RefCell::new(AHashMap::new()),
-            pattern_cache: RefCell::new(AHashMap::new()),
-            ref_targets: RefCell::new(AHashMap::new()),
-            anchor_locations: RefCell::new(AHashMap::new()),
+            seen: RefCell::new(AHashSet::default()),
+            location_nodes: RefCell::new(AHashMap::with_capacity_and_hasher(
+                capacity,
+                ProcessState::default(),
+            )),
+            target_nodes: RefCell::new(AHashMap::default()),
+            target_placeholders: RefCell::new(AHashMap::default()),
+            deferred_placeholders: RefCell::new(AHashMap::default()),
+            pending_property_validators_by_schema: RefCell::new(AHashMap::default()),
+            pending_items_validators_by_schema: RefCell::new(AHashMap::default()),
+            property_validators_by_target: RefCell::new(AHashMap::default()),
+            items_validators_by_target: RefCell::new(AHashMap::default()),
+            pattern_cache: RefCell::new(AHashMap::default()),
+            ref_targets: RefCell::new(AHashMap::default()),
+            anchor_locations: RefCell::new(AHashMap::default()),
             uri_buffer: RefCell::new(uri::EncodedBuffer::new()),
             nested_ref_compilations: Cell::new(0),
             nested_evaluated_targets: Cell::new(0),
@@ -919,7 +922,7 @@ impl<'a, F: Json> Context<'a, F> {
             .borrow_mut()
             .entry(std::ptr::from_ref(root) as usize)
             .or_insert_with(|| {
-                let mut index = AHashMap::new();
+                let mut index = AHashMap::default();
                 index_anchors(root, &mut Vec::new(), &mut index);
                 index
             })
@@ -2066,7 +2069,7 @@ fn compile_deferred_targets<F: Json>(
             }
             TargetNode::Shared(node) => target.placeholder.initialize(&node),
         }
-        ctx.replace_target_placeholders(AHashMap::new());
+        ctx.replace_target_placeholders(AHashMap::default());
     }
     Ok(targets)
 }
@@ -2670,7 +2673,7 @@ fn collect_validators<'a, F: Json>(
     document: ResourceRef<'a>,
 ) -> Result<AHashMap<String, Validator<F>>, ValidationError<'static>> {
     let schema = document.contents();
-    let mut validators: AHashMap<String, Validator<F>> = AHashMap::new();
+    let mut validators: AHashMap<String, Validator<F>> = AHashMap::default();
     // Every subschema compiles against one state, so each `$ref` target compiles once
     let ctx: Context<'_, F> = Context::new(
         config,

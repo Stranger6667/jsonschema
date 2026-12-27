@@ -1,6 +1,6 @@
 use std::mem;
 
-use ahash::AHashMap;
+use crate::hash::{AHashMap, ProcessState};
 
 pub(crate) enum SmallMap<K, V, const N: usize = 2> {
     Small(micromap::Map<K, V, N>),
@@ -52,7 +52,7 @@ impl<K, V, const N: usize> SmallMap<K, V, N> {
     where
         K: Eq + std::hash::Hash,
     {
-        let mut large = AHashMap::with_capacity(N + 1);
+        let mut large = AHashMap::with_capacity_and_hasher(N + 1, ProcessState::default());
         large.extend(mem::take(small));
         large
     }

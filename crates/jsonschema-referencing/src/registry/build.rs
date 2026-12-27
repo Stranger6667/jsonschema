@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use fluent_uri::Uri;
 use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value};
@@ -298,14 +298,14 @@ impl CrawlState {
 impl CrawlState {
     fn new(retrieve_known_draft_meta_schemas: bool, skip_ignored_conditionals: bool) -> Self {
         Self {
-            external: AHashSet::new(),
-            named_uris: NamedUris::new(),
-            known_targets: AHashSet::new(),
+            external: AHashSet::default(),
+            named_uris: NamedUris::default(),
+            known_targets: AHashSet::default(),
             referenced_meta_schema_drafts: BTreeSet::new(),
-            visited_schemas: AHashSet::new(),
+            visited_schemas: AHashSet::default(),
             deferred_refs: Vec::new(),
             in_reference_target: false,
-            crawled_in_targets: AHashSet::new(),
+            crawled_in_targets: AHashSet::default(),
             retrieve_known_draft_meta_schemas,
             skip_ignored_conditionals,
             ignored_depth: 0,
@@ -555,7 +555,7 @@ pub(super) fn build_index_from_stored<'a>(
         let document_root = document
             .borrowed_contents()
             .expect("build_index_from_stored is only called with borrowed documents");
-        let mut visited_local_refs = VisitedLocalRefs::new();
+        let mut visited_local_refs = VisitedLocalRefs::default();
         crawl_borrowed_at(
             Arc::clone(doc_uri),
             doc_uri,
@@ -1502,7 +1502,7 @@ fn drain_queue<'r>(
         let visited_local_refs = if document.is_openapi() {
             let local_refs = openapi_local_refs.get_or_insert_with(|| OpenApiLocalRefs {
                 document_root_uri: Arc::clone(&root_uri),
-                visited: VisitedLocalRefs::new(),
+                visited: VisitedLocalRefs::default(),
             });
             // The key of a visited reference does not name its document.
             if local_refs.document_root_uri != root_uri {
@@ -1511,7 +1511,7 @@ fn drain_queue<'r>(
             }
             &mut local_refs.visited
         } else {
-            task_visited_local_refs = VisitedLocalRefs::new();
+            task_visited_local_refs = VisitedLocalRefs::default();
             &mut task_visited_local_refs
         };
         let pointer_path = match target {
@@ -1589,7 +1589,7 @@ fn flush_pending<'a>(
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
-    let mut visited_local_refs = VisitedLocalRefs::new();
+    let mut visited_local_refs = VisitedLocalRefs::default();
     drain_queue(state, documents, known_resources, resolution_cache)?;
     loop {
         process_deferred_refs(
@@ -1621,7 +1621,7 @@ fn activate_referenced_branches(
     let registry = Registry {
         baseline: None,
         resolution_cache: UriCache::new(resolution_cache.shared_ids().clone()).into_shared(),
-        known_resources: KnownResources::new(),
+        known_resources: KnownResources::default(),
         has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
     };
@@ -1629,7 +1629,7 @@ fn activate_referenced_branches(
     let mut unresolved = Vec::new();
     let result = (|| {
         let mut activated = false;
-        let mut visited = VisitedLocalRefs::new();
+        let mut visited = VisitedLocalRefs::default();
         for target in pending {
             if ignored.looked_up_targets.contains(&target) {
                 continue;
@@ -1848,7 +1848,7 @@ fn crawl_target_in_embedded_resource(
         state,
         known_resources,
         resolution_cache,
-        &mut VisitedLocalRefs::new(),
+        &mut VisitedLocalRefs::default(),
     )
 }
 
@@ -1862,7 +1862,7 @@ fn finalize_index<'a>(
     inject_metaschemas(documents, known_resources, state)?;
 
     if !state.queue.is_empty() {
-        let mut visited_local_refs = VisitedLocalRefs::new();
+        let mut visited_local_refs = VisitedLocalRefs::default();
         drain_queue(state, documents, known_resources, resolution_cache)?;
         process_deferred_refs(
             state,
@@ -1998,7 +1998,7 @@ async fn fetch_external_resources_async<'a>(
         return Ok(());
     }
 
-    let mut grouped = ExternalRefsByBase::new();
+    let mut grouped = ExternalRefsByBase::default();
     let external = std::mem::take(&mut state.crawl.external);
     for (original, uri, kind) in external {
         let mut fragmentless = uri.clone();
@@ -2967,7 +2967,7 @@ fn crawl_reference_target<'r: 'doc, 'doc>(
                 state,
                 known_resources,
                 resolution_cache,
-                &mut VisitedLocalRefs::new(),
+                &mut VisitedLocalRefs::default(),
             );
             std::mem::swap(&mut state.crawl, &mut indexing_only);
             state.indexing_only = Some(indexing_only);
@@ -3345,7 +3345,7 @@ mod tests {
         sync::{Arc, Mutex},
     };
 
-    use ahash::AHashMap;
+    use crate::hash::AHashMap;
     use fluent_uri::Uri;
     use serde_json::{json, Value};
     use test_case::test_case;
@@ -6305,8 +6305,7 @@ mod tests {
 
 #[cfg(all(test, feature = "retrieve-async"))]
 mod async_tests {
-    use crate::{uri, DefaultRetriever, Draft, OpenApi, Registry, Resource, Uri};
-    use ahash::AHashMap;
+    use crate::{hash::AHashMap, uri, DefaultRetriever, Draft, OpenApi, Registry, Resource, Uri};
     use serde_json::{json, Value};
     use std::{
         error::Error,

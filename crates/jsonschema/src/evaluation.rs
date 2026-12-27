@@ -1,9 +1,9 @@
 use crate::{
     error::{InstanceValue, ValidationErrorKind, DEFAULT_PLACEHOLDER},
+    hash::AHashMap,
     paths::Location,
     ValidationError,
 };
-use ahash::AHashMap;
 use referencing::{JsonPointerSegment, Uri};
 use serde::{
     ser::{SerializeMap, SerializeSeq, SerializeStruct},
@@ -2348,7 +2348,7 @@ impl<'a> Serialize for ErrorEntriesSerializer<'a> {
         S: serde::Serializer,
     {
         let mut grouped: Vec<(&'a str, Vec<Cow<'a, str>>)> = Vec::new();
-        let mut indexes: AHashMap<&'a str, usize> = AHashMap::new();
+        let mut indexes: AHashMap<&'a str, usize> = AHashMap::default();
 
         for error in self.errors {
             let keyword = error.keyword();
@@ -2389,13 +2389,13 @@ pub mod generated {
         __private::stacks::Stack,
         compiler::resolve_absolute_location,
         error::ValidationErrorKind,
+        hash::{AHashMap, ProcessState},
         json::{Array, NodeIdentity},
         paths::{capture_evaluation_path, write_location, LazyLocation, Location},
         properties::{scan_members, HASHMAP_THRESHOLD},
         validator::EVALUATION_PATH_CACHE_THRESHOLD,
         Json, Node, ValidationError,
     };
-    use ahash::AHashMap;
     use referencing::{uri, Uri};
     use serde::Deserialize;
     use serde_json::Value;
@@ -2734,7 +2734,7 @@ pub mod generated {
             .into_iter()
             .map(|unit| unit.expect("every unit belongs to a schema"))
             .collect();
-        let mut sites: AHashMap<Box<str>, Vec<usize>> = AHashMap::new();
+        let mut sites: AHashMap<Box<str>, Vec<usize>> = AHashMap::default();
         for (id, site) in units.iter_mut().chain(schemas.iter_mut()).enumerate() {
             site.site = id;
             for path in std::iter::once(&site.keyword).chain(&site.aliases) {
@@ -2816,7 +2816,8 @@ pub mod generated {
         if errors.len() <= VISIT_SCAN {
             return (site_has_errors, Visits::Scan(visits.collect()));
         }
-        let mut by_visit: AHashMap<Visit<'_>, ErrorIndices> = AHashMap::with_capacity(errors.len());
+        let mut by_visit: AHashMap<Visit<'_>, ErrorIndices> =
+            AHashMap::with_capacity_and_hasher(errors.len(), ProcessState::default());
         for (index, visit) in visits.enumerate() {
             match by_visit.entry(visit) {
                 Entry::Occupied(mut entry) => entry.get_mut().push(index),

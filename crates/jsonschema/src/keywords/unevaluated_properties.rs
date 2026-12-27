@@ -1,6 +1,6 @@
 //! `unevaluatedProperties`. Compilation builds a `PropertyValidators` tree; reference cycles share
 //! one `Arc<OnceLock>` cell.
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use referencing::Vocabulary;
 use serde_json::{Map, Value};
 use std::{
@@ -281,7 +281,7 @@ impl<F: Json> Walk<F> {
         Walk {
             path: Vec::new(),
             cut: false,
-            done: AHashMap::new(),
+            done: AHashMap::default(),
         }
     }
 }
@@ -423,7 +423,7 @@ impl Evaluated {
             rest: vec![0; members.saturating_sub(1) / 64],
             count: 0,
             members,
-            marked: AHashSet::new(),
+            marked: AHashSet::default(),
         }
     }
 
@@ -1067,7 +1067,7 @@ fn fill_property_validators<'a, F: Json>(
         properties: if applicator {
             compile_properties(ctx, parent)?
         } else {
-            AHashSet::new()
+            AHashSet::default()
         },
         additional: if applicator {
             compile_additional(ctx, parent)?
@@ -1126,7 +1126,7 @@ fn compile_properties<'a, F: Json>(
     parent: &'a Map<String, Value>,
 ) -> Result<AHashSet<String>, ValidationError<'a>> {
     let Some(Value::Object(map)) = unevaluated::keyword(ctx, parent, "properties") else {
-        return Ok(AHashSet::new());
+        return Ok(AHashSet::default());
     };
     // Only need property names for evaluation tracking, not the validators
     Ok(map.keys().cloned().collect())

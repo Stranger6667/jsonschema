@@ -1,8 +1,7 @@
 use core::fmt;
 use std::str::FromStr;
 
-use crate::{uri, Error};
-use ahash::AHashSet;
+use crate::{hash::AHashSet, uri, Error};
 use fluent_uri::Uri;
 use serde_json::Value;
 
@@ -122,7 +121,7 @@ impl VocabularySet {
     pub(crate) fn from_known(known: u16) -> Self {
         Self {
             known,
-            custom: AHashSet::new(),
+            custom: AHashSet::default(),
         }
     }
 

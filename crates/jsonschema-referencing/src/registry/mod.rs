@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use ahash::AHashMap;
+use crate::hash::{AHashMap, ProcessState};
 use fluent_uri::Uri;
 use serde_json::Value;
 
@@ -95,7 +95,7 @@ impl<'a> RegistryBuilder<'a> {
     fn new() -> Self {
         Self {
             baseline: None,
-            pending: AHashMap::new(),
+            pending: AHashMap::default(),
             references: Vec::new(),
             skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
@@ -109,7 +109,7 @@ impl<'a> RegistryBuilder<'a> {
     fn from_registry(registry: &'a Registry<'a>) -> Self {
         Self {
             baseline: Some(registry),
-            pending: AHashMap::new(),
+            pending: AHashMap::default(),
             references: Vec::new(),
             skip_ignored_conditionals: false,
             retriever: Arc::new(DefaultRetriever),
@@ -241,7 +241,7 @@ impl<'a> RegistryBuilder<'a> {
             .baseline
             .map(|b| b.known_resources.clone())
             .unwrap_or_default();
-        let mut documents = ResourceStore::new();
+        let mut documents = ResourceStore::default();
         let mut resolution_cache = UriCache::new(self.shared_ids());
         let (custom_metaschemas, index_data) = build::index_resources(
             self.pending,
@@ -288,7 +288,7 @@ impl<'a> RegistryBuilder<'a> {
             .baseline
             .map(|b| b.known_resources.clone())
             .unwrap_or_default();
-        let mut documents = ResourceStore::new();
+        let mut documents = ResourceStore::default();
         let (custom_metaschemas, index_data) = build::index_resources_async(
             self.pending,
             self.references,
@@ -371,8 +371,10 @@ impl<'a> Registry<'a> {
 
     /// Build a registry of the given meta-schemas.
     pub(crate) fn from_meta_schemas(schemas: &[(&'static str, &'static Value)]) -> Self {
-        let mut documents = ResourceStore::with_capacity(schemas.len());
-        let mut known_resources = KnownResources::with_capacity(schemas.len());
+        let mut documents =
+            ResourceStore::with_capacity_and_hasher(schemas.len(), ProcessState::default());
+        let mut known_resources =
+            KnownResources::with_capacity_and_hasher(schemas.len(), ProcessState::default());
 
         for (uri, schema) in schemas {
             let parsed =

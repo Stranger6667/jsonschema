@@ -3,7 +3,7 @@
 //! those that do not fix it, can pass.
 use std::sync::Arc;
 
-use ahash::{AHashMap, AHashSet};
+use crate::hash::{AHashMap, AHashSet};
 use referencing::{Draft, Resolver, Uri, Vocabulary};
 use serde_json::{Map, Value};
 
@@ -91,8 +91,8 @@ impl<F: Json> Discriminator<F> {
         let mut objects = Vec::new();
         let mut open = Vec::new();
         let mut absent = Vec::new();
-        let mut strings: AHashMap<String, Vec<usize>> = AHashMap::new();
-        let mut integers: AHashMap<i64, Vec<usize>> = AHashMap::new();
+        let mut strings: AHashMap<String, Vec<usize>> = AHashMap::default();
+        let mut integers: AHashMap<i64, Vec<usize>> = AHashMap::default();
         // Each negated branch with the values it rejects.
         let mut negated = Vec::new();
         for (idx, (branch, pin)) in branches.iter().zip(&pins).enumerate() {
@@ -342,7 +342,7 @@ impl<'a> Pins<'a> {
 
 /// Names seen in two or more branches, most frequent first.
 fn repeated_names<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
-    let mut counts: AHashMap<&str, usize> = AHashMap::new();
+    let mut counts: AHashMap<&str, usize> = AHashMap::default();
     for name in names {
         *counts.entry(name).or_default() += 1;
     }

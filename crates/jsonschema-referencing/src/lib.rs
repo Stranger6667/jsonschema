@@ -5,6 +5,7 @@ mod anchor;
 mod cache;
 mod draft;
 mod error;
+mod hash;
 mod list;
 pub mod meta;
 mod path;

@@ -1,6 +1,6 @@
 //! `unevaluatedItems`. Compilation builds an `ItemsValidators` tree; reference cycles share one
 //! `Arc<OnceLock>` cell.
-use ahash::AHashSet;
+use crate::hash::AHashSet;
 use referencing::{Draft, Vocabulary};
 use serde_json::{Map, Value};
 use std::{
@@ -41,7 +41,7 @@ impl EvaluatedIndexes {
     fn new(items: usize) -> Self {
         EvaluatedIndexes {
             indexes: vec![false; items],
-            marked: AHashSet::new(),
+            marked: AHashSet::default(),
         }
     }
 
