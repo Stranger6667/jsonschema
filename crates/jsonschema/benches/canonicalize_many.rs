@@ -178,6 +178,7 @@ mod bench {
             ("branches", bucket(&fixture, "branches")),
             ("fhir", vec![read_json(FHIR_SCHEMA)]),
             ("one_of_objects", vec![one_of_objects()]),
+            ("one_of_wide_objects", vec![one_of_wide_objects()]),
         ] {
             c.bench_function(&format!("unsatisfiable/{name}"), |b| {
                 b.iter_with_large_drop(|| {
@@ -262,6 +263,63 @@ mod bench {
             })
             .collect();
         json!({"anyOf": branches})
+    }
+
+    /// A `oneOf` of two wide objects, as an API response that is either of two resources: 49 and
+    /// 34 properties, 24 and 15 of them required. They share most properties, and their required
+    /// `kind` enums overlap in one value, so the two branches overlap. Both have an optional
+    /// `attachment` holding one of six tagged objects, whose negation is too wide to expand.
+    fn one_of_wide_objects() -> Value {
+        fn field(index: usize) -> Value {
+            match index % 9 {
+                0 => json!({"type": "string"}),
+                1 => json!({"type": "string", "format": "date-time"}),
+                2 => json!({"type": "integer", "minimum": 0}),
+                3 => json!({"type": "string", "enum": ["active", "pending", "archived"]}),
+                4 => json!({"type": "boolean"}),
+                5 => json!({"type": "array", "items": {"type": "string"}}),
+                6 => json!({"type": ["string", "null"], "maxLength": 64}),
+                7 => json!({
+                    "type": "object",
+                    "properties": {"href": {"type": "string", "format": "uri"}},
+                }),
+                _ => json!({"type": "string", "pattern": "^[A-Z]{2}$"}),
+            }
+        }
+        // `kind`, the fields with the first `required` of them required, and `attachment`.
+        fn object(kinds: &[&str], fields: &[(String, Value)], required: usize) -> Value {
+            let attachment: Vec<Value> = (0..6)
+                .map(|variant| {
+                    json!({
+                        "type": "object",
+                        "properties": {
+                            "type": {"const": format!("variant_{variant}")},
+                            format!("value_{variant}"): {"type": "string"},
+                            "size": {"type": "integer"},
+                        },
+                        "required": ["type", format!("value_{variant}")],
+                    })
+                })
+                .collect();
+            let mut properties = serde_json::Map::new();
+            properties.insert("kind".to_string(), json!({"type": "string", "enum": kinds}));
+            properties.insert("attachment".to_string(), json!({"oneOf": attachment}));
+            properties.extend(fields.iter().cloned());
+            let mut required_keys = vec![json!("kind")];
+            required_keys.extend(fields[..required].iter().map(|(name, _)| json!(name)));
+            json!({"type": "object", "properties": properties, "required": required_keys})
+        }
+        let first: Vec<(String, Value)> = (0..47)
+            .map(|index| (format!("field_{index}"), field(index)))
+            .collect();
+        let mut second = first[..29].to_vec();
+        second.extend((0..3).map(|index| (format!("other_{index}"), field(index * 2))));
+        json!({
+            "oneOf": [
+                object(&["user", "admin", "service"], &first, 23),
+                object(&["service", "bot"], &second, 14),
+            ]
+        })
     }
 
     criterion_group!(
