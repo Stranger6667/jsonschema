@@ -3659,3 +3659,16 @@ fn test_compare_reads_yaml() {
     let output = cli().arg("compare").arg(&old).arg(&new).output().unwrap();
     assert_eq!(output.status.code(), Some(0));
 }
+
+#[cfg(unix)]
+#[test]
+fn test_validate_schema_from_a_pipe() {
+    let dir = tempdir().unwrap();
+    let instance = create_temp_file(&dir, "instance.json", "1");
+
+    cli()
+        .args(["validate", "/dev/stdin", "--instance", &instance])
+        .write_stdin(r#"{"type": "integer"}"#)
+        .assert()
+        .success();
+}

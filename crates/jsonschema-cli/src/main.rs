@@ -708,8 +708,9 @@ fn options_for_base_uri<'a>(
 }
 
 fn file_uri(path: &Path) -> Result<referencing::Uri<String>, Box<dyn std::error::Error>> {
-    if is_stdin(path) {
-        // Relative references in stdin resolve against the working directory.
+    // Pipes such as `/dev/stdin` or `<(...)` can be read but have no canonical path.
+    if is_stdin(path) || path.canonicalize().is_err() {
+        // Relative references in them resolve against the working directory.
         let directory = path_to_uri(&std::env::current_dir()?);
         return Ok(referencing::uri::from_str(&format!("{directory}/"))?);
     }
