@@ -2,6 +2,7 @@ use codspeed_criterion_compat::{
     criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion,
 };
 use referencing::{Draft, OpenApi, Registry, SPECIFICATIONS};
+use serde_json::{json, Value};
 
 static DRAFT4: &[u8] = include_bytes!("../../benchmark/data/subresources/draft4.json");
 static DRAFT6: &[u8] = include_bytes!("../../benchmark/data/subresources/draft6.json");
@@ -133,5 +134,30 @@ fn bench_subresources(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, bench_subresources);
+const DOCUMENTS: usize = 1000;
+
+fn bench_many_documents(c: &mut Criterion) {
+    let documents: Vec<(String, Value)> = (0..DOCUMENTS)
+        .map(|index| {
+            let next = (index + 1) % DOCUMENTS;
+            (
+                format!("http://example.com/{index}.json"),
+                json!({"properties": {"next": {"$ref": format!("{next}.json")}}}),
+            )
+        })
+        .collect();
+    c.bench_function(
+        &format!("registry/prepare_borrowed/{DOCUMENTS} documents"),
+        |b| {
+            b.iter_with_large_drop(|| {
+                Registry::new()
+                    .extend(documents.iter().map(|(uri, document)| (uri, document)))
+                    .expect("Invalid registry input")
+                    .prepare()
+            });
+        },
+    );
+}
+
+criterion_group!(benches, bench_subresources, bench_many_documents);
 criterion_main!(benches);
