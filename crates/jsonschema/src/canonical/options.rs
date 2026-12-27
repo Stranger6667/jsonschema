@@ -233,7 +233,9 @@ impl<'r> CanonicalizeOptions<'r> {
     ///
     /// # Errors
     ///
-    /// Same as [`canonicalize`](Self::canonicalize), for the document itself.
+    /// Same as [`canonicalize`](Self::canonicalize), for the document itself. A value that breaks only
+    /// a `format` of the meta-schema, such as an invalid `pattern`, is reported by the methods of the
+    /// prepared document that return an error.
     pub fn prepare<'a>(
         self,
         value: &'a Value,
@@ -482,6 +484,8 @@ pub struct PreparedDocument<'a> {
     formats: FormatSettings,
     // `None` when the draft is unknown: nothing resolves, and every selection stays verbatim.
     resolution: Option<(Registry<'a>, Uri<String>)>,
+    /// Whether the document breaks a `format` of its meta-schema and nothing else.
+    has_invalid_format: bool,
     regexes: SharedRegexes,
     /// The definition bodies the reads of this document have parsed so far, which its later reads
     /// reuse. Grown out of those reads, so a document read once pays nothing for it.
@@ -508,6 +512,7 @@ impl<'a> PreparedDocument<'a> {
             format_assertion: options.validate_formats,
             formats: options.formats.clone(),
             resolution,
+            has_invalid_format: false,
             regexes: SharedRegexes::default(),
             seed: Mutex::new(None),
             nodes: OnceLock::new(),
@@ -531,6 +536,14 @@ impl PreparedDocument<'_> {
         }
     }
 
+    /// The error of a document that breaks a `format` of its meta-schema.
+    fn check_formats(&self) -> Result<(), CanonicalizationError> {
+        if let (true, Some((registry, _))) = (self.has_invalid_format, &self.resolution) {
+            validate_schema(self.draft, self.document, self.format_assertion, registry)?;
+        }
+        Ok(())
+    }
+
     /// The draft the document was read under.
     #[must_use]
     pub fn draft(&self) -> Draft {
@@ -543,6 +556,7 @@ impl PreparedDocument<'_> {
     ///
     /// Same as [`crate::canonicalize`].
     pub fn canonicalize(&self) -> Result<CanonicalSchema, CanonicalizationError> {
+        self.check_formats()?;
         self.reduce(self.document, None)
     }
 
@@ -553,6 +567,7 @@ impl PreparedDocument<'_> {
     /// Same as [`crate::canonicalize`], plus [`CanonicalizationError::PointerNotFound`] when
     /// `pointer` names nothing.
     pub fn canonicalize_at(&self, pointer: &str) -> Result<CanonicalSchema, CanonicalizationError> {
+        self.check_formats()?;
         let target = referencing::pointer(self.document, pointer)
             .ok_or_else(|| CanonicalizationError::PointerNotFound(pointer.to_string()))?;
         match target {
@@ -666,6 +681,7 @@ impl PreparedDocument<'_> {
     }
 
     fn report(&self, explain: Explain) -> Result<Report, CanonicalizationError> {
+        self.check_formats()?;
         let Some((registry, base_uri)) = &self.resolution else {
             return Ok(Report::default());
         };
@@ -947,7 +963,8 @@ impl PreparedDocument<'_> {
 /// What a JSON Pointer escapes to stand in a URI fragment a lookup decodes.
 const POINTER_IN_FRAGMENT: &percent_encoding::AsciiSet = &percent_encoding::CONTROLS.add(b'%');
 
-/// Validate the document and index it for reference resolution.
+/// Index the document for reference resolution and validate it. A `format` of the meta-schema that
+/// the document breaks is left to the reads that fail on it.
 fn prepare<'a, 'r: 'a>(
     value: &'a Value,
     options: &CanonicalizeOptions<'r>,
@@ -963,7 +980,34 @@ fn prepare<'a, 'r: 'a>(
     if draft == Draft::Unknown {
         return Ok(PreparedDocument::new(value, draft, options, None));
     }
-    let check = validate_before_registry(draft, value, options.validate_formats)?;
+    let error = match index(value, draft, options, options.validate_formats) {
+        Ok(resolution) => {
+            return Ok(PreparedDocument::new(
+                value,
+                draft,
+                options,
+                Some(resolution),
+            ))
+        }
+        Err(error @ CanonicalizationError::ValidationError(_)) => error,
+        Err(error) => return Err(error),
+    };
+    let Ok(resolution) = index(value, draft, options, Some(false)) else {
+        return Err(error);
+    };
+    let mut prepared = PreparedDocument::new(value, draft, options, Some(resolution));
+    prepared.has_invalid_format = true;
+    Ok(prepared)
+}
+
+/// Validate the document against the meta-schema of `draft` and index it.
+fn index<'a, 'r: 'a>(
+    value: &'a Value,
+    draft: Draft,
+    options: &CanonicalizeOptions<'r>,
+    validate_formats: Option<bool>,
+) -> Result<(Registry<'a>, Uri<String>), CanonicalizationError> {
+    let check = validate_before_registry(draft, value, validate_formats)?;
     let resource = draft.create_resource_ref(value);
     let base_uri = resolve_base_uri(options.base_uri.as_ref(), resource.id())?;
     let mut builder = match options.registry {
@@ -975,19 +1019,14 @@ fn prepare<'a, 'r: 'a>(
     }
     let registry = builder.draft(draft).prepare()?;
     if check == MetaSchemaCheck::NeedsRegistry {
-        validate_schema(draft, value, options.validate_formats, &registry)?;
+        validate_schema(draft, value, validate_formats, &registry)?;
     }
     let mut base_uri = normalize_base_uri(&registry, &base_uri);
     if resource.id().is_some() {
         let resolver = registry.resolver(base_uri).in_subresource(resource)?;
         base_uri = (*resolver.base_uri()).clone();
     }
-    Ok(PreparedDocument::new(
-        value,
-        draft,
-        options,
-        Some((registry, base_uri)),
-    ))
+    Ok((registry, base_uri))
 }
 
 /// Index an Open API document for reference resolution. Its Schema Objects are validated when

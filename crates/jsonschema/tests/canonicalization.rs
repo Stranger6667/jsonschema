@@ -9,7 +9,7 @@ use jsonschema::{
     canonical::{
         options, AlwaysValid, CanonicalKind, CanonicalSchema, CanonicalView, CanonicalizeOptions,
         Cause, Containment, Distinctness, EncodedContentView, ObjectViolationView, OperandMismatch,
-        RawReason, Satisfiability, StringView, UnknownContainmentReason,
+        PreparedDocument, RawReason, Satisfiability, StringView, UnknownContainmentReason,
         UnknownSatisfiabilityReason, UnsatisfiableReason,
     },
     canonicalize, validator_for, CanonicalizationError, Draft, JsonType, PatternOptions,
@@ -679,11 +679,40 @@ fn draft7_schema_with_unapplied_pattern() -> Value {
     })
 }
 
-fn prepare_schema(validate_formats: bool) -> Result<(), CanonicalizationError> {
-    options()
+fn read_prepared_schema(
+    validate_formats: bool,
+    read: fn(&PreparedDocument<'_>) -> Result<(), CanonicalizationError>,
+) -> Result<(), CanonicalizationError> {
+    let schema = draft7_schema_with_unapplied_pattern();
+    let prepared = options()
         .should_validate_formats(validate_formats)
-        .prepare(&draft7_schema_with_unapplied_pattern())
-        .map(|_| ())
+        .prepare(&schema)
+        .expect("prepares");
+    read(&prepared)
+}
+
+fn canonicalize_prepared(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    read_prepared_schema(validate_formats, |prepared| {
+        prepared.canonicalize().map(|_| ())
+    })
+}
+
+fn canonicalize_prepared_subschema(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    read_prepared_schema(validate_formats, |prepared| {
+        prepared.canonicalize_at("").map(|_| ())
+    })
+}
+
+fn find_unsatisfiable(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    read_prepared_schema(validate_formats, |prepared| {
+        prepared.unsatisfiable().map(|_| ())
+    })
+}
+
+fn find_unsatisfiable_branches(validate_formats: bool) -> Result<(), CanonicalizationError> {
+    read_prepared_schema(validate_formats, |prepared| {
+        prepared.unsatisfiable_branches().map(|_| ())
+    })
 }
 
 fn canonicalize_schema_object(validate_formats: bool) -> Result<(), CanonicalizationError> {
@@ -702,7 +731,10 @@ fn canonicalize_schema_object(validate_formats: bool) -> Result<(), Canonicaliza
 
 // A read that does not validate formats checks none in the schema either, as a build does: a
 // pattern nothing applies is not read.
-#[test_case(prepare_schema; "prepared document")]
+#[test_case(canonicalize_prepared; "prepared document")]
+#[test_case(canonicalize_prepared_subschema; "subschema of a prepared document")]
+#[test_case(find_unsatisfiable; "unsatisfiable subschemas")]
+#[test_case(find_unsatisfiable_branches; "unsatisfiable branches")]
 #[test_case(canonicalize_schema_object; "schema object")]
 fn prepared_documents_check_meta_schema_formats_as_told(
     read: fn(bool) -> Result<(), CanonicalizationError>,
@@ -712,6 +744,31 @@ fn prepared_documents_check_meta_schema_formats_as_told(
         read(true).expect_err("formats validated").to_string(),
         r#"schema validation failed: "[" is not a "regex""#
     );
+}
+
+// An invalid pattern does not hide what else is wrong with the document.
+#[test_case(
+    &json!({"properties": {"a": {"pattern": "["}, "b": {"minLength": "1"}}}),
+    r#"schema validation failed: "[" is not a "regex""#;
+    "a keyword of the wrong type after the pattern"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"minLength": "1"}, "b": {"pattern": "["}}}),
+    r#"schema validation failed: "1" is not of type "integer""#;
+    "a keyword of the wrong type before the pattern"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"$ref": "%zz"}}}),
+    r#"schema validation failed: "%zz" is not a "uri-reference""#;
+    "a reference that is not a URI"
+)]
+fn prepare_reports_an_invalid_document(document: &Value, expected: &str) {
+    let error = options()
+        .with_draft(Draft::Draft7)
+        .prepare(document)
+        .map(|_| ())
+        .expect_err("does not prepare");
+    assert_eq!(error.to_string(), expected);
 }
 
 #[test]
@@ -4448,6 +4505,24 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     &[""],
     &["/dependencies"];
     "dependencies that every object with the property passes"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "properties": {"a": {"pattern": "("}, "b": {}}}),
+    &["/properties/b"],
+    &[];
+    "an invalid pattern in draft 4"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "anyOf": [{"pattern": "("}, {"type": "string"}], "items": {}}),
+    &["/items"],
+    &["/items"];
+    "an invalid pattern in draft 7"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "propertyNames": {"type": "string"}, "patternProperties": {"(": {}}}),
+    &["/patternProperties/("],
+    &["/propertyNames"];
+    "an invalid pattern of property names in draft 7"
 )]
 fn always_valid_lists_what_accepts_every_value(
     document: &Value,
