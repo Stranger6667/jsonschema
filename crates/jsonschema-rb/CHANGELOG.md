@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.68.0] - 2026-12-27
+
 ### Added
 
 - `JSONSchema::Canonical::StringView#encoded_contents` for the media types a string must have once decoded from its `contentEncoding`.
@@ -1273,7 +1275,8 @@
 
 - Initial public release
 
-[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.67.0...HEAD
+[Unreleased]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.68.0...HEAD
+[0.68.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.67.0...ruby-v0.68.0
 [0.67.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.66.1...ruby-v0.67.0
 [0.66.1]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.66.0...ruby-v0.66.1
 [0.66.0]: https://github.com/Stranger6667/jsonschema/compare/ruby-v0.65.0...ruby-v0.66.0
