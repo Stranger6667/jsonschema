@@ -39,6 +39,29 @@ mod bench {
         json!({"$ref": format!("#/$defs/d{}", n - 1), "$defs": defs})
     }
 
+    // An object beside `not` over its own closed form: `outer` properties, each a pointer to a
+    // closed object of `inner` string properties.
+    fn wide(outer: usize, inner: usize) -> Value {
+        let mut defs = Map::new();
+        let mut properties = Map::new();
+        for i in 0..outer {
+            let nested: Map<String, Value> = (0..inner)
+                .map(|j| (format!("c{i}_{j}"), json!({"type": "string"})))
+                .collect();
+            defs.insert(
+                format!("d{i}"),
+                json!({"type": "object", "properties": nested, "additionalProperties": false}),
+            );
+            properties.insert(format!("p{i}"), json!({"$ref": format!("#/$defs/d{i}")}));
+        }
+        json!({
+            "$defs": defs,
+            "type": "object",
+            "properties": properties,
+            "not": {"properties": properties, "additionalProperties": false}
+        })
+    }
+
     // The fixture is a Swagger document, not a schema; rooted at three API objects, canonicalize
     // reads its `definitions` instead of returning `true`.
     fn kubernetes_api_schema() -> Value {
@@ -198,6 +221,9 @@ mod bench {
             ]}))
             .collect::<Vec<_>>()});
 
+        let wide_15_40 = wide(15, 40);
+        let wide_8_200 = wide(8, 200);
+
         let open_api = read_json(OPEN_API);
         let swagger = read_json(SWAGGER);
         let geojson = read_json(GEOJSON);
@@ -222,6 +248,8 @@ mod bench {
             ("overlapping_open_objects", &overlapping_open_objects),
             ("dependency_chain", &dependency_chain),
             ("all_of_two_way_unions", &all_of_two_way_unions),
+            ("wide_15_40", &wide_15_40),
+            ("wide_8_200", &wide_8_200),
             ("wide_numeric_grid", &wide_numeric_grid),
             ("object_with_properties", &object_with_properties),
             ("chained_refs", &chained_refs),
