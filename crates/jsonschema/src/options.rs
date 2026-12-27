@@ -9,6 +9,7 @@ use crate::{
         custom::KeywordFactory,
         format::{builtin_format, builtin_formats, CustomFormat},
     },
+    meta::{validator_for_draft, validator_for_with_retriever, MetaValidator},
     paths::Location,
     regex::{Compiled, LazyRegex, SequenceMatcher},
     retriever::DefaultRetriever,
@@ -738,6 +739,18 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// in a separate blocking thread via `tokio::task::spawn_blocking`.
     pub fn dereference(&self, schema: &Value) -> Result<Value, referencing::Error> {
         crate::dereferencer::dereference_with_options(self, schema)
+    }
+
+    /// The meta-schema validator for `schema`, by the draft and retriever of these options.
+    #[doc(hidden)]
+    pub fn meta_validator_for(
+        &self,
+        schema: &Value,
+    ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
+        match self.draft {
+            Some(draft) => Ok(validator_for_draft(draft)),
+            None => validator_for_with_retriever(schema, &self.retriever),
+        }
     }
 
     pub(crate) fn draft_for(&self, contents: &Value) -> Result<Draft, referencing::Error> {

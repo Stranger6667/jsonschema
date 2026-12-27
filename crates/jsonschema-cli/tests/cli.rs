@@ -101,6 +101,35 @@ fn test_offline_refuses_remote_reference() {
     assert_snapshot!(sanitized);
 }
 
+#[test_case("text", 1; "text output")]
+#[test_case("flag", 3; "flag output")]
+fn test_offline_refuses_a_custom_meta_schema(output_format: &str, expected: i32) {
+    let dir = tempdir().unwrap();
+    let meta_schema = create_temp_file(
+        &dir,
+        "meta.json",
+        r#"{"$schema": "https://json-schema.org/draft/2020-12/schema", "required": ["title"]}"#,
+    );
+    let uri = file_uri(&meta_schema);
+    let schema = create_temp_file(
+        &dir,
+        "schema.json",
+        &json!({"$schema": uri, "type": "string"}).to_string(),
+    );
+
+    let output = cli()
+        .args(["validate", &schema, "--offline", "--output", output_format])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(expected));
+    let printed = [output.stdout, output.stderr].concat();
+    let message = String::from_utf8_lossy(&printed);
+    assert!(
+        message.contains(&format!("Retrieval is disabled, cannot fetch {uri}")),
+        "{message}"
+    );
+}
+
 // `--offline` refuses only what is not registered; a `--resource` still resolves.
 #[test]
 fn test_offline_resolves_a_registered_resource() {

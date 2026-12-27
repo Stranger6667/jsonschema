@@ -2926,6 +2926,20 @@ pub mod meta {
         Ok(validator_for_draft(draft).with_registry(registry))
     }
 
+    /// [`validator_for`] with a retriever for the meta-schemas outside the bundled drafts.
+    pub(crate) fn validator_for_with_retriever(
+        schema: &Value,
+        retriever: &Arc<dyn Retrieve>,
+    ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
+        let draft = Draft::default().detect(schema);
+        if draft == Draft::Unknown {
+            if let Some(uri) = schema.get("$schema").and_then(Value::as_str) {
+                return fetched_meta_validator(uri, retriever).map(MetaValidator::owned);
+            }
+        }
+        Ok(validator_for_draft(draft))
+    }
+
     /// The draft that a schema whose `$schema` is `uri` follows. Only `registry` can tell it for a
     /// meta-schema outside the bundled drafts; nothing is fetched.
     #[doc(hidden)]
