@@ -1358,6 +1358,30 @@ const OBJECT_BRANCH_BUDGET: u64 = 150_000;
 /// A branch that is a pointer stays one: resolving it would give the union one form here and
 /// another inside a document.
 pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Schema {
+    union_with(branches, ObjectPasses::All, ctx)
+}
+
+/// [`union`] of branches whose object leaves, once those differing in one key are merged, no
+/// later pass can shrink. The caller vouches for it, so the passes after the merge are skipped.
+pub(crate) fn union_of_irreducible_objects(
+    branches: Vec<Schema>,
+    ctx: &CanonicalizationContext,
+) -> Schema {
+    union_with(branches, ObjectPasses::MergeOnly, ctx)
+}
+
+/// Which object passes a union runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ObjectPasses {
+    All,
+    MergeOnly,
+}
+
+fn union_with(
+    branches: Vec<Schema>,
+    passes: ObjectPasses,
+    ctx: &CanonicalizationContext,
+) -> Schema {
     // Each branch lands in one bucket: the type set, loose values, per-type `TypedGroup` values,
     // one leaf list per type, or the symbolic branches.
     let mut members: Vec<CanonicalJson> = Vec::new();
@@ -1568,6 +1592,9 @@ pub(crate) fn union(branches: Vec<Schema>, ctx: &CanonicalizationContext) -> Sch
             ctx.probe(|| {
                 while objects.len() <= OBJECT_BRANCH_LIMIT {
                     merge_sole_differing_keys(&mut objects, ctx);
+                    if passes == ObjectPasses::MergeOnly {
+                        break;
+                    }
                     if drop_object_branch_covered_by_siblings(&mut objects, &mut packed, ctx) {
                         continue;
                     }
