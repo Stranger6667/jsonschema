@@ -4,6 +4,12 @@ on:
   pull_request:
     paths-ignore:
       - "crates/jsonschema-py/**"
+      - "crates/benchmark/**"
+      - "crates/*/benches/**"
+      - "crates/benchmark-suite/**"
+      - "crates/jsonschema-bench-*/**"
+      - "crates/jsonschema-rb/bench/**"
+      - "crates/jsonschema-rb/codspeed-*.yml"
   push:
     branches:
       - master
@@ -271,28 +277,3 @@ jobs:
           platform: x64-mingw-ucrt
           ruby-versions: "3.4,4.0"
           working-directory: crates/jsonschema-rb
-
-  lint-ruby:
-    name: Lint Ruby
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    env:
-      BUNDLE_WITHOUT: "development:test:benchmark"
-    steps:
-      - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Install Ruby 3.4
-        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
-        with:
-          ruby-version: '3.4'
-          bundler-cache: true
-          working-directory: crates/jsonschema-rb
-
-      - name: Run RuboCop
-        run: bundle exec rubocop
-        working-directory: crates/jsonschema-rb
-
-      - name: Validate RBS signatures
-        run: bundle exec rbs -I sig validate
-        working-directory: crates/jsonschema-rb

@@ -83,6 +83,39 @@ jobs:
         run: cargo clippy --all-targets --all-features -- -D warnings
         working-directory: fuzz
 
+  lint-clippy-wasm:
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wasm32-unknown-unknown, wasm32-wasip1]
+    name: Lint Clippy on ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: true
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: ${{ matrix.target }}
+
+      - name: Restore Rust build cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-all-crates: "true"
+          key: ${{ matrix.target }}
+
+      - name: Lint jsonschema
+        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p jsonschema -- -D warnings
+
+      - name: Lint referencing
+        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p referencing -- -D warnings
+
   lint-docs:
     name: Lint documentation
     runs-on: ubuntu-24.04
@@ -115,3 +148,28 @@ jobs:
 
       - name: Check spelling
         uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+
+  lint-ruby:
+    name: Lint Ruby
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      BUNDLE_WITHOUT: "development:test:benchmark"
+    steps:
+      - name: Check out code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Ruby 3.4
+        uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1.349.0
+        with:
+          ruby-version: '3.4'
+          bundler-cache: true
+          working-directory: crates/jsonschema-rb
+
+      - name: Run RuboCop
+        run: bundle exec rubocop
+        working-directory: crates/jsonschema-rb
+
+      - name: Validate RBS signatures
+        run: bundle exec rbs -I sig validate
+        working-directory: crates/jsonschema-rb

@@ -1,11 +1,19 @@
 name: ci
 
-# Nothing here builds the Python or Ruby bindings.
+# Nothing here builds the Python or Ruby bindings, or runs benchmarks.
 on:
   pull_request:
-    paths-ignore:
-      - "crates/jsonschema-py/**"
-      - "crates/jsonschema-rb/**"
+    paths:
+      - "**"
+      - "!crates/jsonschema-py/**"
+      - "!crates/jsonschema-rb/**"
+      - "!crates/*/benches/**"
+      - "!crates/benchmark-suite/**"
+      - "!crates/jsonschema-bench-*/**"
+      # Tests read `crates/benchmark/data`.
+      - "!crates/benchmark/src/**"
+      # Included by the test with the same name.
+      - "crates/jsonschema/benches/canonical_difference.rs"
   push:
     branches:
       - master
@@ -534,39 +542,6 @@ jobs:
 
       - name: Test JSON text parsing on ARM
         run: cargo miri test --target aarch64-unknown-linux-gnu $TESTS
-
-  lint-clippy-wasm:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [wasm32-unknown-unknown, wasm32-wasip1]
-    name: Lint Clippy on ${{ matrix.target }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - name: Check out code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: true
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-          targets: ${{ matrix.target }}
-
-      - name: Restore Rust build cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: ${{ github.ref == 'refs/heads/master' }}
-          cache-all-crates: "true"
-          key: ${{ matrix.target }}
-
-      - name: Lint jsonschema
-        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p jsonschema -- -D warnings
-
-      - name: Lint referencing
-        run: cargo clippy --target ${{ matrix.target }} --all-targets --no-default-features -p referencing -- -D warnings
 
   test-wasm-bindgen:
     name: Test jsonschema-wasm (wasm-bindgen)
