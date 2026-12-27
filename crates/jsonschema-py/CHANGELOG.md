@@ -151,6 +151,7 @@
 - `canonicalize()` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `canonicalize()` failing on an unknown `$schema` when a registry is given.
 - `canonicalize()` and `canonical.find_unsatisfiable` resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
+- `canonicalize()` returning a schema that rejects valid values for an `anyOf` of objects with a `format` it cannot check.
 - `CanonicalSchema.negate()` and `CanonicalSchema.subtract()` returning a wrong schema for strings with a `format` that two drafts check differently, such as `hostname`.
 - `CanonicalSchema.subtract()` losing `contentEncoding` and `contentMediaType` between a Draft 7 schema and one of an earlier draft.
 

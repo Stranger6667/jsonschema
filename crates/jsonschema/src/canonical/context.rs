@@ -170,6 +170,9 @@ pub(crate) struct CanonicalizationContext {
     /// An intersection reached during this run that the canonical form cannot express exactly.
     /// Nodes built around it may already be wrong, so the whole run is discarded rather than the site.
     inexact_intersection: Cell<bool>,
+    /// A string was read as satisfying a keyword no checker covers, which a validator with that
+    /// checker may not agree with. Nothing proven through such a reading holds.
+    unchecked_reading: Cell<bool>,
     /// The targets an intersection may read through. Absent while a document is being canonicalized,
     /// where bodies are still arriving.
     definitions: Option<Arc<DefinitionMap>>,
@@ -271,6 +274,7 @@ impl CanonicalizationContext {
             one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_keywords: RefCell::new(AHashMap::new()),
             inexact_intersection: Cell::new(false),
+            unchecked_reading: Cell::new(false),
             intersections_left: Cell::new(INTERSECTION_BUDGET),
             variants_left: Cell::new(VARIANT_BUDGET),
             #[cfg(test)]
@@ -680,6 +684,19 @@ impl CanonicalizationContext {
         (result, inexact)
     }
 
+    pub(crate) fn record_unchecked_reading(&self) {
+        self.unchecked_reading.set(true);
+    }
+
+    /// Run `probe`, reporting whether it read a string as satisfying a keyword no checker covers.
+    /// The flag is left as it was.
+    pub(crate) fn probe_unchecked<T>(&self, probe: impl FnOnce() -> T) -> (T, bool) {
+        let before = self.unchecked_reading.replace(false);
+        let result = probe();
+        let unchecked = self.unchecked_reading.replace(before);
+        (result, unchecked)
+    }
+
     /// Go on with `allowance`, handing back the one in force.
     pub(crate) fn replace_allowance(&self, allowance: Allowance) -> Allowance {
         Allowance {
@@ -917,16 +934,21 @@ impl CanonicalizationContext {
         if remembered.inexact {
             self.record_inexact_intersection();
         }
+        if remembered.unchecked {
+            self.record_unchecked_reading();
+        }
         Some(remembered.result)
     }
 
-    /// Remember this pair's intersection, and whether taking it approximated.
+    /// Remember this pair's intersection, whether taking it approximated, and whether it rests on
+    /// a keyword no checker covers.
     pub(crate) fn remember_intersection(
         &self,
         left: Schema,
         right: Schema,
         result: &Schema,
         inexact: bool,
+        unchecked: bool,
     ) {
         let mut intersections = self.intersections.borrow_mut();
         if intersections.len() < INTERSECTION_CACHE_CAPACITY {
@@ -935,6 +957,7 @@ impl CanonicalizationContext {
                 Remembered {
                     result: result.clone(),
                     inexact,
+                    unchecked,
                 },
             );
         }
@@ -948,11 +971,13 @@ struct PatternPair {
     wide: Arc<str>,
 }
 
-/// One pair's intersection, beside whether the form could only approximate it.
+/// One pair's intersection, beside whether the form could only approximate it and whether it rests
+/// on a keyword no checker covers.
 #[derive(Clone)]
 struct Remembered {
     result: Schema,
     inexact: bool,
+    unchecked: bool,
 }
 
 /// An assumption in force. Dropping it releases the assumption and what was remembered under it, on

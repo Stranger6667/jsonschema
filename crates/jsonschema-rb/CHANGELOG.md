@@ -159,6 +159,7 @@
 - `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JSONSchema.canonicalize` failing on an unknown `$schema` when a registry is given.
 - `JSONSchema.canonicalize` and `JSONSchema::Canonical.find_unsatisfiable` resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
+- `JSONSchema.canonicalize` returning a schema that rejects valid values for an `anyOf` of objects with a `format` it cannot check.
 - `CanonicalSchema#negate` and `CanonicalSchema#subtract` returning a wrong schema for strings with a `format` that two drafts check differently, such as `hostname`.
 - `CanonicalSchema#subtract` losing `contentEncoding` and `contentMediaType` between a Draft 7 schema and one of an earlier draft.
 - Wrong output or an error from `JSONSchema::Canonical::JSON.to_string` when garbage collection runs during the call.

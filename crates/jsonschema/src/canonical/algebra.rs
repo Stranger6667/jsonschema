@@ -68,13 +68,18 @@ pub(crate) fn intersect(left: Schema, right: Schema, ctx: &CanonicalizationConte
         return pointers.reshare(remembered);
     }
     let key = (left, right);
-    // Whether this pair approximated travels with it: a later walk reading the remembered result
-    // reads the same approximation, and deciding on it needs to know that.
-    let (result, inexact) = ctx.probe(|| intersect_pair(&key.0, &key.1, ctx));
+    // Whether this pair approximated or rests on a keyword no checker covers travels with it: a
+    // later walk reading the remembered result reads the same, and deciding on it needs to know
+    // that.
+    let ((result, inexact), unchecked) =
+        ctx.probe_unchecked(|| ctx.probe(|| intersect_pair(&key.0, &key.1, ctx)));
     if inexact {
         ctx.record_inexact_intersection();
     }
-    ctx.remember_intersection(key.0, key.1, &result, inexact);
+    if unchecked {
+        ctx.record_unchecked_reading();
+    }
+    ctx.remember_intersection(key.0, key.1, &result, inexact, unchecked);
     // Every exit reshares, or one value set gets two forms depending on the exit reached.
     pointers.reshare(result)
 }
@@ -126,13 +131,14 @@ fn holds_exactly(ctx: &CanonicalizationContext, check: impl FnOnce() -> bool) ->
 }
 
 /// The result of a computation that rests on intersections, or `None` where the run could only
-/// approximate one of them and the result proves nothing.
+/// approximate one of them, or read a string as satisfying a keyword no checker covers, and the
+/// result proves nothing.
 pub(crate) fn computed_exactly<T>(
     ctx: &CanonicalizationContext,
     compute: impl FnOnce() -> T,
 ) -> Option<T> {
-    let (computed, inexact) = ctx.probe(compute);
-    (!inexact && !ctx.outgrew_distribution()).then_some(computed)
+    let ((computed, inexact), unchecked) = ctx.probe_unchecked(|| ctx.probe(compute));
+    (!inexact && !unchecked && !ctx.outgrew_distribution()).then_some(computed)
 }
 
 fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) -> Schema {
@@ -4222,14 +4228,9 @@ fn contains_implies(
 /// Whether `wide` accepts every value `narrow` accepts, proven by their exact intersection being
 /// `narrow`.
 fn schema_within(narrow: &Schema, wide: &Schema, ctx: &CanonicalizationContext) -> bool {
-    // A keyword no checker covers reads as satisfied in the intersection, which a validator with
-    // that checker may not do - unless `narrow` holds it too.
-    if !uncheckable_string_keywords(wide, ctx).is_subset(&uncheckable_string_keywords(narrow, ctx))
-    {
-        return false;
-    }
-    let (intersection, inexact) = ctx.probe(|| intersect(narrow.clone(), wide.clone(), ctx));
-    !inexact && intersection == *narrow
+    let ((intersection, inexact), unchecked) =
+        ctx.probe_unchecked(|| ctx.probe(|| intersect(narrow.clone(), wide.clone(), ctx)));
+    !inexact && !unchecked && intersection == *narrow
 }
 
 /// Check the `contains` keywords against the final length window: matching elements are
@@ -5458,10 +5459,15 @@ fn accepts_one_value(
     // of the schema it references would read as a strictly narrower set than the member.
     // Out of intersections the result is `true`, which is wider than the member rather than
     // narrower - no refutation at all. Recorded again so the caller reads the approximation too.
-    let (intersection, inexact) = ctx.probe(|| intersect(schema.clone(), node.clone(), ctx));
+    let ((intersection, inexact), unchecked) =
+        ctx.probe_unchecked(|| ctx.probe(|| intersect(schema.clone(), node.clone(), ctx)));
     if inexact {
         ctx.record_inexact_intersection();
         return Verdict::Unknown;
+    }
+    // A caller leaving such a keyword undecided is told so by the verdict below.
+    if unchecked && matches!(uncheckable, UncheckableKeyword::Skipped) {
+        ctx.record_unchecked_reading();
     }
     let accepted = follow_references(intersection, ctx);
     if accepted != *node {
@@ -7017,7 +7023,10 @@ fn string_leaf_accepts_text(
     // requirement and breaks an exclusion, so the two get opposite verdicts.
     let required = |checked: Option<bool>, reading: UncheckableKeyword| match (checked, reading) {
         (Some(accepted), _) => Verdict::from_bool(accepted),
-        (None, UncheckableKeyword::Skipped) => Verdict::Accepts,
+        (None, UncheckableKeyword::Skipped) => {
+            matchers.ctx.record_unchecked_reading();
+            Verdict::Accepts
+        }
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
     let excluded = |checked: Option<bool>, reading: UncheckableKeyword| match (checked, reading) {
@@ -7025,12 +7034,17 @@ fn string_leaf_accepts_text(
         (None, UncheckableKeyword::Skipped) => Verdict::Rejects,
         (None, UncheckableKeyword::Undecided) => Verdict::Unknown,
     };
-    // A format that asserts nothing is skipped whatever the caller asks: no checker decides it. One
-    // with a custom check never is.
-    let reading = |format: &StringFormat| {
+    // A format that asserts nothing accepts every string.
+    let accepts = |format: &StringFormat| {
         if matchers.ctx.ignores_format(format) {
-            UncheckableKeyword::Skipped
-        } else if matches!(format, StringFormat::Custom(_)) {
+            Some(true)
+        } else {
+            matchers.ctx.format_accepts(format, text)
+        }
+    };
+    // One with a custom check is never skipped.
+    let reading = |format: &StringFormat| {
+        if matches!(format, StringFormat::Custom(_)) {
             UncheckableKeyword::Undecided
         } else {
             uncheckable
@@ -7039,11 +7053,11 @@ fn string_leaf_accepts_text(
     Verdict::all(
         leaf.formats
             .iter()
-            .map(|format| required(matchers.ctx.format_accepts(format, text), reading(format)))
+            .map(|format| required(accepts(format), reading(format)))
             .chain(
-                leaf.excluded_formats.iter().map(|format| {
-                    excluded(matchers.ctx.format_accepts(format, text), reading(format))
-                }),
+                leaf.excluded_formats
+                    .iter()
+                    .map(|format| excluded(accepts(format), reading(format))),
             )
             .chain(leaf.content_media_types.iter().map(|media_type| {
                 required(
