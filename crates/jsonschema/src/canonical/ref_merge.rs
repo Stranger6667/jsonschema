@@ -284,26 +284,29 @@ fn merge_nested_all_of(
 ) -> Schema {
     match schema.kind() {
         SchemaKind::AllOf(branches) => {
-            let merged_branches = merge_each(branches.as_slice(), definitions, ctx, plain);
-            // Nothing changed below and no branch resolves: leave it alone.
-            if merged_branches == branches.as_slice()
-                && !merged_branches
-                    .iter()
-                    .any(|branch| names_a_body(branch, ctx))
+            let merged_branches = match merge_changed(branches.as_slice(), definitions, ctx, plain)
             {
-                return schema.clone();
-            }
+                Some(merged) => merged,
+                // Nothing changed below and no branch resolves: leave it alone.
+                None if !branches
+                    .as_slice()
+                    .iter()
+                    .any(|branch| names_a_body(branch, ctx)) =>
+                {
+                    return schema.clone();
+                }
+                None => branches.as_slice().to_vec(),
+            };
             merged_branches
                 .into_iter()
                 .reduce(|left, right| algebra::intersect(left, right, ctx))
                 .unwrap_or_else(|| schema.clone())
         }
         SchemaKind::AnyOf(branches) => {
-            let union = merge_each(branches.as_slice(), definitions, ctx, plain);
-            if union == branches.as_slice() {
-                return schema.clone();
+            match merge_changed(branches.as_slice(), definitions, ctx, plain) {
+                Some(union) => algebra::union(union, plain),
+                None => schema.clone(),
             }
-            algebra::union(union, plain)
         }
         SchemaKind::OneOf(branches) => {
             let choice = merge_each(branches, definitions, ctx, plain);
@@ -331,24 +334,25 @@ fn merge_nested_all_of(
         }
         SchemaKind::Array(leaf) => {
             let leaf = leaf.get();
-            let items = ArrayLeaf {
-                lengths: leaf.lengths.clone(),
-                distinctness: leaf.distinctness,
-                prefix: merge_each(&leaf.prefix, definitions, ctx, plain),
-                items: leaf
-                    .items
-                    .as_ref()
-                    .map(|schema| merge_nested_all_of(schema, definitions, ctx, plain)),
-                contains: leaf
-                    .contains
-                    .iter()
-                    .map(|contains| ContainsConstraint {
-                        schema: merge_nested_all_of(&contains.schema, definitions, ctx, plain),
-                        minimum: contains.minimum.clone(),
-                        maximum: contains.maximum.clone(),
-                    })
-                    .collect(),
-            };
+            let prefix = merge_changed(&leaf.prefix, definitions, ctx, plain);
+            let items = leaf
+                .items
+                .as_ref()
+                .and_then(|schema| changed(schema, definitions, ctx, plain));
+            let mut contains: Option<Vec<ContainsConstraint>> = None;
+            for (index, constraint) in leaf.contains.iter().enumerate() {
+                let merged = changed(&constraint.schema, definitions, ctx, plain);
+                rebuild_from(
+                    &mut contains,
+                    &leaf.contains,
+                    index,
+                    merged.map(|schema| ContainsConstraint {
+                        schema,
+                        minimum: constraint.minimum.clone(),
+                        maximum: constraint.maximum.clone(),
+                    }),
+                );
+            }
             // A pointer in the tail or in a `contains` entry bounds the length through its target,
             // which only the resolving run can read.
             let reads_a_body = leaf
@@ -359,40 +363,40 @@ fn merge_nested_all_of(
                     .contains
                     .iter()
                     .any(|contains| names_a_body(&contains.schema, ctx));
-            if items == *leaf && !reads_a_body {
+            if prefix.is_none() && items.is_none() && contains.is_none() && !reads_a_body {
                 return schema.clone();
             }
+            let items = ArrayLeaf {
+                lengths: leaf.lengths.clone(),
+                distinctness: leaf.distinctness,
+                prefix: prefix.unwrap_or_else(|| leaf.prefix.clone()),
+                items: items.or_else(|| leaf.items.clone()),
+                contains: contains.unwrap_or_else(|| leaf.contains.clone()),
+            };
             algebra::array_leaf(items, ctx)
         }
         SchemaKind::Object(leaf) => {
             let leaf = leaf.get();
-            let entries = |map: &PropertyMap| -> PropertyMap {
-                PropertyMap::from_sorted(
-                    map.iter()
-                        .map(|(key, schema)| {
-                            (
-                                Arc::clone(key),
-                                merge_nested_all_of(schema, definitions, ctx, plain),
-                            )
-                        })
-                        .collect(),
-                )
-            };
+            let properties = merge_entries(&leaf.properties, definitions, ctx, plain);
+            let pattern_properties =
+                merge_entries(&leaf.pattern_properties, definitions, ctx, plain);
+            let additional = leaf
+                .additional
+                .as_ref()
+                .and_then(|schema| changed(schema, definitions, ctx, plain));
+            if properties.is_none() && pattern_properties.is_none() && additional.is_none() {
+                return schema.clone();
+            }
             let keys = ObjectLeaf {
                 sizes: leaf.sizes.clone(),
                 required: leaf.required.clone(),
                 property_names: leaf.property_names.clone(),
-                properties: entries(&leaf.properties),
-                pattern_properties: entries(&leaf.pattern_properties),
-                additional: leaf
-                    .additional
-                    .as_ref()
-                    .map(|schema| merge_nested_all_of(schema, definitions, ctx, plain)),
+                properties: properties.unwrap_or_else(|| leaf.properties.clone()),
+                pattern_properties: pattern_properties
+                    .unwrap_or_else(|| leaf.pattern_properties.clone()),
+                additional: additional.or_else(|| leaf.additional.clone()),
                 violations: leaf.violations.clone(),
             };
-            if keys == *leaf {
-                return schema.clone();
-            }
             algebra::object_leaf(keys, ctx)
         }
         // A reference to `false` matches nothing; anything else keeps the reference.
@@ -424,6 +428,70 @@ fn merge_each(
         .iter()
         .map(|branch| merge_nested_all_of(branch, definitions, ctx, plain))
         .collect()
+}
+
+/// `schema` merged, or `None` where that gives `schema` back.
+fn changed(
+    schema: &Schema,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+    plain: &CanonicalizationContext,
+) -> Option<Schema> {
+    let merged = merge_nested_all_of(schema, definitions, ctx, plain);
+    (merged != *schema).then_some(merged)
+}
+
+/// Each of `branches` merged, or `None` where every one merges to itself. Most schemas hold
+/// nothing to merge, so the list is only built once a branch changes.
+fn merge_changed(
+    branches: &[Schema],
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+    plain: &CanonicalizationContext,
+) -> Option<Vec<Schema>> {
+    let mut merged = None;
+    for (index, branch) in branches.iter().enumerate() {
+        let branch_merged = changed(branch, definitions, ctx, plain);
+        rebuild_from(&mut merged, branches, index, branch_merged);
+    }
+    merged
+}
+
+/// [`merge_changed`] over the entries of a property map.
+fn merge_entries(
+    map: &PropertyMap,
+    definitions: &DefinitionMap,
+    ctx: &CanonicalizationContext,
+    plain: &CanonicalizationContext,
+) -> Option<PropertyMap> {
+    let mut merged = None;
+    for (index, (key, schema)) in map.as_slice().iter().enumerate() {
+        let entry =
+            changed(schema, definitions, ctx, plain).map(|schema| (Arc::clone(key), schema));
+        rebuild_from(&mut merged, map.as_slice(), index, entry);
+    }
+    merged.map(PropertyMap::from_sorted)
+}
+
+/// Record the merge of `originals[index]` in `rebuilt`: `merged` is `None` where it merged to
+/// itself. The list starts with the first change, copying the unchanged elements before it.
+fn rebuild_from<T: Clone>(
+    rebuilt: &mut Option<Vec<T>>,
+    originals: &[T],
+    index: usize,
+    merged: Option<T>,
+) {
+    match (rebuilt.as_mut(), merged) {
+        (Some(rebuilt), Some(merged)) => rebuilt.push(merged),
+        (Some(rebuilt), None) => rebuilt.push(originals[index].clone()),
+        (None, Some(merged)) => {
+            let mut list = Vec::with_capacity(originals.len());
+            list.extend_from_slice(&originals[..index]);
+            list.push(merged);
+            *rebuilt = Some(list);
+        }
+        (None, None) => {}
+    }
 }
 
 /// Whether this branch is a reference the run can resolve, or a `oneOf` over one.

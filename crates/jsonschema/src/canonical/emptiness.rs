@@ -434,71 +434,76 @@ fn is_cyclic(component: &[Arc<str>], edges: &ReferenceEdges) -> bool {
 ///
 /// Components come out in reverse topological order of the condensation.
 fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
-    let mut index_of: AHashMap<Arc<str>, usize> = AHashMap::default();
-    let mut low_of: AHashMap<Arc<str>, usize> = AHashMap::default();
-    let mut on_stack: AHashSet<Arc<str>> = AHashSet::default();
-    let mut stack: Vec<Arc<str>> = Vec::new();
+    const UNVISITED: usize = usize::MAX;
+    // Walked over integers standing for the keys, numbered in key order so roots are tried in
+    // that order. A target outside the graph has no number and is skipped.
+    let mut nodes: Vec<_> = edges.iter().collect();
+    nodes.sort_unstable_by(|left, right| left.0.cmp(right.0));
+    let id_of: AHashMap<&str, usize> = nodes
+        .iter()
+        .enumerate()
+        .map(|(id, (key, _))| (key.as_ref(), id))
+        .collect();
+    let targets_of: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|(_, targets)| {
+            targets
+                .iter()
+                .filter_map(|(target, _)| id_of.get(target.as_ref()).copied())
+                .collect()
+        })
+        .collect();
+
+    let mut index_of = vec![UNVISITED; nodes.len()];
+    let mut low_of = vec![0; nodes.len()];
+    let mut on_stack = vec![false; nodes.len()];
+    let mut stack: Vec<usize> = Vec::new();
     let mut components = Vec::new();
     let mut next_index = 0;
+    // Each frame is a node plus how many of its targets have been visited.
+    let mut frames: Vec<(usize, usize)> = Vec::new();
 
-    let mut roots: Vec<&Arc<str>> = edges.keys().collect();
-    roots.sort();
-
-    for root in roots {
-        if index_of.contains_key(root) {
+    for root in 0..nodes.len() {
+        if index_of[root] != UNVISITED {
             continue;
         }
-        // Each frame is a node plus how many of its targets have been visited.
-        let mut frames: Vec<(Arc<str>, usize)> = vec![(Arc::clone(root), 0)];
-        index_of.insert(Arc::clone(root), next_index);
-        low_of.insert(Arc::clone(root), next_index);
+        frames.push((root, 0));
+        index_of[root] = next_index;
+        low_of[root] = next_index;
         next_index += 1;
-        stack.push(Arc::clone(root));
-        on_stack.insert(Arc::clone(root));
+        stack.push(root);
+        on_stack[root] = true;
 
         while let Some((node, cursor)) = frames.pop() {
-            let targets: &[(Arc<str>, Position)] =
-                edges.get(&node).map_or(&[], |targets| targets.as_slice());
-            let next = targets
-                .iter()
-                .enumerate()
-                .skip(cursor)
-                .find(|(_, (target, _))| edges.contains_key(target));
-            if let Some((offset, (target, _))) = next {
-                frames.push((Arc::clone(&node), offset + 1));
-                if let Some(target_index) = index_of.get(target).copied() {
-                    if on_stack.contains(target) {
-                        let low = low_of[&node].min(target_index);
-                        low_of.insert(Arc::clone(&node), low);
-                    }
-                } else {
-                    index_of.insert(Arc::clone(target), next_index);
-                    low_of.insert(Arc::clone(target), next_index);
+            if let Some(&target) = targets_of[node].get(cursor) {
+                frames.push((node, cursor + 1));
+                if index_of[target] == UNVISITED {
+                    index_of[target] = next_index;
+                    low_of[target] = next_index;
                     next_index += 1;
-                    stack.push(Arc::clone(target));
-                    on_stack.insert(Arc::clone(target));
-                    frames.push((Arc::clone(target), 0));
+                    stack.push(target);
+                    on_stack[target] = true;
+                    frames.push((target, 0));
+                } else if on_stack[target] {
+                    low_of[node] = low_of[node].min(index_of[target]);
                 }
                 continue;
             }
 
             // Every target visited: close the node and propagate its low-link to the caller.
-            if low_of[&node] == index_of[&node] {
+            if low_of[node] == index_of[node] {
                 let mut component = Vec::new();
                 while let Some(member) = stack.pop() {
-                    on_stack.remove(&member);
-                    let done = member == node;
-                    component.push(member);
-                    if done {
+                    on_stack[member] = false;
+                    component.push(Arc::clone(nodes[member].0));
+                    if member == node {
                         break;
                     }
                 }
                 components.push(component);
             }
-            if let Some((parent, _)) = frames.last() {
-                let low = low_of[parent].min(low_of[&node]);
-                let parent = Arc::clone(parent);
-                low_of.insert(parent, low);
+            if let Some(&(parent, _)) = frames.last() {
+                low_of[parent] = low_of[parent].min(low_of[node]);
             }
         }
     }
