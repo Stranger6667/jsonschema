@@ -4,11 +4,11 @@
 //! apply and to the targets of its references. Each schema is then read after the ones it leads
 //! to, so each is read once unless it lies on a reference cycle.
 
-use std::{collections::BTreeSet, iter, slice, sync::Arc};
+use std::{collections::BTreeSet, iter, ops::Range, slice, sync::Arc};
 
 use ahash::AHashMap;
 use jsonschema_regex::StringSearch;
-use referencing::{Draft, Resolver};
+use referencing::{Draft, Resolver, Uri};
 use serde_json::{json, map, Map, Value};
 
 use crate::{
@@ -289,10 +289,12 @@ struct SchemaNode<'a> {
     /// Whether the keywords mean what the draft says. A schema under a custom meta-schema that
     /// changes that proves nothing.
     is_readable: bool,
-    leads_to: Vec<Link>,
-    led_from: Vec<Link>,
-    /// The target of each reference keyword that has one.
-    references: Vec<(&'static str, usize)>,
+    /// Its part of [`Graph::leads_to`].
+    leads_to: Range<usize>,
+    /// Its part of [`Graph::led_from`].
+    led_from: Range<usize>,
+    /// Its part of [`Graph::references`].
+    references: Range<usize>,
     /// Whether some reference leads nowhere, or where it leads depends on how the schema was
     /// reached.
     has_open_reference: bool,
@@ -303,18 +305,27 @@ struct Graph<'a, 'c> {
     /// Reads patterns and formats, whose settings are the same in every draft.
     strings: CanonicalizationContext,
     schemas: Vec<SchemaNode<'a>>,
+    /// The links of all schemas, those of one schema side by side. Most schemas have few, too few
+    /// to be worth a list of their own.
+    leads_to: Vec<Link>,
+    led_from: Vec<Link>,
+    /// The target of each reference keyword that has one.
+    references: Vec<(&'static str, usize)>,
     /// Schemas by the address of their value, which is only compared.
     by_address: AHashMap<*const Value, usize>,
     proven: Vec<Proven>,
     /// Of arrays and objects, the kinds each schema evaluates every item or property of.
     evaluated: Vec<Kinds>,
-    /// Patterns asked about so far, and whether each matches every string, `None` for invalid ones.
-    matches_every_string: AHashMap<&'a str, Option<bool>>,
+    /// Patterns asked about so far, and whether each matches every string.
+    matches_every_string: AHashMap<&'a str, bool>,
     /// Keywords whose negation was taken, and whether that proved them to accept every value.
     negations: AHashMap<(usize, &'static str), bool>,
     /// Schemas on a cycle of references that never reaches a part of the value. What such a schema
     /// accepts rests on itself.
     is_circular: Vec<bool>,
+    /// The schema each `$ref` leads to, by the base URI and text of the reference. `None` for one
+    /// that leads nowhere.
+    ref_targets: AHashMap<(Arc<Uri<String>>, &'a str), Option<usize>>,
 }
 
 impl<'a, 'c> Graph<'a, 'c> {
@@ -323,12 +334,16 @@ impl<'a, 'c> Graph<'a, 'c> {
             context,
             strings: context(Draft::default()),
             schemas: Vec::new(),
+            leads_to: Vec::new(),
+            led_from: Vec::new(),
+            references: Vec::new(),
             by_address: AHashMap::new(),
             proven: Vec::new(),
             evaluated: Vec::new(),
             matches_every_string: AHashMap::new(),
             negations: AHashMap::new(),
             is_circular: Vec::new(),
+            ref_targets: AHashMap::new(),
         }
     }
 
@@ -353,23 +368,47 @@ impl<'a, 'c> Graph<'a, 'c> {
             value,
             scope,
             is_readable,
-            leads_to: Vec::new(),
-            led_from: Vec::new(),
-            references: Vec::new(),
+            leads_to: 0..0,
+            led_from: 0..0,
+            references: 0..0,
             has_open_reference: false,
         });
         added
     }
 
-    fn link(&mut self, from: usize, to: usize, same_value: bool) {
-        self.schemas[from].leads_to.push(Link {
-            schema: to,
-            same_value,
-        });
-        self.schemas[to].led_from.push(Link {
-            schema: from,
-            same_value,
-        });
+    fn leads_to(&self, schema: usize) -> &[Link] {
+        &self.leads_to[self.schemas[schema].leads_to.clone()]
+    }
+
+    fn led_from(&self, schema: usize) -> &[Link] {
+        &self.led_from[self.schemas[schema].led_from.clone()]
+    }
+
+    fn references(&self, schema: usize) -> &[(&'static str, usize)] {
+        &self.references[self.schemas[schema].references.clone()]
+    }
+
+    /// Fill `led_from` with the links of `leads_to` the other way round.
+    fn link_back(&mut self) {
+        let mut back: Vec<(usize, Link)> = Vec::with_capacity(self.leads_to.len());
+        for from in 0..self.schemas.len() {
+            back.extend(self.leads_to(from).iter().map(|link| {
+                let Link { schema, same_value } = *link;
+                let link = Link {
+                    schema: from,
+                    same_value,
+                };
+                (schema, link)
+            }));
+        }
+        back.sort_by_key(|(schema, _)| *schema);
+        let mut start = 0;
+        for links in back.chunk_by(|(left, _), (right, _)| left == right) {
+            let end = start + links.len();
+            self.schemas[links[0].0].led_from = start..end;
+            start = end;
+        }
+        self.led_from = back.into_iter().map(|(_, link)| link).collect();
     }
 
     /// Add everything the schemas added so far lead to.
@@ -382,13 +421,17 @@ impl<'a, 'c> Graph<'a, 'c> {
                 is_readable,
                 ..
             } = &self.schemas[next];
+            let (links, references) = (self.leads_to.len(), self.references.len());
             if let (Value::Object(map), true) = (*value, *is_readable) {
                 let scope = scope.clone();
                 self.add_references(next, map, &scope);
-                self.add_subschemas(next, map, &scope);
+                self.add_subschemas(map, &scope);
             }
+            self.schemas[next].leads_to = links..self.leads_to.len();
+            self.schemas[next].references = references..self.references.len();
             next += 1;
         }
+        self.link_back();
     }
 
     fn add_references(&mut self, from: usize, map: &'a Map<String, Value>, scope: &Scope<'a>) {
@@ -399,29 +442,45 @@ impl<'a, 'c> Graph<'a, 'c> {
             let Some(reference) = map.get(keyword).and_then(Value::as_str) else {
                 continue;
             };
-            let Ok(resolved) = scope.lookup(reference) else {
-                self.schemas[from].has_open_reference = true;
-                continue;
-            };
-            let (target, resolver, draft) = resolved.into_inner();
-            let is_dynamic = match keyword {
-                "$dynamicRef" => target.get("$dynamicAnchor").is_some(),
-                "$recursiveRef" => {
-                    !matches!(reference, "" | "#") || scope.has_recursive_anchor(draft, target)
+            let target = if keyword == "$ref" {
+                let written = (scope.base_uri(), reference);
+                if let Some(target) = self.ref_targets.get(&written) {
+                    *target
+                } else {
+                    let target = self.add_target(keyword, reference, scope);
+                    self.ref_targets.insert(written, target);
+                    target
                 }
-                _ => false,
+            } else {
+                self.add_target(keyword, reference, scope)
             };
-            if is_dynamic {
+            let Some(target) = target else {
                 self.schemas[from].has_open_reference = true;
                 continue;
-            }
-            let target = self.add_resource(target, scope.at(resolver, draft));
-            self.schemas[from].references.push((keyword, target));
-            self.link(from, target, true);
+            };
+            self.references.push((keyword, target));
+            self.leads_to.push(Link {
+                schema: target,
+                same_value: true,
+            });
         }
     }
 
-    fn add_subschemas(&mut self, from: usize, map: &'a Map<String, Value>, scope: &Scope<'a>) {
+    /// Add the schema a reference leads to. `None` if it leads nowhere, or where it leads depends on
+    /// how the schema holding it was reached.
+    fn add_target(&mut self, keyword: &str, reference: &str, scope: &Scope<'a>) -> Option<usize> {
+        let (target, resolver, draft) = scope.lookup(reference).ok()?.into_inner();
+        let is_dynamic = match keyword {
+            "$dynamicRef" => target.get("$dynamicAnchor").is_some(),
+            "$recursiveRef" => {
+                !matches!(reference, "" | "#") || scope.has_recursive_anchor(draft, target)
+            }
+            _ => false,
+        };
+        (!is_dynamic).then(|| self.add_resource(target, scope.at(resolver, draft)))
+    }
+
+    fn add_subschemas(&mut self, map: &'a Map<String, Value>, scope: &Scope<'a>) {
         let hides_siblings = hides_siblings_of_ref(map, scope.draft());
         for (key, entry) in map {
             if hides_siblings && key != "definitions" {
@@ -449,7 +508,10 @@ impl<'a, 'c> Graph<'a, 'c> {
                     Err(_) => self.add(subschema, scope.clone(), false),
                 };
                 if applied_to != AppliedTo::Nothing {
-                    self.link(from, added, applied_to == AppliedTo::SameValue);
+                    self.leads_to.push(Link {
+                        schema: added,
+                        same_value: applied_to == AppliedTo::SameValue,
+                    });
                 }
             }
         }
@@ -480,8 +542,10 @@ impl<'a, 'c> Graph<'a, 'c> {
         for (index, schema) in order.iter().enumerate() {
             position[*schema] = index;
         }
-        let mut pending: BTreeSet<usize> = (0..order.len()).collect();
-        while let Some(index) = pending.pop_first() {
+        let mut unread = 0..order.len();
+        // Schemas read before one they lead to changed, all of them earlier than the unread ones.
+        let mut outdated = BTreeSet::new();
+        while let Some(index) = outdated.pop_first().or_else(|| unread.next()) {
             let schema = order[index];
             if self.is_circular[schema] {
                 continue;
@@ -491,11 +555,11 @@ impl<'a, 'c> Graph<'a, 'c> {
             if proven != self.proven[schema] || evaluated != self.evaluated[schema] {
                 self.proven[schema] = proven;
                 self.evaluated[schema] = evaluated;
-                pending.extend(
-                    self.schemas[schema]
-                        .led_from
+                outdated.extend(
+                    self.led_from(schema)
                         .iter()
-                        .map(|link| position[link.schema]),
+                        .map(|link| position[link.schema])
+                        .filter(|position| *position < unread.start),
                 );
             }
         }
@@ -503,18 +567,16 @@ impl<'a, 'c> Graph<'a, 'c> {
 
     /// Which schemas lie on a cycle that stays on the same value, or on a way between two.
     fn find_circular(&self) -> Vec<bool> {
-        type Side<'g, 'a> = fn(&'g SchemaNode<'a>) -> &'g [Link];
-        let leads_to: Side<'_, 'a> = |schema| &schema.leads_to;
-        let led_from: Side<'_, 'a> = |schema| &schema.led_from;
+        type Side<'g, 'a, 'c> = fn(&'g Graph<'a, 'c>, usize) -> &'g [Link];
+        let leads_to: Side<'_, 'a, 'c> = Self::leads_to;
+        let led_from: Side<'_, 'a, 'c> = Self::led_from;
         let mut is_circular = vec![true; self.schemas.len()];
         // Schemas with no way on are on no cycle, and without them others have none; then the same
         // for schemas with no way in.
         for (onward, back) in [(leads_to, led_from), (led_from, leads_to)] {
-            let mut ways: Vec<usize> = self
-                .schemas
-                .iter()
+            let mut ways: Vec<usize> = (0..self.schemas.len())
                 .map(|schema| {
-                    onward(schema)
+                    onward(self, schema)
                         .iter()
                         .filter(|link| link.same_value && is_circular[link.schema])
                         .count()
@@ -525,7 +587,7 @@ impl<'a, 'c> Graph<'a, 'c> {
                 .collect();
             while let Some(end) = ends.pop() {
                 is_circular[end] = false;
-                for link in back(&self.schemas[end]) {
+                for link in back(self, end) {
                     if link.same_value && is_circular[link.schema] {
                         ways[link.schema] -= 1;
                         if ways[link.schema] == 0 {
@@ -547,7 +609,7 @@ impl<'a, 'c> Graph<'a, 'c> {
             if std::mem::replace(&mut is_seen[start], true) {
                 continue;
             }
-            path.push((start, self.schemas[start].leads_to.iter()));
+            path.push((start, self.leads_to(start).iter()));
             while let Some((schema, links)) = path.last_mut() {
                 let Some(link) = links.next() else {
                     order.push(*schema);
@@ -555,7 +617,7 @@ impl<'a, 'c> Graph<'a, 'c> {
                     continue;
                 };
                 if !std::mem::replace(&mut is_seen[link.schema], true) {
-                    path.push((link.schema, self.schemas[link.schema].leads_to.iter()));
+                    path.push((link.schema, self.leads_to(link.schema).iter()));
                 }
             }
         }
@@ -601,8 +663,8 @@ impl<'a, 'c> Graph<'a, 'c> {
         let dialect = self.schemas[schema].scope.dialect;
         let draft = dialect.draft;
         if is_reference_keyword(key, draft) {
-            let target = self.schemas[schema]
-                .references
+            let target = self
+                .references(schema)
                 .iter()
                 .find(|(keyword, _)| *keyword == key);
             return Some(target.map_or(Proven::NOTHING, |(_, target)| self.proven[*target]));
@@ -638,10 +700,18 @@ impl<'a, 'c> Graph<'a, 'c> {
             ("maxLength" | "contentEncoding" | "contentMediaType", _) => {
                 Proven::about(Kinds::STRING, false)
             }
-            ("pattern", Value::String(pattern)) => match self.matches_every_string(pattern) {
-                Some(holds) => Proven::about(Kinds::STRING, holds),
-                None => Proven::NOTHING,
-            },
+            ("pattern", Value::String(pattern)) => {
+                let holds = self.matches_every_string(pattern);
+                // Beside `"type": "string"` a pattern that some string fails proves as much as an
+                // invalid one, which is slow to tell apart.
+                let needs_no_check =
+                    !holds && map.get("type").and_then(Value::as_str) == Some("string");
+                if needs_no_check || !self.is_valid_pattern(pattern) {
+                    Proven::NOTHING
+                } else {
+                    Proven::about(Kinds::STRING, holds)
+                }
+            }
             ("format", Value::String(name)) => {
                 let custom = self.strings.custom_format(name);
                 let is_unchecked = !dialect.asserts_formats
@@ -711,9 +781,7 @@ impl<'a, 'c> Graph<'a, 'c> {
             ("maxProperties", Value::Number(_)) => Proven::about(Kinds::OBJECT, false),
             ("required", Value::Array(names)) => Proven::about(Kinds::OBJECT, names.is_empty()),
             ("patternProperties", Value::Object(entries))
-                if entries
-                    .keys()
-                    .any(|pattern| self.matches_every_string(pattern).is_none()) =>
+                if !entries.keys().all(|pattern| self.is_valid_pattern(pattern)) =>
             {
                 Proven::NOTHING
             }
@@ -847,8 +915,8 @@ impl<'a, 'c> Graph<'a, 'c> {
             {
                 Kinds::ARRAY
             }
-            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => self.schemas[schema]
-                .references
+            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => self
+                .references(schema)
                 .iter()
                 .find(|(keyword, _)| *keyword == key)
                 .map_or(Kinds::NONE, |(_, target)| {
@@ -918,23 +986,23 @@ impl<'a, 'c> Graph<'a, 'c> {
         map.get("patternProperties")
             .and_then(Value::as_object)
             .is_some_and(|patterns| {
-                patterns
-                    .keys()
-                    .any(|pattern| self.matches_every_string(pattern) == Some(true))
+                patterns.keys().any(|pattern| {
+                    self.matches_every_string(pattern) && self.is_valid_pattern(pattern)
+                })
             })
     }
 
-    /// Whether every string has a match of `pattern`, `None` for an invalid one.
-    fn matches_every_string(&mut self, pattern: &'a str) -> Option<bool> {
+    /// Whether every string has a match of `pattern`, which may hold for an invalid one too.
+    fn matches_every_string(&mut self, pattern: &'a str) -> bool {
         let context = &self.strings;
         *self.matches_every_string.entry(pattern).or_insert_with(|| {
-            let pattern = Arc::from(pattern);
-            context.compile_regex(&pattern)?;
-            Some(
-                context.pattern_matches_every_string(&pattern)
-                    || context.pattern_string(&[], &[&pattern]) == StringSearch::NoString,
-            )
+            context.pattern_matches_every_string(pattern)
+                || context.pattern_string(&[], &[&Arc::from(pattern)]) == StringSearch::NoString
         })
+    }
+
+    fn is_valid_pattern(&self, pattern: &str) -> bool {
+        self.strings.compile_regex(&Arc::from(pattern)).is_some()
     }
 
     /// `proven` about the keyword `key`, or that it accepts every value where the kinds alone leave
@@ -1014,7 +1082,7 @@ impl<'a, 'c> Graph<'a, 'c> {
                     return false;
                 }
                 pending.extend(
-                    node.references
+                    self.references(schema)
                         .iter()
                         .map(|(_, target)| self.schemas[*target].value),
                 );
@@ -1074,18 +1142,20 @@ impl<'a> Children<'a> {
         }
     }
 
-    /// The next value, with its segment added to `pointer`.
+    /// The next value that is a schema or may hold one, with its segment added to `pointer`.
     fn step_into(&mut self, pointer: &mut String) -> Option<&'a Value> {
+        let may_hold_schemas =
+            |value: &Value| matches!(value, Value::Bool(_) | Value::Array(_) | Value::Object(_));
         match self {
             Self::None => None,
             Self::Members(members) => {
-                let (key, value) = members.next()?;
+                let (key, value) = members.find(|(_, value)| may_hold_schemas(value))?;
                 pointer.push('/');
                 referencing::write_escaped_str(pointer, key);
                 Some(value)
             }
             Self::Items(items) => {
-                let (index, value) = items.next()?;
+                let (index, value) = items.find(|(_, value)| may_hold_schemas(value))?;
                 pointer.push('/');
                 pointer.push_str(itoa::Buffer::new().format(index));
                 Some(value)

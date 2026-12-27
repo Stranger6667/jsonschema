@@ -4152,6 +4152,15 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     "references inside an embedded resource"
 )]
 #[test_case(
+    &json!({
+        "$defs": {"Any": {}, "Inner": {"$id": "https://example.com/inner", "$defs": {"Any": {"type": "string"}}, "items": {"$ref": "#/$defs/Any"}}},
+        "items": {"$ref": "#/$defs/Any"}
+    }),
+    &["", "/$defs/Any", "/items"],
+    &["/items", "/items/$ref"];
+    "one reference in two resources"
+)]
+#[test_case(
     &json!({"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"Text": {"type": "string"}, "Any": {}}, "properties": {"a": {"$ref": "#/definitions/Text", "minLength": 0, "not": {}}, "b": {"$ref": "#/definitions/Any", "type": "string"}}}),
     &["/definitions/Any", "/properties/b"],
     &["/properties/b/$ref"];
@@ -4271,6 +4280,18 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     &["/patternProperties/("],
     &["/propertyNames"];
     "an invalid pattern of property names"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"pattern": "a**"}, "b": {}}}),
+    &["/properties/b"],
+    &[];
+    "a pattern that is invalid in the engine and would match every string"
+)]
+#[test_case(
+    &json!({"patternProperties": {"a**": false}, "additionalProperties": false}),
+    &[],
+    &[];
+    "a pattern of property names that is invalid in the engine and would match every string"
 )]
 #[test_case(
     &json!({"additionalItems": {"$id": "http://[", "minLength": 0}, "minItems": 0}),
