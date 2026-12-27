@@ -2260,7 +2260,9 @@ fn rerun(
 /// Merge leaves equal in every keyword except what they require of one key, by taking the union
 /// of those requirements: the key stays required only when both sides require it, and a value
 /// satisfying either side's entry satisfies the union of the entries, a missing entry accepting
-/// anything. Each merge removes a leaf, so the loop is bounded.
+/// anything. Pairs are tried in order, the earliest mergeable pair first, and a merge changes only
+/// the merged leaf, so after one only the pairs holding it need another try: the earlier leaves
+/// against it, then the scan resumes from it.
 /// ```text
 /// e.g.  anyOf [
 ///         {"type": "object", "properties": {"a": {"type": "null"}}},
@@ -2272,22 +2274,40 @@ fn rerun(
 ///       ]  =>  {"type": "object"}
 /// ```
 fn merge_sole_differing_keys(leaves: &mut Vec<ObjectLeaf>, ctx: &CanonicalizationContext) {
-    let mut changed = true;
-    while changed {
-        changed = false;
-        'search: for first in 0..leaves.len() {
-            for second in first + 1..leaves.len() {
-                if leaves[first].additional.is_some() || leaves[second].additional.is_some() {
-                    continue;
-                }
-                if let Some(merged) = united_sole_key(&leaves[first], &leaves[second], ctx) {
-                    leaves[first] = merged;
-                    leaves.remove(second);
-                    changed = true;
-                    break 'search;
+    let try_merge = |leaves: &mut Vec<ObjectLeaf>, first: usize, second: usize| -> bool {
+        if leaves[first].additional.is_some() || leaves[second].additional.is_some() {
+            return false;
+        }
+        match united_sole_key(&leaves[first], &leaves[second], ctx) {
+            Some(merged) => {
+                leaves[first] = merged;
+                leaves.remove(second);
+                true
+            }
+            None => false,
+        }
+    };
+    let mut first = 0;
+    while first < leaves.len() {
+        let mut second = first + 1;
+        while second < leaves.len() {
+            if !try_merge(leaves, first, second) {
+                second += 1;
+                continue;
+            }
+            // The pairs before `first` that do not hold it failed already and still fail.
+            let mut earlier = 0;
+            while earlier < first {
+                if try_merge(leaves, earlier, first) {
+                    first = earlier;
+                    earlier = 0;
+                } else {
+                    earlier += 1;
                 }
             }
+            second = first + 1;
         }
+        first += 1;
     }
 }
 
