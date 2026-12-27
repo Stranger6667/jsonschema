@@ -151,12 +151,32 @@ mod bench {
         }
     }
 
+    pub(crate) fn bench_always_valid(c: &mut Criterion) {
+        let fixture = read_json(SMALL_SCHEMAS);
+        for (name, schemas) in [
+            ("parameters", bucket(&fixture, "parameters")),
+            ("properties", bucket(&fixture, "properties")),
+            ("fhir", vec![read_json(FHIR_SCHEMA)]),
+        ] {
+            c.bench_function(&format!("always_valid/{name}"), |b| {
+                b.iter_with_large_drop(|| {
+                    schemas
+                        .iter()
+                        .filter_map(|schema| options().prepare(schema).ok())
+                        .map(|prepared| prepared.always_valid())
+                        .collect::<Vec<_>>()
+                });
+            });
+        }
+    }
+
     criterion_group!(
         benches,
         bench_canonicalize_many,
         bench_canonicalize_branches,
         bench_constraint_intersect,
-        bench_canonicalize_definitions
+        bench_canonicalize_definitions,
+        bench_always_valid
     );
 }
 
