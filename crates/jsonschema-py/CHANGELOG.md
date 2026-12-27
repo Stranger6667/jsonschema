@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Performance
+
+- Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added

@@ -5,6 +5,7 @@
 ### Performance
 
 - Building a validator up to 20% faster for small schemas such as `true` or `{"type": "string"}`, where most of the time is the fixed cost of a build.
+- Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 
 ## [0.68.0] - 2026-12-27
 
