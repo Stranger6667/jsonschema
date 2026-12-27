@@ -4,6 +4,10 @@ on:
   pull_request:
     paths-ignore:
       - "crates/jsonschema-rb/**"
+      - "crates/benchmark/**"
+      - "crates/*/benches/**"
+      - "crates/benchmark-suite/**"
+      - "crates/jsonschema-bench-*/**"
   push:
     branches:
       - master

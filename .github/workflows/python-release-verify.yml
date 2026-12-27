@@ -5,6 +5,10 @@ on:
     paths:
       - "crates/**"
       - "!crates/jsonschema-rb/**"
+      - "!crates/benchmark/**"
+      - "!crates/*/benches/**"
+      - "!crates/benchmark-suite/**"
+      - "!crates/jsonschema-bench-*/**"
       - "Cargo.toml"
       - ".cargo/**"
       - ".github/workflows/python-release-verify.yml"
