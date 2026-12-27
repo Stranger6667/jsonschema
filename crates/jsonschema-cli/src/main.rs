@@ -18,7 +18,8 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 use jsonschema::{
     canonical::{CanonicalSchema, CanonicalView, Containment, RawReason, UnknownContainmentReason},
     json::{Node, SerdeJson},
-    Retrieve,
+    meta::MetaValidator,
+    Retrieve, ValidationError,
 };
 use percent_encoding::{percent_encode, AsciiSet, CONTROLS};
 use serde_json::{json, Value};
@@ -902,7 +903,7 @@ fn output_schema_validation(
     retrieval: Retrieval<'_>,
 ) -> Result<Verdict, Box<dyn std::error::Error>> {
     // First validate against meta-schema
-    let meta_validator = jsonschema::meta::validator_for(schema_json)?;
+    let meta_validator = schema_options.meta_validator(schema_json)?;
     let evaluation = meta_validator.evaluate(schema_json);
     let flag_output = evaluation.flag();
 
@@ -949,7 +950,10 @@ fn validate_schema_meta(
     if matches!(output, Output::Text) {
         // Text output mode
         // First validate the schema structure against its meta-schema
-        if let Err(error) = jsonschema::meta::validate(&schema_json) {
+        let meta_result = schema_options
+            .meta_validator(&schema_json)
+            .and_then(|validator| validator.validate(&schema_json));
+        if let Err(error) = meta_result {
             out!("Schema is invalid. Error: {error}");
             return Ok(Verdict::Invalid);
         }
@@ -1090,6 +1094,20 @@ struct SchemaOptions<'a> {
 }
 
 impl SchemaOptions<'_> {
+    fn meta_validator(
+        self,
+        schema: &Value,
+    ) -> Result<MetaValidator<'static>, ValidationError<'static>> {
+        Ok(match self.draft {
+            Some(Draft::Draft4) => jsonschema::draft4::meta::validator(),
+            Some(Draft::Draft6) => jsonschema::draft6::meta::validator(),
+            Some(Draft::Draft7) => jsonschema::draft7::meta::validator(),
+            Some(Draft::Draft201909) => jsonschema::draft201909::meta::validator(),
+            Some(Draft::Draft202012) => jsonschema::draft202012::meta::validator(),
+            None => jsonschema::meta::validator_for(schema)?,
+        })
+    }
+
     fn apply(
         self,
         mut options: jsonschema::ValidationOptions<'_>,
