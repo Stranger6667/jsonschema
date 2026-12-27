@@ -4342,6 +4342,54 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     "unevaluated items beside contains in draft 2019-09"
 )]
 #[test_case(
+    &json!({"allOf": [{"contains": {}}], "unevaluatedItems": false}),
+    &["/allOf/0/contains"],
+    &["/unevaluatedItems"];
+    "unevaluated items beside a branch that rejects only the empty array"
+)]
+#[test_case(
+    &json!({"anyOf": [{"contains": {}}, {"type": "string"}], "unevaluatedItems": false}),
+    &["/anyOf/0/contains"],
+    &["/unevaluatedItems"];
+    "unevaluated items beside a choice that rejects only the empty array"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/A", "$defs": {"A": {"contains": {}}}, "unevaluatedItems": false}),
+    &["/$defs/A/contains"],
+    &["/unevaluatedItems"];
+    "unevaluated items beside a reference that rejects only the empty array"
+)]
+#[test_case(
+    &json!({"allOf": [{"items": {"type": "string"}, "minItems": 1}], "unevaluatedItems": false}),
+    &[],
+    &[];
+    "unevaluated items beside a branch that rejects some items"
+)]
+#[test_case(
+    &json!({"allOf": [{"items": {}, "minItems": 1}], "unevaluatedItems": false}),
+    &["/allOf/0/items"],
+    &["/allOf/0/items", "/unevaluatedItems"];
+    "unevaluated items beside a branch that asks for one item"
+)]
+#[test_case(
+    &json!({"allOf": [{"items": {}, "minItems": 2}], "unevaluatedItems": false}),
+    &["/allOf/0/items"],
+    &["/allOf/0/items"];
+    "unevaluated items beside a branch that asks for two items"
+)]
+#[test_case(
+    &json!({"allOf": [{"additionalProperties": {}, "minProperties": 1}], "unevaluatedProperties": false}),
+    &["/allOf/0/additionalProperties"],
+    &["/allOf/0/additionalProperties", "/unevaluatedProperties"];
+    "unevaluated properties beside a branch that asks for one property"
+)]
+#[test_case(
+    &json!({"allOf": [{"additionalProperties": {}, "minProperties": 2}], "unevaluatedProperties": false}),
+    &["/allOf/0/additionalProperties"],
+    &["/allOf/0/additionalProperties"];
+    "unevaluated properties beside a branch that asks for two properties"
+)]
+#[test_case(
     &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{}], "additionalItems": {}, "unevaluatedItems": false}),
     &["", "/additionalItems", "/items/0"],
     &["/additionalItems", "/items", "/unevaluatedItems"];
@@ -4420,7 +4468,7 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     "unevaluated items beside branches that together evaluate them"
 )]
 #[test_case(
-    &json!({"anyOf": [{"minItems": 1, "items": {}}, {"maxItems": 0}, {"maxItems": 5}], "unevaluatedItems": false}),
+    &json!({"anyOf": [{"minItems": 2, "items": {}}, {"maxItems": 0}, {"maxItems": 5}], "unevaluatedItems": false}),
     &["/anyOf/0/items"],
     &["/anyOf", "/anyOf/0/items"];
     "unevaluated items beside branches of which one evaluates none"
@@ -4450,10 +4498,16 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     "unevaluated items beside then and else"
 )]
 #[test_case(
-    &json!({"if": {"minItems": 1, "items": {}}, "unevaluatedItems": false}),
+    &json!({"if": {"minItems": 2, "items": {}}, "unevaluatedItems": false}),
     &["/if/items"],
     &["/if/items"];
     "unevaluated items beside if alone"
+)]
+#[test_case(
+    &json!({"if": {"minItems": 1, "items": {}}, "unevaluatedItems": false}),
+    &["", "/if/items"],
+    &["/if/items", "/unevaluatedItems"];
+    "unevaluated items beside if alone that rejects only the empty array"
 )]
 #[test_case(
     &json!({"not": {"items": {}, "type": "string"}, "unevaluatedItems": false}),
