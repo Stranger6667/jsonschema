@@ -2066,6 +2066,62 @@
     ]
   },
   {
+    "description": "ir: a conditional inside a passing if evaluates its keys for unevaluatedProperties",
+    "schema": {"type": "object", "if": {"if": {"required": ["a"]}, "then": {"properties": {"a": {}, "b": {}}}}, "unevaluatedProperties": false},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"propertyNames": {"enum": ["a", "b"]}, "required": ["a"], "type": "object"}, {"const": {}}]},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": false},
+      {"data": {"a": 1, "c": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: an if inside a passing if evaluates its items for unevaluatedItems",
+    "schema": {"type": "array", "if": {"if": {"prefixItems": [{"type": "string"}]}}, "unevaluatedItems": false},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "maxItems": 1, "prefixItems": [{"type": "string"}], "type": "array"},
+    "tests": [
+      {"data": [], "valid": true},
+      {"data": ["a"], "valid": true},
+      {"data": [1], "valid": false},
+      {"data": ["a", 1], "valid": false}
+    ]
+  },
+  {
+    "description": "ir: anyOf branches inside a passing if evaluate their keys for unevaluatedProperties",
+    "schema": {"type": "object", "if": {"anyOf": [{"required": ["a"], "properties": {"a": {}}}, {"required": ["b"], "properties": {"b": {}}}]}, "unevaluatedProperties": false},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"propertyNames": {"const": "a"}, "type": "object"}, {"propertyNames": {"const": "b"}, "type": "object"}, {"propertyNames": {"enum": ["a", "b"]}, "required": ["a", "b"], "type": "object"}]},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1}, "valid": true},
+      {"data": {"c": 1}, "valid": false},
+      {"data": {"a": 1, "c": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: dependentSchemas inside a passing if evaluate their keys beside then",
+    "schema": {"type": "object", "if": {"dependentSchemas": {"a": {"properties": {"a": {}, "b": {}}}}}, "then": {"properties": {"c": {}}}, "unevaluatedProperties": false},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"propertyNames": {"const": "c"}, "type": "object"}, {"propertyNames": {"enum": ["a", "b", "c"]}, "required": ["a"], "type": "object"}]},
+    "tests": [
+      {"data": {"c": 1}, "valid": true},
+      {"data": {"a": 1, "b": 1, "c": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": false},
+      {"data": {"a": 1, "d": 1}, "valid": false}
+    ]
+  },
+  {
+    "description": "ir: a conditional behind a $ref inside a passing if evaluates its keys for unevaluatedProperties",
+    "schema": {"$defs": {"A": {"if": {"required": ["a"]}, "then": {"properties": {"a": {}}}}}, "type": "object", "if": {"$ref": "#/$defs/A"}, "unevaluatedProperties": false},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "propertyNames": {"const": "a"}, "type": "object"},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"a": 1}, "valid": true},
+      {"data": {"b": 1}, "valid": false}
+    ]
+  },
+  {
     "description": "ir: unevaluatedItems beside if and then splits on the condition",
     "schemas": [
       {"type": "array", "if": {"minItems": 1}, "then": {"prefixItems": [{"type": "string"}]}, "unevaluatedItems": false},

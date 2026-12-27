@@ -4720,6 +4720,11 @@ fn expand_cases(
         }
         Conditional::Condition(first) => {
             let Some((key, _)) = required_discriminator(&first.condition) else {
+                let Some(condition) =
+                    run_once(Some(&first.condition), ctx, scope, walk, base, skipped)?
+                else {
+                    return Ok(None);
+                };
                 let Some(then) = run_once(first.then.as_ref(), ctx, scope, walk, base, skipped)?
                 else {
                     return Ok(None);
@@ -4730,8 +4735,8 @@ fn expand_cases(
                     return Ok(None);
                 };
                 let mut passed = case.clone();
-                passed.push(first.condition.clone());
                 let mut nested = Vec::new();
+                condition.add_to(&mut passed, &mut nested);
                 then.add_to(&mut passed, &mut nested);
                 nested.extend(pending.iter().map(Conditional::clone));
                 let Some(()) = expand_cases(passed, nested, ctx, scope, walk, base, skipped, out)?

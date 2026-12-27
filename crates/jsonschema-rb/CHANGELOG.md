@@ -155,6 +155,7 @@
 
 - `JSONSchema.canonicalize` returning a `string` schema instead of `false` when a `pattern` under `not` matches every string the `pattern` beside it matches.
 - `JSONSchema.canonicalize` writing two definitions for a referenced schema that refers to itself with `#`.
+- `JSONSchema.canonicalize` returning a schema that rejects valid values for `unevaluatedProperties` or `unevaluatedItems` beside an `if` with its own `if`, `anyOf`, `oneOf` or `dependentSchemas`.
 - `JSONSchema.canonicalize` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `JSONSchema.canonicalize` failing on an unknown `$schema` when a registry is given.
 - `JSONSchema.canonicalize` and `JSONSchema::Canonical.find_unsatisfiable` resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.

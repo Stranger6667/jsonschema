@@ -147,6 +147,7 @@
 
 - `canonicalize()` returning a `string` schema instead of `false` when a `pattern` under `not` matches every string the `pattern` beside it matches.
 - `canonicalize()` writing two definitions for a referenced schema that refers to itself with `#`.
+- `canonicalize()` returning a schema that rejects valid values for `unevaluatedProperties` or `unevaluatedItems` beside an `if` with its own `if`, `anyOf`, `oneOf` or `dependentSchemas`.
 - `canonicalize()` losing the draft of a schema embedded under `$defs` before Draft 2019-09.
 - `canonicalize()` failing on an unknown `$schema` when a registry is given.
 - `canonicalize()` and `canonical.find_unsatisfiable` resolving references against the wrong URI when a base URI is given and the root schema has an `$id`.
