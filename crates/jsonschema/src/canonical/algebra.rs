@@ -5432,6 +5432,13 @@ fn accepts_one_value(
     if holds_unreadable_reference(schema, ctx) {
         return accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
     }
+    // Intersecting with a negation first expands it to one branch per property of the negated object.
+    if matches!(schema.kind(), SchemaKind::Not(_)) {
+        let verdict = accepts_keyword_by_keyword(schema, value, uncheckable, form, ctx, targets);
+        if verdict != Verdict::Unknown {
+            return verdict;
+        }
+    }
     let member = Schema::new(SchemaKind::Const(CanonicalJson::from_value(value)));
     // Non-`False` is not enough: under Draft 4 the intersection can pin a nested whole number to
     // its integer form (a typed group), which is less than the member accepts - the
@@ -5497,8 +5504,11 @@ fn accepts_keyword_by_keyword(
             verdict
         }
         // Draft 4 accepts `1` where it rejects `1.0`, so a rejection of one is not an
-        // acceptance of the other under `not`.
-        SchemaKind::Not(inner) if ctx.integer_valued_numbers_are_integers() => {
+        // acceptance of the other under `not`. A value read as written is only one of them.
+        SchemaKind::Not(inner)
+            if ctx.integer_valued_numbers_are_integers()
+                || matches!(form, NumberForm::AsWritten) =>
+        {
             match accepts(inner, targets) {
                 Verdict::Accepts => Verdict::Rejects,
                 Verdict::Rejects => Verdict::Accepts,

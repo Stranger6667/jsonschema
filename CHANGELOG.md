@@ -210,6 +210,7 @@
 ### Performance
 
 - `canonicalize` up to 30% faster for an `anyOf` of objects with thousands of `required` keys.
+- `CanonicalSchema::satisfiability` up to 50x faster, with up to 140x lower peak memory, for an object schema beside `not` with a closed object of many properties.
 - `CanonicalSchema::covers` and `CanonicalSchema::subtract` up to 130x faster for string `enum`s with many values.
 - `PreparedDocument::unsatisfiable` up to 100x faster for long chains of definitions that only reference the next one.
 

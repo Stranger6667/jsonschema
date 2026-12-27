@@ -16968,3 +16968,34 @@ fn satisfiability_reads_an_unknown_format_as_told(
         .expect("canonicalizes");
     assert_eq!(canonical.satisfiability(), expected);
 }
+
+#[test_case(Draft::Draft4)]
+#[test_case(Draft::Draft202012)]
+fn wide_object_with_its_closed_form_negated_is_satisfiable(draft: Draft) {
+    let nested = |outer: usize| {
+        let properties: Map<String, Value> = (0..40)
+            .map(|inner| (format!("{outer}-{inner}"), json!({"type": "string"})))
+            .collect();
+        json!({"type": "object", "properties": properties, "additionalProperties": false})
+    };
+    let definitions: Map<String, Value> =
+        (0..30).map(|idx| (idx.to_string(), nested(idx))).collect();
+    let properties: Map<String, Value> = (0..30)
+        .map(|idx| {
+            (
+                idx.to_string(),
+                json!({"$ref": format!("#/definitions/{idx}")}),
+            )
+        })
+        .collect();
+    let canonical = options()
+        .with_draft(draft)
+        .canonicalize(&json!({
+            "definitions": definitions,
+            "type": "object",
+            "properties": properties,
+            "not": {"properties": properties, "additionalProperties": false}
+        }))
+        .expect("canonicalizes");
+    assert_eq!(canonical.satisfiability(), Satisfiability::Yes);
+}
