@@ -170,13 +170,109 @@ mod bench {
         }
     }
 
+    pub(crate) fn bench_unsatisfiable(c: &mut Criterion) {
+        let fixture = read_json(SMALL_SCHEMAS);
+        for (name, schemas) in [
+            ("parameters", bucket(&fixture, "parameters")),
+            ("properties", bucket(&fixture, "properties")),
+            ("branches", bucket(&fixture, "branches")),
+            ("fhir", vec![read_json(FHIR_SCHEMA)]),
+            ("one_of_objects", vec![one_of_objects()]),
+        ] {
+            c.bench_function(&format!("unsatisfiable/{name}"), |b| {
+                b.iter_with_large_drop(|| {
+                    schemas
+                        .iter()
+                        .filter_map(|schema| options().prepare(schema).ok())
+                        .filter_map(|prepared| prepared.unsatisfiable().ok())
+                        .collect::<Vec<_>>()
+                });
+            });
+        }
+    }
+
+    pub(crate) fn bench_unsatisfiable_branches(c: &mut Criterion) {
+        let mut schema = one_of_objects();
+        // Every root branch is an object, so each one conflicts with this.
+        schema["type"] = json!("array");
+        c.bench_function("unsatisfiable_branches/one_of_objects", |b| {
+            b.iter_with_large_drop(|| {
+                options()
+                    .prepare(&schema)
+                    .ok()
+                    .and_then(|prepared| prepared.unsatisfiable_branches().ok())
+            });
+        });
+    }
+
+    /// An `anyOf` of 80 object schemas, most with a `payload` whose `oneOf` has 6 to 9 object
+    /// branches. Those branches share most properties and differ in their `type` enum and in
+    /// `required`, as tagged unions in API descriptions do, and some pairs of them overlap.
+    fn one_of_objects() -> Value {
+        const SHARED_REQUIRED: [&str; 4] = ["id", "name", "count", "tags"];
+        let branches: Vec<Value> = (0..80)
+            .map(|outer| {
+                let mut properties = json!({
+                    "kind": {"const": format!("kind_{outer}")},
+                    "id": {"type": "string", "minLength": 1},
+                    "createdAt": {"type": "string", "format": "date-time"},
+                });
+                if outer % 4 != 0 {
+                    let variants: Vec<Value> = (0..6 + outer % 4)
+                        .map(|inner| {
+                            // Every third branch also takes a tag the others of its kind share,
+                            // and only even branches require a tag: both leave regions two
+                            // branches share, which the exclusivity has to remove.
+                            let mut tags = vec![json!(format!("type_{outer}_{inner}"))];
+                            if inner % 3 == 0 {
+                                tags.push(json!(format!("legacy_{outer}")));
+                            }
+                            let mut required = Vec::new();
+                            if inner % 2 == 0 {
+                                required.push(json!("type"));
+                            }
+                            required.extend(
+                                SHARED_REQUIRED
+                                    .iter()
+                                    .take(1 + inner % SHARED_REQUIRED.len())
+                                    .map(|name| json!(name)),
+                            );
+                            json!({
+                                "type": "object",
+                                "properties": {
+                                    "type": {"enum": tags},
+                                    "id": {"type": "string"},
+                                    "name": {"type": "string", "maxLength": 128},
+                                    "count": {"type": "integer", "minimum": 0},
+                                    "tags": {"type": "array", "items": {"type": "string"}},
+                                    "enabled": {"type": "boolean"},
+                                    format!("extra_{inner}"): {"type": "number"},
+                                },
+                                "required": required,
+                            })
+                        })
+                        .collect();
+                    properties["payload"] = json!({"oneOf": variants});
+                }
+                json!({
+                    "type": "object",
+                    "properties": properties,
+                    "required": ["kind", "id"],
+                })
+            })
+            .collect();
+        json!({"anyOf": branches})
+    }
+
     criterion_group!(
         benches,
         bench_canonicalize_many,
         bench_canonicalize_branches,
         bench_constraint_intersect,
         bench_canonicalize_definitions,
-        bench_always_valid
+        bench_always_valid,
+        bench_unsatisfiable,
+        bench_unsatisfiable_branches
     );
 }
 
