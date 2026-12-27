@@ -180,12 +180,46 @@ mod bench {
 
     const CUSTOM_FORMATS: usize = 16;
 
+    // Request bodies are often small, so the per-call cost of each API matters more than the
+    // cost per keyword.
+    pub(crate) fn run_small_instance_benchmarks(c: &mut Criterion) {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "email": {"type": "string", "format": "email"},
+                "age": {"type": "integer", "minimum": 0},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "status": {"enum": ["active", "inactive"]}
+            }
+        });
+        let valid = json!({
+            "email": "user@example.com",
+            "age": 42,
+            "tags": ["a", "b"],
+            "status": "active"
+        });
+        let invalid = json!({
+            "email": "user@example.com",
+            "age": -1,
+            "tags": ["a", 1],
+            "status": "deleted"
+        });
+        for (name, instance) in [("valid", &valid), ("invalid", &invalid)] {
+            let name = format!("Small object/{name}");
+            bench_is_valid(c, &name, &schema, instance);
+            bench_validate(c, &name, &schema, instance);
+            bench_iter_errors(c, &name, &schema, instance);
+            bench_evaluate(c, &name, &schema, instance);
+        }
+    }
+
     criterion_group!(
         jsonschema,
         run_benchmarks,
         run_synthetic_benchmarks,
         run_multi_document_benchmarks,
-        run_small_schema_benchmarks
+        run_small_schema_benchmarks,
+        run_small_instance_benchmarks
     );
 }
 
