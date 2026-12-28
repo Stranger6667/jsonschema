@@ -1,8 +1,9 @@
 //! Hash maps and sets whose hasher keys are drawn once per process.
 //!
 //! `ahash::RandomState::new` derives fresh keys on every call, which costs more than the whole
-//! life of most maps a registry build creates. Copying keys drawn once keeps them random per
-//! process, so untrusted keys still cannot be chosen to collide.
+//! life of most maps a registry build creates. Reading keys drawn once keeps them random per
+//! process, so untrusted keys still cannot be chosen to collide. The hasher holds no keys of its
+//! own, so the maps stay small and cheap to move.
 use std::{
     collections::{HashMap, HashSet},
     hash::BuildHasher,
@@ -11,22 +12,16 @@ use std::{
 
 static KEYS: LazyLock<ahash::RandomState> = LazyLock::new(ahash::RandomState::new);
 
-#[derive(Clone, Debug)]
-pub(crate) struct ProcessState(ahash::RandomState);
-
-impl Default for ProcessState {
-    #[inline]
-    fn default() -> Self {
-        Self(KEYS.clone())
-    }
-}
+// A field keeps `ProcessState::default()` valid for clippy, which rejects it for a unit struct.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ProcessState(());
 
 impl BuildHasher for ProcessState {
     type Hasher = ahash::AHasher;
 
     #[inline]
     fn build_hasher(&self) -> Self::Hasher {
-        self.0.build_hasher()
+        KEYS.build_hasher()
     }
 }
 
