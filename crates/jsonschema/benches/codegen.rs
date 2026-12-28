@@ -34,6 +34,14 @@ mod bench {
         draft = Draft7
     )]
     struct RefCycleInBranchesValidator;
+    #[jsonschema::validator(
+        schema = r#"{"properties": {"active": {}, "age": {}, "city": {}, "country": {}, "email": {}, "id": {}, "name": {}, "phone": {}}, "additionalProperties": false}"#
+    )]
+    struct ClosedObjectValidator;
+    #[jsonschema::validator(
+        schema = r#"{"properties": {"active": {}, "age": {}, "city": {}, "country": {}, "email": {}, "id": {}, "name": {}, "phone": {}}, "patternProperties": {"^x-": {}}, "additionalProperties": false}"#
+    )]
+    struct ClosedObjectWithPatternsValidator;
 
     type IsValid = fn(&Value) -> bool;
     type Validate = for<'a> fn(&'a Value) -> Result<(), jsonschema::ValidationError<'a>>;
@@ -238,7 +246,36 @@ mod bench {
     const IS_VALID_DEPTH: usize = 14;
     const EVALUATE_DEPTH: usize = 6;
 
-    criterion_group!(codegen, bench, bench_synthetic);
+    // A misspelled name is the usual way to fail `additionalProperties: false`.
+    fn bench_misspelled_property(c: &mut Criterion) {
+        let properties = json!({"active": {}, "age": {}, "city": {}, "country": {}, "email": {}, "id": {}, "name": {}, "phone": {}});
+        let closed = json!({"properties": properties, "additionalProperties": false});
+        let with_patterns = json!({"properties": properties, "patternProperties": {"^x-": {}}, "additionalProperties": false});
+        let instance = json!({"active": true, "age": 42, "city": "Prague", "country": "CZ", "emial": "user@example.com", "id": 1, "name": "User", "phone": "123"});
+        let cases: [(&str, &Value, Validate); 2] = [
+            ("Closed object", &closed, ClosedObjectValidator::validate),
+            (
+                "Closed object with patterns",
+                &with_patterns,
+                ClosedObjectWithPatternsValidator::validate,
+            ),
+        ];
+        for (name, schema, generated) in cases {
+            let runtime = jsonschema::validator_for(schema).expect("Valid schema");
+            c.bench_with_input(
+                BenchmarkId::new(format!("codegen/{name}/validate"), "Misspelled property"),
+                &instance,
+                |b, instance| b.iter(|| black_box(generated(instance))),
+            );
+            c.bench_with_input(
+                BenchmarkId::new("validate", format!("{name}/Misspelled property")),
+                &instance,
+                |b, instance| b.iter(|| black_box(runtime.validate(instance))),
+            );
+        }
+    }
+
+    criterion_group!(codegen, bench, bench_synthetic, bench_misspelled_property);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
