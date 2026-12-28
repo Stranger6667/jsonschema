@@ -193,7 +193,7 @@ impl RequiredValidator {
         for item in items {
             match item {
                 Value::String(string) => {
-                    required.push((PropertyName::new(string.clone()), F::prepare_key(string)));
+                    required.push((PropertyName::new(string), F::prepare_key(string)));
                 }
                 _ => {
                     return Err(ValidationError::single_type_error(
@@ -210,10 +210,7 @@ impl RequiredValidator {
             let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
             names.sort_unstable();
             names.dedup();
-            names
-                .into_iter()
-                .map(|name| PropertyName::new(name.to_owned()))
-                .collect()
+            names.into_iter().map(PropertyName::new).collect()
         } else {
             Box::default()
         };
@@ -226,7 +223,7 @@ impl RequiredValidator {
                 NameBuckets::new(
                     names
                         .into_iter()
-                        .map(|name| (PropertyName::new(name.to_owned()), ()))
+                        .map(|name| (PropertyName::new(name), ()))
                         .collect(),
                 )
             });
@@ -646,15 +643,15 @@ pub(crate) struct Required3Validator<F: Json = SerdeJson> {
 impl Required3Validator {
     #[inline]
     pub(crate) fn compile<F: Json>(
-        first: String,
-        second: String,
-        third: String,
+        first: &str,
+        second: &str,
+        third: &str,
         location: KeywordLocation,
     ) -> CompilationResult<'static, F> {
         Ok(Box::new(Required3Validator {
-            first_key: F::prepare_key(&first),
-            second_key: F::prepare_key(&second),
-            third_key: F::prepare_key(&third),
+            first_key: F::prepare_key(first),
+            second_key: F::prepare_key(second),
+            third_key: F::prepare_key(third),
             first: PropertyName::new(first),
             second: PropertyName::new(second),
             third: PropertyName::new(third),
@@ -906,12 +903,7 @@ pub(crate) fn compile_with_path<F: Json>(
                 let (first, second, third) = (&items[0], &items[1], &items[2]);
                 match (first, second, third) {
                     (Value::String(first), Value::String(second), Value::String(third)) => {
-                        Some(Required3Validator::compile(
-                            first.clone(),
-                            second.clone(),
-                            third.clone(),
-                            location,
-                        ))
+                        Some(Required3Validator::compile(first, second, third, location))
                     }
                     (Value::String(_), Value::String(_), other)
                     | (Value::String(_), other, _)

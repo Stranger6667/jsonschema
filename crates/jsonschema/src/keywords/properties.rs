@@ -65,7 +65,7 @@ impl<F: Json> SmallPropertiesValidator<F> {
         for (key, subschema) in map {
             let ctx = ctx.new_at_location(key.as_str());
             properties.push((
-                PropertyName::new(key.clone()),
+                PropertyName::new(key),
                 F::prepare_key(key),
                 compiler::compile(&ctx, ctx.as_resource_ref(subschema))?,
             ));
@@ -137,23 +137,23 @@ impl SmallPropertiesWithRequired2Validator {
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         map: &'a Map<String, Value>,
-        first: String,
-        second: String,
+        first: &str,
+        second: &str,
     ) -> CompilationResult<'a, F> {
         let pctx = ctx.new_at_location("properties");
         let mut properties = Vec::with_capacity(map.len());
         for (key, subschema) in map {
             let kctx = pctx.new_at_location(key.as_str());
             properties.push((
-                PropertyName::new(key.clone()),
+                PropertyName::new(key),
                 F::prepare_key(key),
                 compiler::compile(&kctx, kctx.as_resource_ref(subschema))?,
             ));
         }
         Ok(Box::new(SmallPropertiesWithRequired2Validator {
             properties,
-            first_key: F::prepare_key(&first),
-            second_key: F::prepare_key(&second),
+            first_key: F::prepare_key(first),
+            second_key: F::prepare_key(second),
             first: PropertyName::new(first),
             second: PropertyName::new(second),
             required: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::Required)),
@@ -288,7 +288,7 @@ impl<F: Json> Validate<F> for SmallPropertiesValidator<F> {
                 for (prop_name, _, node) in &self.properties {
                     if prop_name.matches(head, name) {
                         let path = location.push(name);
-                        matched_props.push(prop_name.as_str().to_owned());
+                        matched_props.push(prop_name.shared());
                         let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                         children.push(ctx.arena(), child);
                         break;
@@ -299,14 +299,14 @@ impl<F: Json> Validate<F> for SmallPropertiesValidator<F> {
             for (prop_name, key, node) in &self.properties {
                 if let Some(prop) = object.get(key) {
                     let path = location.push(prop_name.as_str());
-                    matched_props.push(prop_name.as_str().to_owned());
+                    matched_props.push(prop_name.shared());
                     let child = node.evaluate_instance_below(&prop, &path, tracker, ctx);
                     children.push(ctx.arena(), child);
                 }
             }
         }
         let mut application = EvaluationResult::from_children(children);
-        application.annotate(Annotations::new(Value::from(matched_props)));
+        application.annotate(Annotations::declared(matched_props));
         application
     }
 }
@@ -569,7 +569,7 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
                 for (prop_name, _, node) in &self.properties {
                     if prop_name.matches(head, name) {
                         let path = location.push(name);
-                        matched_props.push(prop_name.as_str().to_owned());
+                        matched_props.push(prop_name.shared());
                         let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                         members.push(ctx.arena(), child);
                         break;
@@ -580,7 +580,7 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
             for (prop_name, key, node) in &self.properties {
                 if let Some(prop) = object.get(key) {
                     let path = location.push(prop_name.as_str());
-                    matched_props.push(prop_name.as_str().to_owned());
+                    matched_props.push(prop_name.shared());
                     let child = node.evaluate_instance_below(&prop, &path, tracker, ctx);
                     members.push(ctx.arena(), child);
                 }
@@ -590,7 +590,7 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
         let node = unit_over(
             &self.properties_site,
             Vec::new(),
-            Some(Annotations::new(Value::from(matched_props))),
+            Some(Annotations::declared(matched_props)),
             members,
             instance_location,
             tracker,
@@ -673,16 +673,16 @@ impl<F: Json> Validate<F> for BigPropertiesValidator<F> {
         if let Some(object) = instance.as_object() {
             let mut matched_props = Vec::with_capacity(object.len());
             let mut children = ChildList::default();
-            for (prop_name, prop) in object.members() {
-                if let Some(node) = self.properties.get_validator(prop_name.as_ref()) {
-                    let path = location.push(prop_name.as_ref());
-                    matched_props.push(prop_name.as_ref().to_owned());
+            for (name, prop) in object.members() {
+                if let Some((prop_name, node)) = self.properties.find(name.as_ref()) {
+                    let path = location.push(name.as_ref());
+                    matched_props.push(prop_name.shared());
                     let child = node.evaluate_instance_below(&prop, &path, tracker, ctx);
                     children.push(ctx.arena(), child);
                 }
             }
             let mut application = EvaluationResult::from_children(children);
-            application.annotate(Annotations::new(Value::from(matched_props)));
+            application.annotate(Annotations::declared(matched_props));
             application
         } else {
             EvaluationResult::valid_empty()
@@ -707,10 +707,10 @@ pub(crate) fn has_keyword_between_required_and_properties(parent: &Map<String, V
 }
 
 /// The two `required` names, when `properties` can fuse with them.
-fn extract_required2<F: Json>(
+fn extract_required2<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    parent: &Map<String, Value>,
-) -> Option<(String, String)> {
+    parent: &'a Map<String, Value>,
+) -> Option<(&'a str, &'a str)> {
     // `required` compiles under the validation vocabulary only
     if !ctx.has_vocabulary(&Vocabulary::Validation) {
         return None;
@@ -737,7 +737,7 @@ fn extract_required2<F: Json>(
             if let (Some(Value::String(first)), Some(Value::String(second))) =
                 (items.first(), items.get(1))
             {
-                return Some((first.clone(), second.clone()));
+                return Some((first, second));
             }
         }
     }

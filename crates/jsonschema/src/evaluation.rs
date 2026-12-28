@@ -23,6 +23,12 @@ pub struct Annotations(Arc<AnnotationsValue>);
 
 enum AnnotationsValue {
     Value(serde_json::Value),
+    /// An array of property names the schema declares, shared with the validator and built into a
+    /// value when it is read.
+    Declared {
+        names: Vec<Arc<str>>,
+        value: OnceLock<serde_json::Value>,
+    },
     /// An array of names the schema declares, built into a value when it is read.
     #[cfg(feature = "macros")]
     Names {
@@ -31,12 +37,11 @@ enum AnnotationsValue {
     },
 }
 
-#[cfg(feature = "macros")]
-fn names_value(names: &[&'static str]) -> serde_json::Value {
+fn names_value<N: AsRef<str>>(names: &[N]) -> serde_json::Value {
     serde_json::Value::Array(
         names
             .iter()
-            .map(|name| serde_json::Value::String((*name).to_owned()))
+            .map(|name| serde_json::Value::String(name.as_ref().to_owned()))
             .collect(),
     )
 }
@@ -71,12 +76,24 @@ impl Annotations {
         }))
     }
 
+    /// An array of the declared property `names`.
+    #[must_use]
+    pub(crate) fn declared(names: Vec<Arc<str>>) -> Self {
+        Annotations(Arc::new(AnnotationsValue::Declared {
+            names,
+            value: OnceLock::new(),
+        }))
+    }
+
     /// Returns the inner [`serde_json::Value`] of the annotation.
     #[inline]
     #[must_use]
     pub fn into_inner(self) -> serde_json::Value {
         match Arc::try_unwrap(self.0) {
             Ok(AnnotationsValue::Value(value)) => value,
+            Ok(AnnotationsValue::Declared { names, value }) => {
+                value.into_inner().unwrap_or_else(|| names_value(&names))
+            }
             #[cfg(feature = "macros")]
             Ok(AnnotationsValue::Names { names, value }) => {
                 value.into_inner().unwrap_or_else(|| names_value(&names))
@@ -90,6 +107,7 @@ impl Annotations {
     pub fn value(&self) -> &serde_json::Value {
         match &*self.0 {
             AnnotationsValue::Value(value) => value,
+            AnnotationsValue::Declared { names, value } => value.get_or_init(|| names_value(names)),
             #[cfg(feature = "macros")]
             AnnotationsValue::Names { names, value } => value.get_or_init(|| names_value(names)),
         }
@@ -115,6 +133,10 @@ impl serde::Serialize for Annotations {
     {
         match &*self.0 {
             AnnotationsValue::Value(value) => value.serialize(serializer),
+            AnnotationsValue::Declared { names, value } => match value.get() {
+                Some(value) => value.serialize(serializer),
+                None => serializer.collect_seq(names.iter().map(AsRef::<str>::as_ref)),
+            },
             #[cfg(feature = "macros")]
             AnnotationsValue::Names { names, value } => match value.get() {
                 Some(value) => value.serialize(serializer),

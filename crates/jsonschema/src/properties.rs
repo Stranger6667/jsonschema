@@ -82,7 +82,7 @@ pub(crate) type PatternValidators<R, F = SerdeJson> = Vec<(CompiledPattern<R>, S
 /// A value that can look up property validators by name.
 pub(crate) trait PropertiesValidatorsMap<F: Json = SerdeJson>: Send + Sync {
     fn get_validator(&self, property: &str) -> Option<&SchemaNode<F>>;
-    fn get_key_validator(&self, property: &str) -> Option<(&str, &SchemaNode<F>)>;
+    fn get_key_validator(&self, property: &str) -> Option<(&PropertyName, &SchemaNode<F>)>;
     /// The entry for `property` and its position, for data kept beside the map.
     fn get_indexed_validator(&self, property: &str) -> Option<(usize, &SchemaNode<F>)>;
 }
@@ -172,20 +172,27 @@ impl KeyHead {
 #[derive(Debug, Clone)]
 pub(crate) struct PropertyName {
     head: KeyHead,
-    text: String,
+    /// Shared with the annotations of evaluations that match it.
+    text: Arc<str>,
 }
 
 impl PropertyName {
-    pub(crate) fn new(text: String) -> Self {
+    pub(crate) fn new(text: &str) -> Self {
         PropertyName {
-            head: KeyHead::of(&text),
-            text,
+            head: KeyHead::of(text),
+            text: Arc::from(text),
         }
     }
 
     #[inline]
     pub(crate) fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// The name, for an annotation.
+    #[inline]
+    pub(crate) fn shared(&self) -> Arc<str> {
+        Arc::clone(&self.text)
     }
 
     /// Whether `key`, whose head is `head`, is this name.
@@ -213,9 +220,7 @@ impl Default for NameSet {
 
 impl NameSet {
     pub(crate) fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
-        let names: Vec<PropertyName> = names
-            .map(|name| PropertyName::new(name.to_owned()))
-            .collect();
+        let names: Vec<PropertyName> = names.map(PropertyName::new).collect();
         if names.len() < HASHMAP_THRESHOLD {
             NameSet::Scan(names.into_boxed_slice())
         } else {
@@ -338,11 +343,11 @@ impl<F: Json> PropertiesValidatorsMap<F> for SmallValidatorsMap<F> {
         None
     }
     #[inline]
-    fn get_key_validator(&self, property: &str) -> Option<(&str, &SchemaNode<F>)> {
+    fn get_key_validator(&self, property: &str) -> Option<(&PropertyName, &SchemaNode<F>)> {
         let head = KeyHead::of(property);
         for (prop, node) in self {
             if prop.matches(head, property) {
-                return Some((prop.as_str(), node));
+                return Some((prop, node));
             }
         }
         None
@@ -364,9 +369,8 @@ impl<F: Json> PropertiesValidatorsMap<F> for BigValidatorsMap<F> {
     }
 
     #[inline]
-    fn get_key_validator(&self, property: &str) -> Option<(&str, &SchemaNode<F>)> {
-        self.find(property)
-            .map(|(name, node)| (name.as_str(), node))
+    fn get_key_validator(&self, property: &str) -> Option<(&PropertyName, &SchemaNode<F>)> {
+        self.find(property).map(|(name, node)| (name, node))
     }
 
     #[inline]
@@ -385,7 +389,7 @@ pub(crate) fn compile_small_map<'a, F: Json>(
     for (key, subschema) in map {
         let pctx = kctx.new_at_location(key.as_str());
         properties.push((
-            PropertyName::new(key.clone()),
+            PropertyName::new(key),
             compiler::compile(&pctx, pctx.as_resource_ref(subschema))?,
         ));
     }

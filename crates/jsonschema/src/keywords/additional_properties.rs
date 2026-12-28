@@ -15,8 +15,8 @@ use crate::{
     paths::{LazyLocation, Location, RefTracker},
     properties::{
         are_properties_valid, compile_big_map, compile_property_patterns, compile_small_map,
-        BigValidatorsMap, NameSet, PropertiesValidatorsMap, PropertyPattern, SmallValidatorsMap,
-        HASHMAP_THRESHOLD,
+        BigValidatorsMap, NameSet, PropertiesValidatorsMap, PropertyName, PropertyPattern,
+        SmallValidatorsMap, HASHMAP_THRESHOLD,
     },
     regex::RegexEngine,
     types::JsonType,
@@ -26,7 +26,7 @@ use crate::{
 };
 use referencing::Vocabulary;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 /// Where a fused validator's `properties`, `patternProperties` and `additionalProperties` units
 /// sit; the first two only when the schema has them.
@@ -78,7 +78,7 @@ impl ObjectSites {
 /// alone reports its own.
 struct ObjectUnits {
     properties: ChildList,
-    property_names: Vec<Value>,
+    property_names: Vec<Arc<str>>,
     /// One list per pattern, joined in pattern order as `patternProperties` reports them.
     patterns: Vec<(ChildList, Vec<Value>)>,
     additional: ChildList,
@@ -97,9 +97,14 @@ impl ObjectUnits {
         }
     }
 
-    fn push_property(&mut self, ctx: &mut ValidationContext, name: &str, child: EvaluationNode) {
+    fn push_property(
+        &mut self,
+        ctx: &mut ValidationContext,
+        name: &PropertyName,
+        child: EvaluationNode,
+    ) {
         self.properties.push(ctx.arena(), child);
-        self.property_names.push(Value::String(name.to_owned()));
+        self.property_names.push(name.shared());
     }
 
     fn push_pattern(
@@ -159,7 +164,7 @@ impl ObjectUnits {
         let mut invalid = false;
         if let Some(site) = &sites.properties {
             invalid |= !self.properties.all_valid();
-            let annotations = Annotations::new(Value::Array(self.property_names));
+            let annotations = Annotations::declared(self.property_names);
             let node = unit_over(
                 site,
                 Vec::new(),
@@ -517,7 +522,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
         if let Some(object) = instance.as_object() {
             for (property, value) in object.members() {
                 if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                    node.validate(&value, &location.push(name), tracker, ctx)?;
+                    node.validate(&value, &location.push(name.as_str()), tracker, ctx)?;
                 } else if let Some(node) = self.additional.node() {
                     node.validate(&value, &location.push(property.as_ref()), tracker, ctx)?;
                 } else {
@@ -551,7 +556,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
         let mut unexpected = vec![];
         for (property, value) in object.members() {
             if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                node.collect_errors(&value, &location.push(name), tracker, ctx, errors);
+                node.collect_errors(&value, &location.push(name.as_str()), tracker, ctx, errors);
             } else if let Some(node) = self.additional.node() {
                 node.collect_errors(
                     &value,
@@ -597,9 +602,9 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
         for (property, value) in object.members() {
             let name = property.as_ref();
             let path = location.push(name);
-            if let Some((_, node)) = self.properties.get_key_validator(name) {
+            if let Some((declared, node)) = self.properties.get_key_validator(name) {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.push_property(ctx, name, child);
+                units.push_property(ctx, declared, child);
             } else if let Some(node) = self.additional.node() {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
                 units.push_additional(ctx, name, child);
@@ -1159,7 +1164,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
         if let Some(object) = instance.as_object() {
             for (property, value) in object.members() {
                 if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                    let name_location = location.push(name);
+                    let name_location = location.push(name.as_str());
                     node.validate(&value, &name_location, tracker, ctx)?;
                     // Patterns known to match this declared name; unfinished ones match again
                     if let Some(pattern_indices) =
@@ -1227,7 +1232,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
         let mut unexpected = vec![];
         for (property, value) in object.members() {
             if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
-                let name_location = location.push(name);
+                let name_location = location.push(name.as_str());
                 node.collect_errors(&value, &name_location, tracker, ctx, errors);
                 // Patterns known to match this declared name; unfinished ones match again
                 if let Some(pattern_indices) = self.property_pattern_indices.get(property.as_ref())
@@ -1332,9 +1337,9 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
         for (property, value) in object.members() {
             let name = property.as_ref();
             let path = location.push(name);
-            if let Some((_, node)) = self.properties.get_key_validator(name) {
+            if let Some((declared, node)) = self.properties.get_key_validator(name) {
                 let child = node.evaluate_instance_below(&value, &path, tracker, ctx);
-                units.push_property(ctx, name, child);
+                units.push_property(ctx, declared, child);
                 // Patterns matching declared names are known ahead; only unfinished ones need a match.
                 for &PatternIndex { index, finished } in self
                     .property_pattern_indices
