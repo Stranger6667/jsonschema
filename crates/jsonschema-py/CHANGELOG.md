@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Validators accept a pattern compiler such as `re.compile` in `pattern_options`.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.

@@ -217,7 +217,11 @@ class HttpOptions:
     def __eq__(self, other: object, /) -> bool: ...
     def __hash__(self) -> int: ...
 
+class _Pattern(Protocol):
+    def search(self, text: str, /) -> object | None: ...
+
 PatternOptionsType = Union[FancyRegexOptions, RegexOptions]
+_ValidationPatternOptions = Union[PatternOptionsType, Callable[[str], _Pattern]]
 
 class RetrieverProtocol(Protocol):
     def __call__(self, uri: str, /) -> JSONType: ...
@@ -233,7 +237,7 @@ def is_valid(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -260,7 +264,7 @@ def validate(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -288,7 +292,7 @@ def iter_errors(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -315,7 +319,7 @@ def evaluate(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -576,7 +580,7 @@ class Validator:
         registry: Registry | None = None,
         mask: str | None = None,
         base_uri: str | None = None,
-        pattern_options: PatternOptionsType | None = None,
+        pattern_options: _ValidationPatternOptions | None = None,
         email_options: EmailOptions | None = None,
         http_options: HttpOptions | None = None,
         keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -705,7 +709,7 @@ class JsonTextValidator:
         registry: Registry | None = None,
         mask: str | None = None,
         base_uri: str | None = None,
-        pattern_options: PatternOptionsType | None = None,
+        pattern_options: _ValidationPatternOptions | None = None,
         email_options: EmailOptions | None = None,
         http_options: HttpOptions | None = None,
         keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -756,7 +760,7 @@ def validator_for(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -782,7 +786,7 @@ def validator_at(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,
@@ -834,7 +838,7 @@ def validator_map_for(
     registry: Registry | None = None,
     mask: str | None = None,
     base_uri: str | None = None,
-    pattern_options: PatternOptionsType | None = None,
+    pattern_options: _ValidationPatternOptions | None = None,
     email_options: EmailOptions | None = None,
     http_options: HttpOptions | None = None,
     keywords: dict[str, type[KeywordValidator]] | None = None,

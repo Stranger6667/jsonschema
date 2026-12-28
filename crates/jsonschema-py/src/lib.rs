@@ -1412,7 +1412,11 @@ where
     if let Some(base_uri) = base_uri {
         options = options.with_base_uri(base_uri);
     }
-    if let Some(pattern_options) = pattern_options {
+    if let Some(compile) = pattern_options.filter(|value| value.is_callable()) {
+        let compile = compile.clone().unbind();
+        options = options
+            .with_pattern_compiler(move |pattern| Some(regex::compile_pattern(&compile, pattern)));
+    } else if let Some(pattern_options) = pattern_options {
         match crate::regex::extract_pattern_options(pattern_options)? {
             crate::regex::PyPatternOptions::Fancy(p) => {
                 options = options.with_pattern_options(p);
@@ -1552,11 +1556,19 @@ fn surface_pending_errors<T>(
     inspect(instance.as_borrowed(), holding, run)?
 }
 
-// Custom formats and keywords run Python code mid-validation, which may drop parts of the instance
-// the validator still reads.
-fn runs_python(formats: Option<&Bound<'_, PyDict>>, keywords: Option<&Bound<'_, PyDict>>) -> bool {
+// Python callbacks may drop parts of the instance the validator still reads.
+fn runs_python(
+    formats: Option<&Bound<'_, PyDict>>,
+    keywords: Option<&Bound<'_, PyDict>>,
+    pattern_options: Option<&Bound<'_, PyAny>>,
+) -> bool {
     formats.is_some_and(|formats| !formats.is_empty())
         || keywords.is_some_and(|keywords| !keywords.is_empty())
+        || pattern_options.is_some_and(PyAnyMethods::is_callable)
+}
+
+fn build_with_callbacks<T>(build: impl FnOnce() -> T) -> PyResult<T> {
+    panic::catch_unwind(AssertUnwindSafe(build)).map_err(handle_format_checked_panic)
 }
 
 fn iter_on_error(
@@ -1708,6 +1720,7 @@ fn is_valid(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<bool> {
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -1724,8 +1737,8 @@ fn is_valid(
         offline,
     )?;
     let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
-        Ok(validator) => surface_pending_errors(instance, runs_python(formats, keywords), || {
+    match build_with_callbacks(|| options.build(&schema))? {
+        Ok(validator) => surface_pending_errors(instance, holding, || {
             panic::catch_unwind(AssertUnwindSafe(|| {
                 Ok(validator.is_valid(instance.as_borrowed()))
             }))
@@ -1766,6 +1779,7 @@ fn validate(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<()> {
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -1782,14 +1796,8 @@ fn validate(
         offline,
     )?;
     let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
-        Ok(validator) => raise_on_error(
-            py,
-            &validator,
-            instance,
-            mask.as_deref(),
-            runs_python(formats, keywords),
-        ),
+    match build_with_callbacks(|| options.build(&schema))? {
+        Ok(validator) => raise_on_error(py, &validator, instance, mask.as_deref(), holding),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
@@ -1824,6 +1832,7 @@ fn iter_errors(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<ValidationErrorIter> {
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -1840,14 +1849,8 @@ fn iter_errors(
         offline,
     )?;
     let schema = ser::to_value(schema)?;
-    match options.build(&schema) {
-        Ok(validator) => iter_on_error(
-            py,
-            &validator,
-            instance,
-            mask.as_deref(),
-            runs_python(formats, keywords),
-        ),
+    match build_with_callbacks(|| options.build(&schema))? {
+        Ok(validator) => iter_on_error(py, &validator, instance, mask.as_deref(), holding),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
@@ -1883,6 +1886,7 @@ fn evaluate(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<PyEvaluation> {
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -1899,11 +1903,11 @@ fn evaluate(
         offline,
     )?;
     let schema = ser::to_value(schema)?;
-    let validator = match options.build(&schema) {
+    let validator = match build_with_callbacks(|| options.build(&schema))? {
         Ok(validator) => validator,
         Err(error) => return Err(into_py_err(py, error, mask.as_deref(), None)?),
     };
-    let evaluation = surface_pending_errors(instance, runs_python(formats, keywords), || {
+    let evaluation = surface_pending_errors(instance, holding, || {
         panic::catch_unwind(AssertUnwindSafe(|| {
             validator.evaluate(instance.as_borrowed())
         }))
@@ -1914,6 +1918,10 @@ fn evaluate(
 
 #[allow(clippy::needless_pass_by_value)]
 fn handle_format_checked_panic(err: Box<dyn Any + Send>) -> PyErr {
+    let err = match err.downcast::<PyErr>() {
+        Ok(error) => return *error,
+        Err(err) => err,
+    };
     LAST_FORMAT_ERROR.with(|last| {
         if let Some(err) = last.borrow_mut().take() {
             let _ = panic::take_hook();
@@ -2010,7 +2018,7 @@ impl JsonTextValidator {
             vocabularies,
             offline,
         )?;
-        match options.build(&schema) {
+        match build_with_callbacks(|| options.build(&schema))? {
             Ok(validator) => Ok(Self { validator, mask }),
             Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
         }
@@ -2258,6 +2266,7 @@ fn validator_at<'py>(
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
 ) -> PyResult<Bound<'py, Validator>> {
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         None,
         formats,
@@ -2273,11 +2282,11 @@ fn validator_at<'py>(
         vocabularies,
         offline,
     )?;
-    match options.build_at(uri, pointer) {
+    match build_with_callbacks(|| options.build_at(uri, pointer))? {
         Ok(validator) => Validator {
             validator,
             mask,
-            holding: runs_python(formats, keywords),
+            holding,
         }
         .into_draft_instance(py),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
@@ -2315,6 +2324,7 @@ fn validator_map_for(
     offline: Option<bool>,
 ) -> PyResult<ValidatorMap> {
     let schema = parse_schema_str(schema)?;
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         None,
         formats,
@@ -2330,11 +2340,11 @@ fn validator_map_for(
         vocabularies,
         offline,
     )?;
-    match options.build_map(&schema) {
+    match build_with_callbacks(|| options.build_map(&schema))? {
         Ok(inner) => Ok(ValidatorMap {
             inner,
             mask,
-            holding: runs_python(formats, keywords),
+            holding,
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
@@ -2513,6 +2523,7 @@ fn validator_for_impl(
     offline: Option<bool>,
 ) -> PyResult<Validator> {
     let schema = parse_schema_str(schema)?;
+    let holding = runs_python(formats, keywords, pattern_options);
     let options = make_options::<Pyo3>(
         draft,
         formats,
@@ -2528,11 +2539,11 @@ fn validator_for_impl(
         vocabularies,
         offline,
     )?;
-    match options.build(&schema) {
+    match build_with_callbacks(|| options.build(&schema))? {
         Ok(validator) => Ok(Validator {
             validator,
             mask,
-            holding: runs_python(formats, keywords),
+            holding,
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }

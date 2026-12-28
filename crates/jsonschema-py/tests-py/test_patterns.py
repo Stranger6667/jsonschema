@@ -1,3 +1,7 @@
+import json
+import re
+from types import SimpleNamespace
+
 import pytest
 
 import jsonschema_rs
@@ -14,6 +18,50 @@ def test_fancy_regex_backtrack_limit(limit, expected):
     )
 
     assert [error.message for error in validator.iter_errors("abc")] == expected
+
+
+@pytest.mark.parametrize(
+    ("schema", "instance", "expected"),
+    [
+        ({"pattern": "^x$"}, "x\n", True),
+        ({"pattern": r"(?P<letter>x)(?P=letter)"}, "yxx", True),
+        ({"patternProperties": {"^x$": False}}, {"x\n": 1}, False),
+        ({"patternProperties": {"^x$": True}, "additionalProperties": False}, {"x\n": 1}, True),
+        ({"patternProperties": {"^x$": True}, "unevaluatedProperties": False}, {"x\n": 1}, True),
+    ],
+)
+def test_python_patterns(schema, instance, expected):
+    validator = jsonschema_rs.validator_for(schema, pattern_options=re.compile)
+    assert validator.is_valid(instance) is expected
+    assert validator.evaluate(instance).valid is expected
+    assert (list(validator.iter_errors(instance)) == []) is expected
+    text = jsonschema_rs.JsonTextValidator(schema, pattern_options=re.compile)
+    assert text.is_valid(json.dumps(instance)) is expected
+
+
+def test_pattern_compiler_error():
+    with pytest.raises(re.error):
+        jsonschema_rs.validator_for({"pattern": "("}, pattern_options=re.compile)
+
+
+def test_pattern_search_must_be_callable():
+    with pytest.raises(TypeError, match="search must be callable"):
+        jsonschema_rs.validator_for({"pattern": "x"}, pattern_options=lambda _: SimpleNamespace(search=None))
+
+
+def test_pattern_search_error():
+    class Matcher:
+        def __init__(self, pattern):
+            pass
+
+        def search(self, text):
+            raise ValueError("search failed")
+
+    with pytest.raises(ValueError, match="search failed"):
+        jsonschema_rs.is_valid({"not": {"pattern": "^x$"}}, "x", pattern_options=Matcher)
+    schema = {"properties": {"x": {}}, "patternProperties": {"^x$": False}, "additionalProperties": False}
+    with pytest.raises(ValueError, match="search failed"):
+        jsonschema_rs.validator_for(schema, pattern_options=Matcher)
 
 
 def test_regex_engine_validation():

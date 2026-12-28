@@ -699,6 +699,19 @@ Both take `syntax`: `"ecma262"` (default) translates patterns for the engine, `"
 
 If you validate against schemas from untrusted sources, use `RegexOptions`: a crafted pattern cannot make it backtrack.
 
+Validators also accept a callable such as `re.compile`. It receives each distinct pattern
+unchanged and returns an object whose `search(text)` method returns `None` for a miss.
+The same matcher determines which names `additionalProperties` and `unevaluatedProperties`
+check. Python's `re` engine has no backtracking limit.
+
+```python
+import re
+import jsonschema_rs
+
+validator = jsonschema_rs.validator_for({"pattern": "^x$"}, pattern_options=re.compile)
+assert validator.is_valid("x\n")
+```
+
 ## Email Format Configuration
 
 `email_options` makes `{"format": "email"}` stricter or looser than the spec default:
