@@ -2844,6 +2844,59 @@ mod tests {
         );
     }
 
+    // `Closed` refers to schemas that another entry reaches only through `patternProperties`
+    #[test_case(
+        &json!({
+            "$defs": {
+                "Closed": {"$dynamicRef": "#", "unevaluatedProperties": {}},
+                "Tree": {"if": {"patternProperties": {"": {"$ref": "#", "unevaluatedItems": {}}}}}
+            },
+            "$ref": "#/$defs/Tree",
+            "patternProperties": {"": {"$ref": "#", "unevaluatedItems": false}}
+        }),
+        &json!({"child": []}),
+        &json!({"child": [1]}),
+        "/patternProperties//unevaluatedItems",
+        "Unevaluated items are not allowed ('1' was unexpected)";
+        "unevaluatedItems"
+    )]
+    #[test_case(
+        &json!({
+            "$defs": {
+                "Children": {"patternProperties": {"a": {"$ref": "#"}}},
+                "Closed": {"$ref": "#/$defs/Children/patternProperties/a", "unevaluatedProperties": {}}
+            },
+            "unevaluatedProperties": {
+                "$ref": "#/$defs/Children",
+                "unevaluatedProperties": {"type": "integer"}
+            }
+        }),
+        &json!({"child": {"b": 1}}),
+        &json!({"child": {"b": "x"}}),
+        "/unevaluatedProperties",
+        "Unevaluated properties are not allowed ('child' was unexpected)";
+        "reference to a pattern"
+    )]
+    fn test_validator_map_entry_sharing_references_under_patterns(
+        schema: &Value,
+        valid: &Value,
+        invalid: &Value,
+        schema_path: &str,
+        message: &str,
+    ) {
+        let map = crate::validator_map_for(schema).expect("Valid schema");
+        let validator = &map["#/$defs/Closed"];
+        assert!(validator.is_valid(valid));
+        assert!(validator.evaluate(valid).flag().valid);
+        assert!(!validator.is_valid(invalid));
+        assert!(!validator.evaluate(invalid).flag().valid);
+        let errors: Vec<_> = validator
+            .iter_errors(invalid)
+            .map(|error| (error.schema_path().to_string(), error.to_string()))
+            .collect();
+        assert_eq!(errors, [(schema_path.to_owned(), message.to_owned())]);
+    }
+
     #[test]
     fn test_validator_map_entry_with_recursive_reference_to_the_root() {
         let schema = json!({

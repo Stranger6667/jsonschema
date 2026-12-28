@@ -1158,13 +1158,11 @@ fn compile_pattern_properties<'a, F: Json>(
     let pat_ctx = ctx.new_at_location("patternProperties");
     let mut result = Patterns::default();
 
-    for (pattern, schema) in patterns {
+    for pattern in patterns.keys() {
         let schema_ctx = pat_ctx.new_at_location(pattern.as_str());
         let Ok(()) = result.push(&schema_ctx, pattern) else {
             return Err(invalid_regex(&schema_ctx, pattern));
         };
-        compiler::compile(&schema_ctx, schema_ctx.as_resource_ref(schema))
-            .map_err(ValidationError::to_owned)?;
     }
 
     Ok(result)
@@ -2546,6 +2544,25 @@ mod tests {
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
         assert_eq!(without_resource.is_valid(instance), expected);
+    }
+
+    // The root refers into a pattern of `Tree`, which refers back to the root
+    #[test]
+    fn reference_to_a_pattern_of_a_recursive_schema() {
+        let schema = json!({
+            "$defs": {"Tree": {"patternProperties": {"a": {
+                "$dynamicRef": "#",
+                "$ref": "#/$defs/Tree",
+                "unevaluatedProperties": {"type": "integer"}
+            }}}},
+            "$ref": "#/$defs/Tree/patternProperties/a"
+        });
+        tests_util::is_valid(&schema, &json!({"a": {"b": 1}, "b": 1}));
+        tests_util::assert_schema_location(
+            &schema,
+            &json!({"b": "x"}),
+            "/$defs/Tree/patternProperties/a/unevaluatedProperties",
+        );
     }
 
     fn sharing_targets(applicator: &str, reference: &str) -> Value {
