@@ -77,11 +77,23 @@ impl RegexEngine for regex::Regex {
     }
 }
 
+pub(crate) type PatternCompiler = dyn Fn(&str) -> Option<CustomMatcher> + Send + Sync;
+
+#[derive(Clone)]
+pub(crate) struct CustomMatcher(pub(crate) Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl std::fmt::Debug for CustomMatcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustomMatcher")
+    }
+}
+
 /// A compiled `pattern`: characters counted for `^X{m,n}$` over one class, the engine otherwise.
 #[derive(Debug, Clone)]
 pub(crate) enum Compiled<R> {
     RepeatedClass(RepeatedClass),
     Engine(R),
+    Custom(CustomMatcher),
 }
 
 impl<R: RegexEngine> RegexEngine for Compiled<R> {
@@ -92,12 +104,13 @@ impl<R: RegexEngine> RegexEngine for Compiled<R> {
         match self {
             Self::RepeatedClass(class) => Ok(class.is_match(text)),
             Self::Engine(regex) => regex.is_match(text),
+            Self::Custom(matcher) => Ok((matcher.0)(text)),
         }
     }
 
     fn pattern(&self) -> Option<&str> {
         match self {
-            Self::RepeatedClass(_) => None,
+            Self::RepeatedClass(_) | Self::Custom(_) => None,
             Self::Engine(regex) => regex.pattern(),
         }
     }
@@ -381,8 +394,17 @@ pub(crate) fn analyze_pattern(pattern: &str) -> Option<PatternOptimization> {
 
 #[cfg(test)]
 mod tests {
-    use super::{analyze_pattern, LiteralMatcher, PatternOptimization, RegexEngine};
+    use super::{
+        analyze_pattern, Compiled, CustomMatcher, LiteralMatcher, PatternOptimization, RegexEngine,
+    };
     use test_case::test_case;
+
+    #[test]
+    fn custom_matcher_has_no_engine_pattern() {
+        let matcher = CustomMatcher(std::sync::Arc::new(str::is_empty));
+        assert_eq!(format!("{matcher:?}"), "CustomMatcher");
+        assert_eq!(Compiled::<regex::Regex>::Custom(matcher).pattern(), None);
+    }
 
     #[test_case("x-", "x-foo", true; "prefix present")]
     #[test_case("x-", "x-", true; "prefix only")]

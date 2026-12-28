@@ -12,7 +12,7 @@ use crate::{
     },
     meta::{validator_for_draft, validator_for_with_retriever, MetaValidator},
     paths::Location,
-    regex::{Compiled, LazyRegex, SequenceMatcher},
+    regex::{Compiled, CustomMatcher, LazyRegex, PatternCompiler, SequenceMatcher},
     retriever::DefaultRetriever,
     Json, Keyword, SerdeJson, ValidationError, Validator,
 };
@@ -43,6 +43,7 @@ pub struct ValidationOptions<'i, R = Arc<dyn Retrieve>, F: Json = SerdeJson> {
     keywords: AHashMap<String, Arc<dyn KeywordFactory<F>>>,
     vocabularies: AHashSet<String>,
     pattern_options: PatternEngineOptions,
+    pub(crate) pattern_compiler: Option<Arc<PatternCompiler>>,
     pattern_cache: Option<PatternCache>,
     email_options: Option<EmailAddressOptions>,
     representation: PhantomData<F>,
@@ -67,6 +68,7 @@ impl<R: Clone, F: Json> Clone for ValidationOptions<'_, R, F> {
             keywords: self.keywords.clone(),
             vocabularies: self.vocabularies.clone(),
             pattern_options: self.pattern_options,
+            pattern_compiler: self.pattern_compiler.clone(),
             pattern_cache: self.pattern_cache.clone(),
             email_options: self.email_options,
             representation: PhantomData,
@@ -90,6 +92,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn Retrieve>, F> {
             keywords: AHashMap::default(),
             vocabularies: AHashSet::default(),
             pattern_options: PatternEngineOptions::default(),
+            pattern_compiler: None,
             pattern_cache: None,
             email_options: None,
             representation: PhantomData,
@@ -114,6 +117,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn referencing::AsyncRetrie
             keywords: AHashMap::default(),
             vocabularies: AHashSet::default(),
             pattern_options: PatternEngineOptions::default(),
+            pattern_compiler: None,
             pattern_cache: None,
             email_options: None,
             representation: PhantomData,
@@ -870,6 +874,36 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     #[allow(clippy::needless_pass_by_value)]
     pub fn with_pattern_options<E>(mut self, options: PatternOptions<E>) -> Self {
         self.pattern_options = options.inner;
+        self.pattern_compiler = None;
+        self
+    }
+
+    /// Compile each distinct `pattern` or `patternProperties` key once per build.
+    ///
+    /// `compile` receives the original pattern and returns a predicate, or `None` for an invalid
+    /// pattern. This replaces [`with_pattern_options`](Self::with_pattern_options). Custom matchers
+    /// bypass the shared [`PatternCache`] and leave `format: regex` at its default.
+    ///
+    /// ```rust
+    /// let validator = jsonschema::options()
+    ///     .with_pattern_compiler(|pattern| {
+    ///         let re = regex::Regex::new(pattern).ok()?;
+    ///         Some(move |text: &str| re.is_match(text))
+    ///     })
+    ///     .build(&serde_json::json!({"pattern": r"^\d+$"}))
+    ///     .unwrap();
+    /// assert!(validator.is_valid(&serde_json::json!("٣")));
+    /// ```
+    #[must_use]
+    pub fn with_pattern_compiler<C, M>(mut self, compile: C) -> Self
+    where
+        C: Fn(&str) -> Option<M> + Send + Sync + 'static,
+        M: Fn(&str) -> bool + Send + Sync + 'static,
+    {
+        self.pattern_options = PatternEngineOptions::default();
+        self.pattern_compiler = Some(Arc::new(move |pattern| {
+            compile(pattern).map(|matcher| CustomMatcher(Arc::new(matcher)))
+        }));
         self
     }
 
