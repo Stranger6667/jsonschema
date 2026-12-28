@@ -74,9 +74,29 @@ fn module(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
     }
 }
 
-fn validation_error_type(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
-    let exception_class = module(py)?.getattr(intern!(py, "ValidationError"))?;
-    Ok(exception_class.cast_into::<PyType>()?)
+/// `ValidationError` and its `__new__`, looked up once for all the errors one call raises. Not kept
+/// across calls: reloading the module replaces the class.
+struct ErrorClass<'py> {
+    ty: Bound<'py, PyType>,
+    new: Bound<'py, PyAny>,
+}
+
+impl<'py> ErrorClass<'py> {
+    fn get(py: Python<'py>) -> PyResult<Self> {
+        let ty = module(py)?
+            .getattr(intern!(py, "ValidationError"))?
+            .cast_into::<PyType>()?;
+        let new = ty.getattr(intern!(py, "__new__"))?;
+        Ok(ErrorClass { ty, new })
+    }
+
+    /// The class in `slot`, looked up on first use.
+    fn cached<'s>(py: Python<'py>, slot: &'s mut Option<Self>) -> PyResult<&'s Self> {
+        if slot.is_none() {
+            *slot = Some(Self::get(py)?);
+        }
+        Ok(slot.as_ref().expect("Set above"))
+    }
 }
 
 fn referencing_error_type(py: Python<'_>) -> PyResult<Bound<'_, PyType>> {
@@ -300,14 +320,14 @@ struct ValidationErrorArgs {
 
 fn create_validation_error_object(
     py: Python<'_>,
+    class: &ErrorClass<'_>,
     args: ValidationErrorArgs,
 ) -> PyResult<Py<PyAny>> {
-    let ty = validation_error_type(py)?;
     let kind_obj = args.kind.into_pyobject(py)?.unbind();
     let verbose_message = PyString::new(py, &args.verbose_message);
     // Sets what `ValidationError.__init__` sets. Running that Python code for every error would let the
     // garbage collector start many times while the errors are being built.
-    let obj = ty.call_method1(intern!(py, "__new__"), (&ty, &verbose_message))?;
+    let obj = class.new.call1((&class.ty, &verbose_message))?;
     obj.setattr(
         intern!(py, "message"),
         &args.verbose_message[..args.message_len],
@@ -329,8 +349,12 @@ fn create_validation_error_object(
     Ok(obj.into())
 }
 
-fn validation_error_pyerr(py: Python<'_>, args: ValidationErrorArgs) -> PyResult<PyErr> {
-    let obj = create_validation_error_object(py, args)?;
+fn validation_error_pyerr(
+    py: Python<'_>,
+    class: &ErrorClass<'_>,
+    args: ValidationErrorArgs,
+) -> PyResult<PyErr> {
+    let obj = create_validation_error_object(py, class, args)?;
     Ok(PyErr::from_value(obj.into_bound(py)))
 }
 
@@ -513,6 +537,7 @@ impl ValidationErrorKind {
                     error: {
                         create_validation_error_object(
                             py,
+                            &ErrorClass::get(py)?,
                             // The nested error reports the property name at the object's location.
                             into_validation_error_args(py, *error, mask, None, None)?,
                         )?
@@ -717,6 +742,7 @@ fn convert_validation_context(
         if outer_list.is_null() {
             return Err(PyErr::fetch(py));
         }
+        let mut class = None;
 
         for (outer_idx, errors) in context.into_iter().enumerate() {
             let inner_len = errors.len() as pyo3::ffi::Py_ssize_t;
@@ -736,7 +762,9 @@ fn convert_validation_context(
                     }
                 };
 
-                let error_obj = match create_validation_error_object(py, args) {
+                let error_obj = match ErrorClass::cached(py, &mut class)
+                    .and_then(|class| create_validation_error_object(py, class, args))
+                {
                     Ok(obj) => obj,
                     Err(e) => {
                         Py_DECREF(inner_list);
@@ -778,7 +806,13 @@ impl ValidationErrorIter {
 }
 
 fn location_to_list(py: Python<'_>, location: &Location) -> PyResult<Py<PyList>> {
-    let list = unsafe { PyList_New(location.segments().count() as pyo3::ffi::Py_ssize_t) };
+    // Each segment follows one `/`, and an escaped segment holds none.
+    let len = location
+        .as_str()
+        .bytes()
+        .filter(|&byte| byte == b'/')
+        .count();
+    let list = unsafe { PyList_New(len as pyo3::ffi::Py_ssize_t) };
     for (index, segment) in location.segments().enumerate() {
         let object = match segment {
             LocationSegment::Property(property) => PyString::new(py, &property).into_any(),
@@ -975,7 +1009,8 @@ pub(crate) fn into_py_err(
     mask: Option<&str>,
     root: Option<InstanceRoot<'_, '_>>,
 ) -> PyResult<PyErr> {
-    validation_error_pyerr(py, into_validation_error_args(py, error, mask, root, None)?)
+    let args = into_validation_error_args(py, error, mask, root, None)?;
+    validation_error_pyerr(py, &ErrorClass::get(py)?, args)
 }
 
 /// Convert every error of one `iter_errors` call.
@@ -986,10 +1021,11 @@ fn collect_errors<'i>(
     root: InstanceRoot<'_, '_>,
 ) -> PyResult<ValidationErrorIter> {
     let mut lists = PathLists::new();
+    let mut class = None;
     let errors = errors
         .map(|error| {
             let args = into_validation_error_args(py, error, mask, Some(root), Some(&mut lists))?;
-            validation_error_pyerr(py, args)
+            validation_error_pyerr(py, ErrorClass::cached(py, &mut class)?, args)
         })
         .collect::<PyResult<Vec<_>>>()?;
     Ok(ValidationErrorIter {
