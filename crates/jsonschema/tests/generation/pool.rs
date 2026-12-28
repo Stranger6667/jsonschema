@@ -92,7 +92,7 @@ pub(crate) fn arbitrary_instance(tc: &TestCase) -> Value {
 pub(crate) fn draw_keys(tc: &TestCase) -> Vec<&'static str> {
     let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let mut keys: Vec<&'static str> = (0..count)
-        .map(|_| tc.draw(gs::sampled_from(vec!["a", "b", "c", "ab"])))
+        .map(|_| tc.draw(gs::sampled_from(vec!["a", "b", "c", "ab", ""])))
         .collect();
     keys.sort_unstable();
     keys.dedup();
