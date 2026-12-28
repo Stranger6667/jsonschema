@@ -15,6 +15,7 @@
 
 ### Fixed
 
+- `validate!` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.

@@ -6,7 +6,8 @@ expression: errors_body(schema)
 match instance {
             __Value::Object(obj) => {
                 let mut __unexpected: Vec<String> = Vec::new();
-                for (key, value) in obj.iter() {
+                let mut __entries = obj.iter();
+                while let Some((key, value)) = __entries.next() {
                     let key_str = key.as_str();
                     let mut covered = false;
                     if key.as_str().starts_with("x") {
@@ -33,13 +34,24 @@ match instance {
                     }
                     if !covered {
                         if __errors.first_only() {
+                            let mut __unexpected = vec![key.clone()];
+                            for (key, _) in __entries {
+                                let key_str = key.as_str();
+                                match key_str {
+                                    _ => {
+                                        if !(false || key.as_str().starts_with("x")) {
+                                            __unexpected.push(key.clone());
+                                        }
+                                    }
+                                }
+                            }
                             return __errors
                                 .push(
                                     __err::additional_properties(
                                         "/additionalProperties",
                                         __path.into(),
                                         instance,
-                                        vec![key.clone()],
+                                        __unexpected,
                                     ),
                                 );
                         }

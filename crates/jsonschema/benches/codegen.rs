@@ -251,7 +251,7 @@ mod bench {
         let properties = json!({"active": {}, "age": {}, "city": {}, "country": {}, "email": {}, "id": {}, "name": {}, "phone": {}});
         let closed = json!({"properties": properties, "additionalProperties": false});
         let with_patterns = json!({"properties": properties, "patternProperties": {"^x-": {}}, "additionalProperties": false});
-        let instance = json!({"active": true, "age": 42, "city": "Prague", "country": "CZ", "emial": "user@example.com", "id": 1, "name": "User", "phone": "123"});
+        let instance = json!({"active": true, "age": 42, "city": "Prague", "country": "CZ", "eMail": "user@example.com", "id": 1, "name": "User", "phone": "123"});
         let cases: [(&str, &Value, Validate); 2] = [
             ("Closed object", &closed, ClosedObjectValidator::validate),
             (
