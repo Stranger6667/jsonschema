@@ -215,6 +215,13 @@ impl<'a> RegistryBuilder<'a> {
     /// share an `$id`, or one may have the URI of the other as its `$id`, unless a reference in
     /// another document names that URI.
     pub fn prepare(self) -> Result<Registry<'a>, Error> {
+        self.prepare_with_deferred_references(false)
+    }
+
+    /// Leave missing external documents for the validator to handle, while still indexing
+    /// references into documents the registry holds.
+    #[doc(hidden)]
+    pub fn prepare_with_deferred_references(self, defer: bool) -> Result<Registry<'a>, Error> {
         let mut known_resources = KnownResources::default();
         let mut documents = ResourceStore::default();
         let mut resolution_cache = UriCache::new(self.shared_ids());
@@ -222,7 +229,7 @@ impl<'a> RegistryBuilder<'a> {
             self.pending,
             self.references,
             self.baseline,
-            &*self.retriever,
+            (!defer).then_some(&*self.retriever),
             &mut documents,
             &mut known_resources,
             &mut resolution_cache,
