@@ -361,7 +361,7 @@ impl<'a> Registry<'a> {
                 uri::from_str(uri.trim_end_matches('#')).expect("meta-schema URI must be valid");
             let key = Arc::new(parsed);
             let draft = Draft::default().detect(schema);
-            known_resources.insert((*key).clone());
+            known_resources.insert(Arc::clone(&key));
             documents.insert(key, Arc::new(StoredResource::borrowed(schema, draft)));
         }
 
