@@ -3,6 +3,8 @@ import sys
 
 import pytest
 from conftest import requires_digit_limit
+from hypothesis import HealthCheck, given, settings
+from hypothesis import strategies as st
 
 import jsonschema_rs
 from jsonschema_rs import JsonTextValidator, ValidationError
@@ -12,6 +14,65 @@ SCHEMA = {
     "properties": {"age": {"type": "integer", "minimum": 0}, "tags": {"type": "array", "uniqueItems": True}},
     "required": ["age"],
 }
+
+
+NAMES = st.sampled_from(["a", "b", "", "\u00e9", "\U0001f600", "\0", "a\0", "a/b", "~"])
+NAME_LISTS = st.lists(NAMES, max_size=3, unique=True)
+SCALARS = st.none() | st.booleans() | st.integers(-3, 3) | st.sampled_from([0.5, 1.0, -0.0]) | NAMES
+INSTANCES = st.recursive(
+    SCALARS,
+    lambda children: st.dictionaries(NAMES, children, max_size=3) | st.lists(children, max_size=3),
+    max_leaves=10,
+)
+
+
+def keyword(names, values):
+    return st.dictionaries(st.sampled_from(names), values, min_size=1, max_size=1)
+
+
+LEAF_SCHEMAS = st.one_of(
+    st.booleans(),
+    keyword(["type"], st.sampled_from(["null", "boolean", "integer", "number", "string", "array", "object"])),
+    keyword(["const"], INSTANCES),
+    keyword(["enum"], st.lists(INSTANCES, min_size=1, max_size=3)),
+    keyword(["required"], NAME_LISTS),
+    keyword(["dependentRequired"], st.dictionaries(NAMES, NAME_LISTS, max_size=2)),
+    keyword(["minProperties", "maxProperties", "minItems", "maxItems", "minLength", "maxLength"], st.integers(0, 3)),
+    keyword(["minimum", "maximum"], st.integers(0, 3)),
+    keyword(["uniqueItems"], st.just(True)),
+)
+
+
+def nested_schemas(children):
+    properties = st.dictionaries(NAMES, children, max_size=3)
+    return st.one_of(
+        st.fixed_dictionaries({"properties": properties, "required": NAME_LISTS, "additionalProperties": children}),
+        st.fixed_dictionaries({"properties": properties, "unevaluatedProperties": children}),
+        keyword(["dependentSchemas"], properties),
+        keyword(["patternProperties"], keyword(["^$", "^a", "b$"], children)),
+        keyword(["items", "contains", "propertyNames", "not"], children),
+        keyword(["allOf", "anyOf", "oneOf"], st.lists(children, min_size=1, max_size=3)),
+    )
+
+
+SCHEMAS = st.recursive(LEAF_SCHEMAS, nested_schemas, max_leaves=8)
+
+
+def results(validator, instance):
+    errors = [
+        (error.message, error.instance, error.instance_path, error.schema_path, error.kind.name)
+        for error in validator.iter_errors(instance)
+    ]
+    return validator.is_valid(instance), errors, validator.evaluate(instance).list()
+
+
+def unordered(outcome):
+    is_valid, errors, evaluation = outcome
+    details = [
+        {key: sorted(value, key=repr) if isinstance(value, list) else value for key, value in detail.items()}
+        for detail in evaluation["details"]
+    ]
+    return is_valid, sorted(errors, key=repr), evaluation["valid"], sorted(details, key=repr)
 
 
 @pytest.mark.parametrize("text", ['{"age": 5}', b'{"age": 5}'])
@@ -34,18 +95,16 @@ def test_accepts_str_and_bytes(text):
 )
 def test_verdicts_and_errors_match_validator(text):
     expected = jsonschema_rs.validator_for(SCHEMA)
-    validator = JsonTextValidator(SCHEMA)
-    instance = json.loads(text)
-    assert validator.is_valid(text) is expected.is_valid(instance)
-    errors = [
-        (error.message, error.instance, error.instance_path, error.schema_path, error.kind.name)
-        for error in validator.iter_errors(text)
-    ]
-    assert errors == [
-        (error.message, error.instance, error.instance_path, error.schema_path, error.kind.name)
-        for error in expected.iter_errors(instance)
-    ]
-    assert validator.evaluate(text).list() == expected.evaluate(instance).list()
+    assert results(JsonTextValidator(SCHEMA), text) == results(expected, json.loads(text))
+
+
+@given(schema=SCHEMAS, instance=st.dictionaries(NAMES, INSTANCES, max_size=3) | INSTANCES)
+@settings(max_examples=3000, deadline=None, suppress_health_check=[HealthCheck.too_slow])
+def test_generated_schemas_match_validator(schema, instance):
+    text = json.dumps(instance)
+    expected = jsonschema_rs.validator_for(schema)
+    # Each representation picks its own order for visiting `properties`.
+    assert unordered(results(JsonTextValidator(schema), text)) == unordered(results(expected, json.loads(text)))
 
 
 def test_validate_raises_the_first_error():
