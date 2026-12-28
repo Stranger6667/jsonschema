@@ -593,7 +593,7 @@ const VALID_HOSTNAME_CHARS: [bool; 256] = {
 
 #[inline]
 fn is_punycode_label(label: &[u8]) -> bool {
-    label.len() >= 4 && label[0] == b'x' && label[1] == b'n' && label[2] == b'-' && label[3] == b'-'
+    label.len() >= 4 && label[..4].eq_ignore_ascii_case(b"xn--")
 }
 
 #[inline]
@@ -764,6 +764,10 @@ fn is_idna_pvalid_category(category: GeneralCategory) -> bool {
 }
 
 fn validate_unicode_label(label: &str) -> bool {
+    // https://www.rfc-editor.org/rfc/rfc5891#section-4.2.3.1
+    if label.chars().skip(2).take(2).eq(['-', '-']) {
+        return false;
+    }
     let mut chars = label.chars().peekable();
     if let Some(&first) = chars.peek() {
         let category = get_general_category(first);
@@ -2401,7 +2405,8 @@ mod tests {
     #[test_case("xn--hello-zed" ; "punycode beginning with nonspacing mark")]
     #[test_case("xn--hello-txk" ; "punycode beginning with spacing combining mark")]
     #[test_case("xn--hello-6bf" ; "punycode beginning with enclosing mark")]
-    #[test_case("XN--aa---o47jg78q" ; "uppercase punycode prefix rejected")]
+    #[test_case("xn--aa---o47jg78q" ; "hyphens in 3rd and 4th position of decoded label")]
+    #[test_case("XN--aa---o47jg78q" ; "hyphens in 3rd and 4th position of decoded label with uppercase prefix")]
     #[test_case("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.com" ; "too long")]
     fn test_invalid_hostnames(input: &str) {
         assert!(!is_valid_hostname(input));
@@ -2416,7 +2421,13 @@ mod tests {
     #[test_matrix(
         [Draft::Draft7, Draft::Draft201909, Draft::Draft202012],
         "hostname",
-        ["XN--9krT00a", "ex--ample.com"],
+        "XN--9krT00a",
+        true
+    )]
+    #[test_matrix(
+        [Draft::Draft7, Draft::Draft201909, Draft::Draft202012],
+        "hostname",
+        "ex--ample.com",
         false
     )]
     #[test_case(
