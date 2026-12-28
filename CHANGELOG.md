@@ -24,6 +24,7 @@
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
+- Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
 - **CLI**: `--output` of `bundle`, `dereference` and `canonicalize` replacing a symbolic link, device or pipe with a regular file instead of writing to it.
 
