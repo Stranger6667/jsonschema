@@ -10,6 +10,10 @@
 - Building a validator about 5-8% faster for small schemas, as every internal hash map is 24 bytes smaller and cheaper to create.
 - Building a `Registry` of many documents about 8% faster, with one allocation fewer for each document and each reference to another document.
 
+### Fixed
+
+- Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added
