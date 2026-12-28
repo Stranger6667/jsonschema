@@ -335,7 +335,18 @@ fn compile_reference_validator<'a, F: Json>(
             extract_ref_target_base(ctx, alias)
         }) {
             Ok(target) => target,
-            Err(error) => return Some(Err(ValidationError::from(error))),
+            Err(error) => {
+                if let (referencing::Error::Unretrievable { uri, .. }, Some(missing)) =
+                    (&error, ctx.config().missing_reference())
+                {
+                    return Some(Ok(Box::new(super::custom::CustomKeyword::new(
+                        missing(uri.clone()),
+                        ctx.location().join(keyword),
+                        keyword.to_owned(),
+                    ))));
+                }
+                return Some(Err(ValidationError::from(error)));
+            }
         };
 
     let ref_location = ctx.keyword_location(if dynamic {

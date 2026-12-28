@@ -181,6 +181,23 @@ pub(crate) fn keyword<'a, F: Json>(
     get_for_draft(ctx, parent, keyword).map(|_| value)
 }
 
+/// A missing target contributes no evaluated members. The reference validator reports
+/// the error when the branch runs.
+pub(crate) fn target<'a, F: Json>(
+    ctx: &compiler::Context<'a, F>,
+    result: Result<referencing::Resolved<'a>, referencing::Error>,
+) -> Result<Option<referencing::Resolved<'a>>, ValidationError<'static>> {
+    match result {
+        Ok(target) => Ok(Some(target)),
+        Err(referencing::Error::Unretrievable { .. })
+            if ctx.config().missing_reference().is_some() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(ValidationError::from(error)),
+    }
+}
+
 /// The reference keyword `keyword` of `parent` alone, which validates its target.
 pub(crate) fn reference<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,

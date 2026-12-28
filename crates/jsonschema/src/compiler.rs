@@ -15,7 +15,9 @@ use crate::{
     },
     memo::{Incoming, LocationBelowNode, Recording, RecordingMark},
     node::{PendingSchemaNode, SchemaNode},
-    options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
+    options::{
+        MissingReference, PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions,
+    },
     paths::{KeywordLocation, Location, LocationSegment},
     regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
     types::{JsonType, JsonTypeSet},
@@ -86,6 +88,7 @@ pub(crate) trait CompilationOptions<F: Json> {
         &self,
         content_encoding: &str,
     ) -> Option<ContentEncodingConverterType>;
+    fn missing_reference(&self) -> Option<MissingReference<F>>;
     fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>>;
     fn get_format(&self, format: &str) -> Option<(&String, &CustomFormat)>;
     fn pattern_options(&self) -> PatternEngineOptions;
@@ -119,6 +122,10 @@ impl<R, F: Json> CompilationOptions<F> for ValidationOptions<'_, R, F> {
         content_encoding: &str,
     ) -> Option<ContentEncodingConverterType> {
         ValidationOptions::get_content_encoding_convert(self, content_encoding)
+    }
+
+    fn missing_reference(&self) -> Option<MissingReference<F>> {
+        self.missing_reference
     }
 
     fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>> {
@@ -1927,7 +1934,7 @@ pub(crate) fn build_validator<F: Json>(
         .draft(draft)
         .retrieve_known_draft_meta_schemas(config.draft.is_none())
         .skip_ignored_conditionals()
-        .prepare()?;
+        .prepare_with_deferred_references(config.missing_reference.is_some())?;
     build_validator_with_registry(config, schema, scan, draft, check, &base_uri, &registry)
 }
 

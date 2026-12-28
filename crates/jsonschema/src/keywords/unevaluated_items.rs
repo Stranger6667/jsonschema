@@ -514,7 +514,9 @@ fn compile_ref<'a, F: Json>(
         return Ok(None);
     };
 
-    let resolved = ctx.lookup(reference).map_err(ValidationError::from)?;
+    let Some(resolved) = unevaluated::target(ctx, ctx.lookup(reference))? else {
+        return Ok(None);
+    };
 
     let target = ref_::locate_reference_target(ctx, "$ref", reference, &resolved)
         .map_err(ValidationError::from)?;
@@ -548,9 +550,9 @@ fn compile_dynamic_ref<'a, F: Json>(
         return Ok(None);
     };
 
-    let resolved = ctx
-        .lookup_dynamic_ref(reference)
-        .map_err(ValidationError::from)?;
+    let Some(resolved) = unevaluated::target(ctx, ctx.lookup_dynamic_ref(reference))? else {
+        return Ok(None);
+    };
 
     let target = ref_::locate_reference_target(ctx, "$dynamicRef", reference, &resolved)
         .map_err(ValidationError::from)?;
