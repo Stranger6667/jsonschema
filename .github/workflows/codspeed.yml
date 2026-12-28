@@ -29,12 +29,7 @@ jobs:
           - name: jsonschema
             package: jsonschema
             features: "--features macros"
-            benches: "--bench jsonschema --bench keywords --bench errors --bench location --bench metaschema --bench unevaluated_items --bench unevaluated_properties --bench equality"
-          - name: codegen
-            package: jsonschema
-            features: "--features macros"
-            benches: "--bench codegen"
-            cache: jsonschema
+            benches: "--bench jsonschema --bench keywords --bench errors --bench location --bench metaschema --bench unevaluated_items --bench unevaluated_properties --bench equality --bench codegen"
           - name: canonicalize
             package: jsonschema
             # Both bindings canonicalize with arbitrary precision and the compile-time metaschema
