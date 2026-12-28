@@ -100,7 +100,7 @@ pub struct ValidationContext {
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
-const _: () = assert!(std::mem::size_of::<ValidationContext>() == 176);
+const _: () = assert!(std::mem::size_of::<ValidationContext>() == 152);
 
 /// A visit to a `$ref` target, from [`ValidationContext::start_ref_visit`] to
 /// [`ValidationContext::cache_result`].
