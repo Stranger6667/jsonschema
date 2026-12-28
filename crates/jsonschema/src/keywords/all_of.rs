@@ -153,7 +153,7 @@ fn entry<'n, F: Json>(
         .position(|(merged, _)| merged.as_str() == name)
         .unwrap_or_else(|| {
             names.push((
-                PropertyName::new(name.to_owned()),
+                PropertyName::new(name),
                 Merged {
                     nodes: Vec::new(),
                     required: 0,

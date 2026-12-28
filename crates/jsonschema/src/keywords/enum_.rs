@@ -191,7 +191,7 @@ impl<N: Nullability> SmallStringEnumValidator<N> {
             items: items
                 .iter()
                 .filter_map(Value::as_str)
-                .map(|item| PropertyName::new(item.to_owned()))
+                .map(PropertyName::new)
                 .collect(),
             location,
             nullability: PhantomData,

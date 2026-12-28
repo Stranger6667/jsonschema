@@ -11,6 +11,7 @@
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a `Registry` of many documents about 17% faster.
 - Validating JSON text up to 18x faster on objects checked against `required` with more than 16 names.
+- `evaluate` up to 10% faster, with up to 59% fewer allocations, for schemas with `properties`.
 
 ### Changed
 
