@@ -1,9 +1,10 @@
 #![cfg(feature = "json-text")]
 use jsonschema::{
+    error::ValidationErrorKind,
     json::{JsonText, JsonTextNode, Node, Object},
     Keyword, ValidationError,
 };
-use serde_json::{json, Number};
+use serde_json::{json, Number, Value};
 use test_case::test_case;
 
 struct EvenLength;
@@ -64,4 +65,33 @@ fn number_formats_read_json_text(text: &str, valid: bool) {
     let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
     assert_eq!(validator.is_valid(document.root()), valid);
     assert_eq!(validator.validate(document.root()).is_ok(), valid);
+}
+
+fn assert_held_instances(error: &ValidationError<'_>, root: &Value) {
+    let expected = root.pointer(error.instance_path().as_str());
+    assert_eq!(Some(error.instance().as_ref()), expected);
+    if let ValidationErrorKind::AnyOf { context } = error.kind() {
+        for held in context.iter().flatten() {
+            assert_held_instances(held, root);
+        }
+    }
+}
+
+#[test_case(r#"[[["text", 1], {"a": ["text"]}], "text"]"#; "nested")]
+#[test_case(r#"[{"a": [["text"]], "b": 1}]"#; "members")]
+fn held_errors_report_their_instances(text: &str) {
+    let validator = jsonschema::options_for::<JsonText>()
+        .build(&json!({"anyOf": [
+            {"type": "null"},
+            {"type": ["array", "object"], "items": {"$ref": "#"}, "additionalProperties": {"$ref": "#"}}
+        ]}))
+        .expect("valid schema");
+    let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
+    let root: Value = serde_json::from_str(text).expect("valid JSON");
+    let errors: Vec<_> = validator.iter_errors(document.root()).collect();
+    assert_eq!(errors.len(), 1);
+    for error in errors {
+        assert_held_instances(&error, &root);
+        assert_held_instances(&error.to_owned(), &root);
+    }
 }
