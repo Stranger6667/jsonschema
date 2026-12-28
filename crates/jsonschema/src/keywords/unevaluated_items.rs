@@ -254,7 +254,7 @@ impl<F: Json> ItemsValidators<F> {
                 if indexes.is_complete() {
                     return;
                 }
-                if validator.is_valid(instance, ctx) {
+                if validator.is_valid_while_marking(instance, ctx) {
                     item_validators.mark_evaluated_indexes(
                         instance,
                         indexes,
@@ -271,7 +271,7 @@ impl<F: Json> ItemsValidators<F> {
                 if indexes.is_complete() {
                     return;
                 }
-                if validator.is_valid(instance, ctx) {
+                if validator.is_valid_while_marking(instance, ctx) {
                     item_validators.mark_evaluated_indexes(
                         instance,
                         indexes,
@@ -291,7 +291,7 @@ impl<F: Json> ItemsValidators<F> {
             let mut match_count = 0;
             let mut matched_validators = None;
             for (node, validators) in one_of {
-                if node.is_valid(instance, ctx) {
+                if node.is_valid_while_marking(instance, ctx) {
                     match_count += 1;
                     if match_count > 1 {
                         break; // More than one match, don't mark any indexes
@@ -340,7 +340,7 @@ impl<F: Json> ConditionalValidators<F> {
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
-        let branch = if self.condition.is_valid(instance, ctx) {
+        let branch = if self.condition.is_valid_while_marking(instance, ctx) {
             if let Some(if_) = &self.if_ {
                 if_.mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
             }
@@ -971,7 +971,7 @@ mod tests {
     use crate::{error::ValidationErrorKind, tests_util};
     use referencing::{Draft, Retrieve, Uri};
     use serde_json::{json, Map, Value};
-    use test_case::test_case;
+    use test_case::{test_case, test_matrix};
 
     // A non-schema `items` is ignored, as is any `additionalItems` beside it, so neither
     // evaluates a single element. Only a registry resource can carry such a value, since
@@ -1846,5 +1846,73 @@ mod tests {
     )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
+    }
+
+    fn nested_in_every_applicator(level: usize, inner: &Value) -> Value {
+        match level % 4 {
+            0 => json!({"allOf": [inner], "unevaluatedItems": false}),
+            1 => json!({"anyOf": [inner], "unevaluatedItems": false}),
+            2 => json!({"oneOf": [inner], "unevaluatedItems": false}),
+            _ => json!({"if": inner, "else": false, "unevaluatedItems": false}),
+        }
+    }
+
+    fn nested_in_all_of(_: usize, inner: &Value) -> Value {
+        json!({"allOf": [{"allOf": [inner]}], "unevaluatedItems": false})
+    }
+
+    fn nested_in_lone_condition(_: usize, inner: &Value) -> Value {
+        json!({"if": inner, "unevaluatedItems": false})
+    }
+
+    // Every keyword validates the subschema below it and also checks what that one evaluates, so
+    // validating it each time never finishes
+    #[test_matrix(
+        [nested_in_every_applicator, nested_in_all_of, nested_in_lone_condition],
+        [(json!([1]), true), (json!(["x"]), false), (json!([1, 1]), false)]
+    )]
+    fn nested(level: fn(usize, &Value) -> Value, (instance, expected): (Value, bool)) {
+        let schema = (0..45).fold(
+            json!({"prefixItems": [{"type": "integer"}]}),
+            |inner, depth| level(depth, &inner),
+        );
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    // The `if` comes back to `a` on the same array. Alone it rejects nothing, but `unevaluatedItems`
+    // follows it, so what `a` evaluates depends on where validation entered the cycle.
+    #[test]
+    fn cycle_through_a_lone_condition() {
+        let nested = (0..5).fold(
+            json!({}),
+            |inner, _| json!({"allOf": [inner], "unevaluatedProperties": {}}),
+        );
+        let schema = json!({
+            "$defs": {
+                "a": {
+                    "anyOf": [{"if": {"$ref": "#/$defs/a"}, "allOf": [nested]}],
+                    "unevaluatedItems": {"type": "integer"}
+                },
+                "b": {
+                    "anyOf": [{"$ref": "#/$defs/a"}, {"$ref": "#/$defs/a", "unevaluatedItems": {}}]
+                }
+            },
+            "$ref": "#/$defs/b"
+        });
+        let reported: Vec<_> = tests_util::evaluation_outline(&schema, &json!([0, ""]))
+            .into_iter()
+            .filter(|line| line.contains("/$ref/anyOf/0/$ref/unevaluatedItems @"))
+            .collect();
+        assert_eq!(
+            reported,
+            [
+                "          /$ref/anyOf/0/$ref/unevaluatedItems @ FAIL dropped=true err=unevaluatedItems",
+                "            /$ref/anyOf/0/$ref/unevaluatedItems @/1 FAIL",
+            ]
+        );
     }
 }

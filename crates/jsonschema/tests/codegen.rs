@@ -12104,3 +12104,52 @@ fn test_evaluate_location_of_internal_scheme_matches_runtime() {
         serde_json::to_value(runtime.list()).expect("serializable")
     );
 }
+
+// Every keyword validates the subschema below it and also checks what that one evaluates, so
+// validating it each time never finishes.
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"properties":{"a":{"type":"integer"}},"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"properties":{"a":{"type":"integer"}}}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false}],"unevaluatedProperties":false},true],"unevaluatedProperties":false}"##
+)]
+struct NestedUnevaluatedProperties;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"prefixItems":[{"type":"integer"}],"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"anyOf":[{"prefixItems":[{"type":"integer"}]}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false}],"unevaluatedItems":false},true],"unevaluatedItems":false}"##
+)]
+struct NestedUnevaluatedItems;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"d0":{"properties":{"a":{"type":"integer"}},"anyOf":[{"$ref":"#/$defs/d1"}],"unevaluatedProperties":false},"d1":{"anyOf":[{"$ref":"#/$defs/d2"}],"unevaluatedProperties":false},"d2":{"anyOf":[{"$ref":"#/$defs/d3"}],"unevaluatedProperties":false},"d3":{"anyOf":[{"$ref":"#/$defs/d4"}],"unevaluatedProperties":false},"d4":{"anyOf":[{"$ref":"#/$defs/d5"}],"unevaluatedProperties":false},"d5":{"anyOf":[{"$ref":"#/$defs/d6"}],"unevaluatedProperties":false},"d6":{"anyOf":[{"$ref":"#/$defs/d7"}],"unevaluatedProperties":false},"d7":{"anyOf":[{"$ref":"#/$defs/d8"}],"unevaluatedProperties":false},"d8":{"anyOf":[{"$ref":"#/$defs/d9"}],"unevaluatedProperties":false},"d9":{"anyOf":[{"$ref":"#/$defs/d10"}],"unevaluatedProperties":false},"d10":{"anyOf":[{"$ref":"#/$defs/d11"}],"unevaluatedProperties":false},"d11":{"anyOf":[{"$ref":"#/$defs/d12"}],"unevaluatedProperties":false},"d12":{"anyOf":[{"$ref":"#/$defs/d13"}],"unevaluatedProperties":false},"d13":{"anyOf":[{"$ref":"#/$defs/d14"}],"unevaluatedProperties":false},"d14":{"anyOf":[{"$ref":"#/$defs/d15"}],"unevaluatedProperties":false},"d15":{"anyOf":[{"$ref":"#/$defs/d16"}],"unevaluatedProperties":false},"d16":{"anyOf":[{"$ref":"#/$defs/d17"}],"unevaluatedProperties":false},"d17":{"anyOf":[{"$ref":"#/$defs/d18"}],"unevaluatedProperties":false},"d18":{"anyOf":[{"$ref":"#/$defs/d19"}],"unevaluatedProperties":false},"d19":{"anyOf":[{"$ref":"#/$defs/d20"}],"unevaluatedProperties":false},"d20":{"anyOf":[{"$ref":"#/$defs/d21"}],"unevaluatedProperties":false},"d21":{"anyOf":[{"$ref":"#/$defs/d22"}],"unevaluatedProperties":false},"d22":{"anyOf":[{"$ref":"#/$defs/d23"}],"unevaluatedProperties":false},"d23":{"anyOf":[{"$ref":"#/$defs/d24"}],"unevaluatedProperties":false},"d24":{"anyOf":[{"$ref":"#/$defs/d25"}],"unevaluatedProperties":false},"d25":{"anyOf":[{"$ref":"#/$defs/d26"}],"unevaluatedProperties":false},"d26":{"anyOf":[{"$ref":"#/$defs/d27"}],"unevaluatedProperties":false},"d27":{"anyOf":[{"$ref":"#/$defs/d28"}],"unevaluatedProperties":false},"d28":{"anyOf":[{"$ref":"#/$defs/d29"}],"unevaluatedProperties":false},"d29":{"anyOf":[{"$ref":"#/$defs/d30"}],"unevaluatedProperties":false},"d30":{"anyOf":[{"$ref":"#/$defs/d31"}],"unevaluatedProperties":false},"d31":{"anyOf":[{"$ref":"#/$defs/d32"}],"unevaluatedProperties":false},"d32":{"anyOf":[{"$ref":"#/$defs/d33"}],"unevaluatedProperties":false},"d33":{"anyOf":[{"$ref":"#/$defs/d34"}],"unevaluatedProperties":false},"d34":{"anyOf":[{"$ref":"#/$defs/d35"}],"unevaluatedProperties":false},"d35":{"anyOf":[{"$ref":"#/$defs/d36"}],"unevaluatedProperties":false},"d36":{"anyOf":[{"$ref":"#/$defs/d37"}],"unevaluatedProperties":false},"d37":{"anyOf":[{"$ref":"#/$defs/d38"}],"unevaluatedProperties":false},"d38":{"anyOf":[{"$ref":"#/$defs/d39"}],"unevaluatedProperties":false},"d39":{"anyOf":[{"$ref":"#/$defs/d40"}],"unevaluatedProperties":false},"d40":{"properties":{"a":{"type":"integer"}}}},"anyOf":[{"$ref":"#/$defs/d0"},true],"unevaluatedProperties":false}"##
+)]
+struct NestedUnevaluatedPropertiesThroughReferences;
+
+#[test_case(NestedUnevaluatedProperties::is_valid, NestedUnevaluatedProperties::validate, NestedUnevaluatedProperties::iter_errors, NestedUnevaluatedProperties::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}) ; "properties")]
+#[test_case(NestedUnevaluatedItems::is_valid, NestedUnevaluatedItems::validate, NestedUnevaluatedItems::iter_errors, NestedUnevaluatedItems::evaluate, serde_json::json!([1]), serde_json::json!(["x"]) ; "items")]
+#[test_case(NestedUnevaluatedPropertiesThroughReferences::is_valid, NestedUnevaluatedPropertiesThroughReferences::validate, NestedUnevaluatedPropertiesThroughReferences::iter_errors, NestedUnevaluatedPropertiesThroughReferences::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}) ; "properties_through_references")]
+fn test_nested_unevaluated(
+    is_valid: IsValidFn,
+    validate: ValidateFn,
+    iter_errors: IterErrorsFn,
+    evaluate: EvaluateFn,
+    accepted: serde_json::Value,
+    rejected: serde_json::Value,
+) {
+    // Both values take turns at one address, so a result left from the previous call is a wrong one
+    let mut instance = rejected.clone();
+    assert!(!is_valid(&instance));
+    instance.clone_from(&accepted);
+    assert!(validate(&instance).is_ok());
+    instance.clone_from(&rejected);
+    assert_eq!(iter_errors(&instance).count(), 1);
+    instance.clone_from(&accepted);
+    assert!(evaluate(&instance).flag().valid);
+    instance.clone_from(&rejected);
+    assert!(validate(&instance).is_err());
+    instance.clone_from(&accepted);
+    assert!(is_valid(&instance));
+    instance.clone_from(&rejected);
+    assert!(!evaluate(&instance).flag().valid);
+    instance.clone_from(&accepted);
+    assert_eq!(iter_errors(&instance).count(), 0);
+    instance.clone_from(&rejected);
+    assert!(!is_valid(&instance));
+}

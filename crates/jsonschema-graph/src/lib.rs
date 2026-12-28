@@ -2,8 +2,8 @@
 mod memo;
 
 pub use memo::{
-    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, MemoNode, MemoNodes, MergedEdges,
-    RepeatedEdges, SameInstanceCycle, SharedInstances,
+    memo_points, nodes_between, AppliedEdge, EdgeKind, ExclusiveEdges, MemoNode, MemoNodes,
+    MergedEdges, RepeatedEdges, SameInstanceCycle, SharedInstances,
 };
 
 use std::sync::Arc;

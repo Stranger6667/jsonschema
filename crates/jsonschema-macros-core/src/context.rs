@@ -302,6 +302,8 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) uses_ref_cycle: bool,
     /// How many `unevaluated*` calls to `$ref` targets keep their results.
     pub(crate) kept_evaluation_calls: usize,
+    /// How many checks of what a subschema evaluates keep whether the subschema accepts.
+    pub(crate) kept_guard_calls: usize,
     /// `$ref` targets in cycles one validation can take through the same instance more than once.
     pub(crate) revisited_ref_targets: HashSet<String>,
     /// For each target location, the target whose code first compiled it; `None` when the root's
@@ -406,10 +408,12 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         self.keeps_ref_results() || self.kept_evaluation_calls > 0
     }
 
-    /// Whether the generated code keeps the results of `$ref` cycles for the run.
+    /// Whether the generated code keeps the results of subschemas for the run.
     pub(crate) fn keeps_ref_results(&self) -> bool {
         match self.ref_results_key {
-            RefResultsKey::Instance => !self.revisited_ref_targets.is_empty(),
+            RefResultsKey::Instance => {
+                !self.revisited_ref_targets.is_empty() || self.kept_guard_calls > 0
+            }
             RefResultsKey::InstanceAndScope { calls } => calls > 0,
         }
     }
@@ -451,6 +455,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             uses_dynamic_ref: false,
             uses_ref_cycle: false,
             kept_evaluation_calls: 0,
+            kept_guard_calls: 0,
             revisited_ref_targets: HashSet::new(),
             compiled_within: HashMap::new(),
             reentered_targets: HashSet::new(),

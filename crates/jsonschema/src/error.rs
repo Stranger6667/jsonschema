@@ -2081,6 +2081,10 @@ mod tests {
         assert_held_instances(&error.to_owned(), root);
     }
 
+    fn read_owned_twice(error: ValidationError<'_>, root: &Value) {
+        assert_held_instances(&error.to_owned().to_owned(), root);
+    }
+
     fn read_then_own(error: ValidationError<'_>, root: &Value) {
         assert_held_instances(&error, root);
         assert_held_instances(&error.to_owned(), root);
@@ -2108,7 +2112,7 @@ mod tests {
             &json!({"oneOf": [true, true, {"items": {"$ref": "#"}, "properties": {"a/b": {"$ref": "#"}}}]}),
             &json!({"anyOf": [{"anyOf": [{"items": {"oneOf": [{"type": "null"}, {"maxLength": 1, "maxItems": 1, "required": ["c"]}]}}]}]})
         ],
-        [read_in_place, read_owned, read_then_own, read_after_the_outer_error]
+        [read_in_place, read_owned, read_owned_twice, read_then_own, read_after_the_outer_error]
     )]
     fn held_errors_report_their_instances(schema: &Value, read: fn(ValidationError<'_>, &Value)) {
         let instance = json!([[{"a/b": [["text"], 1]}, "text"], {"a/b": {"a/b": "text"}}]);
@@ -2149,6 +2153,8 @@ mod tests {
             crate::validator_for(&json!({"anyOf": [{"maxItems": 0}]})).expect("valid schema");
         let instance = json!(["value"]);
         let error = validator.validate(&instance).expect_err("one item");
+        assert_eq!(format!("{error:?}").matches("\"value\"").count(), 2);
+        let error = error.to_owned();
         assert_eq!(format!("{error:?}").matches("\"value\"").count(), 2);
     }
 

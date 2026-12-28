@@ -25,18 +25,20 @@ struct SchemaNodeInner<F: Json> {
     /// What this node's absolute locations resolve against; `None` without a base URI.
     absolute_base: Option<DeferredAbsoluteLocation>,
     schema_location: OnceLock<SchemaLocation>,
-    /// The [`KeptResults`] of this `$ref` target. Set once the whole schema is compiled.
+    /// The [`KeptResults`] of this node. Set once the whole schema is compiled.
     kept_results: AtomicU8,
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 const _: () = assert!(std::mem::size_of::<SchemaNodeInner<SerdeJson>>() == 120);
 
-/// How `$ref`s keep the results of their target.
+/// How the results of a node are kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub(crate) enum KeptResults {
     None,
+    /// For the run, by [`SchemaNode::is_valid_while_marking`] alone.
+    ForMarking,
     /// For the run: one validation can reach the target more than once on one instance.
     ForRun,
     /// The target is on a [`Positive`](jsonschema_graph::SameInstanceCycle::Positive) cycle, so
@@ -424,9 +426,9 @@ impl<F: Json> WeakTarget<F> {
     }
 }
 
-/// `is_valid` of a memoized target, through the results kept for the run. A memoized target is on
-/// no cycle that stays on one instance, so where no value contains itself, its results do not
-/// depend on where it is entered from.
+/// `is_valid` of a memoized node, through the results kept for the run. A memoized node is on no
+/// cycle that stays on one instance, so where no value contains itself, its results do not depend
+/// on where it is entered from.
 #[inline(never)]
 fn memoized_is_valid<F: Json>(
     node: &SchemaNode<F>,
@@ -505,6 +507,7 @@ impl<F: Json> SchemaNodeInner<F> {
         match self.kept_results.load(Ordering::Relaxed) {
             kept if kept == KeptResults::None as u8 => KeptResults::None,
             kept if kept == KeptResults::ForRun as u8 => KeptResults::ForRun,
+            kept if kept == KeptResults::ForMarking as u8 => KeptResults::ForMarking,
             kept if kept == KeptResults::PositiveCycle as u8 => KeptResults::PositiveCycle,
             kept if kept == KeptResults::InvertingCycle as u8 => KeptResults::InvertingCycle,
             _ => KeptResults::EvaluatingCycle,
@@ -723,7 +726,7 @@ impl<F: Json> ReferenceTarget<F> for SchemaNode<F> {
     #[inline(always)]
     fn is_valid_by_reference(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         match self.inner.kept_results() {
-            KeptResults::None => self.is_valid(instance, ctx),
+            KeptResults::None | KeptResults::ForMarking => self.is_valid(instance, ctx),
             KeptResults::ForRun => memoized_is_valid(self, instance, ctx),
             _ => self.inner.is_valid_on_cycle(false, instance, ctx),
         }
@@ -739,7 +742,9 @@ impl<F: Json> ReferenceTarget<F> for SchemaNode<F> {
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         match self.inner.kept_results() {
-            KeptResults::None => self.validate(instance, location, tracker, ctx),
+            KeptResults::None | KeptResults::ForMarking => {
+                self.validate(instance, location, tracker, ctx)
+            }
             KeptResults::ForRun => memoized_validate(self, instance, location, tracker, ctx),
             _ => validate_on_cycle(self, false, instance, location, tracker, ctx),
         }
@@ -756,7 +761,9 @@ impl<F: Json> ReferenceTarget<F> for SchemaNode<F> {
         errors: &mut Vec<ValidationError<'i>>,
     ) {
         match self.inner.kept_results() {
-            KeptResults::None => self.collect_errors(instance, location, tracker, ctx, errors),
+            KeptResults::None | KeptResults::ForMarking => {
+                self.collect_errors(instance, location, tracker, ctx, errors);
+            }
             KeptResults::ForRun => {
                 memoized_collect_errors(self, instance, location, tracker, ctx, errors);
             }
@@ -984,9 +991,60 @@ impl<F: Json> SchemaNode<F> {
         Arc::as_ptr(&self.inner) as usize
     }
 
-    /// Keep this `$ref` target's results in each validation run as `kept` says.
+    /// Keep this node's results in each validation run as `kept` says.
     pub(crate) fn keep_results(&self, kept: KeptResults) {
         self.inner.kept_results.store(kept as u8, Ordering::Relaxed);
+    }
+
+    /// `is_valid` of a subschema that `unevaluatedProperties` or `unevaluatedItems` checks to see
+    /// what it evaluates.
+    ///
+    /// The keyword applying the subschema validates it too, so where such schemas nest, each one
+    /// would validate everything below it twice.
+    #[inline]
+    pub(crate) fn is_valid_while_marking(
+        &self,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> bool {
+        match self.inner.kept_results() {
+            KeptResults::None => self.is_valid(instance, ctx),
+            KeptResults::ForMarking | KeptResults::ForRun if F::ACYCLIC => {
+                memoized_is_valid(self, instance, ctx)
+            }
+            KeptResults::ForMarking | KeptResults::ForRun => {
+                self.is_valid_while_marking_cyclic(instance, ctx)
+            }
+            _ if F::ACYCLIC => self.inner.is_valid_on_cycle(false, instance, ctx),
+            // The guard also cuts these short where no value contains itself.
+            _ => self.is_valid(instance, ctx),
+        }
+    }
+
+    /// [`Self::is_valid_while_marking`] where a value can contain itself: once one was reached
+    /// inside itself, results depend on where it was entered from.
+    #[inline(never)]
+    fn is_valid_while_marking_cyclic(
+        &self,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> bool {
+        if ctx.was_cut_short() {
+            return self.is_valid(instance, ctx);
+        }
+        let node_id = self.node_id();
+        let scope = ctx.start_memo_scope::<F>(instance);
+        let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
+            cached
+        } else {
+            let visit = ctx.start_ref_visit();
+            let computed = self.is_valid(instance, ctx);
+            let key = scope.key.filter(|_| !ctx.was_cut_short());
+            ctx.cache_result(node_id, key, computed, visit);
+            computed
+        };
+        ctx.end_memo_scope(scope);
+        result
     }
 
     /// The validator of `keyword` in this node.

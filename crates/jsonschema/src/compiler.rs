@@ -615,10 +615,10 @@ impl<'a, F: Json> Context<'a, F> {
         self.draft
     }
 
-    /// Keep the results of the compiled `$ref` targets one validation can reach more than once on
-    /// one instance.
-    fn memoize_revisited_targets(&self) {
-        if !self.shared.revisits.get() {
+    /// Keep the results of the compiled subschemas one validation can reach more than once on one
+    /// instance.
+    fn memoize_revisited_nodes(&self) {
+        if !self.shared.revisits.get() && !self.shared.recording.borrow().may_nest_unevaluated() {
             return;
         }
         let nodes = self.shared.location_nodes.borrow();
@@ -2079,7 +2079,7 @@ fn compile_validator<F: Json>(
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let root = compile_root(ctx, resource).map_err(ValidationError::into_build_error)?;
     let targets = compile_deferred_targets(ctx)?;
-    ctx.memoize_revisited_targets();
+    ctx.memoize_revisited_nodes();
     Ok(Validator {
         root,
         targets,
@@ -2458,16 +2458,16 @@ pub(crate) fn compile<'a, F: Json>(
     compile_with_internal(&mut ctx, resource, None, Incoming::Written).map(TargetNode::into_node)
 }
 
-/// Compile a subschema that only `evaluate` applies.
+/// Compile an `if` subschema without `then` and `else`.
 ///
-/// Nothing leads to it in the recording, so it has no say in which `$ref` targets keep their
-/// results.
-pub(crate) fn compile_for_evaluation<'a, F: Json>(
+/// Without `unevaluatedProperties` and `unevaluatedItems` only `evaluate` applies it, so it has no
+/// say in which `$ref` targets keep their results.
+pub(crate) fn compile_lone_condition<'a, F: Json>(
     ctx: &Context<F>,
     resource: ResourceRef<'a>,
 ) -> Result<SchemaNode<F>, ValidationError<'a>> {
     let mut ctx = ctx.in_subresource(resource)?;
-    let recorded = ctx.shared.recording.borrow_mut().new_node();
+    let recorded = ctx.shared.recording.borrow_mut().lone_condition();
     compile_with_internal(&mut ctx, resource, None, Incoming::Recorded(recorded))
         .map(TargetNode::into_node)
 }
@@ -2795,7 +2795,7 @@ fn collect_validators<'a, F: Json>(
             _ => {}
         }
     }
-    ctx.memoize_revisited_targets();
+    ctx.memoize_revisited_nodes();
     // A subschema owns nodes compiled before it, so the latest compiled is released first
     let mut ordered = Vec::with_capacity(nodes.len());
     let mut end = nodes.len();
@@ -2830,7 +2830,7 @@ fn compile_entry<F: Json>(
 ) -> Result<Validator<F>, ValidationError<'static>> {
     let (root, draft) = keywords::ref_::compile_pointer_target(at_root, document, pointer)?;
     let targets = compile_deferred_targets(ctx)?;
-    ctx.memoize_revisited_targets();
+    ctx.memoize_revisited_nodes();
     Ok(Validator {
         root,
         targets,

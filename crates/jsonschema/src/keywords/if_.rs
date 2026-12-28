@@ -430,7 +430,7 @@ impl IfValidator<SerdeJson> {
     ) -> CompilationResult<'a, F> {
         let ctx = ctx.new_at_location("if");
         Ok(Box::new(IfValidator {
-            schema: compiler::compile_for_evaluation(&ctx, ctx.as_resource_ref(schema))?,
+            schema: compiler::compile_lone_condition(&ctx, ctx.as_resource_ref(schema))?,
         }))
     }
 }

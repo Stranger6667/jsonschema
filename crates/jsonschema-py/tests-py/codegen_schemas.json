@@ -74,6 +74,9 @@
         }
       },
       "$ref": "#/$defs/node"
-    }
+    },
+    {"if": {"$ref": "#/$defs/a"}, "else": {"oneOf": [{"oneOf": [{"$ref": "#"}], "unevaluatedItems": false}], "unevaluatedItems": false}, "unevaluatedItems": {"$ref": "#"}, "$defs": {"a": {"unevaluatedItems": false}}},
+    {"allOf": [{"not": {"prefixItems": [{"$ref": "#/$defs/a"}]}, "unevaluatedItems": {"$ref": "#"}}], "$defs": {"a": {"not": {"not": {"$ref": "#"}, "unevaluatedItems": false}, "allOf": [{"if": {"items": {"$ref": "#"}}, "then": {"items": {"$ref": "#/$defs/a"}}, "unevaluatedProperties": false}], "unevaluatedItems": {"type": "integer"}}}},
+    {"anyOf": [{"if": {"anyOf": [{"if": {"unevaluatedItems": false}, "unevaluatedProperties": {}}], "unevaluatedItems": false}, "else": {"if": {"prefixItems": [{"$ref": "#/$defs/a"}]}, "unevaluatedItems": false}}], "$defs": {"a": {"if": {"allOf": [{"contains": {"$ref": "#/$defs/a"}}, {"prefixItems": [{"$ref": "#"}]}]}, "then": {"not": {}}, "unevaluatedItems": {"$ref": "#"}}}}
   ]
 }

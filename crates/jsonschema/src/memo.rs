@@ -1,8 +1,8 @@
-//! `$ref` targets one validation can reach more than once on one instance, from the subschemas
+//! Subschemas one validation can reach more than once on one instance, from the subschemas
 //! the compiler records as it compiles them.
 use jsonschema_graph::{
-    memo_points, AppliedEdge, EdgeKind, ExclusiveEdges, Keyword, MemoNode, MemoNodes, MergedEdges,
-    Position, RepeatedEdges, SameInstanceCycle, SharedInstances,
+    memo_points, nodes_between, AppliedEdge, EdgeKind, ExclusiveEdges, Keyword, MemoNode,
+    MemoNodes, MergedEdges, Position, RepeatedEdges, SameInstanceCycle, SharedInstances,
 };
 
 use crate::{
@@ -22,9 +22,12 @@ pub(crate) struct Recording {
     edges: Vec<AppliedEdge>,
     /// Edges in `edges` whose kind only the locations of both subschemas tell.
     unclassified: Vec<usize>,
-    /// Whether an `unevaluatedProperties` or `unevaluatedItems` compiled. Those run every `oneOf`
+    /// Edges to `if` subschemas without `then` and `else`. Only `evaluate` and the keywords in
+    /// `unevaluated` run those.
+    lone_conditions: Vec<AppliedEdge>,
+    /// The subschemas with `unevaluatedProperties` or `unevaluatedItems`. Those run every `oneOf`
     /// and `anyOf` branch, whatever the discriminator picks.
-    unevaluated: bool,
+    unevaluated: Vec<MemoNode>,
     /// Whether a reference edge was recorded. Without one, no subschema is a reference target.
     references: bool,
 }
@@ -34,6 +37,8 @@ pub(crate) struct RecordingMark {
     nodes: u32,
     edges: usize,
     unclassified: usize,
+    lone_conditions: usize,
+    unevaluated: usize,
 }
 
 /// How the subschema compiling next is reached.
@@ -154,6 +159,18 @@ impl Recording {
         }
     }
 
+    /// A new node for the `if` subschema of the one compiling now, which has no `then` and `else`.
+    pub(crate) fn lone_condition(&mut self) -> MemoNode {
+        let to = self.new_node();
+        self.lone_conditions
+            .extend(self.stack.last().map(|&from| AppliedEdge {
+                from,
+                to,
+                kind: edge!(If, Position::Instance),
+            }));
+        to
+    }
+
     /// `alias` stands for `node`, compiled before.
     fn alias(&mut self, alias: MemoNode, node: MemoNode) {
         self.references = true;
@@ -172,8 +189,15 @@ impl Recording {
         self.stack.pop();
     }
 
+    /// The subschema compiling now has `unevaluatedProperties` or `unevaluatedItems`.
     pub(crate) fn mark_unevaluated(&mut self) {
-        self.unevaluated = true;
+        self.unevaluated.extend(self.stack.last());
+    }
+
+    /// Whether one `unevaluatedProperties` or `unevaluatedItems` may run inside another, where
+    /// each validates the subschemas below it again to see what they evaluate.
+    pub(crate) fn may_nest_unevaluated(&self) -> bool {
+        self.unevaluated.len() > 1
     }
 
     /// Where the recording stands, for `truncate`.
@@ -182,6 +206,8 @@ impl Recording {
             nodes: self.nodes,
             edges: self.edges.len(),
             unclassified: self.unclassified.len(),
+            lone_conditions: self.lone_conditions.len(),
+            unevaluated: self.unevaluated.len(),
         }
     }
 
@@ -190,6 +216,8 @@ impl Recording {
         self.nodes = mark.nodes;
         self.edges.truncate(mark.edges);
         self.unclassified.truncate(mark.unclassified);
+        self.lone_conditions.truncate(mark.lone_conditions);
+        self.unevaluated.truncate(mark.unevaluated);
         self.stack.clear();
     }
 
@@ -237,8 +265,12 @@ impl Recording {
         &mut self,
         compiled: impl Iterator<Item = (MemoNode, &'r SchemaNode<F>)>,
     ) {
-        if !self.references {
+        if !self.references && !self.may_nest_unevaluated() {
             return;
+        }
+        let unevaluated = !self.unevaluated.is_empty();
+        if unevaluated {
+            self.edges.append(&mut self.lone_conditions);
         }
         let count = self.nodes as usize;
         let mut nodes = vec![None; count];
@@ -251,16 +283,19 @@ impl Recording {
         let mut graph = RecordedGraph {
             nodes: &nodes,
             edges: &edges,
-            unevaluated: self.unevaluated,
+            unevaluated,
         };
         let mut kept = vec![KeptResults::None; count];
+        for node in nodes_between(count, &self.edges, &self.unevaluated) {
+            kept[node.index()] = KeptResults::ForMarking;
+        }
         for point in memo_points(&edges, &mut graph) {
             kept[point.index()] = KeptResults::ForRun;
         }
         // The cycle guard cuts short a walk that comes back to a node on its instance, so through a
         // cycle that stays on one instance, a walk's result depends on where it entered the cycle
         let cycles = edges.same_instance_cycles(&unknown);
-        if self.unevaluated && cycles.iter().any(|&cycle| cycle != SameInstanceCycle::None) {
+        if unevaluated && cycles.iter().any(|&cycle| cycle != SameInstanceCycle::None) {
             // Collecting evaluated members follows the cycle too, from schemas that are not on it
             kept.fill(KeptResults::EvaluatingCycle);
         } else {
@@ -283,7 +318,7 @@ impl Recording {
 struct RecordedGraph<'g, 'r, F: Json> {
     nodes: &'g [Option<&'r SchemaNode<F>>],
     edges: &'g MergedEdges,
-    /// See [`Recording::unevaluated`].
+    /// Whether the schema has `unevaluatedProperties` or `unevaluatedItems`.
     unevaluated: bool,
 }
 
