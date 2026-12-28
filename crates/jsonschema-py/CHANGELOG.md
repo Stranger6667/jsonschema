@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `type_checks` for narrowing individual types with Python predicates.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
