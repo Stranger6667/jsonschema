@@ -18,9 +18,9 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::Annotations,
-    keywords::{rfc3986, CompilationResult},
+    keywords::{rfc3986, BuiltinKeyword, CompilationResult},
     options::{PatternEngineOptions, PatternSyntax},
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Draft, Json, Node,
@@ -1241,14 +1241,14 @@ macro_rules! format_validators {
         $(
             $(#[$meta])*
             struct $validator {
-                location: Location,
+                location: KeywordLocation,
                 annotation: Annotations,
             }
 
             $(#[$meta])*
             impl $validator {
                 pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-                    let location = ctx.location().join("format");
+                    let location = ctx.keyword_location(BuiltinKeyword::Format);
                     let annotation = Annotations::new(Value::String($format.to_owned()));
                     Ok(Box::new($validator { location, annotation }))
                 }
@@ -1329,14 +1329,14 @@ format_validators!(
 
 // `format: regex`, with each string's verdict cached in `ValidationContext`
 struct RegexValidator {
-    location: Location,
+    location: KeywordLocation,
     annotation: Annotations,
     pattern_options: PatternEngineOptions,
 }
 
 impl RegexValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
+        let location = ctx.keyword_location(BuiltinKeyword::Format);
         let annotation = Annotations::new(Value::String("regex".to_owned()));
         Ok(Box::new(RegexValidator {
             location,
@@ -1381,14 +1381,14 @@ impl<F: Json> Validate<F> for RegexValidator {
 }
 
 struct EmailValidator {
-    location: Location,
+    location: KeywordLocation,
     annotation: Annotations,
     email_options: Option<EmailAddressOptions>,
 }
 
 impl EmailValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
+        let location = ctx.keyword_location(BuiltinKeyword::Format);
         let annotation = Annotations::new(Value::String("email".to_owned()));
         let email_options = ctx.config().email_options().copied();
         Ok(Box::new(EmailValidator {
@@ -1432,7 +1432,7 @@ impl<F: Json> Validate<F> for EmailValidator {
 
 #[cfg(feature = "idna")]
 struct IdnEmailValidator {
-    location: Location,
+    location: KeywordLocation,
     annotation: Annotations,
     email_options: Option<EmailAddressOptions>,
 }
@@ -1440,7 +1440,7 @@ struct IdnEmailValidator {
 #[cfg(feature = "idna")]
 impl IdnEmailValidator {
     pub(crate) fn compile<'a, F: Json>(ctx: &compiler::Context<F>) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
+        let location = ctx.keyword_location(BuiltinKeyword::Format);
         let annotation = Annotations::new(Value::String("idn-email".to_owned()));
         let email_options = ctx.config().email_options().copied();
         Ok(Box::new(IdnEmailValidator {
@@ -1484,7 +1484,7 @@ impl<F: Json> Validate<F> for IdnEmailValidator {
 }
 
 struct CustomFormatValidator {
-    location: Location,
+    location: KeywordLocation,
     annotation: Annotations,
     format_name: String,
     check: CustomFormat,
@@ -1495,7 +1495,7 @@ impl CustomFormatValidator {
         format_name: String,
         check: CustomFormat,
     ) -> CompilationResult<'a, F> {
-        let location = ctx.location().join("format");
+        let location = ctx.keyword_location(BuiltinKeyword::Format);
         let annotation = Annotations::new(Value::String(format_name.clone()));
         Ok(Box::new(CustomFormatValidator {
             location,

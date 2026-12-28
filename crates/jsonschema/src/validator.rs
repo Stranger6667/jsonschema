@@ -11,7 +11,7 @@ use crate::{
     },
     hash::{AHashMap, AHashSet, ProcessState},
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     regex::{RegexEngine, RegexError},
     unfinished_matches::{self, assume_each_outcome, MatchAssumptions, MatchSite},
     Draft, Json, Node, NodeIdentity, SerdeJson, ValidationError, ValidationOptions,
@@ -1428,7 +1428,7 @@ impl<F: Json> Validator<F> {
     #[inline]
     fn entry(&self) -> Option<RefTracker<'_>> {
         let location = self.root.location();
-        (!location.is_empty()).then(|| RefTracker::new(Location::empty(), location, None))
+        (!location.is_empty()).then(|| RefTracker::new(KeywordLocation::empty(), location, None))
     }
     /// The [`Draft`] this validator applies: the one set via `with_draft`, else the one `$schema`
     /// declares, else the default.

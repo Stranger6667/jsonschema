@@ -4,6 +4,7 @@
 
 ### Performance
 
+- Building a validator up to 7% faster, most for schemas with many keywords.
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a validator about 5-8% faster for small schemas, as every internal hash map is 24 bytes smaller and cheaper to create.

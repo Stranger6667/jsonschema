@@ -11,7 +11,7 @@ use crate::{
         format_keyword_location, Annotations, ChildList, ErrorDescription, EvaluationNode,
         InstancePosition,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::ValidationContext,
     Json, Node, ValidationError,
@@ -135,16 +135,19 @@ pub(crate) fn fail_on_non_positive_integer(
 
 /// A schema position with the locations its output reports, rendered on first use.
 pub(crate) struct SchemaSite {
-    pub(crate) location: Location,
+    pub(crate) location: KeywordLocation,
     base: Option<DeferredAbsoluteLocation>,
     absolute_location: OnceLock<Option<Arc<Uri<String>>>>,
     schema_location: OnceLock<Arc<str>>,
 }
 
 impl SchemaSite {
-    pub(crate) fn new<F: Json>(ctx: &compiler::Context<F>, location: Location) -> Self {
+    pub(crate) fn new<F: Json>(
+        ctx: &compiler::Context<F>,
+        location: impl Into<KeywordLocation>,
+    ) -> Self {
         SchemaSite {
-            location,
+            location: location.into(),
             base: ctx.deferred_absolute_location(),
             absolute_location: OnceLock::new(),
             schema_location: OnceLock::new(),

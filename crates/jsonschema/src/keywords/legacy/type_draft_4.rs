@@ -1,8 +1,8 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{type_, CompilationResult},
-    paths::{LazyLocation, Location, RefTracker},
+    keywords::{type_, BuiltinKeyword, CompilationResult},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
@@ -12,14 +12,14 @@ use std::{borrow::Cow, str::FromStr, sync::Arc};
 
 pub(crate) struct MultipleTypesValidator {
     types: JsonTypeSet,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl MultipleTypesValidator {
     #[inline]
     pub(crate) fn compile<F: Json>(
         items: &[Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'_, F> {
         let mut types = JsonTypeSet::empty();
         for item in items {
@@ -30,7 +30,7 @@ impl MultipleTypesValidator {
                     } else {
                         return Err(ValidationError::enumeration(
                             location.clone(),
-                            location,
+                            location.clone(),
                             Location::new(),
                             LazyInstance::Ready(Cow::Borrowed(item)),
                             &Arc::new(json!([
@@ -42,7 +42,7 @@ impl MultipleTypesValidator {
                 _ => {
                     return Err(ValidationError::single_type_error(
                         location.clone(),
-                        location,
+                        location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
@@ -92,12 +92,12 @@ impl<F: Json> Validate<F> for MultipleTypesValidator {
 }
 
 pub(crate) struct IntegerTypeValidator {
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl IntegerTypeValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
+    pub(crate) fn compile<'a, F: Json>(location: KeywordLocation) -> CompilationResult<'a, F> {
         Ok(Box::new(IntegerTypeValidator { location }))
     }
 }
@@ -143,7 +143,7 @@ pub(crate) fn compile<'a, F: Json>(
     _parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("type");
+    let location = ctx.keyword_location(BuiltinKeyword::Type);
     match schema {
         Value::String(item) => Some(compile_single_type(item.as_str(), location, schema)),
         Value::Array(items) => {
@@ -154,7 +154,7 @@ pub(crate) fn compile<'a, F: Json>(
                 } else {
                     Some(Err(ValidationError::single_type_error(
                         location.clone(),
-                        location,
+                        location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
@@ -179,7 +179,7 @@ pub(crate) fn compile<'a, F: Json>(
 
 fn compile_single_type<'a, F: Json>(
     item: &str,
-    location: Location,
+    location: KeywordLocation,
     instance: &'a Value,
 ) -> CompilationResult<'a, F> {
     match JsonType::from_str(item) {
@@ -192,7 +192,7 @@ fn compile_single_type<'a, F: Json>(
         Ok(JsonType::String) => type_::StringTypeValidator::compile(location),
         Err(()) => Err(ValidationError::compile_error(
             location.clone(),
-            location,
+            location.clone(),
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(instance)),
             "Unexpected type",

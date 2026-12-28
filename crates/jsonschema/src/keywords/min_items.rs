@@ -3,9 +3,9 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Array, Json, Node,
 };
@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MinItemsValidator {
     limit: u64,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl MinItemsValidator {
@@ -21,10 +21,10 @@ impl MinItemsValidator {
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         schema: &'a Value,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         let Some(limit) = size_limit(ctx, schema) else {
-            return Err(fail_on_non_positive_integer(schema, location));
+            return Err(fail_on_non_positive_integer(schema, location.clone()));
         };
         Ok(Box::new(MinItemsValidator { limit, location }))
     }
@@ -78,7 +78,7 @@ pub(crate) fn compile<'a, F: Json>(
     _parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("minItems");
+    let location = ctx.keyword_location(BuiltinKeyword::MinItems);
     Some(MinItemsValidator::compile(ctx, schema, location))
 }
 

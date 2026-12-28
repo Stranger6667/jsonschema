@@ -4,9 +4,9 @@ use std::{borrow::Cow, sync::Arc};
 use crate::{
     compiler::{self, DeferredAbsoluteLocation},
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     options::PatternEngineOptions,
-    paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyEvaluationPath, LazyLocation, Location, RefTracker},
     regex::{
         contains_ecma_whitespace, AllMatch, Part, PatternOptimization, RegexEngine, SequenceMatcher,
     },
@@ -21,7 +21,7 @@ use serde_json::{Map, Value};
 pub(crate) struct PrefixPatternValidator {
     prefix: String,
     pattern: String,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl<F: Json> Validate<F> for PrefixPatternValidator {
@@ -59,7 +59,7 @@ impl<F: Json> Validate<F> for PrefixPatternValidator {
 pub(crate) struct ExactPatternValidator {
     exact: String,
     pattern: String,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl<F: Json> Validate<F> for ExactPatternValidator {
@@ -97,7 +97,7 @@ impl<F: Json> Validate<F> for ExactPatternValidator {
 pub(crate) struct AlternationPatternValidator {
     alternatives: Vec<String>,
     pattern: String,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl<F: Json> Validate<F> for AlternationPatternValidator {
@@ -140,7 +140,7 @@ impl<F: Json> Validate<F> for AlternationPatternValidator {
 /// Validator for `^\S*$` — rejects any string containing ECMA-262 whitespace.
 pub(crate) struct NoWhitespacePatternValidator {
     pattern: String,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl<F: Json> Validate<F> for NoWhitespacePatternValidator {
@@ -179,7 +179,7 @@ pub(crate) struct PatternValidator<R> {
     /// Original schema pattern, kept for error messages. The compiled `regex` stores the
     /// ECMA->Rust translated form (e.g. `\S` expanded into a verbose class), which is unreadable.
     pattern: String,
-    location: Location,
+    location: KeywordLocation,
     /// The resource `pattern` is in.
     base: Option<DeferredAbsoluteLocation>,
 }
@@ -228,7 +228,7 @@ impl<R: RegexEngine + 'static> PatternValidator<R> {
         Box::new(PatternValidator {
             regex,
             pattern: pattern.to_owned(),
-            location: ctx.location().join("pattern"),
+            location: ctx.keyword_location(BuiltinKeyword::Pattern),
             base: ctx.deferred_absolute_location(),
         })
     }
@@ -264,27 +264,27 @@ pub(crate) fn compile<'a, F: Json>(
                 return Some(Ok(Box::new(ExactPatternValidator {
                     exact,
                     pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
+                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             Some(PatternOptimization::Prefix(prefix)) => {
                 return Some(Ok(Box::new(PrefixPatternValidator {
                     prefix,
                     pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
+                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             Some(PatternOptimization::Alternation(alternatives)) => {
                 return Some(Ok(Box::new(AlternationPatternValidator {
                     alternatives,
                     pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
+                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             Some(PatternOptimization::NoWhitespace) => {
                 return Some(Ok(Box::new(NoWhitespacePatternValidator {
                     pattern: item.clone(),
-                    location: ctx.location().join("pattern"),
+                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             None => {}

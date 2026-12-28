@@ -3,10 +3,10 @@ use std::borrow::Cow;
 
 use crate::{
     compiler::{self, CachedTarget, TargetIdentity, TargetNode},
-    keywords::{BoxedValidator, CompilationResult},
+    keywords::{BoxedValidator, BuiltinKeyword, CompilationResult},
     memo::Incoming,
     node::{PendingSchemaNode, ReferenceTarget, SchemaNode},
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, ValidationError,
@@ -21,7 +21,7 @@ struct RefValidator<T> {
     inner: T,
     /// Location of this `$ref` keyword, e.g. `/$defs/Order/properties/foo/$ref`.
     /// Used for building the `tracker` prefix.
-    ref_location: Location,
+    ref_location: KeywordLocation,
     /// The resource base of the `$ref` target.
     /// E.g., `/$defs/Item` when `$ref` points to `#/$defs/Item`.
     /// Used for computing validator suffixes at runtime.
@@ -289,7 +289,7 @@ impl<F: Json> From<CachedTarget<F>> for RefTarget<F> {
 impl<F: Json> RefTarget<F> {
     fn into_validator(
         self,
-        ref_location: Location,
+        ref_location: KeywordLocation,
         ref_target_base: Location,
         target_location: Option<Arc<Uri<String>>>,
     ) -> BoxedValidator<F> {
@@ -338,7 +338,11 @@ fn compile_reference_validator<'a, F: Json>(
             Err(error) => return Some(Err(ValidationError::from(error))),
         };
 
-    let ref_location = ctx.location().join(keyword);
+    let ref_location = ctx.keyword_location(if dynamic {
+        BuiltinKeyword::DynamicRef
+    } else {
+        BuiltinKeyword::Ref
+    });
     let LocatedTarget {
         location: ref_target_base,
         absolute: target_location,
@@ -446,7 +450,7 @@ fn compile_recursive_validator<'a, F: Json>(
     parent: &Map<String, Value>,
     reference: &str,
 ) -> Option<CompilationResult<'a, F>> {
-    let ref_location = ctx.location().join("$recursiveRef");
+    let ref_location = ctx.keyword_location(BuiltinKeyword::RecursiveRef);
     let ref_target_base =
         match ctx.ref_target(reference, |alias| extract_ref_target_base(ctx, alias)) {
             Ok((_, base)) => base,

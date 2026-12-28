@@ -15,7 +15,7 @@ use crate::{
     memo::{Incoming, LocationBelowNode, Recording, RecordingMark},
     node::{PendingSchemaNode, SchemaNode},
     options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
-    paths::{Location, LocationSegment},
+    paths::{KeywordLocation, Location, LocationSegment},
     regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
     types::{JsonType, JsonTypeSet},
     Json, LazyInstance, SerdeJson, ValidationError, Validator, ValidatorMap,
@@ -1850,6 +1850,11 @@ impl<'a, F: Json> Context<'a, F> {
 
     pub(crate) fn location(&self) -> &Location {
         &self.location
+    }
+
+    /// The location of `keyword` in the schema compiling now.
+    pub(crate) fn keyword_location(&self, keyword: BuiltinKeyword) -> KeywordLocation {
+        KeywordLocation::new(self.location.clone(), keyword)
     }
 
     pub(crate) fn has_vocabulary(&self, vocabulary: &Vocabulary) -> bool {

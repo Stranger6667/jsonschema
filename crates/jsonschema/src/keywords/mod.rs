@@ -80,7 +80,7 @@ pub(crate) enum Keyword {
     Custom(Box<str>),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum BuiltinKeyword {
     Ref,
     AdditionalItems,
@@ -127,7 +127,7 @@ pub(crate) enum BuiltinKeyword {
 }
 
 impl BuiltinKeyword {
-    pub(crate) fn as_str(&self) -> &'static str {
+    pub(crate) fn as_str(self) -> &'static str {
         match self {
             Self::Ref => "$ref",
             Self::AdditionalItems => "additionalItems",

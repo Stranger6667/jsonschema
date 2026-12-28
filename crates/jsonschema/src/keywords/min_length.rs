@@ -4,9 +4,9 @@ use crate::{
     evaluation::{ChildList, ErrorDescription, InstancePosition},
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit, unit, SchemaSite},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Json, Node,
 };
@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MinLengthValidator {
     limit: u64,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl<F: Json> Validate<F> for MinLengthValidator {
@@ -178,9 +178,9 @@ pub(crate) fn compile<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("minLength");
+    let location = ctx.keyword_location(BuiltinKeyword::MinLength);
     let Some(minimum) = size_limit(ctx, schema) else {
-        return Some(Err(fail_on_non_positive_integer(schema, location)));
+        return Some(Err(fail_on_non_positive_integer(schema, location.clone())));
     };
     // `max_length::compile` steps aside when it sees this pair
     let maximum = parent
@@ -192,7 +192,7 @@ pub(crate) fn compile<'a, F: Json>(
             minimum,
             maximum,
             min_site: SchemaSite::new(ctx, location),
-            max_site: SchemaSite::new(ctx, ctx.location().join("maxLength")),
+            max_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::MaxLength)),
         })));
     }
     Some(Ok(Box::new(MinLengthValidator {

@@ -127,7 +127,7 @@ impl IfThenValidator<SerdeJson> {
                 let ctx = ctx.new_at_location("then");
                 compiler::compile(&ctx, ctx.as_resource_ref(then_schema))?
             },
-            if_site: SchemaSite::new(ctx, ctx.location().join("if")),
+            if_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::If)),
             then_site: SchemaSite::new(ctx, ctx.location().join("then")),
         }))
     }
@@ -228,7 +228,7 @@ impl IfElseValidator<SerdeJson> {
                 let ctx = ctx.new_at_location("else");
                 compiler::compile(&ctx, ctx.as_resource_ref(else_schema))?
             },
-            if_site: SchemaSite::new(ctx, ctx.location().join("if")),
+            if_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::If)),
             else_site: SchemaSite::new(ctx, ctx.location().join("else")),
         }))
     }
@@ -336,7 +336,7 @@ impl IfThenElseValidator<SerdeJson> {
                 let ctx = ctx.new_at_location("else");
                 compiler::compile(&ctx, ctx.as_resource_ref(else_schema))?
             },
-            if_site: SchemaSite::new(ctx, ctx.location().join("if")),
+            if_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::If)),
             then_site: SchemaSite::new(ctx, ctx.location().join("then")),
             else_site: SchemaSite::new(ctx, ctx.location().join("else")),
         }))

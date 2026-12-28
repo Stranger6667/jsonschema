@@ -52,7 +52,7 @@ impl DependenciesValidator {
                 let ctx = kctx.new_at_location(key.as_str());
                 let s = match subschema {
                     Value::Array(_) => Dependency::Names(
-                        required::compile_with_path(subschema, kctx.location().clone())
+                        required::compile_with_path(subschema, kctx.location().clone().into())
                             .expect("The required validator compilation does not return None")?,
                     ),
                     _ => {
@@ -217,7 +217,7 @@ impl DependentRequiredValidator {
                     }
                     dependencies.push((
                         F::prepare_key(key),
-                        required::compile_with_path(subschema, kctx.location().clone())
+                        required::compile_with_path(subschema, kctx.location().clone().into())
                             .expect("The required validator compilation does not return None")?,
                     ));
                 } else {

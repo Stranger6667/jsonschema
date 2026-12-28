@@ -1,15 +1,14 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
-    paths::Location,
+    keywords::{BuiltinKeyword, CompilationResult},
     validator::{Validate, ValidationContext},
     Array, Json, Node,
 };
 use serde_json::{Map, Value};
 use std::{marker::PhantomData, sync::Arc};
 
-use crate::paths::{LazyLocation, RefTracker};
+use crate::paths::{KeywordLocation, LazyLocation, RefTracker};
 
 /// How an instance is compared with a `const` value of one JSON type.
 trait ConstType: Send + Sync + 'static {
@@ -90,13 +89,13 @@ impl ConstType for ConstString {
 struct ConstValidator<T> {
     // Written as in the schema, which keeps the error message free of precision loss
     value: Arc<Value>,
-    location: Location,
+    location: KeywordLocation,
     const_type: PhantomData<T>,
 }
 
 impl<T: ConstType> ConstValidator<T> {
     #[inline]
-    fn compile<F: Json>(value: &Value, location: Location) -> CompilationResult<'_, F> {
+    fn compile<F: Json>(value: &Value, location: KeywordLocation) -> CompilationResult<'_, F> {
         Ok(Box::new(ConstValidator::<T> {
             value: Arc::new(value.clone()),
             location,
@@ -138,7 +137,7 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("const");
+    let location = ctx.keyword_location(BuiltinKeyword::Const);
     Some(match schema {
         Value::Array(_) => ConstValidator::<ConstArray>::compile(schema, location),
         Value::Bool(_) => ConstValidator::<ConstBoolean>::compile(schema, location),
