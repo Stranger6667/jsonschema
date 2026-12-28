@@ -4,12 +4,13 @@ use jsonschema::{
     paths::Location, validator_for, Draft, Evaluation, Keyword, PatternOptions, Registry,
     RegistryBuilder, Retrieve, Uri, ValidationError, Validator,
 };
-use locations::Problem;
+use locations::{Problem, ProblemKind};
 use serde_json::{json, Map, Value};
 use std::sync::OnceLock;
 use test_case::test_case;
 use testsuite::{output_suite, EvaluateOutputs, OutputRemote, OutputTest, BASE_URI};
 
+mod keyword_units;
 mod locations;
 
 #[output_suite(
@@ -184,6 +185,31 @@ fn location_problems_outside_the_suite(base_uri: &str, schema: &Value, instance:
     assert!(validator.validate(instance).is_err());
     let problems = location_problems(draft, schema, instance, &validator);
     assert_eq!(locations::one_per_line(&problems), "");
+}
+
+#[test_case(Draft::Draft4)]
+#[test_case(Draft::Draft6)]
+#[test_case(Draft::Draft7)]
+#[test_case(Draft::Draft201909)]
+#[test_case(Draft::Draft202012)]
+fn every_keyword_alone_and_beside_others(draft: Draft) {
+    let problems = keyword_units::problems(draft, &move |schema, instance, validator| {
+        location_problems(draft, schema, instance, validator)
+            .into_iter()
+            .filter(|problem| {
+                matches!(
+                    problem.kind,
+                    ProblemKind::NoUnit
+                        | ProblemKind::OnlyInOneOutput
+                        | ProblemKind::NoAnnotation
+                        | ProblemKind::WrongAnnotation
+                        | ProblemKind::RepeatedName
+                )
+            })
+            .map(|problem| (problem.keyword.clone(), problem.to_string()))
+            .collect()
+    });
+    assert_eq!(problems, "");
 }
 
 /// Nine references, the last one to a place inside a resource that is embedded in the schema.
