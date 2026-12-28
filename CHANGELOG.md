@@ -11,6 +11,11 @@
 - Building a validator about 5-8% faster for small schemas, as every internal hash map is 24 bytes smaller and cheaper to create.
 - Building a `Registry` of many documents about 8% faster, with one allocation fewer for each document and each reference to another document.
 
+### Fixed
+
+- `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
+- `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added
