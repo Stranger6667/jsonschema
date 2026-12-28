@@ -1,7 +1,7 @@
 //! Hash maps and sets whose hasher keys are drawn once per process.
 //!
 //! `ahash::RandomState::new` derives fresh keys on every call, which costs more than the whole
-//! life of most maps a registry build creates. Copying keys drawn once keeps them random per
+//! life of most maps a registry build creates. Sharing keys drawn once keeps them random per
 //! process, so untrusted keys still cannot be chosen to collide.
 use std::{
     collections::{HashMap, HashSet},
@@ -12,12 +12,12 @@ use std::{
 static KEYS: LazyLock<ahash::RandomState> = LazyLock::new(ahash::RandomState::new);
 
 #[derive(Clone, Debug)]
-pub(crate) struct ProcessState(ahash::RandomState);
+pub(crate) struct ProcessState(&'static ahash::RandomState);
 
 impl Default for ProcessState {
     #[inline]
     fn default() -> Self {
-        Self(KEYS.clone())
+        Self(&KEYS)
     }
 }
 
