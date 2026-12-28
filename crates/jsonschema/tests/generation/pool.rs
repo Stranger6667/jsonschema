@@ -49,43 +49,45 @@ pub(crate) fn aliased_number(tc: &TestCase) -> Value {
 // A bounded scalar for `const`/`enum`, across the primitive types.
 #[hegel::composite]
 pub(crate) fn arbitrary_scalar(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
-        0 => Value::Null,
-        1 => Value::Bool(tc.draw(gs::booleans())),
-        2 => Value::String(tc.draw(gs::text().max_size(3))),
-        3 => json!(tc.draw(gs::integers::<i32>().min_value(-8).max_value(8))),
-        4 => json!(finite_float(tc)),
-        _ => aliased_number(tc),
-    }
+    draw_one_of!(
+        tc,
+        Value::Null,
+        Value::Bool(tc.draw(gs::booleans())),
+        Value::String(tc.draw(gs::text().max_size(3))),
+        json!(tc.draw(gs::integers::<i32>().min_value(-8).max_value(8))),
+        json!(finite_float(tc)),
+        aliased_number(tc),
+    )
 }
 
 #[hegel::composite]
 pub(crate) fn arbitrary_instance(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(10)) {
-        0 => Value::Null,
-        1 => Value::Bool(tc.draw(gs::booleans())),
-        2 => json!(tc.draw(gs::integers::<i32>().min_value(-8).max_value(8))),
-        3 => json!(finite_float(tc)),
+    draw_one_of!(
+        tc,
+        Value::Null,
+        Value::Bool(tc.draw(gs::booleans())),
+        json!(tc.draw(gs::integers::<i32>().min_value(-8).max_value(8))),
+        json!(finite_float(tc)),
         // An integer-valued float (`2.0`): Draft 4 treats it as a non-integer, later drafts as an integer.
-        4 => json!(f64::from(
+        json!(f64::from(
             tc.draw(gs::integers::<i32>().min_value(-4).max_value(4))
         )),
-        5 => Value::String(tc.draw(gs::text().max_size(5))),
-        6 => wide_number(tc),
-        7 => json!([]),
-        8 => {
+        Value::String(tc.draw(gs::text().max_size(5))),
+        wide_number(tc),
+        json!([]),
+        {
             let mut object = serde_json::Map::new();
             for key in draw_keys(tc) {
                 object.insert(key.to_string(), tc.draw(arbitrary_scalar()));
             }
             Value::Object(object)
-        }
-        9 => {
+        },
+        {
             let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
             Value::Array((0..count).map(|_| tc.draw(arbitrary_scalar())).collect())
-        }
-        _ => json!({}),
-    }
+        },
+        json!({}),
+    )
 }
 
 // Keys drawn from a small pool so different leaves overlap often enough to exercise merging.

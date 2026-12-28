@@ -9,6 +9,20 @@
 // `next_up`/`next_down` postdate the MSRV; the MSRV job builds the library alone, never tests.
 #![allow(clippy::incompatible_msrv)]
 
+/// Draw from one of the expressions, each an alternative of its own when a failure shrinks. The simplest goes first.
+macro_rules! draw_one_of {
+    ($tc:ident, $($alternative:expr),+ $(,)?) => {
+        $tc.draw(hegel::generators::one_of(vec![$(
+            hegel::generators::Generator::boxed(hegel::compose!(|$tc| {
+                let _ = $tc;
+                $alternative
+            }))
+        ),+]))
+    };
+}
+#[allow(unused_imports)]
+pub(crate) use draw_one_of;
+
 mod container;
 mod fraction;
 mod pool;

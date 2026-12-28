@@ -108,166 +108,145 @@ fn draw_key_pattern(tc: &TestCase) -> &'static str {
 
 // A modeled leaf: value sets, type sets, string keywords, integer interval bounds, container sizes.
 fn draw_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(108)) {
-        0 => json!({}),
-        1 => json!(true),
-        2 => json!(false),
-        3 => json!({ "type": draw_type(tc) }),
-        4 => json!({ "const": tc.draw(arbitrary_scalar()) }),
-        5 => {
+    draw_one_of!(
+        tc,
+        json!({}),
+        json!(true),
+        json!(false),
+        json!({ "type": draw_type(tc) }),
+        json!({ "const": tc.draw(arbitrary_scalar()) }),
+        {
             let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
             let values: Vec<Value> = (0..count).map(|_| tc.draw(arbitrary_scalar())).collect();
             json!({ "enum": values })
-        }
-        6 => json!({ "type": "string", "minLength": drawn_length(tc) }),
-        7 => json!({ "type": "string", "maxLength": drawn_length(tc) }),
-        8 => {
+        },
+        json!({ "type": "string", "minLength": drawn_length(tc) }),
+        json!({ "type": "string", "maxLength": drawn_length(tc) }),
+        {
             let (min, max) = ordered(small_length(tc), small_length(tc));
             json!({ "type": "string", "minLength": min, "maxLength": max })
-        }
-        9 => json!({ "type": "string", "pattern": draw_pattern(tc) }),
-        10 => json!({ "type": "string", "minLength": drawn_length(tc), "pattern": "^a" }),
-        11 => json!({ "type": "integer", "minimum": small_int(tc) }),
-        12 => json!({ "type": "integer", "maximum": small_int(tc) }),
-        13 => {
+        },
+        json!({ "type": "string", "pattern": draw_pattern(tc) }),
+        json!({ "type": "string", "minLength": drawn_length(tc), "pattern": "^a" }),
+        json!({ "type": "integer", "minimum": small_int(tc) }),
+        json!({ "type": "integer", "maximum": small_int(tc) }),
+        {
             let (min, max) = ordered(small_int(tc), small_int(tc));
             json!({ "type": "integer", "minimum": min, "maximum": max })
-        }
+        },
         // Draft 6+ writes exclusivity as a number; Draft 4 as a boolean modifier. Each is meta-invalid
         // under the other dialect, where the drawn document is rejected before modeling.
-        14 => json!({ "type": "integer", "exclusiveMinimum": small_int(tc) }),
-        15 => json!({ "type": "integer", "exclusiveMaximum": small_int(tc) }),
-        16 => {
-            json!({ "type": "integer", "minimum": small_int(tc), "exclusiveMinimum": tc.draw(gs::booleans()) })
-        }
-        17 => {
-            json!({ "type": "integer", "maximum": small_int(tc), "exclusiveMaximum": tc.draw(gs::booleans()) })
-        }
-        18 => json!({ "type": "object", "minProperties": small_length(tc) }),
-        19 => json!({ "type": "object", "maxProperties": small_length(tc) }),
-        20 => {
+        json!({ "type": "integer", "exclusiveMinimum": small_int(tc) }),
+        json!({ "type": "integer", "exclusiveMaximum": small_int(tc) }),
+        json!({ "type": "integer", "minimum": small_int(tc), "exclusiveMinimum": tc.draw(gs::booleans()) }),
+        json!({ "type": "integer", "maximum": small_int(tc), "exclusiveMaximum": tc.draw(gs::booleans()) }),
+        json!({ "type": "object", "minProperties": small_length(tc) }),
+        json!({ "type": "object", "maxProperties": small_length(tc) }),
+        {
             let (min, max) = ordered(small_length(tc), small_length(tc));
             json!({ "type": "object", "minProperties": min, "maxProperties": max })
-        }
-        21 => json!({ "type": "array", "minItems": drawn_length(tc) }),
-        22 => json!({ "type": "array", "maxItems": small_length(tc) }),
-        23 => {
+        },
+        json!({ "type": "array", "minItems": drawn_length(tc) }),
+        json!({ "type": "array", "maxItems": small_length(tc) }),
+        {
             let (min, max) = ordered(small_length(tc), small_length(tc));
             json!({ "type": "array", "minItems": min, "maxItems": max })
-        }
-        24 => json!({ "type": "object", "required": draw_keys(tc) }),
-        25 => {
-            json!({ "type": "object", "required": draw_keys(tc), "maxProperties": small_length(tc) })
-        }
-        26 => json!({ "type": "array", "uniqueItems": tc.draw(gs::booleans()) }),
-        27 => {
-            json!({ "type": "array", "uniqueItems": true, "maxItems": small_length(tc) })
-        }
-        28 => json!({ "type": "number", "multipleOf": divisor(tc) }),
-        29 => json!({ "multipleOf": divisor(tc) }),
-        30 => json!({ "type": "integer", "multipleOf": divisor(tc) }),
-        31 => {
+        },
+        json!({ "type": "object", "required": draw_keys(tc) }),
+        json!({ "type": "object", "required": draw_keys(tc), "maxProperties": small_length(tc) }),
+        json!({ "type": "array", "uniqueItems": tc.draw(gs::booleans()) }),
+        json!({ "type": "array", "uniqueItems": true, "maxItems": small_length(tc) }),
+        json!({ "type": "number", "multipleOf": divisor(tc) }),
+        json!({ "multipleOf": divisor(tc) }),
+        json!({ "type": "integer", "multipleOf": divisor(tc) }),
+        {
             let (min, max) = ordered(small_int(tc), small_int(tc));
             json!({ "type": "number", "minimum": min, "maximum": max, "multipleOf": divisor(tc) })
-        }
-        32 => json!({ "type": "object", "propertyNames": { "maxLength": small_length(tc) } }),
-        33 => {
+        },
+        json!({ "type": "object", "propertyNames": { "maxLength": small_length(tc) } }),
+        {
             let keys = draw_keys(tc);
             json!({ "type": "object", "propertyNames": { "enum": keys } })
-        }
-        34 => json!({ "type": "object", "properties": { "a": { "type": draw_type(tc) } } }),
-        35 => {
-            json!({ "type": "object", "properties": { "a": true, "b": { "type": "integer" } } })
-        }
-        36 => json!({ "type": "object", "properties": { "a": false } }),
-        37 => {
-            json!({ "type": "object", "properties": { "a": { "type": "string", "format": "email" } } })
-        }
-        38 => {
-            json!({ "type": "object", "properties": { "a": { "type": "string", "format": "unknown-fmt" } } })
-        }
+        },
+        json!({ "type": "object", "properties": { "a": { "type": draw_type(tc) } } }),
+        json!({ "type": "object", "properties": { "a": true, "b": { "type": "integer" } } }),
+        json!({ "type": "object", "properties": { "a": false } }),
+        json!({ "type": "object", "properties": { "a": { "type": "string", "format": "email" } } }),
+        json!({ "type": "object", "properties": { "a": { "type": "string", "format": "unknown-fmt" } } }),
         // Object-valued members collide with the property leaves above, where Draft 4
         // `type: integer` rejects a nested `1.0` that `enum` equates with `1`.
-        39 => json!({ "enum": [{ "a": small_int(tc) }] }),
-        40 => json!({ "const": { "a": tc.draw(arbitrary_scalar()) } }),
-        41 => json!({ "type": "array", "items": { "type": draw_type(tc) } }),
-        42 => json!({ "type": "array", "items": false }),
-        43 => {
-            json!({ "type": "array", "items": { "type": "string", "format": "unknown-fmt" } })
-        }
+        json!({ "enum": [{ "a": small_int(tc) }] }),
+        json!({ "const": { "a": tc.draw(arbitrary_scalar()) } }),
+        json!({ "type": "array", "items": { "type": draw_type(tc) } }),
+        json!({ "type": "array", "items": false }),
+        json!({ "type": "array", "items": { "type": "string", "format": "unknown-fmt" } }),
         // Array-valued members collide with the item leaves above.
-        44 => json!({ "enum": [[tc.draw(arbitrary_scalar())]] }),
-        45 => json!({ "type": "object", "patternProperties": { "^a": { "type": draw_type(tc) } } }),
+        json!({ "enum": [[tc.draw(arbitrary_scalar())]] }),
+        json!({ "type": "object", "patternProperties": { "^a": { "type": draw_type(tc) } } }),
         // The pattern reaches a named key, so the two schemas merge on it.
-        46 => json!({
+        json!({
             "type": "object",
             "properties": { "ab": { "type": "string" } },
             "patternProperties": { "^a": { "type": "string", "minLength": small_length(tc) } }
         }),
-        47 => json!({ "type": "object", "patternProperties": { "^a": false } }),
+        json!({ "type": "object", "patternProperties": { "^a": false } }),
         // A finite key set leaves no key outside it, so the patterns move onto the keys they match.
-        48 => {
+        {
             let keys = draw_keys(tc);
             json!({
                 "type": "object",
                 "propertyNames": { "enum": keys },
                 "patternProperties": { "^a": { "type": "integer" } }
             })
-        }
-        49 => json!({
+        },
+        json!({
             "type": "object",
             "patternProperties": { "^a": { "type": "string", "format": "unknown-fmt" } }
         }),
         // An `integer` draw declines the negation, so both negate outcomes stay exercised.
-        50 => json!({ "not": { "type": draw_type(tc) } }),
-        51 => json!({ "not": { "enum": [false, true] } }),
-        52 => json!({ "type": "array", "contains": { "type": draw_type(tc) } }),
+        json!({ "not": { "type": draw_type(tc) } }),
+        json!({ "not": { "enum": [false, true] } }),
+        json!({ "type": "array", "contains": { "type": draw_type(tc) } }),
         // Drafts before 2019-09 ignore `minContains` and `maxContains` as unknown.
-        53 => {
+        {
             let (min, max) = ordered(small_length(tc), small_length(tc));
             json!({ "contains": { "type": draw_type(tc) }, "minContains": min, "maxContains": max })
-        }
-        54 => json!({ "type": "number", "minimum": small_int(tc) }),
-        55 => json!({ "type": "number", "maximum": small_int(tc) }),
-        56 => {
+        },
+        json!({ "type": "number", "minimum": small_int(tc) }),
+        json!({ "type": "number", "maximum": small_int(tc) }),
+        {
             let (min, max) = ordered(small_int(tc), small_int(tc));
             json!({ "type": "number", "minimum": min, "maximum": max })
-        }
+        },
         // Meta-invalid under Draft 4, where the drawn document is rejected before modeling.
-        57 => json!({ "type": "number", "exclusiveMinimum": small_int(tc) }),
+        json!({ "type": "number", "exclusiveMinimum": small_int(tc) }),
         // Overlapping branches exercise the exactly-one encoding; disjoint draws its fast path.
-        58 => json!({ "oneOf": [{ "type": "string" }, { "minLength": 1 }] }),
-        59 => json!({ "oneOf": [
+        json!({ "oneOf": [{ "type": "string" }, { "minLength": 1 }] }),
+        json!({ "oneOf": [
             { "const": small_int(tc) },
             { "enum": [small_int(tc), small_int(tc)] }
         ] }),
         // `then` alone needs the condition's negation; `else` alone needs none of it.
-        60 => json!({ "if": { "type": draw_type(tc) }, "then": { "type": draw_type(tc) } }),
-        61 => json!({ "if": { "type": draw_type(tc) }, "else": { "type": draw_type(tc) } }),
-        62 => json!({
+        json!({ "if": { "type": draw_type(tc) }, "then": { "type": draw_type(tc) } }),
+        json!({ "if": { "type": draw_type(tc) }, "else": { "type": draw_type(tc) } }),
+        json!({
             "if": { "type": draw_type(tc) },
             "then": { "type": draw_type(tc) },
             "else": { "type": draw_type(tc) }
         }),
         // Trigger keys drawn from the shared pool collide with the object leaves above.
-        64 => {
-            json!({ "dependencies": { tc.draw(gs::sampled_from(vec!["a", "b"])): draw_keys(tc) } })
-        }
-        65 => json!({ "dependencies": { "a": { "required": draw_keys(tc) } } }),
-        66 => {
-            json!({ "dependentRequired": { tc.draw(gs::sampled_from(vec!["a", "c"])): draw_keys(tc) } })
-        }
-        67 => {
-            json!({ "dependentSchemas": { "a": { "properties": { "b": { "type": draw_type(tc) } } } } })
-        }
+        json!({ "dependencies": { tc.draw(gs::sampled_from(vec!["a", "b"])): draw_keys(tc) } }),
+        json!({ "dependencies": { "a": { "required": draw_keys(tc) } } }),
+        json!({ "dependentRequired": { tc.draw(gs::sampled_from(vec!["a", "c"])): draw_keys(tc) } }),
+        json!({ "dependentSchemas": { "a": { "properties": { "b": { "type": draw_type(tc) } } } } }),
         // Closed maps: the keys collide with the object leaves above; an unconstrained entry
         // exercises the entry the map normalization drops.
-        68 => json!({
+        json!({
             "type": "object",
             "properties": { "a": {}, "b": { "type": draw_type(tc) } },
             "additionalProperties": false
         }),
-        69 => json!({
+        json!({
             "type": "object",
             "properties": { "a": { "type": draw_type(tc) } },
             "required": ["a"],
@@ -275,76 +254,46 @@ fn draw_leaf(tc: &TestCase) -> Value {
         }),
         // `additionalProperties`: unnamed keys must match the schema, so these collide with every
         // object leaf above; the named entry exercises the crossing in intersect.
-        70 => json!({ "type": "object", "additionalProperties": { "type": draw_type(tc) } }),
-        71 => json!({
+        json!({ "type": "object", "additionalProperties": { "type": draw_type(tc) } }),
+        json!({
             "type": "object",
             "properties": { "a": { "type": draw_type(tc) } },
             "additionalProperties": { "type": draw_type(tc) }
         }),
-        72 => json!({ "type": "string", "contentMediaType": "application/json" }),
-        73 => json!({ "type": "string", "contentEncoding": "base64" }),
+        json!({ "type": "string", "contentMediaType": "application/json" }),
+        json!({ "type": "string", "contentEncoding": "base64" }),
         // In one object the media type is that of the decoded string.
-        74 => json!({
+        json!({
             "type": "string",
             "contentMediaType": "application/json",
             "contentEncoding": "base64"
         }),
         // `unevaluated*` with no in-place applicator beside it degrades to its `additional*` twin.
-        75 => {
-            json!({ "type": "object", "properties": { "a": true }, "unevaluatedProperties": false })
-        }
-        76 => {
-            json!({ "type": "array", "prefixItems": [{ "type": "integer" }], "unevaluatedItems": false })
-        }
-        77 => json!({ "type": "object", "unevaluatedProperties": { "type": draw_type(tc) } }),
+        json!({ "type": "object", "properties": { "a": true }, "unevaluatedProperties": false }),
+        json!({ "type": "array", "prefixItems": [{ "type": "integer" }], "unevaluatedItems": false }),
+        json!({ "type": "object", "unevaluatedProperties": { "type": draw_type(tc) } }),
         // A pattern matching finitely many keys names them, so it merges into `properties` beside
         // `additionalProperties`.
-        78 => {
-            json!({ "type": "object", "patternProperties": { "^a$": { "type": draw_type(tc) } }, "additionalProperties": { "type": draw_type(tc) } })
-        }
-        79 => {
-            json!({ "type": "object", "patternProperties": { "^(a|b)$": { "type": draw_type(tc) } }, "properties": { "a": { "type": draw_type(tc) } } })
-        }
-        80 => {
-            json!({ "type": "object", "patternProperties": { "^a$": { "type": draw_type(tc) } }, "additionalProperties": false })
-        }
+        json!({ "type": "object", "patternProperties": { "^a$": { "type": draw_type(tc) } }, "additionalProperties": { "type": draw_type(tc) } }),
+        json!({ "type": "object", "patternProperties": { "^(a|b)$": { "type": draw_type(tc) } }, "properties": { "a": { "type": draw_type(tc) } } }),
+        json!({ "type": "object", "patternProperties": { "^a$": { "type": draw_type(tc) } }, "additionalProperties": false }),
         // An `unevaluatedProperties` beside `allOf` degrades over the branches' hoisted names.
-        81 => {
-            json!({ "type": "object", "allOf": [{ "properties": { "a": { "type": draw_type(tc) } } }], "unevaluatedProperties": false })
-        }
-        82 => {
-            json!({ "type": "object", "allOf": [{ "properties": { "a": true } }, { "properties": { "b": true } }], "unevaluatedProperties": { "type": draw_type(tc) } })
-        }
-        83 => {
-            json!({ "type": "object", "allOf": [{ "patternProperties": { "^a": true } }], "properties": { "b": true }, "unevaluatedProperties": false })
-        }
+        json!({ "type": "object", "allOf": [{ "properties": { "a": { "type": draw_type(tc) } } }], "unevaluatedProperties": false }),
+        json!({ "type": "object", "allOf": [{ "properties": { "a": true } }, { "properties": { "b": true } }], "unevaluatedProperties": { "type": draw_type(tc) } }),
+        json!({ "type": "object", "allOf": [{ "patternProperties": { "^a": true } }], "properties": { "b": true }, "unevaluatedProperties": false }),
         // An `unevaluatedItems` beside `allOf` degrades over the branches' longest tuple.
-        84 => {
-            json!({ "type": "array", "allOf": [{ "prefixItems": [{ "type": draw_type(tc) }] }], "unevaluatedItems": false })
-        }
-        85 => {
-            json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }], "allOf": [{ "prefixItems": [true, { "type": draw_type(tc) }] }], "unevaluatedItems": false })
-        }
-        86 => {
-            json!({ "type": "array", "allOf": [{ "items": [{ "type": draw_type(tc) }] }], "unevaluatedItems": { "type": draw_type(tc) } })
-        }
+        json!({ "type": "array", "allOf": [{ "prefixItems": [{ "type": draw_type(tc) }] }], "unevaluatedItems": false }),
+        json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }], "allOf": [{ "prefixItems": [true, { "type": draw_type(tc) }] }], "unevaluatedItems": false }),
+        json!({ "type": "array", "allOf": [{ "items": [{ "type": draw_type(tc) }] }], "unevaluatedItems": { "type": draw_type(tc) } }),
         // Positional elements: 2020-12 names the tuple `prefixItems` and the drafts before it
         // name it as an array-form `items`, each meta-invalid where the other one is the keyword.
-        87 => json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }] }),
-        88 => {
-            json!({ "type": "array", "items": [{ "type": draw_type(tc) }, { "type": draw_type(tc) }] })
-        }
-        89 => {
-            json!({ "type": "array", "items": [{ "type": draw_type(tc) }], "additionalItems": false })
-        }
+        json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }] }),
+        json!({ "type": "array", "items": [{ "type": draw_type(tc) }, { "type": draw_type(tc) }] }),
+        json!({ "type": "array", "items": [{ "type": draw_type(tc) }], "additionalItems": false }),
         // A tail past a tuple, which the negation has no branch for.
-        90 => {
-            json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }], "items": { "type": draw_type(tc) } })
-        }
-        91 => {
-            json!({ "type": "array", "items": [{ "type": draw_type(tc) }], "additionalItems": { "type": draw_type(tc) } })
-        }
-        63 => {
+        json!({ "type": "array", "prefixItems": [{ "type": draw_type(tc) }], "items": { "type": draw_type(tc) } }),
+        json!({ "type": "array", "items": [{ "type": draw_type(tc) }], "additionalItems": { "type": draw_type(tc) } }),
+        {
             let (first, second) = (draw_type(tc), draw_type(tc));
             let types = if first == second {
                 vec![first]
@@ -352,29 +301,27 @@ fn draw_leaf(tc: &TestCase) -> Value {
                 vec![first, second]
             };
             json!({ "type": types })
-        }
+        },
         // An array that must repeat an item: `not` over `uniqueItems` is the only way to write it.
-        92 => json!({ "not": { "type": "array", "uniqueItems": true } }),
-        93 => {
-            json!({ "type": "array", "allOf": [{ "not": { "type": "array", "uniqueItems": true } }] })
-        }
+        json!({ "not": { "type": "array", "uniqueItems": true } }),
+        json!({ "type": "array", "allOf": [{ "not": { "type": "array", "uniqueItems": true } }] }),
         // A no-op unevaluated*: rejects nothing regardless of what else is on the object.
-        94 => json!({ "type": "object", "unevaluatedProperties": true }),
-        95 => json!({ "type": "array", "unevaluatedItems": true }),
-        96 => json!({
+        json!({ "type": "object", "unevaluatedProperties": true }),
+        json!({ "type": "array", "unevaluatedItems": true }),
+        json!({
             "type": "object",
             "patternProperties": { draw_key_pattern(tc): { "type": draw_type(tc) } },
             "additionalProperties": false
         }),
-        97 => json!({ "type": "object", "propertyNames": { "pattern": draw_key_pattern(tc) } }),
-        98 => json!({
+        json!({ "type": "object", "propertyNames": { "pattern": draw_key_pattern(tc) } }),
+        json!({
             "not": {
                 "type": "object",
                 "propertyNames": { "pattern": draw_key_pattern(tc) },
                 "required": draw_keys(tc)
             }
         }),
-        99 => json!({
+        json!({
             "type": "object",
             "additionalProperties": false,
             "maxProperties": small_length(tc),
@@ -385,53 +332,49 @@ fn draw_leaf(tc: &TestCase) -> Value {
         }),
         // A length limit beside a keyword no length can satisfy: `maxLength: 0` leaves the empty
         // string alone, which the `pattern` or `format` beside it either accepts or rejects.
-        100 => json!({
+        json!({
             "type": "string",
             "maxLength": small_length(tc),
             "pattern": draw_pattern(tc)
         }),
-        101 => {
-            json!({ "type": "string", "maxLength": small_length(tc), "format": draw_format(tc) })
-        }
-        102 => {
+        json!({ "type": "string", "maxLength": small_length(tc), "format": draw_format(tc) }),
+        {
             let (min, max) = ordered(small_length(tc), small_length(tc));
             json!({ "type": "string", "minLength": min, "maxLength": max, "pattern": draw_pattern(tc) })
-        }
-        103 => json!({
+        },
+        json!({
             "type": "string",
             "maxLength": small_length(tc),
             "contentEncoding": "base64"
         }),
         // An element schema written as a negation: under Draft 4 its negation takes a whole number
         // that its own `type: integer` reading of the same value refuses.
-        104 => json!({ "type": "array", "items": { "not": { "type": draw_type(tc) } } }),
+        json!({ "type": "array", "items": { "not": { "type": draw_type(tc) } } }),
         // A one-element array member beside a requirement on that element, which negating the
         // element schema is the only way to write before Draft 6. Draft 4 reads `1` and `1.0` as
         // one member and `type: integer` takes only the first, so the requirement splits the
         // member.
-        105 => json!({ "allOf": [
+        json!({ "allOf": [
             { "enum": [[small_int(tc)]] },
             { "not": { "items": { "not": { "type": "integer" } } } }
         ] }),
         // Only Draft 7 asserts the keyword, so the drafts around it write a resource of that draft.
         // Below the root: there the draft a test sets wins over `$schema`.
-        106 => json!({ "allOf": [{
+        json!({ "allOf": [{
             "$schema": "http://json-schema.org/draft-07/schema#",
             "$id": "https://example.com/encoded",
             "type": "string",
             "contentEncoding": "base64"
         }] }),
         // Encoded content beside the keywords it is easy to confuse with.
-        107 => json!({ "type": "string", "allOf": [
+        json!({ "type": "string", "allOf": [
             { "contentEncoding": "base64", "contentMediaType": "application/json" },
             { tc.draw(gs::sampled_from(vec!["contentEncoding", "contentMediaType"])).to_owned():
                 tc.draw(gs::sampled_from(vec!["base64", "application/json"])) }
         ] }),
-        108 => {
-            json!({ "type": "string", "pattern": draw_pattern(tc), "not": { "pattern": draw_pattern(tc) } })
-        }
-        _ => json!({ "type": ["string", "integer"] }),
-    }
+        json!({ "type": "string", "pattern": draw_pattern(tc), "not": { "pattern": draw_pattern(tc) } }),
+        json!({ "type": ["string", "integer"] }),
+    )
 }
 
 fn draw_reference_uri(tc: &TestCase) -> &'static str {
@@ -454,50 +397,47 @@ fn draw_reference_uri(tc: &TestCase) -> &'static str {
 }
 
 fn draw_reference_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(16)) {
-        0 => json!({ "$ref": draw_reference_uri(tc) }),
-        1 => json!({ "not": { "$ref": draw_reference_uri(tc) } }),
-        2 => json!({
+    draw_one_of!(
+        tc,
+        json!({ "$ref": draw_reference_uri(tc) }),
+        json!({ "not": { "$ref": draw_reference_uri(tc) } }),
+        json!({
             "allOf": [
                 { "$ref": "#/$defs/integer_target" },
                 { "$ref": "#/$defs/string_target" }
             ]
         }),
-        3 => json!({
+        json!({
             "oneOf": [
                 { "$ref": "#/$defs/integer_target" },
                 { "$ref": "#/$defs/string_target" }
             ]
         }),
-        4 => json!({
+        json!({
             "if": { "$ref": "#/$defs/integer_target" },
             "then": { "$ref": "#/$defs/string_target" }
         }),
-        5 => json!({ "type": "array", "items": { "$ref": draw_reference_uri(tc) } }),
-        6 => json!({ "type": "array", "contains": { "$ref": draw_reference_uri(tc) } }),
-        7 => json!({ "type": "object", "properties": { "a": { "$ref": draw_reference_uri(tc) } } }),
-        8 => {
-            json!({ "type": "object", "additionalProperties": { "$ref": draw_reference_uri(tc) } })
-        }
-        9 => {
-            json!({ "type": "object", "patternProperties": { "^a": { "$ref": draw_reference_uri(tc) } } })
-        }
-        10 => json!({ "type": "object", "propertyNames": { "$ref": "#/$defs/string_target" } }),
-        11 => json!({ "dependentSchemas": { "a": { "$ref": draw_reference_uri(tc) } } }),
-        12 => json!({ "not": { "$ref": "#/$defs/recursive_target" } }),
+        json!({ "type": "array", "items": { "$ref": draw_reference_uri(tc) } }),
+        json!({ "type": "array", "contains": { "$ref": draw_reference_uri(tc) } }),
+        json!({ "type": "object", "properties": { "a": { "$ref": draw_reference_uri(tc) } } }),
+        json!({ "type": "object", "additionalProperties": { "$ref": draw_reference_uri(tc) } }),
+        json!({ "type": "object", "patternProperties": { "^a": { "$ref": draw_reference_uri(tc) } } }),
+        json!({ "type": "object", "propertyNames": { "$ref": "#/$defs/string_target" } }),
+        json!({ "dependentSchemas": { "a": { "$ref": draw_reference_uri(tc) } } }),
+        json!({ "not": { "$ref": "#/$defs/recursive_target" } }),
         // A $ref sibling, and $ref inside allOf/oneOf, beside unevaluatedProperties.
-        13 => json!({ "$ref": "#/$defs/object_target", "unevaluatedProperties": false }),
-        14 => json!({
+        json!({ "$ref": "#/$defs/object_target", "unevaluatedProperties": false }),
+        json!({
             "allOf": [{ "$ref": "#/$defs/object_target" }],
             "unevaluatedProperties": false
         }),
-        15 => json!({
+        json!({
             "oneOf": [{ "$ref": "#/$defs/object_target" }],
             "unevaluatedProperties": false
         }),
-        16 => json!({ "$ref": "#/$defs/array_target", "unevaluatedItems": false }),
-        _ => json!({ "$ref": draw_reference_uri(tc), "type": draw_type(tc) }),
-    }
+        json!({ "$ref": "#/$defs/array_target", "unevaluatedItems": false }),
+        json!({ "$ref": draw_reference_uri(tc), "type": draw_type(tc) }),
+    )
 }
 
 // An acyclic `$ref` beside `unevaluated*`.
@@ -506,17 +446,18 @@ fn draw_ref_unevaluated_leaf(tc: &TestCase) -> Value {
         "#/$defs/object_target",
         "#/$defs/array_target",
     ]));
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
-        0 => json!({ "unevaluatedProperties": true, "$ref": target }),
-        1 => json!({ "unevaluatedItems": true, "$ref": target }),
-        2 => json!({ "$ref": target, "unevaluatedProperties": false }),
-        3 => json!({ "allOf": [{ "$ref": target }], "unevaluatedProperties": false }),
-        4 => json!({ "oneOf": [{ "$ref": target }], "unevaluatedProperties": false }),
-        _ => json!({
+    draw_one_of!(
+        tc,
+        json!({ "unevaluatedProperties": true, "$ref": target }),
+        json!({ "unevaluatedItems": true, "$ref": target }),
+        json!({ "$ref": target, "unevaluatedProperties": false }),
+        json!({ "allOf": [{ "$ref": target }], "unevaluatedProperties": false }),
+        json!({ "oneOf": [{ "$ref": target }], "unevaluatedProperties": false }),
+        json!({
             "oneOf": [{ "$ref": target }, { "$ref": target }],
             "unevaluatedProperties": false
         }),
-    }
+    )
 }
 
 fn draw_schema_node(tc: &TestCase, depth: u32) -> Value {
@@ -610,13 +551,14 @@ fn attach_root_definitions(mut schema: Value, definitions: Option<Value>) -> Val
 
 // Meta-valid leaves beyond `draw_leaf`, some of which keep the document `Raw`.
 fn draw_unsupported_leaf(tc: &TestCase) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
-        0 => json!({ "anyOf": [{}], "unevaluatedProperties": { "type": "integer" } }),
-        1 => json!({ "not": { "pattern": "^a" } }),
-        2 => json!({ "contains": {}, "unevaluatedItems": { "type": "null" } }),
-        3 => json!({ "format": "email" }),
-        _ => json!({ "oneOf": [{ "type": "string" }, { "minLength": 1 }] }),
-    }
+    draw_one_of!(
+        tc,
+        json!({ "anyOf": [{}], "unevaluatedProperties": { "type": "integer" } }),
+        json!({ "not": { "pattern": "^a" } }),
+        json!({ "contains": {}, "unevaluatedItems": { "type": "null" } }),
+        json!({ "format": "email" }),
+        json!({ "oneOf": [{ "type": "string" }, { "minLength": 1 }] }),
+    )
 }
 
 fn draw_broad_schema(tc: &TestCase, depth: u32) -> Value {
@@ -1678,14 +1620,15 @@ fn divisor_algebra_preserves_validation(tc: TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(3));
     let branches: Vec<Value> = (0..count)
         .map(|_| {
-            match tc.draw(gs::integers::<u8>().min_value(0).max_value(4)) {
-                0 => json!({ "type": "number", "multipleOf": divisor(&tc) }),
-                1 => json!({ "type": "integer", "multipleOf": divisor(&tc) }),
-                2 => json!({ "multipleOf": divisor(&tc) }),
+            draw_one_of!(
+                tc,
+                json!({ "type": "number", "multipleOf": divisor(tc) }),
+                json!({ "type": "integer", "multipleOf": divisor(tc) }),
+                json!({ "multipleOf": divisor(tc) }),
                 // `const` or `enum` beside a divisor: the same arithmetic decides membership.
-                3 => json!({ "const": wide_number(&tc) }),
-                _ => json!({ "enum": [wide_number(&tc), tc.draw(arbitrary_scalar())] }),
-            }
+                json!({ "const": wide_number(tc) }),
+                json!({ "enum": [wide_number(tc), tc.draw(arbitrary_scalar())] }),
+            )
         })
         .collect();
     let schema = if tc.draw(gs::booleans()) {
@@ -2991,22 +2934,23 @@ fn draw_condition_constant(tc: &TestCase) -> Value {
 }
 
 fn draw_condition(tc: &TestCase, key: &str) -> Value {
-    match tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) {
-        0 => json!({ "required": [key] }),
-        1 => json!({
+    draw_one_of!(
+        tc,
+        json!({ "required": [key] }),
+        json!({
             "properties": { key: { "const": draw_condition_constant(tc) } },
             "required": [key]
         }),
-        2 => json!({
+        json!({
             "type": "object",
             "properties": { key: { "const": draw_condition_constant(tc) } },
             "required": [key]
         }),
-        _ => json!({
+        json!({
             "properties": { key: { "const": draw_condition_constant(tc) }, "x": {} },
             "required": [key]
         }),
-    }
+    )
 }
 
 fn draw_conditional_body(tc: &TestCase, depth: u32) -> Value {
