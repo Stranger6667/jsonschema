@@ -7,7 +7,7 @@ use crate::{
     error::ValidationError,
     keywords::{BoxedValidator, BuiltinKeyword, CompilationResult},
     paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, Location, RefTracker},
-    properties::{KeyHead, PropertyName, HASHMAP_THRESHOLD},
+    properties::{KeyHead, NameBuckets, PropertyName, HASHMAP_THRESHOLD},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
@@ -168,11 +168,18 @@ fn names_every_declared(required: &[Value], properties: &Map<String, Value>) -> 
 /// Object members one ordered pass may visit per required name, before lookups cost less.
 const MEMBERS_PER_ORDERED_NAME: usize = 4;
 
+/// Keys a scan visits for the cost of one probe into `NameBuckets`, which reads the key's head,
+/// picks a bucket and compares.
+const KEYS_PER_PROBE: usize = 4;
+
 pub(crate) struct RequiredValidator<F: Json = SerdeJson> {
     required: Vec<(PropertyName, F::PreparedKey)>,
     /// The distinct names in ascending byte order, when members come in that order and the names
     /// are too many for the bit scan.
     ordered: Box<[PropertyName]>,
+    /// The distinct names, when they are too many for the bit scan, for one members pass that
+    /// replaces a lookup per name.
+    distinct: Option<NameBuckets<()>>,
     location: KeywordLocation,
 }
 
@@ -210,9 +217,23 @@ impl RequiredValidator {
         } else {
             Box::default()
         };
+        let distinct = (required.len() > MAX_SCANNED_REQUIRED
+            && F::KEYS_PER_LOOKUP >= KEYS_PER_PROBE)
+            .then(|| {
+                let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
+                names.sort_unstable();
+                names.dedup();
+                NameBuckets::new(
+                    names
+                        .into_iter()
+                        .map(|name| (PropertyName::new(name.to_owned()), ()))
+                        .collect(),
+                )
+            });
         Ok(Box::new(RequiredValidator {
             required,
             ordered,
+            distinct,
             location,
         }))
     }
@@ -243,6 +264,57 @@ impl<F: Json> RequiredValidator<F> {
             }
         }
         Some(false)
+    }
+
+    /// The distinct names when one pass over the members of `object` costs less than a lookup
+    /// per name.
+    #[inline]
+    fn distinct_for<'a, O: Object<'a, F>>(&self, object: &O) -> Option<&NameBuckets<()>> {
+        self.distinct
+            .as_ref()
+            .filter(|_| object.len() <= F::KEYS_PER_LOOKUP / KEYS_PER_PROBE * self.required.len())
+    }
+
+    /// Whether every distinct name is a member, decided by one pass. Member names are unique, so
+    /// as many members among the names as there are names means all are present.
+    #[inline]
+    fn has_all_distinct<'a, O: Object<'a, F>>(distinct: &NameBuckets<()>, object: &O) -> bool {
+        let mut missing = distinct.entries.len();
+        let mut remaining = object.len();
+        for (name, _) in object.members() {
+            if missing > remaining {
+                return false;
+            }
+            remaining -= 1;
+            if distinct.find_index(name.as_ref()).is_some() {
+                missing -= 1;
+                if missing == 0 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// One members pass marking each distinct name found, by its index in `distinct`.
+    fn found_distinct_names<'a, O: Object<'a, F>>(
+        distinct: &NameBuckets<()>,
+        object: &O,
+    ) -> Vec<bool> {
+        let mut found = vec![false; distinct.entries.len()];
+        let mut missing = found.len();
+        for (name, _) in object.members() {
+            if let Some(index) = distinct.find_index(name.as_ref()) {
+                if !found[index] {
+                    found[index] = true;
+                    missing -= 1;
+                    if missing == 0 {
+                        break;
+                    }
+                }
+            }
+        }
+        found
     }
 
     /// One members pass marking each required name found, or `None` to use lookups instead.
@@ -305,6 +377,9 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
             if let Some(present) = self.has_all_ordered(&object) {
                 return present;
             }
+            if let Some(distinct) = self.distinct_for(&object) {
+                return Self::has_all_distinct(distinct, &object);
+            }
             self.required
                 .iter()
                 .all(|(_, key)| object.get(key).is_some())
@@ -325,11 +400,25 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
                 Some(found) if found == self.target() => None,
                 Some(found) => Some(&self.required[found.trailing_ones() as usize].0),
                 None if self.has_all_ordered(&object) == Some(true) => None,
-                None => self
-                    .required
-                    .iter()
-                    .find(|(_, key)| object.get(key).is_none())
-                    .map(|(property_name, _)| property_name),
+                None => match self.distinct_for(&object) {
+                    Some(distinct) if Self::has_all_distinct(distinct, &object) => None,
+                    Some(distinct) => {
+                        let found = Self::found_distinct_names(distinct, &object);
+                        self.required
+                            .iter()
+                            .map(|(property_name, _)| property_name)
+                            .find(|name| {
+                                distinct
+                                    .find_index(name.as_str())
+                                    .is_some_and(|index| !found[index])
+                            })
+                    }
+                    None => self
+                        .required
+                        .iter()
+                        .find(|(_, key)| object.get(key).is_none())
+                        .map(|(property_name, _)| property_name),
+                },
             };
             if let Some(property_name) = missing {
                 return Err(ValidationError::required(
@@ -357,10 +446,18 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
             if found.is_none() && self.has_all_ordered(&object) == Some(true) {
                 return;
             }
+            let distinct = found
+                .is_none()
+                .then(|| self.distinct_for(&object))
+                .flatten()
+                .map(|distinct| (distinct, Self::found_distinct_names(distinct, &object)));
             for (index, (property_name, key)) in self.required.iter().enumerate() {
-                let present = match found {
-                    Some(found) => found & (1 << index) != 0,
-                    None => object.get(key).is_some(),
+                let present = match (found, &distinct) {
+                    (Some(found), _) => found & (1 << index) != 0,
+                    (None, Some((distinct, marks))) => distinct
+                        .find_index(property_name.as_str())
+                        .is_some_and(|index| marks[index]),
+                    (None, None) => object.get(key).is_some(),
                 };
                 if !present {
                     errors.push(ValidationError::required(

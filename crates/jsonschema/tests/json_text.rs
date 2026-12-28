@@ -95,3 +95,49 @@ fn held_errors_report_their_instances(text: &str) {
         assert_held_instances(&error.to_owned(), &root);
     }
 }
+
+// More names than the bit scan covers.
+#[test_case(&[] ; "all present")]
+#[test_case(&["n3"] ; "one missing")]
+#[test_case(&["n0", "n7", "n19"] ; "several missing")]
+#[test_case(&["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7", "n8", "n9", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18", "n19"] ; "all missing")]
+fn many_required_names_read_json_text(missing: &[&str]) {
+    let required: Vec<String> = (0..20).map(|index| format!("n{index}")).collect();
+    let schema = json!({"required": required});
+    let mut members: Vec<String> = (0..20)
+        .map(|index| format!("n{index}"))
+        .filter(|name| !missing.contains(&name.as_str()))
+        .map(|name| format!(r#""{name}": 1"#))
+        .collect();
+    members.extend((0..30).map(|index| format!(r#""other{index}": 1"#)));
+    // A repeated key counts once.
+    members.push(r#""other0": 2"#.to_string());
+    let text = format!("{{{}}}", members.join(", "));
+    let instance: serde_json::Value = serde_json::from_str(&text).expect("valid JSON");
+    let expected = jsonschema::validator_for(&schema).expect("valid schema");
+    let validator = jsonschema::options_for::<JsonText>()
+        .build(&schema)
+        .expect("valid schema");
+    let document = JsonText::parse(text.as_bytes()).expect("valid JSON");
+    assert_eq!(validator.is_valid(document.root()), missing.is_empty());
+    assert_eq!(
+        validator
+            .validate(document.root())
+            .err()
+            .map(|error| error.to_string()),
+        expected
+            .validate(&instance)
+            .err()
+            .map(|error| error.to_string())
+    );
+    let errors: Vec<String> = validator
+        .iter_errors(document.root())
+        .map(|error| error.to_string())
+        .collect();
+    let expected: Vec<String> = expected
+        .iter_errors(&instance)
+        .map(|error| error.to_string())
+        .collect();
+    assert_eq!(errors, expected);
+    assert_eq!(errors.len(), missing.len());
+}
