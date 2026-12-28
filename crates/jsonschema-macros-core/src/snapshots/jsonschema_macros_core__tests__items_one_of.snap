@@ -112,11 +112,13 @@ match instance {
                         let __one_of_matches_0 = (__guard_0 as usize)
                             + (__guard_1 as usize);
                         let mut __unexpected: Vec<String> = Vec::new();
+                        let mut __indices = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !(__one_of_matches_0 == 1
                                 && ((__guard_0 && (idx < 1usize))
                                     || (__guard_1 && (idx < 2usize)))) && !(false)
                             {
+                                __indices.push(idx);
                                 __unexpected.push(item.to_string());
                             }
                         }
@@ -127,6 +129,7 @@ match instance {
                                     __path.into(),
                                     instance,
                                     __unexpected,
+                                    __indices,
                                 ),
                             );
                         }

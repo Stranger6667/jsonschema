@@ -66,7 +66,12 @@ pub(crate) fn compile<E: ValueEmitter>(
     let err_instance = E::err_instance(format_ident!("instance"));
     // Without `minContains` no item matching is the plain `contains` failure.
     let too_few = if min_contains.is_some() {
-        quote! { __err::min_contains(#min_path_str, __path.into(), #err_instance, #min) }
+        let count = if min_contains == Some(1) && max_contains.is_none() {
+            quote! { 0 }
+        } else {
+            quote! { __contains_count as u64 }
+        };
+        quote! { __err::min_contains(#min_path_str, __path.into(), #err_instance, #min, #count) }
     } else {
         quote! { __err::contains(#min_path_str, __path.into(), #err_instance) }
     };

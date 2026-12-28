@@ -85,6 +85,7 @@ mod __validator_impl {
                                     __path.into(),
                                     instance,
                                     2,
+                                    __contains_count as u64,
                                 ),
                             );
                         }

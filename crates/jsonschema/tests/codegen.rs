@@ -4272,6 +4272,23 @@ struct DependentSchemasDraft201909Validator;
 )]
 struct ContainsBoundsDraft201909Validator;
 
+#[test]
+fn array_error_details() {
+    #[jsonschema::validator(schema = r#"{"contains": true, "minContains": 1}"#)]
+    struct AtLeastOne;
+
+    let empty = serde_json::json!([]);
+    let error = AtLeastOne::validate(&empty).unwrap_err();
+    assert_eq!(error.matched_count(), Some(0));
+
+    let instance = serde_json::json!([7, "a"]);
+    let error = ContainsBoundsDraft201909Validator::validate(&instance).unwrap_err();
+    assert_eq!(error.matched_count(), Some(1));
+
+    let error = EvaluateUnevaluatedItemsFalse::validate(&instance).unwrap_err();
+    assert_eq!(error.unexpected_indices(), Some([1].as_slice()));
+}
+
 #[jsonschema::validator(
     schema = r#"{"type":"string","format":"ipv4"}"#,
     draft = referencing::Draft::Draft201909
@@ -4846,7 +4863,8 @@ fn test_recursive_unevaluated_items_validate_parity() {
         RecursiveUnevaluatedItemsValidator::validate(&instance),
         &instance,
     );
-    assert!(RecursiveUnevaluatedItemsValidator::validate(&instance).is_err());
+    let error = RecursiveUnevaluatedItemsValidator::validate(&instance).unwrap_err();
+    assert_eq!(error.unexpected_indices(), Some([1].as_slice()));
 }
 
 #[test_case(serde_json::json!({"a": 1}) ; "evaluated_property")]

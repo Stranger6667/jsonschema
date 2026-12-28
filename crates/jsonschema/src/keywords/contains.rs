@@ -289,7 +289,8 @@ impl<F: Json> Validate<F> for MinContainsValidator<F> {
             if self.min_contains > 0 {
                 Err(self
                     .min
-                    .error::<F>(instance, location, tracker, Bound::Min(self.min_contains)))
+                    .error::<F>(instance, location, tracker, Bound::Min(self.min_contains))
+                    .with_matched_count(matches))
             } else {
                 Ok(())
             }
@@ -500,7 +501,8 @@ impl<F: Json> Validate<F> for MinMaxContainsValidator<F> {
             if matches < self.min_contains {
                 Err(self
                     .min
-                    .error::<F>(instance, location, tracker, Bound::Min(self.min_contains)))
+                    .error::<F>(instance, location, tracker, Bound::Min(self.min_contains))
+                    .with_matched_count(matches))
             } else {
                 Ok(())
             }
@@ -574,6 +576,16 @@ mod tests {
     use crate::tests_util;
     use serde_json::{json, Value};
     use test_case::test_case;
+
+    #[test_case(&json!({"contains": true, "minContains": 1}), &json!([]), 0; "no matches")]
+    #[test_case(&json!({"contains": {"const": 1}, "minContains": 3, "maxContains": 4}), &json!([1, 0, 1]), 2; "both bounds")]
+    fn min_contains_match_count(schema: &Value, instance: &Value, count: u64) {
+        let validator = crate::validator_for(schema).unwrap();
+        let error = validator.validate(instance).unwrap_err();
+        assert_eq!(error.matched_count(), Some(count));
+        assert_eq!(error.unexpected_indices(), None);
+        assert_eq!(error.to_owned().into_parts().matched_count, Some(count));
+    }
 
     // `contains` accepts anything but an array without annotating it, with or without bounds.
     #[test_case(&json!({"contains": {"type": "integer"}}) ; "plain")]

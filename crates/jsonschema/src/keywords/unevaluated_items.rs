@@ -868,11 +868,13 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
             self.validators
                 .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Report);
             let mut unevaluated = vec![];
+            let mut indices = vec![];
 
-            for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
+            for (idx, (item, is_evaluated)) in array.elements().zip(indexes.indexes).enumerate() {
                 if !is_evaluated {
                     if let Some(validator) = &self.validators.unevaluated {
                         if !validator.is_valid(&item, ctx) {
+                            indices.push(idx);
                             unevaluated.push(item.to_value().to_string());
                         }
                     }
@@ -886,7 +888,8 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
                     location.into(),
                     instance.lazy_value(),
                     unevaluated,
-                ));
+                )
+                .with_unexpected_indices(indices));
             }
         }
         Ok(())
@@ -1536,6 +1539,20 @@ mod tests {
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
         assert_eq!(without_resource.is_valid(instance), expected);
+    }
+
+    #[test]
+    fn unexpected_indices_distinguish_equal_items() {
+        let schema = json!({"prefixItems": [true], "unevaluatedItems": {"type": "string"}});
+        let validator = crate::validator_for(&schema).unwrap();
+        let instance = json!([7, 7, "ok", 7]);
+        let error = validator.iter_errors(&instance).next().unwrap();
+        assert_eq!(error.unexpected_indices(), Some([1, 3].as_slice()));
+        assert_eq!(error.matched_count(), None);
+        assert_eq!(
+            error.to_owned().into_parts().unexpected_indices,
+            Some(vec![1, 3])
+        );
     }
 
     /// Items `unevaluatedItems` reports: through `iter_errors`, and as failing `evaluate()` units.

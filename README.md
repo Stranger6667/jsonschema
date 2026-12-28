@@ -57,6 +57,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+For array errors, `error.matched_count()` gives the number of matches for `minContains` and `error.unexpected_indices()` gives the positions rejected by `unevaluatedItems`.
+
 You also can use it from the command line via the [jsonschema-cli](https://github.com/Stranger6667/jsonschema/tree/master/crates/jsonschema-cli) crate.
 
 ```console

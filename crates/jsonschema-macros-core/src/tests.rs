@@ -1135,6 +1135,20 @@ fn codegen_errors_body_snapshot(schema_json: &str, snap_name: &str) {
 }
 
 #[test]
+fn recursive_unevaluated_items_collect_indices_only_for_errors() {
+    let schema = json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor": true,
+        "items": [{"type": "integer"}],
+        "unevaluatedItems": {"$recursiveRef": "#"}
+    });
+    let code = schema_to_code(schema);
+    let errors = extract_fn_body(&code, "pub(super) fn errors");
+    assert!(errors.contains("__indices.push(idx)"));
+    assert!(!extract_is_valid_body(&code).contains("__indices"));
+}
+
+#[test]
 fn nested_any_of_context_generation_is_linear() {
     let nested = |depth| {
         let mut schema = json!({"type": "integer"});

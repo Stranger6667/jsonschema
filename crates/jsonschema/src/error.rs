@@ -83,6 +83,14 @@ struct ValidationErrorRepr<'a> {
     tracker: LazyEvaluationPath,
     absolute_keyword_location: AbsoluteKeywordLocation,
     source: Option<ErrorSource>,
+    array: ArrayDetails,
+}
+
+// Keep the public fields of ValidationErrorKind available to exhaustive matches.
+enum ArrayDetails {
+    None,
+    Matched(u64),
+    Unexpected(Vec<usize>),
 }
 
 type ErrorSource = Box<dyn error::Error + Send + Sync>;
@@ -546,6 +554,10 @@ pub struct ValidationErrorParts<'a> {
     pub absolute_keyword_location: Option<Arc<Uri<String>>>,
     /// See [`ValidationError::with_source`].
     pub source: Option<Box<dyn error::Error + Send + Sync>>,
+    /// See [`ValidationError::matched_count`].
+    pub matched_count: Option<u64>,
+    /// See [`ValidationError::unexpected_indices`].
+    pub unexpected_indices: Option<Vec<usize>>,
 }
 
 impl<'a> ValidationError<'a> {
@@ -569,6 +581,7 @@ impl<'a> ValidationError<'a> {
                 tracker: tracker.into(),
                 absolute_keyword_location: AbsoluteKeywordLocation::Unlocated,
                 source: None,
+                array: ArrayDetails::None,
             }),
         }
     }
@@ -609,6 +622,24 @@ impl<'a> ValidationError<'a> {
     pub fn kind(&self) -> &ValidationErrorKind {
         self.complete_holder();
         &self.repr.kind
+    }
+
+    /// How many items matched `contains` for a `minContains` error.
+    #[must_use]
+    pub fn matched_count(&self) -> Option<u64> {
+        match self.repr.array {
+            ArrayDetails::Matched(count) => Some(count),
+            _ => None,
+        }
+    }
+
+    /// The zero-based indices of the items rejected by `unevaluatedItems`, in array order.
+    #[must_use]
+    pub fn unexpected_indices(&self) -> Option<&[usize]> {
+        match &self.repr.array {
+            ArrayDetails::Unexpected(indices) => Some(indices),
+            _ => None,
+        }
     }
 
     /// Returns the JSON Pointer to the instance location that failed validation.
@@ -784,6 +815,7 @@ impl<'a> ValidationError<'a> {
     /// Reports that the regex engine stopped with `error` instead, at the same places.
     pub(crate) fn into_unfinished_match(mut self, error: fancy_regex::Error) -> Self {
         self.repr.kind = ValidationErrorKind::BacktrackLimitExceeded { error };
+        self.repr.array = ArrayDetails::None;
         self.repr.source = None;
         self
     }
@@ -795,7 +827,14 @@ impl<'a> ValidationError<'a> {
         self.complete_holder();
         let repr = *self.repr;
         let evaluation_path = repr.tracker.into_owned(repr.schema_path.clone());
+        let (matched_count, unexpected_indices) = match repr.array {
+            ArrayDetails::None => (None, None),
+            ArrayDetails::Matched(count) => (Some(count), None),
+            ArrayDetails::Unexpected(indices) => (None, Some(indices)),
+        };
         ValidationErrorParts {
+            matched_count,
+            unexpected_indices,
             instance: repr.instance.into_cow(),
             kind: repr.kind,
             instance_path: repr.instance_path,
@@ -928,6 +967,7 @@ impl<'a> ValidationError<'a> {
                 tracker: repr.tracker,
                 absolute_keyword_location: repr.absolute_keyword_location,
                 source: repr.source,
+                array: repr.array,
             }),
         }
     }
@@ -935,16 +975,8 @@ impl<'a> ValidationError<'a> {
     /// Restates a compile-time failure as a judgement on the schema: the location that failed
     /// to compile is where the problem sits in it.
     pub(crate) fn into_build_error(self) -> ValidationError<'static> {
-        let parts = self.into_parts();
-        let mut error = ValidationError::new(
-            LazyInstance::Ready(Cow::Owned(parts.instance.into_owned())),
-            parts.kind,
-            parts.schema_path.clone(),
-            parts.schema_path,
-            parts.evaluation_path,
-        )
-        .with_absolute_keyword_location(parts.absolute_keyword_location);
-        error.repr.source = parts.source;
+        let mut error = self.to_owned();
+        error.repr.instance_path = error.repr.schema_path.clone();
         error
     }
 
@@ -1206,6 +1238,11 @@ impl<'a> ValidationError<'a> {
             tracker,
         )
     }
+    pub(crate) fn with_matched_count(mut self, count: u64) -> Self {
+        self.repr.array = ArrayDetails::Matched(count);
+        self
+    }
+
     pub(crate) fn min_contains(
         schema_path: Location,
         tracker: impl Into<LazyEvaluationPath>,
@@ -1462,6 +1499,11 @@ impl<'a> ValidationError<'a> {
             tracker,
         )
     }
+    pub(crate) fn with_unexpected_indices(mut self, indices: Vec<usize>) -> Self {
+        self.repr.array = ArrayDetails::Unexpected(indices);
+        self
+    }
+
     pub(crate) fn unevaluated_items(
         schema_path: Location,
         tracker: impl Into<LazyEvaluationPath>,
