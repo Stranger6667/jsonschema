@@ -165,7 +165,6 @@ jobs:
       matrix:
         include:
           - group: runtime
-          - group: meta
           - group: codegen
             codegen: "1"
     name: "Run benchmarks (ruby-${{ matrix.group }})"
@@ -174,7 +173,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      # The codegen group builds every crate the other groups do, so its cache serves all three.
+      # The codegen group builds every crate the runtime group does, so its cache serves both.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' && matrix.group == 'codegen' }}
