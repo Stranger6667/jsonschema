@@ -115,7 +115,7 @@ impl<'a> StoredResource<'a> {
 }
 
 pub(super) type ResourceStore<'a> = AHashMap<Arc<Uri<String>>, Arc<StoredResource<'a>>>;
-pub(super) type KnownResources = AHashSet<Uri<String>>;
+pub(super) type KnownResources = AHashSet<Arc<Uri<String>>>;
 type VisitedLocalRefs<'a> = AHashSet<(NonZeroUsize, &'a str)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -225,10 +225,10 @@ struct ReferencedResource<'r, 'doc> {
 
 /// Lifetime-free traversal state passed to external-resource collection helpers.
 struct CrawlState {
-    external: AHashSet<(String, Uri<String>, ReferenceKind)>,
+    external: AHashSet<(String, Arc<Uri<String>>, ReferenceKind)>,
     named_uris: NamedUris,
     /// References into other documents whose targets are already deferred.
-    known_targets: AHashSet<Uri<String>>,
+    known_targets: AHashSet<Arc<Uri<String>>>,
     /// Drafts whose bundled meta-schemas a reference names.
     referenced_meta_schema_drafts: BTreeSet<Draft>,
     /// Schema/base/draft contexts already walked by `record_refs_recursive`, or by the crawl of a
@@ -265,8 +265,11 @@ impl CrawlState {
     fn record_references(&mut self, references: impl IntoIterator<Item = Uri<String>>) {
         for reference in references {
             self.record_name(&reference, NamedBy::Anywhere);
-            self.external
-                .insert((reference.to_string(), reference, ReferenceKind::DollarRef));
+            self.external.insert((
+                reference.to_string(),
+                Arc::new(reference),
+                ReferenceKind::DollarRef,
+            ));
         }
     }
 
@@ -547,7 +550,7 @@ pub(super) fn build_index_from_stored<'a>(
     let mut known_resources = KnownResources::default();
 
     for (doc_uri, document) in documents {
-        known_resources.insert((**doc_uri).clone());
+        known_resources.insert(Arc::clone(doc_uri));
         state.index.register_document(doc_uri, document);
     }
 
@@ -857,7 +860,7 @@ fn enqueue_resources<'a>(
         } = resource.clone();
         state.added.push(resource);
         documents.insert(Arc::clone(&key), Arc::clone(&document));
-        known_resources.insert((*key).clone());
+        known_resources.insert(Arc::clone(&key));
 
         if let Some(base_uri) = base_uri {
             // The document is not a schema: only its Schema Objects are crawled.
@@ -865,7 +868,7 @@ fn enqueue_resources<'a>(
                 .index
                 .register_openapi_document(&key, &document, &base_uri);
             if base_uri != key {
-                known_resources.insert((*base_uri).clone());
+                known_resources.insert(Arc::clone(&base_uri));
                 state
                     .index
                     .register_openapi_document(&base_uri, &document, &base_uri);
@@ -1899,10 +1902,9 @@ fn fetch_external_resources<'a>(
     let external = std::mem::take(&mut state.crawl.external);
     let mut added = Vec::with_capacity(external.len());
     for (original, uri, kind) in external {
-        let mut fragmentless = uri.clone();
-        fragmentless.set_fragment(None);
+        let fragmentless = without_fragment(&uri);
         if kind == ReferenceKind::DollarSchema
-            && state.index.custom_drafts.contains_key(&fragmentless)
+            && state.index.custom_drafts.contains_key(&*fragmentless)
         {
             continue;
         }
@@ -1914,8 +1916,9 @@ fn fetch_external_resources<'a>(
                     continue;
                 }
             };
-            known_resources.insert(fragmentless.clone());
-            added.push(Added::retrieved(fragmentless, retrieved, default_draft));
+            let resource = Added::retrieved(fragmentless.into_owned(), retrieved, default_draft);
+            known_resources.insert(Arc::clone(&resource.key));
+            added.push(resource);
         }
         if kind == ReferenceKind::DollarRef {
             defer_target(uri, documents, &mut state.crawl);
@@ -1933,6 +1936,16 @@ fn fetch_external_resources<'a>(
     )?;
     enqueue_resources(added, documents, known_resources, state);
     Ok(())
+}
+
+/// `uri` without its fragment, copied only when it has one.
+fn without_fragment(uri: &Uri<String>) -> Cow<'_, Uri<String>> {
+    if uri.fragment().is_none() {
+        return Cow::Borrowed(uri);
+    }
+    let mut fragmentless = uri.clone();
+    fragmentless.set_fragment(None);
+    Cow::Owned(fragmentless)
 }
 
 /// The JSON Pointer in the fragment of `uri`, percent-decoded.
@@ -1955,9 +1968,7 @@ fn defer_known_targets(
     crawl: &mut CrawlState,
 ) -> bool {
     for (original, uri, kind) in std::mem::take(&mut crawl.external) {
-        let mut fragmentless = uri.clone();
-        fragmentless.set_fragment(None);
-        if !is_known(&fragmentless, known_resources, baseline) {
+        if !is_known(&without_fragment(&uri), known_resources, baseline) {
             crawl.external.insert((original, uri, kind));
         } else if kind == ReferenceKind::DollarRef {
             defer_target(uri, documents, crawl);
@@ -1968,11 +1979,11 @@ fn defer_known_targets(
 
 /// Defer the JSON Pointer target of `uri`, a reference into another document: a target no keyword
 /// leads to is not crawled with its document.
-fn defer_target(uri: Uri<String>, documents: &ResourceStore<'_>, crawl: &mut CrawlState) {
+fn defer_target(uri: Arc<Uri<String>>, documents: &ResourceStore<'_>, crawl: &mut CrawlState) {
     let Some(pointer) = pointer_of(&uri) else {
         return;
     };
-    let mut fragmentless = uri.clone();
+    let mut fragmentless = (*uri).clone();
     fragmentless.set_fragment(None);
     if !crawl.known_targets.insert(uri) {
         return;
@@ -1999,7 +2010,7 @@ async fn fetch_external_resources_async<'a>(
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
 ) -> Result<(), Error> {
-    type ExternalRefsByBase = AHashMap<Uri<String>, Vec<(String, Uri<String>, ReferenceKind)>>;
+    type ExternalRefsByBase = AHashMap<Uri<String>, Vec<(String, Arc<Uri<String>>, ReferenceKind)>>;
 
     if defer_known_targets(documents, known_resources, state.baseline, &mut state.crawl)
         || state.crawl.external.is_empty()
@@ -2010,8 +2021,7 @@ async fn fetch_external_resources_async<'a>(
     let mut grouped = ExternalRefsByBase::default();
     let external = std::mem::take(&mut state.crawl.external);
     for (original, uri, kind) in external {
-        let mut fragmentless = uri.clone();
-        fragmentless.set_fragment(None);
+        let fragmentless = without_fragment(&uri).into_owned();
         if kind == ReferenceKind::DollarSchema
             && state.index.custom_drafts.contains_key(&fragmentless)
         {
@@ -2708,8 +2718,6 @@ fn record_refs<'doc>(
         } else if resolved.strip_fragment() != base.strip_fragment() {
             crawl.record_name(&resolved, NamedBy::Document(Arc::clone(doc_key)));
         }
-        let resolved = (*resolved).clone();
-
         let kind = if key == "$schema" {
             ReferenceKind::DollarSchema
         } else {
@@ -3083,7 +3091,7 @@ fn inject_bundled<'a>(
             Arc::clone(&key),
             Arc::new(StoredResource::borrowed(schema, draft)),
         );
-        known_resources.insert((*key).clone());
+        known_resources.insert(Arc::clone(&key));
         state.index.register_document(
             &key,
             documents
@@ -3322,7 +3330,7 @@ fn resolve_schema_id(
     if is_document_root {
         let shared_ids = resolution_cache.shared_ids();
         if let Some(shared_id) = shared_ids.get(current_base_uri.as_str()) {
-            known_resources.insert((**shared_id).clone());
+            known_resources.insert(Arc::clone(shared_id));
             state
                 .index
                 .add_document_with_id(Arc::clone(shared_id), current_base_uri);
@@ -3338,7 +3346,7 @@ fn resolve_schema_id(
         Err(error) => return Err(error),
     };
     let uri_changed = base != *current_base_uri;
-    known_resources.insert((*base).clone());
+    known_resources.insert(Arc::clone(&base));
     if is_document_root && uri_changed {
         state
             .index

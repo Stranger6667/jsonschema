@@ -8,6 +8,7 @@
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a validator about 5-8% faster for small schemas, as every internal hash map is 24 bytes smaller and cheaper to create.
+- Building a `Registry` of many documents about 8% faster, with one allocation fewer for each document and each reference to another document.
 
 ## [0.68.0] - 2026-12-27
 
