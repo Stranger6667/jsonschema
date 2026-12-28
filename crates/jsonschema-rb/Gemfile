@@ -14,6 +14,10 @@ end
 
 group :test do
   gem "rspec", "~> 3.12"
+  # Requires Ruby 3.4.
+  install_if -> { RUBY_VERSION >= "3.4" } do
+    gem "hegeltest", "~> 0.5.12"
+  end
 end
 
 group :lint do

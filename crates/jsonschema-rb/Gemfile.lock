@@ -13,7 +13,16 @@ GEM
     ast (2.4.3)
     bigdecimal (4.0.1)
     diff-lcs (1.6.2)
+    ffi (1.17.4)
+    ffi (1.17.4-arm64-darwin)
+    ffi (1.17.4-x86_64-linux-gnu)
     hana (1.3.7)
+    hegeltest (0.5.12)
+      ffi (~> 1.17, >= 1.17.4)
+    hegeltest (0.5.12-arm64-darwin)
+      ffi (~> 1.17, >= 1.17.4)
+    hegeltest (0.5.12-x86_64-linux)
+      ffi (~> 1.17, >= 1.17.4)
     json (2.19.9)
     json-schema (6.2.0)
       addressable (~> 2.8)
@@ -80,10 +89,12 @@ GEM
     unicode-emoji (4.2.0)
 
 PLATFORMS
+  arm64-darwin
   ruby
   x86_64-linux
 
 DEPENDENCIES
+  hegeltest (~> 0.5.12)
   json-schema (~> 6.2)
   json_schemer (~> 2.5)
   jsonschema_rs!
@@ -100,7 +111,13 @@ CHECKSUMS
   ast (2.4.3) sha256=954615157c1d6a382bc27d690d973195e79db7f55e9765ac7c481c60bdb4d383
   bigdecimal (4.0.1) sha256=8b07d3d065a9f921c80ceaea7c9d4ae596697295b584c296fe599dd0ad01c4a7
   diff-lcs (1.6.2) sha256=9ae0d2cba7d4df3075fe8cd8602a8604993efc0dfa934cff568969efb1909962
+  ffi (1.17.4) sha256=bcd1642e06f0d16fc9e09ac6d49c3a7298b9789bcb58127302f934e437d60acf
+  ffi (1.17.4-arm64-darwin) sha256=19071aaf1419251b0a46852abf960e77330a3b334d13a4ab51d58b31a937001b
+  ffi (1.17.4-x86_64-linux-gnu) sha256=9d3db14c2eae074b382fa9c083fe95aec6e0a1451da249eab096c34002bc752d
   hana (1.3.7) sha256=5425db42d651fea08859811c29d20446f16af196308162894db208cac5ce9b0d
+  hegeltest (0.5.12) sha256=16707f9eb256202768ff0422cedc1d207489c77f52efa749a6d1498b723c4dd9
+  hegeltest (0.5.12-arm64-darwin) sha256=798a9c26051802d3eecdd59f04b2ea8c9ef8964de5c96db9361923afe763a4c0
+  hegeltest (0.5.12-x86_64-linux) sha256=aab649d1682bf27cc864cb14c2abc132bc54a1fb25cb536e6c49ff6249edf422
   json (2.19.9) sha256=9b9025b7cdddafa38d316eca0b2358488e42d417045c1b90d216a9fefe46b79a
   json-schema (6.2.0) sha256=e8bff46ed845a22c1ab2bd0d7eccf831c01fe23bb3920caa4c74db4306813666
   json_schemer (2.5.0) sha256=2f01fb4cce721a4e08dd068fc2030cffd0702a7f333f1ea2be6e8991f00ae396

@@ -2,6 +2,7 @@
 
 require "spec_helper"
 require "json"
+require "hegel" if RUBY_VERSION >= "3.4"
 
 RSpec.describe JSONSchema::JsonTextValidator do
   let(:schema) do
@@ -13,6 +14,20 @@ RSpec.describe JSONSchema::JsonTextValidator do
       },
       "required" => ["age"]
     }
+  end
+
+  def results(validator, instance)
+    errors = validator.each_error(instance).map do |error|
+      [error.message, error.instance, error.instance_path, error.schema_path, error.kind.name]
+    end
+    [validator.valid?(instance), errors, validator.evaluate(instance).list]
+  end
+
+  def expect_same_results(schema, text)
+    object_validator = JSONSchema.validator_for(schema)
+    expected = results(object_validator, JSON.parse(text))
+    expect(results(described_class.new(schema), text)).to eq(expected)
+    expect(object_validator.valid?(JSON.parse(text, symbolize_names: true))).to eq(expected.first)
   end
 
   it "accepts UTF-8 and binary strings" do
@@ -30,13 +45,64 @@ RSpec.describe JSONSchema::JsonTextValidator do
     '"text"'
   ].each do |text|
     it "matches the object validator on #{text}" do
-      expected = JSONSchema.validator_for(schema)
-      validator = described_class.new(schema)
-      instance = JSON.parse(text)
-      expect(validator.valid?(text)).to eq(expected.valid?(instance))
-      summary = ->(error) { [error.message, error.instance, error.instance_path, error.schema_path, error.kind.name] }
-      expect(validator.each_error(text).map(&summary)).to eq(expected.each_error(instance).map(&summary))
-      expect(validator.evaluate(text).list).to eq(expected.evaluate(instance).list)
+      expect_same_results(schema, text)
+    end
+  end
+
+  if defined?(Hegel)
+    context "with generated schemas and instances" do
+      include Hegel::Syntax::Methods
+
+      let(:names) { sampled_from(["a", "b", "", "\u00e9", "\u{1f600}", "\0", "a\0", "a/b", "~"]) }
+      let(:name_lists) { arrays(names, max_size: 3, unique: true) }
+      let(:sizes) { integers(min_value: 0, max_value: 3) }
+      let(:scalars) { one_of(just(nil), booleans, integers(min_value: -3, max_value: 3), sampled_from([0.5, 1.0, -0.0]), names) }
+
+      let(:instances) do
+        recursive(scalars, max_depth: 3, max_leaves: 10) do |children|
+          one_of(hashes(names, children, max_size: 3), arrays(children, max_size: 3))
+        end
+      end
+
+      let(:leaf_schemas) do
+        one_of(
+          booleans,
+          sampled_from(%w[null boolean integer number string array object]).map { |type| { "type" => type } },
+          instances.map { |value| { "const" => value } },
+          arrays(instances, min_size: 1, max_size: 3).map { |values| { "enum" => values } },
+          name_lists.map { |list| { "required" => list } },
+          hashes(names, name_lists, max_size: 2).map { |lists| { "dependentRequired" => lists } },
+          tuples(sampled_from(%w[minProperties maxProperties minItems maxItems minLength maxLength minimum maximum]), sizes)
+            .map { |keyword, size| { keyword => size } },
+          just({ "uniqueItems" => true })
+        )
+      end
+
+      let(:schemas) do
+        recursive(leaf_schemas, max_depth: 3, max_leaves: 8) do |children|
+          one_of(
+            tuples(hashes(names, children, max_size: 3), name_lists, children).map do |properties, required, additional|
+              { "properties" => properties, "required" => required, "additionalProperties" => additional }
+            end,
+            tuples(hashes(names, children, max_size: 3), children).map do |properties, unevaluated|
+              { "properties" => properties, "unevaluatedProperties" => unevaluated }
+            end,
+            hashes(names, children, max_size: 2).map { |dependent| { "dependentSchemas" => dependent } },
+            tuples(sampled_from(["^$", "^a", "b$"]), children).map { |pattern, child| { "patternProperties" => { pattern => child } } },
+            tuples(sampled_from(%w[items contains propertyNames not]), children).map { |keyword, child| { keyword => child } },
+            tuples(sampled_from(%w[allOf anyOf oneOf]), arrays(children, min_size: 1, max_size: 3))
+              .map { |keyword, branches| { keyword => branches } }
+          )
+        end
+      end
+
+      it "matches the object validator" do
+        Hegel.test(test_cases: 2_000) do |test_case|
+          schema = test_case.draw(schemas)
+          instance = test_case.draw(instances)
+          expect_same_results(schema, JSON.generate(instance))
+        end
+      end
     end
   end
 
