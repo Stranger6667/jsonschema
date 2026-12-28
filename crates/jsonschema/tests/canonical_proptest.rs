@@ -664,7 +664,7 @@ fn ref_unevaluated_never_stays_raw(tc: TestCase) {
         .with_draft(draft)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     assert_ne!(
         canonical.kind(),
@@ -673,9 +673,8 @@ fn ref_unevaluated_never_stays_raw(tc: TestCase) {
     );
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
     let emitted = canonical.to_json_schema();
-    let (Ok(raw), Ok(modeled)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let modeled = build(&emitted).expect("the canonical form compiles");
     let instance = tc.draw(arbitrary_instance());
     assert_eq!(
         raw.is_valid(&instance),
@@ -695,12 +694,10 @@ fn cyclic_ref_unevaluated_stays_raw(_tc: TestCase) {
         "$ref": "#/$defs/loop",
         "unevaluatedProperties": false
     });
-    let Ok(canonical) = jsonschema::canonical::options()
+    let canonical = jsonschema::canonical::options()
         .with_draft(draft)
         .canonicalize(&schema)
-    else {
-        return;
-    };
+        .expect("the schema canonicalizes");
     assert_eq!(
         canonical.kind(),
         jsonschema::canonical::CanonicalKind::Raw,
@@ -729,7 +726,7 @@ fn canonical_form_preserves_validation(tc: TestCase) {
     let schema = draw_schema(&tc, 3);
     let instance = tc.draw(arbitrary_instance());
     let Some(emitted) = canonicalize_with_formats(&schema, draft, validate_formats) else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| {
         jsonschema::options()
@@ -737,9 +734,8 @@ fn canonical_form_preserves_validation(tc: TestCase) {
             .should_validate_formats(validate_formats)
             .build(value)
     };
-    let (Ok(raw), Ok(canonical)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let canonical = build(&emitted).expect("the canonical form compiles");
     // A drawn instance almost never lands on a value the schema names, and those are where a value
     // set that lost or gained a member shows.
     let mut named = Vec::new();
@@ -995,7 +991,7 @@ fn always_valid_lists_nothing_that_rejects_a_value(tc: TestCase) {
         .should_validate_formats(validate_formats)
         .prepare(&schema)
     else {
-        return;
+        tc.reject();
     };
     let found = prepared.always_valid();
     let mut instances = instance_pool();
@@ -1076,13 +1072,13 @@ fn negating_a_negation_restores_the_accepted_values(tc: TestCase) {
         .should_validate_formats(validate_formats)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     let Ok(negation) = canonical.negate() else {
-        return;
+        tc.reject();
     };
     let Ok(restored) = negation.negate() else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| {
         jsonschema::options()
@@ -1091,9 +1087,8 @@ fn negating_a_negation_restores_the_accepted_values(tc: TestCase) {
             .build(value)
     };
     let emitted = restored.to_json_schema();
-    let (Ok(raw), Ok(twice)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let twice = build(&emitted).expect("the canonical form compiles");
     assert_eq!(
         raw.is_valid(&instance),
         twice.is_valid(&instance),
@@ -1124,12 +1119,10 @@ fn set_operations_agree_with_the_values_their_operands_accept(tc: TestCase) {
             .build(value)
     };
     let (Ok(left), Ok(right)) = (canonicalize(&left_source), canonicalize(&right_source)) else {
-        return;
+        tc.reject();
     };
-    let (Ok(left_validator), Ok(right_validator)) = (build(&left_source), build(&right_source))
-    else {
-        return;
-    };
+    let left_validator = build(&left_source).expect("the schema compiles");
+    let right_validator = build(&right_source).expect("the schema compiles");
     let in_left = left_validator.is_valid(&instance);
     let in_right = right_validator.is_valid(&instance);
     for (name, result, expected) in [
@@ -1406,17 +1399,16 @@ fn set_operations_over_two_versions_of_one_document_decide_or_decline(tc: TestCa
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
     let (Ok(old), Ok(new)) = (canonicalize(&old_source), canonicalize(&new_source)) else {
-        return;
+        tc.reject();
     };
+    // The metaschemas before 2019-09 do not look inside `$defs`, so a definition invalid for the draft
+    // shows only when the document compiles.
+    tc.assume(build(&new_source).is_ok());
     let (left, right) = (draw_operand(&tc, &old), draw_operand(&tc, &new));
     // A handle on a target describes that target, so the validators are built from what it
     // emits rather than from the document it came out of.
-    let (Ok(left_validator), Ok(right_validator)) = (
-        build(&left.to_json_schema()),
-        build(&right.to_json_schema()),
-    ) else {
-        return;
-    };
+    let left_validator = build(&left.to_json_schema()).expect("the canonical form compiles");
+    let right_validator = build(&right.to_json_schema()).expect("the canonical form compiles");
     let instance = tc.draw(arbitrary_instance());
     let in_left = left_validator.is_valid(&instance);
     let in_right = right_validator.is_valid(&instance);
@@ -1479,9 +1471,7 @@ fn a_union_keeps_no_leaf_a_sibling_of_its_kind_already_holds(tc: TestCase) {
     let draft = draw_draft(&tc);
     let validate_formats = tc.draw(gs::booleans());
     let seed = draw_schema(&tc, 2);
-    if names_document_root(&seed) {
-        return;
-    }
+    tc.assume(!names_document_root(&seed));
     let (body, definitions) = split_root_definitions(&seed);
     // A branch beside a narrowing of itself: the narrowing adds nothing, so the union must shed it.
     let mut branches = vec![body.clone(), json!({ "allOf": [body, draw_leaf(&tc)] })];
@@ -1495,7 +1485,7 @@ fn a_union_keeps_no_leaf_a_sibling_of_its_kind_already_holds(tc: TestCase) {
         .should_validate_formats(validate_formats)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     let mut nodes = Vec::new();
     collect_nodes(&canonical, &mut nodes);
@@ -1623,12 +1613,11 @@ fn integer_value_set_intersection_preserves_validation(tc: TestCase) {
         json!(f64::from(chosen))
     };
     let Some(emitted) = canonicalize(&schema, draft) else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
-    let (Ok(raw), Ok(canonical)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let canonical = build(&emitted).expect("the canonical form compiles");
     assert_eq!(raw.is_valid(&instance), canonical.is_valid(&instance));
 }
 
@@ -1655,12 +1644,11 @@ fn object_member_intersection_preserves_validation(tc: TestCase) {
         json!({ "a": f64::from(chosen) })
     };
     let Some(emitted) = canonicalize(&schema, draft) else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
-    let (Ok(raw), Ok(canonical)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let canonical = build(&emitted).expect("the canonical form compiles");
     assert_eq!(
         raw.is_valid(&instance),
         canonical.is_valid(&instance),
@@ -1711,12 +1699,11 @@ fn divisor_algebra_preserves_validation(tc: TestCase) {
         tc.draw(arbitrary_instance())
     };
     let Some(emitted) = canonicalize(&schema, draft) else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
-    let (Ok(raw), Ok(canonical)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let canonical = build(&emitted).expect("the canonical form compiles");
     assert_eq!(
         raw.is_valid(&instance),
         canonical.is_valid(&instance),
@@ -1739,11 +1726,9 @@ fn divisor_order_does_not_change_the_form(tc: TestCase) {
         .with_draft(draft)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
-    if canonical.kind() == jsonschema::canonical::CanonicalKind::Raw {
-        return;
-    }
+    tc.assume(canonical.kind() != jsonschema::canonical::CanonicalKind::Raw);
     assert_eq!(
         Some(canonical.to_json_schema()),
         canonicalize(&json!({ "allOf": reversed }), draft),
@@ -1861,20 +1846,16 @@ fn equality_preserving_rewrites_converge(tc: TestCase) {
     let schema = draw_schema(&tc, 2);
     // Draft 4's metaschema rejects boolean subschemas, so a wrap of a boolean root is not a
     // meta-valid document there.
-    if !schema.is_object() || names_document_root(&schema) {
-        return;
-    }
+    tc.assume(schema.is_object() && !names_document_root(&schema));
     let rewritten = rewrite_schema(&tc, &schema);
     let Ok(original) = jsonschema::canonical::options()
         .with_draft(draft)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     // A raw document round-trips verbatim, so a wrapper changes it by construction.
-    if matches!(original.view(), CanonicalView::Raw(_)) {
-        return;
-    }
+    tc.assume(!matches!(original.view(), CanonicalView::Raw(_)));
     let converged = jsonschema::canonical::options()
         .with_draft(draft)
         .canonicalize(&rewritten)
@@ -1892,17 +1873,13 @@ fn negation_negations_the_validator_verdict(tc: TestCase) {
     let draft = draw_draft(&tc);
     let validate_formats = tc.draw(gs::booleans());
     let schema = draw_schema(&tc, 2);
-    if names_document_root(&schema) {
-        return;
-    }
+    tc.assume(!names_document_root(&schema));
     let (schema_body, definitions) = split_root_definitions(&schema);
     let negated = attach_root_definitions(json!({ "not": schema_body }), definitions);
     let Some(emitted) = canonicalize_with_formats(&negated, draft, validate_formats) else {
-        return;
+        tc.reject();
     };
-    if emitted == negated {
-        return;
-    }
+    tc.assume(emitted != negated);
     // Random instances almost never land on a window's limit, so half the draws reuse a numeric
     // literal from the schema itself - the boundary is where a flipped inclusivity hides.
     let literals = numeric_literals(&schema);
@@ -1917,9 +1894,8 @@ fn negation_negations_the_validator_verdict(tc: TestCase) {
             .should_validate_formats(validate_formats)
             .build(value)
     };
-    let (Ok(raw), Ok(canonical)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let canonical = build(&emitted).expect("the canonical form compiles");
     assert_eq!(
         raw.is_valid(&instance),
         !canonical.is_valid(&instance),
@@ -2144,9 +2120,7 @@ fn unsatisfiable_recursive_reference_rejects_every_candidate(tc: TestCase) {
         .with_draft(Draft::Draft202012)
         .canonicalize(&schema)
         .unwrap_or_else(|error| panic!("a definition ring canonicalizes: {error}\n  {schema}"));
-    if canonical.satisfiability() != Satisfiability::No {
-        return;
-    }
+    tc.assume(canonical.satisfiability() == Satisfiability::No);
     let validator = jsonschema::options()
         .with_draft(Draft::Draft202012)
         .build(&schema)
@@ -2225,9 +2199,10 @@ fn composed_set_operations_agree_with_the_values_their_operands_accept(tc: TestC
     let mut operands = Vec::new();
     let mut accepted = Vec::new();
     for source in &sources {
-        let (Ok(operand), Ok(validator)) = (canonicalize(source), build(source)) else {
-            return;
+        let Ok(operand) = canonicalize(source) else {
+            tc.reject();
         };
+        let validator = build(source).expect("the schema compiles");
         accepted.push(validator.is_valid(&instance));
         operands.push(operand);
     }
@@ -2368,12 +2343,10 @@ fn set_operations_agree_with_their_operands_over_a_pool(tc: TestCase) {
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
     let (Ok(left), Ok(right)) = (canonicalize(&left_source), canonicalize(&right_source)) else {
-        return;
+        tc.reject();
     };
-    let (Ok(left_validator), Ok(right_validator)) = (build(&left_source), build(&right_source))
-    else {
-        return;
-    };
+    let left_validator = build(&left_source).expect("the schema compiles");
+    let right_validator = build(&right_source).expect("the schema compiles");
     let pool = instance_pool();
     let verdicts: Vec<(bool, bool)> = pool
         .iter()
@@ -2480,8 +2453,11 @@ fn chained_set_operations_over_disagreeing_documents_decide_or_decline(tc: TestC
     let mut operands = Vec::new();
     for source in &sources {
         let Ok(document) = canonicalize(source) else {
-            return;
+            tc.reject();
         };
+        // The metaschemas before 2019-09 do not look inside `$defs`, so a definition invalid for the draft
+        // shows only when the document compiles.
+        tc.assume(build(source).is_ok());
         operands.push(draw_operand(&tc, &document));
     }
     let pool = instance_pool();
@@ -2489,9 +2465,7 @@ fn chained_set_operations_over_disagreeing_documents_decide_or_decline(tc: TestC
     for operand in &operands {
         // A handle on a target describes that target, so the validator is built from what it
         // emits rather than from the document it came out of.
-        let Ok(validator) = build(&operand.to_json_schema()) else {
-            return;
-        };
+        let validator = build(&operand.to_json_schema()).expect("the canonical form compiles");
         verdicts.push(
             pool.iter()
                 .map(|instance| validator.is_valid(instance))
@@ -2568,7 +2542,7 @@ fn drawn_instances_are_accepted_by_the_original(tc: TestCase) {
         .should_validate_formats(validate_formats)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     let emitted = canonical.to_json_schema();
     let build = |value: &Value| {
@@ -2577,11 +2551,10 @@ fn drawn_instances_are_accepted_by_the_original(tc: TestCase) {
             .should_validate_formats(validate_formats)
             .build(value)
     };
-    let (Ok(raw), Ok(modeled)) = (build(&schema), build(&emitted)) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let modeled = build(&emitted).expect("the canonical form compiles");
     let Some(instance) = draw_valid_instance(&tc, &canonical, &modeled) else {
-        return;
+        tc.reject();
     };
     assert!(
         raw.is_valid(&instance),
@@ -2662,7 +2635,7 @@ fn metaschema_drawn_schemas_compile(tc: TestCase) {
     );
     let harness = &metaschema_harnesses()[index];
     let Some(mut schema) = draw_valid_instance(&tc, &harness.canonical, &harness.validator) else {
-        return;
+        tc.reject();
     };
     if let Some(map) = schema.as_object_mut() {
         // A drawn dialect or base-URI declaration moves compilation away from the drawn draft.
@@ -2897,12 +2870,11 @@ fn validation_modes_agree_on_drawn_instances(tc: TestCase) {
         .with_draft(draft)
         .canonicalize(&schema)
     else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
-    let (Ok(raw), Ok(modeled)) = (build(&schema), build(&canonical.to_json_schema())) else {
-        return;
-    };
+    let raw = build(&schema).expect("the schema compiles");
+    let modeled = build(&canonical.to_json_schema()).expect("the canonical form compiles");
     let mut values = vec![tc.draw(arbitrary_instance())];
     if let Some(directed) = draw_valid_instance(&tc, &canonical, &modeled) {
         values.push(directed);
@@ -2937,15 +2909,11 @@ fn algebra_results_agree_with_drawn_instances(tc: TestCase) {
             .canonicalize(value)
     };
     let (Ok(left), Ok(right)) = (canonicalize(&left_source), canonicalize(&right_source)) else {
-        return;
+        tc.reject();
     };
     let build = |value: &Value| jsonschema::options().with_draft(draft).build(value);
-    let (Ok(left_validator), Ok(right_validator)) = (
-        build(&left.to_json_schema()),
-        build(&right.to_json_schema()),
-    ) else {
-        return;
-    };
+    let left_validator = build(&left.to_json_schema()).expect("the canonical form compiles");
+    let right_validator = build(&right.to_json_schema()).expect("the canonical form compiles");
     let operation = tc.draw(gs::integers::<u8>().min_value(0).max_value(4));
     let (result, expected): (_, fn(bool, bool) -> bool) = match operation {
         0 => (
@@ -2971,12 +2939,10 @@ fn algebra_results_agree_with_drawn_instances(tc: TestCase) {
         }
     };
     let Ok(result) = result else {
-        return;
+        tc.reject();
     };
     let emitted = result.to_json_schema();
-    let Ok(result_validator) = build(&emitted) else {
-        return;
-    };
+    let result_validator = build(&emitted).expect("the canonical form compiles");
     if let Some(inside) = draw_valid_instance(&tc, &result, &result_validator) {
         assert!(
             expected(
@@ -3231,9 +3197,7 @@ fn exclusive_groups_converge_with_the_plain_forks(tc: TestCase) {
     let grouped = canonicalize_or_panic(&schema, draft);
     let plain = canonicalize_or_panic(&forked, draft);
     let raw = jsonschema::canonical::CanonicalKind::Raw;
-    if grouped.kind() == raw || plain.kind() == raw {
-        return;
-    }
+    tc.assume(grouped.kind() != raw && plain.kind() != raw);
     assert_eq!(
         grouped.to_json_schema(),
         plain.to_json_schema(),
