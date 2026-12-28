@@ -5,6 +5,7 @@
 ### Performance
 
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
+- Building a validator with a shared `Registry` in time independent of the number of documents in it.
 
 ## [0.68.0] - 2026-12-27
 

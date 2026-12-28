@@ -571,15 +571,26 @@ pub(super) fn build_index_from_stored<'a>(
     Ok(state.index)
 }
 
+/// Whether the resource at `uri` is added or retrieved already, here or in the registry being
+/// extended.
+fn is_known(
+    uri: &Uri<String>,
+    known_resources: &KnownResources,
+    baseline: Option<&Registry<'_>>,
+) -> bool {
+    known_resources.contains(uri) || baseline.is_some_and(|baseline| baseline.is_known(uri))
+}
+
 pub(super) fn validate_custom_metaschemas(
     custom_metaschemas: &[String],
     known_resources: &KnownResources,
+    baseline: Option<&Registry<'_>>,
 ) -> Result<(), Error> {
     for schema_uri in custom_metaschemas {
         match uri::from_str(schema_uri) {
             Ok(mut meta_uri) => {
                 meta_uri.set_fragment(None);
-                if !known_resources.contains(&meta_uri) {
+                if !is_known(&meta_uri, known_resources, baseline) {
                     return Err(Error::unknown_specification(schema_uri));
                 }
             }
@@ -701,10 +712,7 @@ fn index_again<'a>(
     let mut added = std::mem::take(&mut state.added);
     added.extend(retrieved);
     *state = fresh;
-    *known_resources = state
-        .baseline
-        .map(|baseline| baseline.known_resources.clone())
-        .unwrap_or_default();
+    known_resources.clear();
     enqueue_resources(added, documents, known_resources, state);
     state
         .crawl
@@ -1885,7 +1893,7 @@ fn fetch_external_resources<'a>(
     default_draft: Draft,
     retriever: &dyn Retrieve,
 ) -> Result<(), Error> {
-    if defer_known_targets(documents, known_resources, &mut state.crawl) {
+    if defer_known_targets(documents, known_resources, state.baseline, &mut state.crawl) {
         return Ok(());
     }
     let external = std::mem::take(&mut state.crawl.external);
@@ -1898,7 +1906,7 @@ fn fetch_external_resources<'a>(
         {
             continue;
         }
-        if !known_resources.contains(&fragmentless) {
+        if !is_known(&fragmentless, known_resources, state.baseline) {
             let retrieved = match retriever.retrieve(&fragmentless) {
                 Ok(retrieved) => retrieved,
                 Err(error) => {
@@ -1943,12 +1951,13 @@ fn pointer_of(uri: &Uri<String>) -> Option<String> {
 fn defer_known_targets(
     documents: &ResourceStore<'_>,
     known_resources: &KnownResources,
+    baseline: Option<&Registry<'_>>,
     crawl: &mut CrawlState,
 ) -> bool {
     for (original, uri, kind) in std::mem::take(&mut crawl.external) {
         let mut fragmentless = uri.clone();
         fragmentless.set_fragment(None);
-        if !known_resources.contains(&fragmentless) {
+        if !is_known(&fragmentless, known_resources, baseline) {
             crawl.external.insert((original, uri, kind));
         } else if kind == ReferenceKind::DollarRef {
             defer_target(uri, documents, crawl);
@@ -1992,7 +2001,7 @@ async fn fetch_external_resources_async<'a>(
 ) -> Result<(), Error> {
     type ExternalRefsByBase = AHashMap<Uri<String>, Vec<(String, Uri<String>, ReferenceKind)>>;
 
-    if defer_known_targets(documents, known_resources, &mut state.crawl)
+    if defer_known_targets(documents, known_resources, state.baseline, &mut state.crawl)
         || state.crawl.external.is_empty()
     {
         return Ok(());

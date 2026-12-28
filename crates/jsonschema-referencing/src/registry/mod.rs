@@ -85,6 +85,7 @@ impl fmt::Debug for RegistryBuilder<'_> {
 pub struct Registry<'a> {
     baseline: Option<&'a Registry<'a>>,
     resolution_cache: SharedUriCache,
+    /// Without those of the registry this one extends.
     known_resources: KnownResources,
     index: Index<'a>,
     /// Whether this registry or one below it holds an Open API document.
@@ -214,12 +215,7 @@ impl<'a> RegistryBuilder<'a> {
     /// share an `$id`, or one may have the URI of the other as its `$id`, unless a reference in
     /// another document names that URI.
     pub fn prepare(self) -> Result<Registry<'a>, Error> {
-        // When extending an existing registry, seed known resources from the baseline so the
-        // retriever skips URIs already owned by the parent.
-        let mut known_resources = self
-            .baseline
-            .map(|b| b.known_resources.clone())
-            .unwrap_or_default();
+        let mut known_resources = KnownResources::default();
         let mut documents = ResourceStore::default();
         let mut resolution_cache = UriCache::new(self.shared_ids());
         let (custom_metaschemas, index_data) = build::index_resources(
@@ -234,7 +230,7 @@ impl<'a> RegistryBuilder<'a> {
             self.retrieve_known_draft_meta_schemas,
             self.skip_ignored_conditionals,
         )?;
-        build::validate_custom_metaschemas(&custom_metaschemas, &known_resources)?;
+        build::validate_custom_metaschemas(&custom_metaschemas, &known_resources, self.baseline)?;
         Ok(Registry {
             baseline: self.baseline,
             resolution_cache: resolution_cache.into_shared(),
@@ -263,10 +259,7 @@ impl<'a> RegistryBuilder<'a> {
         let retriever = self
             .async_retriever
             .unwrap_or_else(|| Arc::new(DefaultRetriever));
-        let mut known_resources = self
-            .baseline
-            .map(|b| b.known_resources.clone())
-            .unwrap_or_default();
+        let mut known_resources = KnownResources::default();
         let mut documents = ResourceStore::default();
         let (custom_metaschemas, index_data) = build::index_resources_async(
             self.pending,
@@ -281,7 +274,7 @@ impl<'a> RegistryBuilder<'a> {
             self.skip_ignored_conditionals,
         )
         .await?;
-        build::validate_custom_metaschemas(&custom_metaschemas, &known_resources)?;
+        build::validate_custom_metaschemas(&custom_metaschemas, &known_resources, self.baseline)?;
         Ok(Registry {
             baseline: self.baseline,
             resolution_cache: resolution_cache.into_shared(),
@@ -292,6 +285,14 @@ impl<'a> RegistryBuilder<'a> {
                     .is_some_and(|baseline| baseline.has_openapi_documents),
             index: index_data,
         })
+    }
+}
+
+impl Registry<'_> {
+    /// Whether this registry or one below it has a resource at `uri`, which needs no retrieval.
+    fn is_known(&self, uri: &Uri<String>) -> bool {
+        self.known_resources.contains(uri)
+            || self.baseline.is_some_and(|baseline| baseline.is_known(uri))
     }
 }
 
