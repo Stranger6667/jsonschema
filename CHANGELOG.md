@@ -20,6 +20,7 @@
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
+- **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
 
 ## [0.68.0] - 2026-12-27
 
