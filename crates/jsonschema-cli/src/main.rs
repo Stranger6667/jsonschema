@@ -1169,7 +1169,14 @@ fn validate_self_describing_instances(
     let mut validators: HashMap<String, jsonschema::Validator> = HashMap::new();
 
     for instance in instances {
-        let instance_json = read_instance(instance, output)?;
+        let instance_json = match read_instance(instance, output) {
+            Ok(instance_json) => instance_json,
+            Err(error) => {
+                report_instance_error(instance, &error.to_string(), output)?;
+                verdict = Verdict::Error;
+                continue;
+            }
+        };
 
         let schema_uri = match resolve_instance_schema_uri(instance, &instance_json) {
             Ok(uri) => uri,
@@ -1223,7 +1230,15 @@ fn validate_instances(
             let schema_display = display_path(schema_path);
             let mut verdict = Verdict::Valid;
             for instance in instances {
-                let instance_json = read_instance(instance, output)?;
+                let instance_json = match read_instance(instance, output) {
+                    Ok(instance_json) => instance_json,
+                    Err(error) => {
+                        // The remaining instances still get their verdicts.
+                        eprintln!("error: {error}");
+                        verdict = Verdict::Error;
+                        continue;
+                    }
+                };
                 let valid = report_instance(
                     &validator,
                     instance,

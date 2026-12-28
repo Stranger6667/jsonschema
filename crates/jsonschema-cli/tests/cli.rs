@@ -2737,6 +2737,33 @@ fn test_missing_instance_error_goes_to_stderr(output_format: &str) {
     );
 }
 
+#[test_case(true; "explicit schema")]
+#[test_case(false; "self-describing")]
+fn test_unreadable_instance_does_not_stop_the_run(explicit_schema: bool) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", r#"{"type": "object"}"#);
+    let unparsable = create_temp_file(&dir, "unparsable.json", "{");
+    let good = create_temp_file(&dir, "good.json", r#"{"$schema": "./schema.json"}"#);
+
+    let mut command = cli();
+    command.arg("validate");
+    if explicit_schema {
+        command.arg(&schema);
+    }
+    let output = command
+        .arg("-i")
+        .arg(&unparsable)
+        .arg(&good)
+        .output()
+        .unwrap();
+
+    assert_eq!(output.status.code(), Some(3));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("failed to read JSON from"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(&format!("{good} - VALID")), "{stdout}");
+}
+
 #[test]
 fn test_invalid_schema_with_instance_goes_to_stderr() {
     let dir = tempdir().unwrap();
