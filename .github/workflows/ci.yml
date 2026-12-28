@@ -235,14 +235,13 @@ jobs:
         env:
           JSONB_LIVE_PG_URL: postgres://postgres@localhost:5432/postgres
 
+  # The Python coverage job in `python.yml` tests the extension on Ubuntu 24.04.
   test-sqlite:
     strategy:
       fail-fast: false
       matrix:
         include:
           - os: ubuntu-22.04
-            library: libjsonschema_sqlite.so
-          - os: ubuntu-24.04
             library: libjsonschema_sqlite.so
           - os: macos-15
             library: libjsonschema_sqlite.dylib
@@ -297,13 +296,8 @@ jobs:
             needs_wasmtime: true
             needs_wasm_bindgen: false
             features: "macros"
-            display: wasm32-wasip1 (sync)
-          - target: wasm32-wasip1
-            needs_wasmtime: true
-            needs_wasm_bindgen: false
-            features: "resolve-async,macros"
-            display: wasm32-wasip1 (async)
-            async_only: true
+            async_features: "resolve-async,macros"
+            display: wasm32-wasip1 (sync and async)
           - target: wasm32-wasip3
             needs_wasmtime: true
             needs_wasm_bindgen: false
@@ -352,7 +346,6 @@ jobs:
           tool: 'wasm-bindgen@${{ steps.wasm-bindgen-version.outputs.version }}'
 
       - name: Run tests
-        if: ${{ !matrix.async_only }}
         env:
           JSONSCHEMA_SUITE_DRAFT_FILTER: draft2020-12
           CARGO_TARGET_WASM32_WASIP3_RUNNER: "wasmtime run --dir ."
@@ -363,25 +356,15 @@ jobs:
             cargo test --target ${{ matrix.target }} --no-default-features -p jsonschema
           fi
 
-      # `resolve-async` only adds code, so the sync job already covers the other tests.
+      # `resolve-async` only adds code, so the step above already covers the other tests.
       - name: Run async tests and doctests
-        if: ${{ matrix.async_only }}
+        if: ${{ matrix.async_features }}
         run: |
-          cargo test --target ${{ matrix.target }} --no-default-features --features "${{ matrix.features }}" -p jsonschema --test wasm_wasi
-          cargo test --target ${{ matrix.target }} --no-default-features --features "${{ matrix.features }}" -p jsonschema --doc
+          cargo test --target ${{ matrix.target }} --no-default-features --features "${{ matrix.async_features }}" -p jsonschema --test wasm_wasi
+          cargo test --target ${{ matrix.target }} --no-default-features --features "${{ matrix.async_features }}" -p jsonschema --doc
 
   check-wasm-compile-errors:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - target: wasm32-unknown-unknown
-            feature: resolve-http
-            pattern: "resolve-http.*resolve-file.*not supported.*wasm32-unknown-unknown"
-          - target: wasm32-unknown-unknown
-            feature: resolve-file
-            pattern: "resolve-http.*resolve-file.*not supported.*wasm32-unknown-unknown"
-    name: Check ${{ matrix.feature }} fails on ${{ matrix.target }}
+    name: Check unsupported features fail on wasm32-unknown-unknown
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -391,25 +374,27 @@ jobs:
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: wasm32-unknown-unknown
 
       - name: Restore Rust build cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-all-crates: "true"
-          key: ${{ matrix.target }}-${{ matrix.feature }}
 
-      - name: Verify compile error
+      - name: Verify compile errors
         run: |
-          output=$(cargo check --target ${{ matrix.target }} --features ${{ matrix.feature }} -p jsonschema 2>&1 || true)
-          echo "$output"
-          if ! echo "$output" | grep -q "${{ matrix.pattern }}"; then
-            echo "Expected compile error not found!"
-            echo "Expected pattern: ${{ matrix.pattern }}"
-            exit 1
-          fi
-          echo "✓ Correctly rejects ${{ matrix.feature }} on ${{ matrix.target }}"
+          pattern="resolve-http.*resolve-file.*not supported.*wasm32-unknown-unknown"
+          for feature in resolve-http resolve-file; do
+            output=$(cargo check --target wasm32-unknown-unknown --features "$feature" -p jsonschema 2>&1 || true)
+            echo "$output"
+            if ! echo "$output" | grep -q "$pattern"; then
+              echo "Expected compile error not found for $feature!"
+              echo "Expected pattern: $pattern"
+              exit 1
+            fi
+            echo "Correctly rejects $feature on wasm32-unknown-unknown"
+          done
 
   test-coverage:
     name: Test coverage
@@ -645,14 +630,11 @@ jobs:
           cargo hack check --target ${{ matrix.target }} ${{ matrix.flags }} $DEPTH
           --exclude-features pyo3-tests,magnus-tests -p jsonschema-value
 
+  # One job for all targets: building them takes much longer than fuzzing, and they share every dependency.
   fuzz:
-    strategy:
-      fail-fast: false
-      matrix:
-        target: ["builder", "validation", "referencing", "codegen"]
-    name: Fuzz ${{ matrix.target }}
+    name: Fuzz
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Check out code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -670,5 +652,14 @@ jobs:
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --force
 
-      - name: Fuzz ${{ matrix.target }} for 60 seconds
-        run: cargo +nightly fuzz run --release ${{ matrix.target }} fuzz/seeds -- -dict=fuzz/dict -max_total_time=60
+      - name: Fuzz each target for 60 seconds
+        run: |
+          failed=""
+          for target in builder validation referencing codegen; do
+            mkdir -p "fuzz/corpus/$target"
+            cargo +nightly fuzz run --release "$target" "fuzz/corpus/$target" fuzz/seeds -- -dict=fuzz/dict -max_total_time=60 || failed="$failed $target"
+          done
+          if [ -n "$failed" ]; then
+            echo "Failed targets:$failed"
+            exit 1
+          fi
