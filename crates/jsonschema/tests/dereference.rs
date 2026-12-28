@@ -6,6 +6,10 @@ use jsonschema::{
 use serde_json::{json, Map, Value};
 use test_case::test_case;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "generation/documents.rs"]
+mod documents;
+
 const ADDR_URI: &str = "https://example.com/address.json";
 
 fn address_schema() -> Value {
@@ -4650,6 +4654,38 @@ fn test_dereference_circular_reference_below_an_overridden_keyword(draft: &str) 
     &json!({"list": {"item": 1}});
     "embedded_schema_with_anchor_beside_circular_reference"
 )]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/node",
+        "items": {"$id": "leaf.json", "type": "string"},
+        "definitions": {
+            "node": {
+                "type": "object",
+                "properties": {
+                    "next": {"$ref": "#/definitions/node", "items": {"$ref": "leaf.json"}}
+                }
+            }
+        }
+    }),
+    &json!({}),
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "$ref": "#/definitions/node",
+        "items": {"$id": "leaf.json", "type": "string"},
+        "definitions": {
+            "node": {
+                "type": "object",
+                "properties": {
+                    "next": {"$ref": "#/definitions/node", "items": {"$ref": "leaf.json"}}
+                }
+            }
+        }
+    }),
+    &json!({"next": {"next": {}}}),
+    &json!({"next": {"next": 1}});
+    "reference_beside_circular_reference"
+)]
 fn test_dereference_remaining_reference_below_an_overridden_keyword(
     schema: &Value,
     documents: &Value,
@@ -6391,6 +6427,38 @@ fn assert_dereferences_with(
         let validator = options.build(schema).expect("schema builds");
         assert!(validator.is_valid(valid));
         assert!(!validator.is_valid(invalid));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[hegel::test(test_cases = 5_000)]
+fn dereferenced_schema_accepts_the_same_values(tc: hegel::TestCase) {
+    let (schema, other) = documents::draw_documents(&tc);
+    let documents = json!({"other.json": other});
+    let registry = registry_with(&documents);
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .with_registry(&registry)
+        .offline();
+    let original = options.build(&schema).expect("the schema builds");
+    let output = match options.dereference(&schema) {
+        Ok(output) => output,
+        Err(
+            ReferencingError::DereferencedSchemaTooLarge { .. }
+            | ReferencingError::DereferencedSchemaTooDeep { .. },
+        ) => tc.reject(),
+        Err(error) => panic!("{error}\n{schema}\n{documents}"),
+    };
+    let dereferenced = options
+        .build(&output)
+        .unwrap_or_else(|error| panic!("{error}\n{schema}\n{documents}\n{output}"));
+    for _ in 0..4 {
+        let instance = documents::draw_instance(&tc, 3);
+        assert_eq!(
+            original.is_valid(&instance),
+            dereferenced.is_valid(&instance),
+            "{schema}\n{documents}\n{output}\n{instance}"
+        );
     }
 }
 

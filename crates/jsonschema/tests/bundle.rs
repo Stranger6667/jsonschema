@@ -3,6 +3,10 @@ use serde_json::{json, Value};
 use std::error::Error;
 use test_case::test_case;
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "generation/documents.rs"]
+mod documents;
+
 const TEST_ROOT_URI: &str = "urn:jsonschema:test:root";
 
 fn registry_from_resources<'a>(resources: &'a [(&str, Value)]) -> Registry<'a> {
@@ -2465,4 +2469,29 @@ fn test_bundle_embeds_openapi_schema_object_with_id() {
             "$defs": {"https://example.com/pet": document["components"]["schemas"]["Pet"]}
         })
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[hegel::test(test_cases = 5_000)]
+fn bundled_schema_accepts_the_same_values(tc: hegel::TestCase) {
+    let (schema, other) = documents::draw_documents(&tc);
+    let resources = [("https://example.com/other.json", other)];
+    let registry = registry_from_resources(&resources);
+    let options = jsonschema::options()
+        .with_base_uri("https://example.com/root.json")
+        .offline();
+    let distributed = options.clone().with_registry(&registry);
+    let original = distributed.build(&schema).expect("the schema builds");
+    let output = distributed.bundle(&schema).expect("bundles");
+    let bundled = options
+        .build(&output)
+        .unwrap_or_else(|error| panic!("{error}\n{schema}\n{resources:?}\n{output}"));
+    for _ in 0..4 {
+        let instance = documents::draw_instance(&tc, 3);
+        assert_eq!(
+            original.is_valid(&instance),
+            bundled.is_valid(&instance),
+            "{schema}\n{resources:?}\n{output}\n{instance}"
+        );
+    }
 }

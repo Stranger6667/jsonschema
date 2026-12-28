@@ -1783,6 +1783,12 @@ impl<'a> Dereferencer<'a> {
                     if !schema.subschemas.is_empty() {
                         // `definitions` are dereferenced where the reference is not circular
                         self.outermost = 0;
+                        // Building the output resolves the references in them
+                        self.written.push(WrittenSchema {
+                            value: schema.place.value,
+                            draft: schema.place.draft,
+                            resolver: self.resolvers[schema.place.resolver].clone(),
+                        });
                     }
                 }
             }
