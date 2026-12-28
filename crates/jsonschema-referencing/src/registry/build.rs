@@ -115,7 +115,41 @@ impl<'a> StoredResource<'a> {
 }
 
 pub(super) type ResourceStore<'a> = AHashMap<Arc<Uri<String>>, Arc<StoredResource<'a>>>;
-pub(super) type KnownResources = AHashSet<Uri<String>>;
+pub(super) type KnownUris = AHashSet<Uri<String>>;
+
+/// The URIs of the resources in a registry being built and in the registry it extends, which the
+/// retriever skips. Those of the extended registry are looked up there, as copying them would make
+/// each build cost as much as the registry is large.
+pub(super) struct KnownResources<'r> {
+    baseline: Option<&'r Registry<'r>>,
+    uris: KnownUris,
+}
+
+impl<'r> KnownResources<'r> {
+    pub(super) fn new(baseline: Option<&'r Registry<'r>>) -> Self {
+        Self {
+            baseline,
+            uris: KnownUris::default(),
+        }
+    }
+
+    pub(super) fn contains(&self, uri: &Uri<String>) -> bool {
+        self.uris.contains(uri) || self.baseline.is_some_and(|baseline| baseline.knows(uri))
+    }
+
+    fn insert(&mut self, uri: Uri<String>) {
+        self.uris.insert(uri);
+    }
+
+    /// Forget the URIs added since the build started.
+    fn clear(&mut self) {
+        self.uris.clear();
+    }
+
+    pub(super) fn into_uris(self) -> KnownUris {
+        self.uris
+    }
+}
 type VisitedLocalRefs<'a> = AHashSet<(NonZeroUsize, &'a str)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -451,7 +485,7 @@ pub(super) fn index_resources<'a>(
     baseline: Option<&'a Registry<'a>>,
     retriever: &dyn Retrieve,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     draft_override: Option<Draft>,
     retrieve_known_draft_meta_schemas: bool,
@@ -497,7 +531,7 @@ pub(super) async fn index_resources_async<'a>(
     baseline: Option<&'a Registry<'a>>,
     retriever: &dyn crate::AsyncRetrieve,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     draft_override: Option<Draft>,
     retrieve_known_draft_meta_schemas: bool,
@@ -544,7 +578,7 @@ pub(super) fn build_index_from_stored<'a>(
     resolution_cache: &mut UriCache,
 ) -> Result<Index<'a>, Error> {
     let mut state = BuildState::new(None, Vec::new(), true, false);
-    let mut known_resources = KnownResources::default();
+    let mut known_resources = KnownResources::new(None);
 
     for (doc_uri, document) in documents {
         known_resources.insert((**doc_uri).clone());
@@ -573,7 +607,7 @@ pub(super) fn build_index_from_stored<'a>(
 
 pub(super) fn validate_custom_metaschemas(
     custom_metaschemas: &[String],
-    known_resources: &KnownResources,
+    known_resources: &KnownResources<'_>,
 ) -> Result<(), Error> {
     for schema_uri in custom_metaschemas {
         match uri::from_str(schema_uri) {
@@ -596,7 +630,7 @@ pub(super) fn validate_custom_metaschemas(
 fn fetch_and_index<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn Retrieve,
@@ -640,7 +674,7 @@ fn fetch_and_index<'a>(
 async fn fetch_and_index_async<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
@@ -687,7 +721,7 @@ async fn fetch_and_index_async<'a>(
 fn index_again<'a>(
     retrieved: Vec<Added<'a>>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     state: &mut BuildState<'a>,
 ) {
     let mut fresh = BuildState::new(
@@ -701,10 +735,7 @@ fn index_again<'a>(
     let mut added = std::mem::take(&mut state.added);
     added.extend(retrieved);
     *state = fresh;
-    *known_resources = state
-        .baseline
-        .map(|baseline| baseline.known_resources.clone())
-        .unwrap_or_default();
+    known_resources.clear();
     enqueue_resources(added, documents, known_resources, state);
     state
         .crawl
@@ -837,7 +868,7 @@ fn sort_by_uri(added: &mut [Added<'_>]) {
 fn enqueue_resources<'a>(
     added: Vec<Added<'a>>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     state: &mut BuildState<'a>,
 ) {
     for resource in added {
@@ -1354,7 +1385,7 @@ impl<'s, 'a: 's> SharingDocuments<'s, 'a> {
 fn separate_documents_with_one_uri<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<bool, Error> {
     let baseline = state.baseline;
@@ -1484,7 +1515,7 @@ struct OpenApiLocalRefs<'a> {
 fn drain_queue<'r>(
     state: &mut BuildState<'r>,
     documents: &ResourceStore<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
     let mut openapi_local_refs: Option<OpenApiLocalRefs<'_>> = None;
@@ -1586,7 +1617,7 @@ fn drain_queue<'r>(
 fn flush_pending<'a>(
     state: &mut BuildState<'a>,
     documents: &ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
     let mut visited_local_refs = VisitedLocalRefs::default();
@@ -1621,7 +1652,7 @@ fn activate_referenced_branches(
     let registry = Registry {
         baseline: None,
         resolution_cache: UriCache::new(resolution_cache.shared_ids().clone()).into_shared(),
-        known_resources: KnownResources::default(),
+        known_resources: KnownUris::default(),
         has_openapi_documents: !state.index.openapi_documents.is_empty(),
         index: std::mem::take(&mut state.index),
     };
@@ -1684,7 +1715,7 @@ fn activate_referenced_branches(
 fn process_deferred_refs<'r: 'doc, 'doc>(
     state: &mut BuildState<'r>,
     documents: &'doc ResourceStore<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -1797,7 +1828,7 @@ fn crawl_target_in_embedded_resource(
     pointer_path: &str,
     document_root_uri: &Arc<Uri<String>>,
     state: &mut BuildState<'_>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
     let indexed = if let Some(indexed) = state.index.resources.get(&**uri) {
@@ -1856,7 +1887,7 @@ fn crawl_target_in_embedded_resource(
 fn finalize_index<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<(), Error> {
     inject_metaschemas(documents, known_resources, state)?;
@@ -1880,7 +1911,7 @@ fn finalize_index<'a>(
 fn fetch_external_resources<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn Retrieve,
@@ -1942,7 +1973,7 @@ fn pointer_of(uri: &Uri<String>) -> Option<String> {
 /// another reference names.
 fn defer_known_targets(
     documents: &ResourceStore<'_>,
-    known_resources: &KnownResources,
+    known_resources: &KnownResources<'_>,
     crawl: &mut CrawlState,
 ) -> bool {
     for (original, uri, kind) in std::mem::take(&mut crawl.external) {
@@ -1985,7 +2016,7 @@ fn defer_target(uri: Uri<String>, documents: &ResourceStore<'_>, crawl: &mut Cra
 async fn fetch_external_resources_async<'a>(
     state: &mut BuildState<'a>,
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
     retriever: &dyn crate::AsyncRetrieve,
@@ -2065,10 +2096,10 @@ struct DeferredBorrowed<'v> {
 }
 
 // Traversal state shared across the borrowed crawl, bundled so the hot recursive call stays small.
-struct BorrowedCrawl<'v, 'd, 'a> {
+struct BorrowedCrawl<'v, 'd, 'a, 'k> {
     document_root_uri: &'a Arc<Uri<String>>,
     state: &'a mut BuildState<'v>,
-    known_resources: &'a mut KnownResources,
+    known_resources: &'a mut KnownResources<'k>,
     resolution_cache: &'a mut UriCache,
     visited_local_refs: &'a mut VisitedLocalRefs<'d>,
     deferred: Vec<DeferredBorrowed<'v>>,
@@ -2081,7 +2112,7 @@ fn crawl_borrowed_at<'r: 'd, 'd>(
     position: SchemaPosition,
     draft: Draft,
     state: &mut BuildState<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited: &mut VisitedLocalRefs<'d>,
 ) -> Result<(), Error> {
@@ -2116,7 +2147,7 @@ fn crawl_borrowed_at<'r: 'd, 'd>(
 }
 
 fn crawl_schema<'v: 'd, 'd>(
-    crawl: &mut BorrowedCrawl<'v, 'd, '_>,
+    crawl: &mut BorrowedCrawl<'v, 'd, '_, '_>,
     mut base: Arc<Uri<String>>,
     subschema: &'v Value,
     draft: Draft,
@@ -2282,7 +2313,7 @@ fn crawl_owned_at<'r, 'doc>(
     position: SchemaPosition,
     draft: Draft,
     state: &mut BuildState<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -2373,7 +2404,7 @@ fn crawl_owned_schema<'r, 'doc>(
     document_root_uri: &Arc<Uri<String>>,
     document: &Arc<StoredResource<'r>>,
     state: &mut BuildState<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -2917,7 +2948,7 @@ fn crawl_reference_target<'r: 'doc, 'doc>(
     resource: ReferencedResource<'r, 'doc>,
     pointer_path: &str,
     state: &mut BuildState<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -2997,7 +3028,7 @@ fn crawl_stored<'r: 'doc, 'doc>(
     position: SchemaPosition,
     draft: Draft,
     state: &mut BuildState<'r>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
     visited_local_refs: &mut VisitedLocalRefs<'doc>,
 ) -> Result<(), Error> {
@@ -3035,7 +3066,7 @@ fn crawl_stored<'r: 'doc, 'doc>(
 
 fn inject_metaschemas<'a>(
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     state: &mut BuildState<'a>,
 ) -> Result<(), Error> {
     // A `$schema` naming one of the bundled vocabulary meta-schemas is never retrieved, so the
@@ -3061,7 +3092,7 @@ fn inject_metaschemas<'a>(
 fn inject_bundled<'a>(
     schemas: &[(&str, &'static Value)],
     documents: &mut ResourceStore<'a>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     state: &mut BuildState<'a>,
 ) -> Result<(), Error> {
     for (uri, schema) in schemas {
@@ -3307,7 +3338,7 @@ fn resolve_schema_id(
     id: &str,
     is_document_root: bool,
     state: &mut BuildState<'_>,
-    known_resources: &mut KnownResources,
+    known_resources: &mut KnownResources<'_>,
     resolution_cache: &mut UriCache,
 ) -> Result<Option<ResolvedId>, Error> {
     if is_document_root {

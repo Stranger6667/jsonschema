@@ -16,7 +16,7 @@ use crate::{
 
 mod build;
 pub(crate) use build::declared_meta_schema;
-use build::{KnownResources, ResourceStore, StoredResource};
+use build::{KnownResources, KnownUris, ResourceStore, StoredResource};
 
 mod equivalence;
 mod index;
@@ -85,7 +85,8 @@ impl fmt::Debug for RegistryBuilder<'_> {
 pub struct Registry<'a> {
     baseline: Option<&'a Registry<'a>>,
     resolution_cache: SharedUriCache,
-    known_resources: KnownResources,
+    /// The URIs of the resources stored here, without those of the registry this one extends.
+    known_resources: KnownUris,
     index: Index<'a>,
     /// Whether this registry or one below it holds an Open API document.
     has_openapi_documents: bool,
@@ -214,12 +215,8 @@ impl<'a> RegistryBuilder<'a> {
     /// share an `$id`, or one may have the URI of the other as its `$id`, unless a reference in
     /// another document names that URI.
     pub fn prepare(self) -> Result<Registry<'a>, Error> {
-        // When extending an existing registry, seed known resources from the baseline so the
-        // retriever skips URIs already owned by the parent.
-        let mut known_resources = self
-            .baseline
-            .map(|b| b.known_resources.clone())
-            .unwrap_or_default();
+        // When extending an existing registry, the retriever skips URIs already owned by the parent.
+        let mut known_resources = KnownResources::new(self.baseline);
         let mut documents = ResourceStore::default();
         let mut resolution_cache = UriCache::new(self.shared_ids());
         let (custom_metaschemas, index_data) = build::index_resources(
@@ -238,7 +235,7 @@ impl<'a> RegistryBuilder<'a> {
         Ok(Registry {
             baseline: self.baseline,
             resolution_cache: resolution_cache.into_shared(),
-            known_resources,
+            known_resources: known_resources.into_uris(),
             has_openapi_documents: !index_data.openapi_documents.is_empty()
                 || self
                     .baseline
@@ -263,10 +260,7 @@ impl<'a> RegistryBuilder<'a> {
         let retriever = self
             .async_retriever
             .unwrap_or_else(|| Arc::new(DefaultRetriever));
-        let mut known_resources = self
-            .baseline
-            .map(|b| b.known_resources.clone())
-            .unwrap_or_default();
+        let mut known_resources = KnownResources::new(self.baseline);
         let mut documents = ResourceStore::default();
         let (custom_metaschemas, index_data) = build::index_resources_async(
             self.pending,
@@ -285,7 +279,7 @@ impl<'a> RegistryBuilder<'a> {
         Ok(Registry {
             baseline: self.baseline,
             resolution_cache: resolution_cache.into_shared(),
-            known_resources,
+            known_resources: known_resources.into_uris(),
             has_openapi_documents: !index_data.openapi_documents.is_empty()
                 || self
                     .baseline
@@ -353,7 +347,7 @@ impl<'a> Registry<'a> {
         let mut documents =
             ResourceStore::with_capacity_and_hasher(schemas.len(), ProcessState::default());
         let mut known_resources =
-            KnownResources::with_capacity_and_hasher(schemas.len(), ProcessState::default());
+            KnownUris::with_capacity_and_hasher(schemas.len(), ProcessState::default());
 
         for (uri, schema) in schemas {
             let parsed =
@@ -585,6 +579,12 @@ impl<'a> Registry<'a> {
             registry = current.baseline;
         }
         Draft::Unknown
+    }
+
+    /// Whether a resource is stored at `uri` here or in a registry below, so it is not retrieved.
+    fn knows(&self, uri: &Uri<String>) -> bool {
+        self.known_resources.contains(uri)
+            || self.baseline.is_some_and(|baseline| baseline.knows(uri))
     }
 
     pub(crate) fn resource_by_uri(&self, uri: &Uri<String>) -> Option<ResourceRef<'_>> {
