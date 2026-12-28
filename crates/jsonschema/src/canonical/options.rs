@@ -33,7 +33,7 @@ use crate::{
     },
     compiler::{
         formats_are_assertions_by_default, normalize_base_uri, resolve_base_uri,
-        validate_before_registry, validate_schema, MetaSchemaCheck,
+        validate_before_registry, validate_schema, MetaSchemaCheck, SchemaScan,
     },
     options::{PatternEngineOptions, PatternOptions},
 };
@@ -1007,7 +1007,7 @@ fn index<'a, 'r: 'a>(
     options: &CanonicalizeOptions<'r>,
     validate_formats: Option<bool>,
 ) -> Result<(Registry<'a>, Uri<String>), CanonicalizationError> {
-    let check = validate_before_registry(draft, value, validate_formats)?;
+    let check = validate_before_registry(draft, value, SchemaScan::of(value), validate_formats)?;
     let resource = draft.create_resource_ref(value);
     let base_uri = resolve_base_uri(options.base_uri.as_ref(), resource.id())?;
     let mut builder = match options.registry {

@@ -1990,7 +1990,7 @@ pub mod meta {
         #[cfg(all(feature = "macros", not(target_family = "wasm")))]
         use crate::Draft;
         use crate::{
-            compiler::{declares_nested_schema, split_by_draft, SplitSchema},
+            compiler::{split_by_draft, SchemaScan, SplitSchema},
             meta::validator_for_draft,
             ErrorIterator, Evaluation, Registry, ValidationError, Validator,
         };
@@ -2195,7 +2195,7 @@ pub mod meta {
             #[cfg_attr(target_family = "wasm", allow(unused_variables))]
             fn accepts_as_single_draft(&self, schema: &Value) -> bool {
                 // A custom meta-schema in the registry may build on another draft
-                if self.registry.is_some() && declares_nested_schema(schema) {
+                if self.registry.is_some() && SchemaScan::of(schema).has_nested_schema_keyword {
                     return false;
                 }
                 match &self.inner {
