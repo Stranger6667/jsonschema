@@ -180,6 +180,28 @@ mod bench {
 
     const CUSTOM_FORMATS: usize = 16;
 
+    // Many validators are often built from one registry, so a build should not pay for its size.
+    pub(crate) fn run_shared_registry_benchmarks(c: &mut Criterion) {
+        let document = json!({"type": "integer"});
+        let registry = Registry::new()
+            .extend(
+                (0..SHARED_DOCUMENTS)
+                    .map(|index| (format!("https://example.com/{index}.json"), &document)),
+            )
+            .and_then(RegistryBuilder::prepare)
+            .expect("Valid documents");
+        let options = jsonschema::options().with_registry(&registry);
+        let schema = json!({"$ref": "https://example.com/0.json"});
+        c.bench_function(
+            &format!("build/shared registry of {SHARED_DOCUMENTS} documents"),
+            |b| {
+                b.iter_with_large_drop(|| options.build(&schema).expect("Valid schema"));
+            },
+        );
+    }
+
+    const SHARED_DOCUMENTS: usize = 1000;
+
     // Request bodies are often small, so the per-call cost of each API matters more than the
     // cost per keyword.
     pub(crate) fn run_small_instance_benchmarks(c: &mut Criterion) {
@@ -219,6 +241,7 @@ mod bench {
         run_synthetic_benchmarks,
         run_multi_document_benchmarks,
         run_small_schema_benchmarks,
+        run_shared_registry_benchmarks,
         run_small_instance_benchmarks
     );
 }
