@@ -74,7 +74,7 @@ Try `jsonschema` in the browser in the WebAssembly [playground](https://jsonsche
 ## Highlights
 
 - 📚 Full support for popular JSON Schema drafts
-- 🔧 Custom keywords and format validators
+- 🔧 Custom keywords, format validators and per-type checks with `ValidationOptions::with_type_check`
 - ⚡ Compile-time validators for Rust, Python and Ruby extension modules
 - 🌐 Blocking & non-blocking remote reference fetching (network/file)
 - 📦 Schema bundling into Compound Schema Documents, and `$ref` dereferencing

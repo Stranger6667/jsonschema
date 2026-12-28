@@ -4,6 +4,7 @@ use crate::{
     error::ValidationError,
     evaluation::ErrorDescription,
     keywords::{BuiltinKeyword, CompilationResult},
+    options::TypeCheck,
     paths::Location,
     types::{JsonType, JsonTypeSet},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -13,6 +14,88 @@ use serde_json::{json, Map, Value};
 use std::{borrow::Cow, marker::PhantomData, str::FromStr, sync::Arc};
 
 use crate::paths::{KeywordLocation, LazyLocation, RefTracker};
+
+// Compile a separate validator only for type declarations with an extra check.
+// The usual type validators can be fused or skipped based on the JSON type alone.
+struct CheckedTypes<F: Json> {
+    types: JsonTypeSet,
+    alternatives: Vec<(JsonType, Option<TypeCheck<F>>)>,
+    location: KeywordLocation,
+    draft4: bool,
+}
+
+impl<F: Json> CheckedTypes<F> {
+    fn compile(ctx: &compiler::Context<F>, schema: &Value) -> Option<Self> {
+        let checks = ctx.type_checks()?;
+        let names = schema
+            .as_array()
+            .map_or_else(|| std::slice::from_ref(schema), Vec::as_slice);
+        let mut types = JsonTypeSet::empty();
+        for name in names {
+            types = types.insert(name.as_str()?.parse().ok()?);
+        }
+        if !types.iter().any(|ty| checks.contains_key(&ty)) {
+            return None;
+        }
+        let mut alternatives: Vec<_> = types
+            .iter()
+            .map(|ty| (ty, checks.get(&ty).cloned()))
+            .collect();
+        // A number can satisfy both "number" and "integer". Try the plain match first.
+        alternatives.sort_by_key(|(_, check)| check.is_some());
+        Some(Self {
+            types,
+            alternatives,
+            location: ctx.keyword_location(BuiltinKeyword::Type),
+            draft4: ctx.draft() == referencing::Draft::Draft4,
+        })
+    }
+}
+
+impl<F: Json> Validate<F> for CheckedTypes<F> {
+    fn is_valid(&self, instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
+        self.alternatives.iter().any(|(ty, check)| {
+            let matches = if *ty == JsonType::Integer && self.draft4 {
+                instance
+                    .as_number()
+                    .is_some_and(|n| super::legacy::type_draft_4::is_integer(&n))
+            } else {
+                JsonTypeSet::from(*ty).contains_value_type::<F>(instance)
+            };
+            matches && check.as_ref().is_none_or(|check| check(instance))
+        })
+    }
+
+    fn validate<'i>(
+        &self,
+        instance: &F::Node<'i>,
+        location: &LazyLocation,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> Result<(), ValidationError<'i>> {
+        if self.is_valid(instance, ctx) {
+            return Ok(());
+        }
+        let path = crate::paths::capture_evaluation_path(tracker, &self.location);
+        Err(if self.types.len() == 1 {
+            ValidationError::single_type_error(
+                self.location.clone(),
+                path,
+                location.into(),
+                instance.lazy_value(),
+                self.types.iter().next().expect("one type"),
+            )
+        } else {
+            ValidationError::multiple_type_error(
+                self.location.clone(),
+                path,
+                location.into(),
+                instance.lazy_value(),
+                self.types,
+            )
+        })
+    }
+}
 
 pub(crate) struct MultipleTypesValidator {
     types: JsonTypeSet,
@@ -351,9 +434,15 @@ pub(crate) fn is_integer<N: jsonschema_value::JsonNumber>(num: &N) -> bool {
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    _parent: &'a Map<String, Value>,
+    parent: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
+    if let Some(checked) = CheckedTypes::compile(ctx, schema) {
+        return Some(Ok(Box::new(checked)));
+    }
+    if ctx.draft() == referencing::Draft::Draft4 {
+        return super::legacy::type_draft_4::compile(ctx, parent, schema);
+    }
     let location = ctx.keyword_location(BuiltinKeyword::Type);
     match schema {
         Value::String(item) => Some(compile_single_type(item.as_str(), location, schema)),
@@ -416,6 +505,73 @@ mod tests {
     use crate::tests_util::{self, parse_json};
     use serde_json::{json, Value};
     use test_case::test_case;
+
+    #[test]
+    fn only_matching_checks_disable_type_shortcuts() {
+        use crate::JsonType;
+
+        let schema = json!({"type": ["null", "string"]});
+        let options = crate::options().with_type_check(JsonType::Integer, |_| false);
+        let checked = options.clone().with_type_check(JsonType::String, |_| false);
+        for options in [crate::options(), options] {
+            let validator = options.build(&schema).unwrap();
+            assert_eq!(
+                validator.root.shortcut_types(),
+                Some(JsonType::Null | JsonType::String)
+            );
+        }
+        let validator = checked.build(&schema).unwrap();
+        assert_eq!(validator.root.shortcut_types(), None);
+        assert!(!validator.is_valid(&json!("hello")));
+        assert!(validator.is_valid(&json!(null)));
+    }
+
+    #[test]
+    fn type_checks_apply_to_each_alternative() {
+        let options = crate::options().with_type_check(crate::JsonType::Integer, |v| v.is_i64());
+        let validator = options
+            .build(&json!({"type":"array", "items":{"type":"integer"}}))
+            .unwrap();
+        assert!(validator.is_valid(&json!([1])));
+        let value = json!([1.0]);
+        assert!(!validator.is_valid(&value));
+        let err = validator.validate(&value).unwrap_err();
+        assert_eq!(err.instance_path().as_str(), "/0");
+        assert_eq!(err.schema_path().as_str(), "/items/type");
+        let either = options
+            .build(&json!({"type":["integer", "number"]}))
+            .unwrap();
+        assert!(either.is_valid(&json!(1.0)));
+    }
+
+    #[test]
+    fn type_checks_preserve_draft4_type_rules() {
+        let validator = crate::draft4::options()
+            .with_type_check(crate::JsonType::Integer, |_| true)
+            .build(&json!({
+                "type": "object",
+                "properties": {"id": {"type": ["integer", "null"]}}
+            }))
+            .unwrap();
+        assert!(validator.evaluate(&json!({"id": 1})).is_valid());
+        assert!(validator.validate(&json!({"id": 1.0})).is_err());
+        assert!(!validator.is_valid(&json!(1)));
+    }
+
+    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
+    #[tokio::test]
+    async fn cloned_async_options_preserve_type_checks() {
+        let options =
+            crate::async_options().with_type_check(crate::JsonType::Integer, |v| v.is_i64());
+        let schema = json!({
+            "type": "object",
+            "properties": {"id": {"type": "integer"}}
+        });
+        let validator = options.clone().build(&schema).await.unwrap();
+        assert!(validator.validate(&json!({"id": 1})).is_ok());
+        assert!(!validator.is_valid(&json!({"id": 1.0})));
+        assert!(!validator.is_valid(&json!(1)));
+    }
 
     #[test_case(&json!({"type": "array"}), &json!(1), "/type")]
     #[test_case(&json!({"type": "boolean"}), &json!(1), "/type")]

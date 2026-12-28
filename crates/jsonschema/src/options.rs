@@ -14,7 +14,7 @@ use crate::{
     paths::Location,
     regex::{Compiled, LazyRegex, SequenceMatcher},
     retriever::DefaultRetriever,
-    Json, Keyword, SerdeJson, ValidationError, Validator,
+    Json, JsonType, Keyword, SerdeJson, ValidationError, Validator,
 };
 use email_address::Options as EmailAddressOptions;
 use referencing::{Draft, Retrieve};
@@ -24,6 +24,9 @@ use std::{
     marker::PhantomData,
     sync::{Arc, Mutex, PoisonError},
 };
+
+pub(crate) type TypeCheck<F> = Arc<dyn Fn(&<F as Json>::Node<'_>) -> bool + Send + Sync>;
+pub(crate) type TypeChecks<F> = AHashMap<JsonType, TypeCheck<F>>;
 
 /// Configuration options for JSON Schema validation.
 ///
@@ -41,6 +44,7 @@ pub struct ValidationOptions<'i, R = Arc<dyn Retrieve>, F: Json = SerdeJson> {
     pub(crate) validate_schema: bool,
     ignore_unknown_formats: bool,
     keywords: AHashMap<String, Arc<dyn KeywordFactory<F>>>,
+    pub(crate) type_checks: Option<Arc<TypeChecks<F>>>,
     vocabularies: AHashSet<String>,
     pattern_options: PatternEngineOptions,
     pattern_cache: Option<PatternCache>,
@@ -65,6 +69,7 @@ impl<R: Clone, F: Json> Clone for ValidationOptions<'_, R, F> {
             validate_schema: self.validate_schema,
             ignore_unknown_formats: self.ignore_unknown_formats,
             keywords: self.keywords.clone(),
+            type_checks: self.type_checks.clone(),
             vocabularies: self.vocabularies.clone(),
             pattern_options: self.pattern_options,
             pattern_cache: self.pattern_cache.clone(),
@@ -88,6 +93,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn Retrieve>, F> {
             validate_schema: true,
             ignore_unknown_formats: true,
             keywords: AHashMap::default(),
+            type_checks: None,
             vocabularies: AHashSet::default(),
             pattern_options: PatternEngineOptions::default(),
             pattern_cache: None,
@@ -112,6 +118,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn referencing::AsyncRetrie
             validate_schema: true,
             ignore_unknown_formats: true,
             keywords: AHashMap::default(),
+            type_checks: None,
             vocabularies: AHashSet::default(),
             pattern_options: PatternEngineOptions::default(),
             pattern_cache: None,
@@ -561,6 +568,32 @@ impl<'i, R, F: Json> ValidationOptions<'i, R, F> {
             + 'static,
     {
         self.keywords.insert(name.into(), Arc::new(factory));
+        self
+    }
+
+    /// Require an extra check when the `type` keyword matches `ty`.
+    ///
+    /// Other alternatives in a type array can still match. A custom `type` keyword
+    /// replaces the entire check, including these predicates.
+    ///
+    /// ```
+    /// use jsonschema::JsonType;
+    /// use serde_json::json;
+    ///
+    /// let validator = jsonschema::options()
+    ///     .with_type_check(JsonType::Integer, |value| value.is_i64())
+    ///     .build(&json!({"type": ["integer", "null"]}))?;
+    /// assert!(validator.is_valid(&json!(null)));
+    /// assert!(!validator.is_valid(&json!(1.0)));
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
+    /// ```
+    #[must_use]
+    pub fn with_type_check(
+        mut self,
+        ty: JsonType,
+        check: impl Fn(&F::Node<'_>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        Arc::make_mut(self.type_checks.get_or_insert_default()).insert(ty, Arc::new(check));
         self
     }
 

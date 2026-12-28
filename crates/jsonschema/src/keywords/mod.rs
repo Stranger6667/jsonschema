@@ -397,9 +397,7 @@ pub(crate) fn get_for_draft<'a, F: Json>(
             },
             legacy::minimum_draft_4::compile,
         )),
-        (Draft::Draft4, "type") => {
-            Some((BuiltinKeyword::Type.into(), legacy::type_draft_4::compile))
-        }
+        (Draft::Draft4, "type") => Some((BuiltinKeyword::Type.into(), type_::compile)),
         // Draft 6 and later
         (
             Draft::Draft6

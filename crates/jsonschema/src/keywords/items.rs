@@ -985,6 +985,12 @@ pub(crate) fn array_shape_fusion<F: Json>(
             return false;
         }
     }
+    if ctx
+        .type_checks()
+        .is_some_and(|checks| checks.contains_key(&JsonType::Array))
+    {
+        return false;
+    }
     for key in ["type", "items"] {
         if ctx.is_keyword_overridden(key) {
             return false;
@@ -1027,7 +1033,13 @@ fn simple_item_type<F: Json>(ctx: &compiler::Context<F>, schema: &Value) -> Opti
     if !ctx.has_vocabulary(&Vocabulary::Validation) || ctx.is_keyword_overridden("type") {
         return None;
     }
-    match get_simple_type_schema(schema)? {
+    let name = get_simple_type_schema(schema)?;
+    if let Some(checks) = ctx.type_checks() {
+        if checks.contains_key(&name.parse().ok()?) {
+            return None;
+        }
+    }
+    match name {
         "number" => Some(SimpleItemType::Number),
         "string" => Some(SimpleItemType::String),
         "boolean" => Some(SimpleItemType::Boolean),

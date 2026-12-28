@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationOptions::with_type_check` for adding a check to one alternative of the `type` keyword.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
