@@ -272,7 +272,11 @@ impl Recording {
                 }
             }
         }
+        // Nodes compile with `KeptResults::None`
         for (node, &kept) in nodes.iter().zip(&kept) {
+            if kept == KeptResults::None {
+                continue;
+            }
             if let Some(node) = node {
                 node.keep_results(kept);
             }

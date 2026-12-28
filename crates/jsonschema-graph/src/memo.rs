@@ -158,9 +158,8 @@ impl SchemaGraph<'_> {
 pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Vec<MemoNode> {
     let edges = &merged_edges.edges;
     let references = References::count(edges);
-    // A member name is a new instance on every run
-    let components = Components::compute(edges);
-    let reached_twice = components_reached_twice(&components, &references);
+    let components = &merged_edges.components;
+    let reached_twice = components_reached_twice(components, &references);
     if !reached_twice.contains(&true) {
         return Vec::new();
     }
@@ -168,11 +167,11 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
         memoized: vec![false; components.len()],
         twice_from: Vec::new(),
     };
-    let mut reaches = Reaches::new(edges, &components, &reached_twice, &references);
+    let mut reaches = Reaches::new(edges, components, &reached_twice, &references);
     // A set of components fits one word, so they are checked 64 at a time
     for batch in 0..reaches.targets.len().div_ceil(64) {
         reaches.compute(batch * 64);
-        reached_twice_on_one_instance(nodes, merged_edges, &components, &reaches, &mut found);
+        reached_twice_on_one_instance(nodes, merged_edges, components, &reaches, &mut found);
     }
     let TwiceReached {
         mut memoized,
@@ -181,7 +180,7 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
     if !twice_from.is_empty() {
         twice_from.sort_unstable();
         twice_from.dedup();
-        let again = running_again(edges, &components, &twice_from);
+        let again = running_again(edges, components, &twice_from);
         for (component, node) in twice_from {
             if again[node] {
                 memoized[component as usize] = true;
@@ -191,7 +190,7 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
     if !memoized.contains(&true) {
         return Vec::new();
     }
-    let leads = leads_into_memoized(edges, &components, &memoized);
+    let leads = leads_into_memoized(edges, components, &memoized);
     (0..edges.node_count())
         .filter(|&node| {
             let component = components.of[node] as usize;
@@ -255,6 +254,8 @@ pub struct MergedEdges {
     targets_before_merge: Vec<u32>,
     /// The keyword of each edge.
     keywords: Vec<Keyword>,
+    /// The components of `edges`. A member name is a new instance on every run.
+    components: Components,
 }
 
 #[derive(Clone, Copy)]
@@ -370,10 +371,12 @@ impl MergedEdges {
             nodes,
             targets_before_merge,
             keywords,
+            components: Components::default(),
         };
         if repeated == RepeatedEdges::Merged {
             merged_edges.merge_repeated();
         }
+        merged_edges.components = Components::compute(&merged_edges.edges);
         merged_edges
     }
 
@@ -466,18 +469,52 @@ impl MergedEdges {
     /// [`MemoNode::index`]. `unknown` lists nodes with an edge whose keyword is not certain.
     #[must_use]
     pub fn same_instance_cycles(&self, unknown: &[MemoNode]) -> Vec<SameInstanceCycle> {
+        let mut cycles = vec![SameInstanceCycle::None; self.nodes.len()];
+        // A cycle through edges to the same instance lies within a cycle of `edges`, so only the
+        // members of cyclic components are numbered anew, each component as a sorted run
+        let full = &self.components;
+        let mut locals: Vec<u32> = Vec::new();
+        // The cyclic components, ascending, each with the start of its run in `locals`
+        let mut runs: Vec<(u32, u32)> = Vec::new();
+        for component in 0..full.len() {
+            if full.cyclic[component] {
+                runs.push((to_u32(component), to_u32(locals.len())));
+                let start = locals.len();
+                locals.extend_from_slice(full.members(component));
+                locals[start..].sort_unstable();
+            }
+        }
+        if locals.is_empty() {
+            return cycles;
+        }
+        let local_of = |number: u32| -> Option<u32> {
+            let component = full.of[number as usize];
+            let run = runs.binary_search_by_key(&component, |&(c, _)| c).ok()?;
+            let start = runs[run].1 as usize;
+            let end = runs
+                .get(run + 1)
+                .map_or(locals.len(), |&(_, end)| end as usize);
+            let offset = locals[start..end].binary_search(&number).ok()?;
+            Some(to_u32(start + offset))
+        };
         let mut same = EdgeList {
-            starts: Vec::with_capacity(self.edges.starts.len()),
+            starts: Vec::with_capacity(locals.len() + 1),
             targets: Vec::new(),
             kinds: Vec::new(),
         };
         // The keyword of each edge in `same`
         let mut keywords = Vec::new();
         same.starts.push(0);
-        for node in 0..self.edges.node_count() {
+        for &node in &locals {
+            let node = node as usize;
+            let component = full.of[node];
             for edge in self.edges.starts[node] as usize..self.edges.starts[node + 1] as usize {
-                if step(self.edges.kinds[edge]) == SAME {
-                    same.targets.push(self.edges.targets[edge]);
+                let target = self.edges.targets[edge];
+                if step(self.edges.kinds[edge]) != SAME || full.of[target as usize] != component {
+                    continue;
+                }
+                if let Some(target) = local_of(target) {
+                    same.targets.push(target);
                     same.kinds.push(self.edges.kinds[edge]);
                     keywords.push(self.keywords[edge]);
                 }
@@ -485,7 +522,6 @@ impl MergedEdges {
             same.starts.push(to_u32(same.targets.len()));
         }
         let components = Components::compute(&same);
-        let mut cycles = vec![SameInstanceCycle::None; self.nodes.len()];
         if !components.cyclic.contains(&true) {
             return cycles;
         }
@@ -516,27 +552,31 @@ impl MergedEdges {
         }
         for node in unknown {
             let number = self.nodes[node.index()].renumbered;
-            if number != MERGED_AWAY {
-                let cycle = &mut found[components.of[number as usize] as usize];
+            if number == MERGED_AWAY {
+                continue;
+            }
+            if let Some(local) = local_of(number) {
+                let cycle = &mut found[components.of[local as usize] as usize];
                 if *cycle == SameInstanceCycle::Positive {
                     *cycle = SameInstanceCycle::Inverting;
                 }
             }
         }
+        let original = |local: u32| self.original[locals[local as usize] as usize] as usize;
         for (component, cycle) in found.iter_mut().enumerate() {
             if *cycle == SameInstanceCycle::Positive {
                 let referenced = components
                     .members(component)
                     .iter()
-                    .filter(|&&node| self.nodes[self.original[node as usize] as usize].referenced)
+                    .filter(|&&local| self.nodes[original(local)].referenced)
                     .count();
                 if referenced == 1 {
                     *cycle = SameInstanceCycle::SingleTarget;
                 }
             }
         }
-        for (&node, &component) in self.original.iter().zip(&components.of) {
-            cycles[node as usize] = found[component as usize];
+        for (local, &component) in (0u32..).zip(&components.of) {
+            cycles[original(local)] = found[component as usize];
         }
         cycles
     }
@@ -1326,6 +1366,7 @@ fn within(positions: &[usize], pairs: &mut Vec<(usize, usize)>) {
 
 /// The sets of nodes that reach each other, numbered so that a component comes after every
 /// component it reaches. Edges to a member name do not count.
+#[derive(Default)]
 struct Components {
     of: Vec<u32>,
     /// Members of each component, one run per component in `members`.
@@ -1350,16 +1391,18 @@ impl Components {
         let mut lowest = vec![0; count];
         // Whether the node applies itself
         let mut self_applied = vec![false; count];
-        let mut stack = Vec::new();
+        let mut stack = Vec::with_capacity(count);
         // The nodes on the way to the one visited, each with the next and the end of its edges
-        let mut visiting: Vec<(u32, u32, u32)> = Vec::new();
+        let mut visiting: Vec<(u32, u32, u32)> = Vec::with_capacity(count);
         let mut next_order = 0;
+        let mut starts = Vec::with_capacity(count + 1);
+        starts.push(0);
         let mut components = Components {
             // A visited node without a component is on the stack
             of: vec![UNVISITED; count],
-            starts: vec![0],
+            starts,
             members: Vec::with_capacity(count),
-            cyclic: Vec::new(),
+            cyclic: Vec::with_capacity(count),
         };
         let (starts, targets, kinds) = (&edges.starts, &edges.targets, &edges.kinds);
         let (mut component_count, mut member_count) = (0u32, 0u32);
