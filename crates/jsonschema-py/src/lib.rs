@@ -23,7 +23,7 @@ use jsonschema::{
     canonical::json::canonical_number,
     json::{
         call_python, inspect, Array, Json, JsonNumber, JsonText, JsonTextDocument, JsonTextNode,
-        Node, Object, Pyo3,
+        Node, NodeIdentity, Object, Pyo3,
     },
     paths::{Location, LocationSegment},
     Draft, Retrieve, ValidationOptions,
@@ -797,40 +797,88 @@ fn location_to_list(py: Python<'_>, location: &Location) -> PyResult<Py<PyList>>
     })
 }
 
-/// Where an error reads its instance from: the Python object validated, or the JSON text.
+/// Where an error reads its instance from: the Python object validated, or the JSON text with
+/// the containers that earlier errors of the same call indexed.
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceRoot<'a, 'py> {
     Object(&'a Bound<'py, PyAny>),
-    Text(JsonTextNode<'a>),
+    Text(JsonTextNode<'a>, Option<&'a TextChildren<'a>>),
 }
 
-impl<'py> InstanceRoot<'_, 'py> {
+// Containers up to this size are cheaper to walk than to index.
+const INDEXED_CHILDREN: usize = 16;
+
+/// The children of large JSON text containers, collected the first time an error reads one, so
+/// that each later error under the same container skips no siblings.
+#[derive(Default)]
+pub(crate) struct TextChildren<'a> {
+    elements: RefCell<AHashMap<NodeIdentity, Vec<JsonTextNode<'a>>>>,
+    members: RefCell<AHashMap<NodeIdentity, AHashMap<Cow<'a, str>, JsonTextNode<'a>>>>,
+}
+
+impl InstanceRoot<'_, '_> {
     // The instance at `location`, or `None` to convert the error's JSON copy instead. JSON text
     // builds only that value, as `json.loads` would, never the rest of the document.
-    fn instance_at(
-        &self,
-        py: Python<'py>,
-        location: &Location,
-    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+    fn instance_at(&self, py: Python<'_>, location: &Location) -> PyResult<Option<Py<PyAny>>> {
         match self {
-            InstanceRoot::Object(root) => Ok(plain_instance_at(root, location)),
-            InstanceRoot::Text(root) => text_node_at(*root, location)
-                .map(|node| text_node_to_python(py, &node))
+            InstanceRoot::Object(root) => Ok(plain_instance_at(root, location).map(Bound::unbind)),
+            InstanceRoot::Text(root, children) => text_node_at(*root, location, *children)
+                .map(|node| text_node_to_python(py, &node).map(Bound::unbind))
                 .transpose(),
         }
     }
 }
 
-fn text_node_at<'a>(root: JsonTextNode<'a>, location: &Location) -> Option<JsonTextNode<'a>> {
+fn text_node_at<'a>(
+    root: JsonTextNode<'a>,
+    location: &Location,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
     let mut current = root;
     for segment in location.as_str().split('/').skip(1) {
-        current = if let Some(object) = current.as_object() {
-            object.get(&JsonText::prepare_key(&unescape_segment(segment)))?
+        current = if current.as_object().is_some() {
+            text_member(current, &unescape_segment(segment), children)?
         } else {
-            current.as_array()?.elements().nth(parse_index(segment)?)?
+            text_element(current, parse_index(segment)?, children)?
         };
     }
     Some(current)
+}
+
+fn text_element<'a>(
+    node: JsonTextNode<'a>,
+    index: usize,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
+    let array = node.as_array()?;
+    match children {
+        Some(children) if array.len() > INDEXED_CHILDREN => children
+            .elements
+            .borrow_mut()
+            .entry(node.identity()?)
+            .or_insert_with(|| array.elements().collect())
+            .get(index)
+            .copied(),
+        _ => array.elements().nth(index),
+    }
+}
+
+fn text_member<'a>(
+    node: JsonTextNode<'a>,
+    name: &str,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
+    let object = node.as_object()?;
+    match children {
+        Some(children) if object.len() > INDEXED_CHILDREN => children
+            .members
+            .borrow_mut()
+            .entry(node.identity()?)
+            .or_insert_with(|| object.members().collect())
+            .get(name)
+            .copied(),
+        _ => object.get(&JsonText::prepare_key(name)),
+    }
 }
 
 // The object at `location` under `root`, when it and everything in it are plain JSON types, which
@@ -947,7 +995,7 @@ fn into_validation_error_args(
         _ => None,
     };
     let instance = match original {
-        Some(instance) => instance.unbind(),
+        Some(instance) => instance,
         None => value_to_python(py, parts.instance.as_ref())?,
     };
     let absolute_keyword_location = parts
@@ -1963,7 +2011,7 @@ impl JsonTextValidator {
         .map_err(handle_format_checked_panic)?;
         match error {
             Some(error) => {
-                let root = InstanceRoot::Text(document.root());
+                let root = InstanceRoot::Text(document.root(), None);
                 Err(into_py_err(py, error, self.mask.as_deref(), Some(root))?)
             }
             None => Ok(()),
@@ -1983,12 +2031,13 @@ impl JsonTextValidator {
     ) -> PyResult<ValidationErrorIter> {
         let text = json_text(instance)?;
         let document = parse_json_text(&text)?;
+        let children = TextChildren::default();
         panic::catch_unwind(AssertUnwindSafe(|| {
             collect_errors(
                 py,
                 self.validator.iter_errors(document.root()),
                 self.mask.as_deref(),
-                InstanceRoot::Text(document.root()),
+                InstanceRoot::Text(document.root(), Some(&children)),
             )
         }))
         .map_err(handle_format_checked_panic)?

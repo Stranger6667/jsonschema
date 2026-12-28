@@ -218,6 +218,29 @@ def test_repeated_keys_report_like_json_loads():
     assert [error.message for error in JsonTextValidator(schema).iter_errors(text)] == expected
 
 
+def test_errors_in_large_containers_report_their_own_instance():
+    item = {"type": "object", "required": ["id"]}
+    schema = {"properties": {"items": {"items": item}, "named": {"additionalProperties": item}}}
+    members = ", ".join(f'"k{index}": {{"n": {index}}}' for index in range(40))
+    # A repeated key holds its last value, at the place of its first occurrence.
+    text = (
+        '{"items": ['
+        + ", ".join(f'{{"n": {index}}}' for index in range(40))
+        + '], "named": {'
+        + members
+        + ', "k3": {"n": "last"}}}'
+    )
+    instance = json.loads(text)
+    expected = [
+        (error.instance_path, error.instance) for error in jsonschema_rs.validator_for(schema).iter_errors(instance)
+    ]
+    errors = [(error.instance_path, error.instance) for error in JsonTextValidator(schema).iter_errors(text)]
+    assert errors == expected
+    assert len(errors) == 80
+    assert ["named", "k3"] in [path for path, _ in errors]
+    assert {"n": "last"} in [value for _, value in errors]
+
+
 # `json.loads` raises for integers past `sys.get_int_max_str_digits()`, so a keyword cannot get one.
 @requires_digit_limit
 @pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors", "evaluate"])

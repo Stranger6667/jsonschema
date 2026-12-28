@@ -106,6 +106,24 @@ RSpec.describe JSONSchema::JsonTextValidator do
     end
   end
 
+  it "reports the instance of each error in large containers" do
+    item = { "type" => "object", "required" => ["id"] }
+    large = { "properties" => { "items" => { "items" => item }, "named" => { "additionalProperties" => item } } }
+    elements = (0...40).map { |index| "{\"n\": #{index}}" }.join(", ")
+    members = (0...40).map { |index| "\"k#{index}\": {\"n\": #{index}}" }.join(", ")
+    # A repeated key holds its last value, at the place of its first occurrence.
+    text = "{\"items\": [#{elements}], \"named\": {#{members}, \"k3\": {\"n\": \"last\"}}}"
+    summary = ->(error) { [error.instance, error.instance_path, error.verbose_message] }
+    expected = JSONSchema.validator_for(large).each_error(JSON.parse(text)).map(&summary)
+    validator = described_class.new(large)
+    expect(validator.each_error(text).map(&summary)).to eq(expected)
+    yielded = []
+    validator.each_error(text) { |error| yielded << summary.call(error) }
+    expect(yielded).to eq(expected)
+    expect(expected.length).to eq(80)
+    expect(expected.map(&:first)).to include({ "n" => "last" })
+  end
+
   it "keeps the last value of a repeated key" do
     validator = described_class.new(schema)
     expect(validator.valid?('{"age": 5, "age": "five"}')).to be false

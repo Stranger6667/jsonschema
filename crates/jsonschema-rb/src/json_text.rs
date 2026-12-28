@@ -12,7 +12,7 @@ use crate::{
     options::{extract_kwargs, CallbackRoots, CompilationRootsRef},
     raise_validation_error,
     ser::to_schema_value,
-    to_ruby_error_value, BuiltValidator, Evaluation, InstanceRoot,
+    to_ruby_error_value, BuiltValidator, Evaluation, InstanceRoot, TextChildren,
 };
 
 /// A validator for instances given as JSON text, without building Ruby objects for them.
@@ -155,7 +155,7 @@ impl JsonTextValidator {
             Ok(Err(error)) => Err(raise_validation_error(
                 ruby,
                 error,
-                Some(InstanceRoot::Text(document.root())),
+                Some(InstanceRoot::Text(document.root(), None)),
                 rb_self.mask.as_deref(),
             )),
             Err(err) => Err(handle_callback_panic(ruby, err)),
@@ -165,11 +165,12 @@ impl JsonTextValidator {
     fn iter_errors(ruby: &Ruby, rb_self: &Self, instance: Value) -> Result<Value, Error> {
         let text = json_text(ruby, instance)?;
         let document = parse(ruby, &text)?;
+        let children = TextChildren::default();
         let convert = |error| {
             to_ruby_error_value(
                 ruby,
                 error,
-                Some(InstanceRoot::Text(document.root())),
+                Some(InstanceRoot::Text(document.root(), Some(&children))),
                 rb_self.mask.as_deref(),
             )
         };

@@ -20,7 +20,7 @@ use jsonschema::{
     json::{
         magnus_child, magnus_invalidate_members_cache, magnus_is_object, magnus_probe_root,
         magnus_take_pending_error, Array, Json, JsonText, JsonTextNode, Magnus,
-        MagnusPendingErrorScope, Node, Object, RbNode,
+        MagnusPendingErrorScope, Node, NodeIdentity, Object, RbNode,
     },
     paths::LocationSegment,
     ValidationOptions,
@@ -38,7 +38,9 @@ use magnus::{
 };
 use referencing::{parse_index, unescape_segment};
 use std::{
+    borrow::Cow,
     cell::RefCell,
+    collections::HashMap,
     fmt,
     panic::{self, AssertUnwindSafe},
     sync::{
@@ -373,30 +375,31 @@ fn error_message(error: &jsonschema::ValidationError<'_>, mask: Option<&str>) ->
     }
 }
 
-/// Where an error reads its instance from: the Ruby object validated, or the JSON text.
+/// Where an error reads its instance from: the Ruby object validated, or the JSON text with the
+/// containers that earlier errors of the same call indexed.
 #[derive(Clone, Copy)]
 pub(crate) enum InstanceRoot<'a> {
     Object(RbNode<'a>),
-    Text(JsonTextNode<'a>),
+    Text(JsonTextNode<'a>, Option<&'a TextChildren<'a>>),
 }
 
 impl InstanceRoot<'_> {
     fn is_object(self) -> bool {
         match self {
             InstanceRoot::Object(node) => magnus_is_object(node),
-            InstanceRoot::Text(node) => node.as_object().is_some(),
+            InstanceRoot::Text(node, _) => node.as_object().is_some(),
         }
     }
 
     fn child(self, segment: &str, is_index: bool) -> Option<Self> {
         match self {
             InstanceRoot::Object(node) => magnus_child(node, segment, is_index).map(Self::Object),
-            InstanceRoot::Text(node) => if is_index {
-                node.as_array()?.elements().nth(segment.parse().ok()?)
+            InstanceRoot::Text(node, children) => if is_index {
+                text_element(node, segment.parse().ok()?, children)
             } else {
-                node.as_object()?.get(&JsonText::prepare_key(segment))
+                text_member(node, segment, children)
             }
-            .map(Self::Text),
+            .map(|node| Self::Text(node, children)),
         }
     }
 
@@ -405,20 +408,71 @@ impl InstanceRoot<'_> {
     fn instance_at(self, ruby: &Ruby, location: &str) -> Result<Option<Value>, Error> {
         match self {
             InstanceRoot::Object(root) => Ok(plain_instance_at(ruby, root, location)),
-            InstanceRoot::Text(root) => text_node_at(root, location)
+            InstanceRoot::Text(root, children) => text_node_at(root, location, children)
                 .map(|node| text_node_to_ruby(ruby, &node))
                 .transpose(),
         }
     }
 }
 
-fn text_node_at<'a>(root: JsonTextNode<'a>, location: &str) -> Option<JsonTextNode<'a>> {
+// Containers up to this size are cheaper to walk than to index.
+const INDEXED_CHILDREN: usize = 16;
+
+/// The children of large JSON text containers, collected the first time an error reads one, so
+/// that each later error under the same container skips no siblings.
+#[derive(Default)]
+pub(crate) struct TextChildren<'a> {
+    elements: RefCell<HashMap<NodeIdentity, Vec<JsonTextNode<'a>>>>,
+    members: RefCell<HashMap<NodeIdentity, HashMap<Cow<'a, str>, JsonTextNode<'a>>>>,
+}
+
+fn text_element<'a>(
+    node: JsonTextNode<'a>,
+    index: usize,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
+    let array = node.as_array()?;
+    match children {
+        Some(children) if array.len() > INDEXED_CHILDREN => children
+            .elements
+            .borrow_mut()
+            .entry(node.identity()?)
+            .or_insert_with(|| array.elements().collect())
+            .get(index)
+            .copied(),
+        _ => array.elements().nth(index),
+    }
+}
+
+fn text_member<'a>(
+    node: JsonTextNode<'a>,
+    name: &str,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
+    let object = node.as_object()?;
+    match children {
+        Some(children) if object.len() > INDEXED_CHILDREN => children
+            .members
+            .borrow_mut()
+            .entry(node.identity()?)
+            .or_insert_with(|| object.members().collect())
+            .get(name)
+            .copied(),
+        _ => object.get(&JsonText::prepare_key(name)),
+    }
+}
+
+fn text_node_at<'a>(
+    root: JsonTextNode<'a>,
+    location: &str,
+    children: Option<&TextChildren<'a>>,
+) -> Option<JsonTextNode<'a>> {
     let mut current = root;
     for segment in location.split('/').skip(1) {
-        current = if let Some(object) = current.as_object() {
-            object.get(&JsonText::prepare_key(&unescape_segment(segment)))?
+        current = if current.as_object().is_some() {
+            text_member(current, &unescape_segment(segment), children)?
         } else {
-            current.as_array()?.elements().nth(parse_index(segment)?)?
+            text_element(current, parse_index(segment)?, children)?
         };
     }
     Some(current)
