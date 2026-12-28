@@ -805,11 +805,13 @@ fn py_to_value(node: PyNode<'_>, depth: u8) -> Option<Value> {
                 return None;
             }
             let dict = unsafe { node.cast_unchecked::<PyDict>() };
-            let mut map = Map::new();
-            for (key, value) in dict.members() {
-                map.insert(key.into_owned(), py_to_value(value, depth + 1)?);
-            }
-            Value::Object(map)
+            // Building the map from all members at once sorts them, instead of searching the
+            // tree for each. A later key equal to an earlier one keeps its value, as `insert` did.
+            Value::Object(
+                dict.members()
+                    .map(|(key, value)| Some((key.into_owned(), py_to_value(value, depth + 1)?)))
+                    .collect::<Option<Map<_, _>>>()?,
+            )
         }
         ObjType::Enum => return py_to_value(unwrap_enum(node), depth),
     };

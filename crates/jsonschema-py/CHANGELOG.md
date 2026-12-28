@@ -9,6 +9,7 @@
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
+- Raising `ValidationError` for a large `dict` instance about 9% faster.
 
 ### Fixed
 

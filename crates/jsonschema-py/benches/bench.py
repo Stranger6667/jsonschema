@@ -222,6 +222,17 @@ def test_fast_invalid(benchmark, args):
     benchmark(func)
 
 
+# One missing name in an object of 10,000 members: what an error on a large object costs.
+@pytest.mark.data({"required": ["key0", "missing"]}, {f"key{index}": index for index in range(10000)})
+@pytest.mark.benchmark(group="large-object-invalid")
+def test_large_object_invalid(benchmark, args):
+    def func():
+        with suppress(Exception):
+            args[0](*args[1:])
+
+    benchmark(func)
+
+
 # Large schemas
 
 

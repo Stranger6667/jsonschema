@@ -6,6 +6,7 @@ import enum as E
 from functools import partial, reduce
 import sysconfig
 from itertools import permutations
+from json import dumps
 from decimal import Decimal
 
 import pytest
@@ -2444,3 +2445,21 @@ def test_unapplied_pattern_without_format_validation(cls):
 )
 def test_multiple_of_integer_divisor_past_u64(instance, expected):
     assert is_valid({"multipleOf": 2**64}, instance) is expected
+
+
+# Large objects with members in no particular order, holding only JSON types or also a tuple.
+@pytest.mark.parametrize("last", [[1, 2], (1, 2)])
+def test_errors_on_large_objects(last):
+    instance = {f"key{index}": [index, str(index), index % 2 == 0, None, {"n": -index}] for index in range(2000, 0, -1)}
+    instance["last"] = last
+    validator = validator_for({"required": ["key1", "missing"]})
+    expected = dumps(instance, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(ValidationError) as exc:
+        validator.validate(instance)
+    assert exc.value.message == '"missing" is a required property'
+    assert exc.value.verbose_message.endswith("On instance:\n    " + expected)
+    assert exc.value.instance == {**instance, "last": [1, 2]}
+    assert (exc.value.instance is instance) == isinstance(last, list)
+    [error] = validator.iter_errors(instance)
+    assert error.verbose_message == exc.value.verbose_message
+    assert error.instance == exc.value.instance
