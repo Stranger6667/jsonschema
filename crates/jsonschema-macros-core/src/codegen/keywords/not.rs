@@ -13,12 +13,14 @@ pub(crate) fn compile<E: ValueEmitter>(
     let not_schema_json = serde_json::to_string(value).expect("Failed to serialize not schema");
 
     let report_error = quote! {
-        static NOT_SCHEMA: __Lazy<__sj::Value> =
+        static NOT_SCHEMA: __Lazy<::std::sync::Arc<__sj::Value>> =
             __Lazy::new(|| {
-                __sj::from_str(#not_schema_json).expect("Failed to parse not schema")
+                ::std::sync::Arc::new(
+                    __sj::from_str(#not_schema_json).expect("Failed to parse not schema"),
+                )
             });
         break '__first_error Some(__err::not(
-            #schema_path, __path.into(), #err_instance, NOT_SCHEMA.clone(),
+            #schema_path, __path.into(), #err_instance, &*NOT_SCHEMA,
         ));
     };
 

@@ -7,6 +7,7 @@ use crate::{
         self,
         custom::{CustomKeyword, KeywordFactory},
         format::CustomFormat,
+        not::NegatedSchema,
         unevaluated::ReferenceTarget,
         unevaluated_items::{ItemsValidators, PendingItemsValidators},
         unevaluated_properties::{PendingPropertyValidators, PropertyValidators},
@@ -568,6 +569,8 @@ pub(crate) struct Context<'a, F: Json = SerdeJson> {
     pub(crate) draft: Draft,
     /// Where `location` sits below the recorded subschema it was derived from.
     below_node: LocationBelowNode,
+    /// The outermost `not` this subschema is written in.
+    negated: Option<NegatedSchema>,
     shared: Rc<SharedContextState<'a, F>>,
 }
 
@@ -581,6 +584,7 @@ impl<F: Json> Clone for Context<'_, F> {
             resource_start: self.resource_start,
             draft: self.draft,
             below_node: self.below_node,
+            negated: self.negated.clone(),
             shared: Rc::clone(&self.shared),
         }
     }
@@ -603,6 +607,7 @@ impl<'a, F: Json> Context<'a, F> {
             vocabularies,
             draft,
             below_node: LocationBelowNode::UNKNOWN,
+            negated: None,
             shared: Rc::new(SharedContextState::new(capacity)),
         }
     }
@@ -704,6 +709,7 @@ impl<'a, F: Json> Context<'a, F> {
             resource_start,
             location: self.location.clone(),
             below_node: self.below_node,
+            negated: self.negated.clone(),
             shared: Rc::clone(&self.shared),
         })
     }
@@ -727,10 +733,22 @@ impl<'a, F: Json> Context<'a, F> {
             vocabularies: self.vocabularies.clone(),
             resource_start: self.resource_start,
             below_node: self.below_node.with_segment(location.as_str()),
+            negated: self.negated.clone(),
             location,
             draft: self.draft,
             shared: Rc::clone(&self.shared),
         }
+    }
+    /// The copy of `schema`, a `not` at this location, shared with every `not` written in it.
+    pub(crate) fn negated_schema(&self, schema: &Value) -> NegatedSchema {
+        self.negated
+            .clone()
+            .unwrap_or_else(|| NegatedSchema::new(schema, &self.location))
+    }
+    #[must_use]
+    pub(crate) fn inside_negated(mut self, negated: NegatedSchema) -> Self {
+        self.negated = Some(negated);
+        self
     }
     pub(crate) fn lookup(&self, reference: &str) -> Result<Resolved<'a>, referencing::Error> {
         self.resolver.lookup(reference)
@@ -852,6 +870,7 @@ impl<'a, F: Json> Context<'a, F> {
             location: resource_base,
             resource_start: 0,
             below_node: LocationBelowNode::UNKNOWN,
+            negated: None,
             shared: Rc::clone(&self.shared),
         })
     }
@@ -1360,6 +1379,7 @@ impl<'a, F: Json> Context<'a, F> {
             resource_start: parts.resource_start,
             draft: parts.draft,
             below_node: LocationBelowNode::UNKNOWN,
+            negated: None,
             shared: Rc::clone(&self.shared),
         }
     }

@@ -5886,14 +5886,14 @@ pub mod __private {
             schema_path: &'static str,
             instance_path: Location,
             instance: impl Into<LazyInstance<'i>>,
-            schema: Value,
+            schema: &std::sync::Arc<Value>,
         ) -> ValidationError<'i> {
             ValidationError::not(
                 super::schema_location(schema_path),
                 LazyEvaluationPath::SameAsSchemaPath,
                 instance_path,
                 instance.into(),
-                schema,
+                std::sync::Arc::clone(schema),
             )
         }
 

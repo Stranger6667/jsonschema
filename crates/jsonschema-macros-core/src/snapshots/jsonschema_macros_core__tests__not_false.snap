@@ -1,16 +1,18 @@
 ---
 source: crates/jsonschema-macros-core/src/tests.rs
-assertion_line: 856
 description: "{\"not\":false}"
 expression: errors_body(schema)
 ---
 if let Some(__e) = '__first_error: {
             if false {
-                static NOT_SCHEMA: __Lazy<__sj::Value> = __Lazy::new(|| {
-                    __sj::from_str("false").expect("Failed to parse not schema")
+                static NOT_SCHEMA: __Lazy<::std::sync::Arc<__sj::Value>> = __Lazy::new(||
+                {
+                    ::std::sync::Arc::new(
+                        __sj::from_str("false").expect("Failed to parse not schema"),
+                    )
                 });
                 break '__first_error Some(
-                    __err::not("/not", __path.into(), instance, NOT_SCHEMA.clone()),
+                    __err::not("/not", __path.into(), instance, &*NOT_SCHEMA),
                 );
             }
             None
