@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `reject_duplicate_keys` to reject repeated keys in schemas passed as JSON strings.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.

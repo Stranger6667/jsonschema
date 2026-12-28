@@ -582,6 +582,8 @@ class Validator:
         keywords: dict[str, type[KeywordValidator]] | None = None,
         vocabularies: Sequence[str] | None = None,
         offline: bool | None = None,
+        *,
+        reject_duplicate_keys: bool = False,
     ) -> Self: ...
     def is_valid(self, instance: Any) -> bool:
         """Return whether `instance` is valid. Stops at the first error.
@@ -711,6 +713,8 @@ class JsonTextValidator:
         keywords: dict[str, type[KeywordValidator]] | None = None,
         vocabularies: Sequence[str] | None = None,
         offline: bool | None = None,
+        *,
+        reject_duplicate_keys: bool = False,
     ) -> Self: ...
     def is_valid(self, instance: str | bytes) -> bool:
         """Return whether the JSON text `instance` holds a valid document. Stops at the first error.
@@ -762,6 +766,8 @@ def validator_for(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    reject_duplicate_keys: bool = False,
 ) -> Validator:
     """Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft 2020-12 without one).
 
@@ -840,6 +846,8 @@ def validator_map_for(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    reject_duplicate_keys: bool = False,
 ) -> ValidatorMap:
     """Compile all subschemas in ``schema`` into a map keyed by URI-fragment JSON pointer.
 
@@ -907,7 +915,9 @@ def dereference(
     """
     ...
 
-def validator_cls_for(schema: _Schema | str, registry: Registry | None = None) -> type[Validator]:
+def validator_cls_for(
+    schema: _Schema | str, registry: Registry | None = None, *, reject_duplicate_keys: bool = False
+) -> type[Validator]:
     """Detect the JSON Schema draft for a schema and return the corresponding validator class.
 
     Draft is detected automatically from the `$schema` field. Without it, the class is Draft202012Validator.
