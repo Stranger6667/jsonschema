@@ -10,6 +10,7 @@
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
+- `iter_errors` up to 8% faster when it reports many errors.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
 - `JsonTextValidator.iter_errors` in time proportional to the number of errors inside a large array or object instead of its square.
 
