@@ -1290,11 +1290,18 @@ fn fail_with_usage(message: &str) -> ExitCode {
 
 /// Print `json` to stdout, or replace `path` with it so a failed write leaves the old file intact.
 fn emit(path: Option<&Path>, json: &str) -> Result<(), String> {
-    let Some(path) = path else {
+    // A rename over `/dev/stdout` would replace the file that a shell redirects the output to.
+    let Some(path) = path.filter(|path| *path != Path::new("/dev/stdout")) else {
         out!("{json}");
         return Ok(());
     };
-    let dir = match path.parent() {
+    // A rename replaces what it lands on: aim it past symbolic links, and write straight into
+    // a device, a pipe or a broken link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if fs::metadata(path).map_or(path.is_symlink(), |metadata| !metadata.is_file()) {
+        return fs::write(path, json).map_err(|error| format!("{}: {error}", path.display()));
+    }
+    let dir = match target.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
         _ => Path::new("."),
     };
@@ -1304,11 +1311,11 @@ fn emit(path: Option<&Path>, json: &str) -> Result<(), String> {
         #[cfg(unix)]
         builder.permissions(fs::Permissions::from_mode(0o666));
         let mut file = builder.tempfile_in(dir)?;
-        if let Ok(metadata) = fs::metadata(path) {
+        if let Ok(metadata) = fs::metadata(&target) {
             file.as_file().set_permissions(metadata.permissions())?;
         }
         file.write_all(json.as_bytes())?;
-        file.persist(path)?;
+        file.persist(&target)?;
         Ok(())
     };
     write().map_err(|error| format!("{}: {error}", path.display()))
