@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `JsonTextDocument::first_duplicate_key` for finding the first repeated key in a JSON document.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.

@@ -270,6 +270,14 @@ fn is_unique_reads_values_not_text(input: &[u8], expected: bool) {
     assert_eq!(array.is_unique(), expected);
 }
 
+#[test_case(br#"[{"a":1},{"a":2}]"#, None ; "keys in separate objects")]
+#[test_case(br#"{"a":1,"b":2,"b":3,"a":4}"#, Some("b") ; "first repetition")]
+#[test_case(br#"[{"ab":1,"a\u0062":2}]"#, Some("ab") ; "escaped duplicate")]
+fn first_duplicate_key(input: &[u8], expected: Option<&str>) {
+    let document = JsonText::parse(input).expect("valid JSON");
+    assert_eq!(document.first_duplicate_key().as_deref(), expected);
+}
+
 #[test]
 fn duplicate_keys_keep_the_last_value() {
     let document = JsonText::parse(br#"{"a": 1, "b": 2, "a": "x"}"#).expect("valid JSON");
