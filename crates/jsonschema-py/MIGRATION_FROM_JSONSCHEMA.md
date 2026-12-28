@@ -10,6 +10,7 @@
 | `FormatChecker` class | `formats` dict parameter |
 | `RefResolver` / `referencing.Registry` | `retriever` function / `Registry` |
 | `error.path` / `error.absolute_path` | `error.instance_path` |
+| `error.json_path` | `error.json_path` |
 | `error.validator` | `error.kind` |
 
 ## What Stays the Same
@@ -96,7 +97,7 @@ validator = jsonschema_rs.Draft7Validator(schema, registry=registry)
 
 ### Error Attributes
 
-In jsonschema, `error.path` is relative to the current validation context and may differ from `error.absolute_path` in nested validations (e.g., inside `anyOf`). `jsonschema-rs` provides only `error.instance_path`, which is always relative to the root instance (equivalent to `error.absolute_path`).
+In jsonschema, `error.path` is relative to the current validation context and may differ from `error.absolute_path` in nested validations (e.g., inside `anyOf`). `jsonschema-rs` provides `error.instance_path`, which is always relative to the root instance (equivalent to `error.absolute_path`).
 
 ```python
 # jsonschema

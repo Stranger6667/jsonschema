@@ -31,7 +31,7 @@ validator = jsonschema_rs.validator_for(schema)
 # Iterate over errors
 for error in validator.iter_errors(instance):
     print(f"Error: {error}")
-    print(f"Location: {error.instance_path}")
+    print(f"Location: {error.json_path}")
 
 # Boolean result
 assert validator.is_valid(instance)
@@ -41,6 +41,8 @@ evaluation = validator.evaluate(instance)
 for error in evaluation.errors():
     print(f"Error at {error['instanceLocation']}: {error['error']}")
 ```
+
+Use `error.json_path` for a path like `$.users[0].name` or `error.instance_path` for the individual keys and indices.
 
 > ⚠️ **Upgrading from older versions?** See the [Migration Guide](https://github.com/Stranger6667/jsonschema/blob/master/crates/jsonschema-py/MIGRATION.md) for breaking changes.
 

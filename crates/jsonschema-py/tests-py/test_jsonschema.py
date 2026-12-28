@@ -2070,6 +2070,30 @@ def test_enum_value_refcount_is_stable():
     assert sys.getrefcount(payload) == baseline
 
 
+def test_error_json_path_at_root():
+    assert next(iter_errors(False, 1)).json_path == "$"
+
+
+@pytest.mark.parametrize(
+    ("key", "suffix"),
+    [
+        ("user_id2", ".user_id2"),
+        ("_id", "['_id']"),
+        ("café", "['café']"),
+        ("0", "['0']"),
+        ("", "['']"),
+        ("a.b", "['a.b']"),
+        ("a'b\\c", r"['a\'b\\c']"),
+        ("a\nb", r"['a\u000ab']"),
+    ],
+)
+def test_error_json_path(key, suffix):
+    schema = {"properties": {"rows": {"items": {"properties": {key: False}}}}}
+    with pytest.raises(ValidationError) as exc:
+        validate(schema, {"rows": [{key: 1}]})
+    assert exc.value.json_path == "$.rows[0]" + suffix
+
+
 def test_error_absolute_keyword_location():
     schema = {
         "$id": "https://example.com/root",
