@@ -47,12 +47,36 @@ impl<K, V, const N: usize> SmallMap<K, V, N> {
         }
     }
 
+    /// Make room for `additional` more entries.
+    pub(crate) fn reserve(&mut self, additional: usize)
+    where
+        K: Eq + std::hash::Hash,
+    {
+        match self {
+            SmallMap::Small(map) => {
+                if map.len() + additional > N {
+                    *self = SmallMap::Large(Self::promote_with_room(map, additional));
+                }
+            }
+            SmallMap::Large(map) => map.reserve(additional),
+        }
+    }
+
     /// Moves the entries of a full inline map into a map with room for one more.
     fn promote(small: &mut micromap::Map<K, V, N>) -> AHashMap<K, V>
     where
         K: Eq + std::hash::Hash,
     {
-        let mut large = AHashMap::with_capacity_and_hasher(N + 1, ProcessState::default());
+        Self::promote_with_room(small, 1)
+    }
+
+    /// Moves the entries of an inline map into a map with room for `additional` more.
+    fn promote_with_room(small: &mut micromap::Map<K, V, N>, additional: usize) -> AHashMap<K, V>
+    where
+        K: Eq + std::hash::Hash,
+    {
+        let mut large =
+            AHashMap::with_capacity_and_hasher(small.len() + additional, ProcessState::default());
         large.extend(mem::take(small));
         large
     }
