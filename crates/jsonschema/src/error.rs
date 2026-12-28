@@ -331,7 +331,7 @@ pub enum ValidationErrorKind {
         multiple_of: f64,
     },
     /// The instance is valid under the `not` subschema.
-    Not { schema: Value },
+    Not { schema: Arc<Value> },
     /// The instance is valid under more than one `oneOf` branch.
     OneOfMultipleValid {
         context: Vec<Vec<ValidationError<'static>>>,
@@ -1139,7 +1139,7 @@ impl<'a> ValidationError<'a> {
         tracker: impl Into<LazyEvaluationPath>,
         instance_path: Location,
         instance: LazyInstance<'a>,
-        schema: Value,
+        schema: Arc<Value>,
     ) -> ValidationError<'a> {
         Self::borrowed(
             instance,

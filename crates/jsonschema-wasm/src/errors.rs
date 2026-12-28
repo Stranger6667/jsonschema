@@ -146,7 +146,7 @@ impl From<&ValidationErrorKind> for Kind {
                 multiple_of: multiple_of.clone(),
             },
             ValidationErrorKind::Not { schema } => Kind::Not {
-                schema: schema.clone(),
+                schema: Value::clone(schema),
             },
             ValidationErrorKind::OneOfMultipleValid { context } => Kind::OneOfMultipleValid {
                 context: error_context(context),

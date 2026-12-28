@@ -10,10 +10,15 @@
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a `Registry` of many documents about 17% faster.
 
+### Changed
+
+- **BREAKING**: `ValidationErrorKind::Not` to hold its schema as `Arc<Value>`, shared with the validator instead of copied per error. Code that needs an owned `Value` has to clone it.
+
 ### Fixed
 
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- Memory use growing with the square of the depth when building a validator for nested `not`.
 
 ## [0.68.0] - 2026-12-27
 

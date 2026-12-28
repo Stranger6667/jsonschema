@@ -193,11 +193,15 @@ mod __validator_impl {
                     _ => false,
                 }
             } {
-                static NOT_SCHEMA: __Lazy<__sj::Value> = __Lazy::new(|| {
-                    __sj::from_str("{\"const\":1}").expect("Failed to parse not schema")
+                static NOT_SCHEMA: __Lazy<::std::sync::Arc<__sj::Value>> = __Lazy::new(||
+                {
+                    ::std::sync::Arc::new(
+                        __sj::from_str("{\"const\":1}")
+                            .expect("Failed to parse not schema"),
+                    )
                 });
                 break '__first_error Some(
-                    __err::not("/not", __path.into(), instance, NOT_SCHEMA.clone()),
+                    __err::not("/not", __path.into(), instance, &*NOT_SCHEMA),
                 );
             }
             None
@@ -407,17 +411,15 @@ mod __validator_impl {
                             _ => false,
                         }
                     } {
-                        static NOT_SCHEMA: __Lazy<__sj::Value> = __Lazy::new(|| {
-                            __sj::from_str("{\"const\":1}")
-                                .expect("Failed to parse not schema")
+                        static NOT_SCHEMA: __Lazy<::std::sync::Arc<__sj::Value>> = __Lazy::new(||
+                        {
+                            ::std::sync::Arc::new(
+                                __sj::from_str("{\"const\":1}")
+                                    .expect("Failed to parse not schema"),
+                            )
                         });
                         break '__first_error Some(
-                            __err::not(
-                                "/not",
-                                __path.into(),
-                                instance,
-                                NOT_SCHEMA.clone(),
-                            ),
+                            __err::not("/not", __path.into(), instance, &*NOT_SCHEMA),
                         );
                     }
                     None
