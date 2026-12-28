@@ -1490,20 +1490,33 @@ mod __validator_impl {
                                 match __NodeExt::as_object(&instance) {
                                     Some(obj) => {
                                         let mut __unexpected: Vec<String> = Vec::new();
-                                        for (key, value) in __ObjectExt::members(&obj) {
+                                        let mut __entries = __ObjectExt::members(&obj);
+                                        while let Some((key, value)) = __entries.next() {
                                             let key_str = (::std::convert::AsRef::<str>::as_ref(&key));
                                             match key_str {
                                                 _ => {
                                                     if __errors.first_only() {
+                                                        let mut __unexpected = vec![
+                                                            ::std::convert::AsRef:: < str > ::as_ref(& key).to_owned()
+                                                        ];
+                                                        for (key, _) in __entries {
+                                                            let key_str = (::std::convert::AsRef::<str>::as_ref(&key));
+                                                            match key_str {
+                                                                _ => {
+                                                                    __unexpected
+                                                                        .push(
+                                                                            ::std::convert::AsRef::<str>::as_ref(&key).to_owned(),
+                                                                        );
+                                                                }
+                                                            }
+                                                        }
                                                         return __errors
                                                             .push(
                                                                 __err::additional_properties(
                                                                     "/properties/empty/additionalProperties",
                                                                     __path.into(),
                                                                     __NodeExt::lazy_value(&instance),
-                                                                    vec![
-                                                                        ::std::convert::AsRef:: < str > ::as_ref(& key).to_owned()
-                                                                    ],
+                                                                    __unexpected,
                                                                 ),
                                                             );
                                                     }

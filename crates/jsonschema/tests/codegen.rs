@@ -3686,7 +3686,7 @@ struct AdditionalPropsPatternOnlyParityValidator;
 fn test_additional_properties_pattern_validate_parity() {
     // properties + patternProperties + additionalProperties:false
     let schema = serde_json::json!({"type":"object","properties":{"a":{}},"patternProperties":{"^x_":{}},"additionalProperties":false});
-    let instance = serde_json::json!({"a":1,"x_ok":2,"bad":3});
+    let instance = serde_json::json!({"a":1,"bad":2,"worse":3,"x_ok":4,"y":5});
     assert_validate_parity_for(
         &schema,
         AdditionalPropsPatternParityValidator::is_valid(&instance),
@@ -3696,7 +3696,7 @@ fn test_additional_properties_pattern_validate_parity() {
 
     // patternProperties only + additionalProperties:false (no `properties`)
     let schema = serde_json::json!({"type":"object","patternProperties":{"^x_":{}},"additionalProperties":false});
-    let instance = serde_json::json!({"x_ok":2,"bad":3});
+    let instance = serde_json::json!({"bad":1,"x_ok":2,"y":3});
     assert_validate_parity_for(
         &schema,
         AdditionalPropsPatternOnlyParityValidator::is_valid(&instance),
@@ -3715,6 +3715,7 @@ struct AdditionalPropsFalseNonTrivialParityValidator;
 
 #[test_case(serde_json::json!({"m":"x","z":1}) ; "covered_value_before_additional")]
 #[test_case(serde_json::json!({"a":1,"m":"x"}) ; "additional_before_covered_value")]
+#[test_case(serde_json::json!({"a":1,"m":"x","z":1}) ; "covered_value_between_additional")]
 #[test_case(serde_json::json!({"m":"x"}) ; "only_value_error")]
 #[test_case(serde_json::json!({"z":1}) ; "only_additional_error")]
 fn test_additional_properties_false_nontrivial_validate_parity(instance: serde_json::Value) {

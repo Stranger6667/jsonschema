@@ -204,15 +204,29 @@ pub(super) fn build_errors_block<E: ValueEmitter>(
     if use_known_keys_precheck {
         let err_instance = E::err_instance(format_ident!("instance"));
         let owned_key = E::key_to_owned(format_ident!("key"));
+        let declared = compiled_props
+            .iter()
+            .map(|(name, _)| (*name, quote! { {} }))
+            .collect();
+        let collect_unexpected = match_name(
+            &key_str,
+            declared,
+            &quote! { { __unexpected.push(#owned_key); } },
+        );
         let member = match_name(
             &key_str,
             match_arms,
             &quote! {
                 {
-                    // `validate` reports the first unexpected key at once, like the runtime.
+                    // `validate` stops at the first unexpected key and names all of them.
                     if __errors.first_only() {
+                        let mut __unexpected = vec![#owned_key];
+                        for (key, _) in __entries {
+                            let key_str = #key_as_str;
+                            #collect_unexpected
+                        }
                         return __errors.push(__err::additional_properties(
-                            #additional_properties_path, __path.into(), #err_instance, vec![#owned_key],
+                            #additional_properties_path, __path.into(), #err_instance, __unexpected,
                         ));
                     }
                     __unexpected.push(#owned_key);
@@ -221,7 +235,8 @@ pub(super) fn build_errors_block<E: ValueEmitter>(
         );
         quote! {
             let mut __unexpected: Vec<String> = Vec::new();
-            for (key, value) in #entries {
+            let mut __entries = #entries;
+            while let Some((key, value)) = __entries.next() {
                 let key_str = #key_as_str;
                 #member
             }

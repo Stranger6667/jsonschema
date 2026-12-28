@@ -75,14 +75,39 @@ pub(crate) fn compile_errors<E: ValueEmitter>(
     let additional_properties_path = ctx.schema_path_for_keyword("additionalProperties");
     let owned_key = E::key_to_owned(format_ident!("key"));
 
+    let entries = E::object_iter_entries(format_ident!("obj"));
+    let key_as_str = E::key_as_str(format_ident!("key"));
+
     let (additional_properties_fallback, track_covered): (TokenStream, bool) = if is_false {
+        let mut key_matches = Vec::new();
+        for (_, key_match, _) in &cluster.patterns {
+            let Ok(key_match) = key_match else {
+                return None;
+            };
+            key_matches.push(&key_match.located);
+        }
+        let declared = cluster
+            .properties
+            .iter()
+            .map(|(name, _)| (*name, quote! { {} }))
+            .collect();
+        let collect_unexpected = match_name(
+            &quote! { key_str },
+            declared,
+            &quote! { { if !(false #(|| #key_matches)*) { __unexpected.push(#owned_key); } } },
+        );
         (
             quote! {
                 if !covered {
-                    // `validate` reports the first unexpected key at once, like the runtime.
+                    // `validate` stops at the first unexpected key and names all of them.
                     if __errors.first_only() {
+                        let mut __unexpected = vec![#owned_key];
+                        for (key, _) in __entries {
+                            let key_str = #key_as_str;
+                            #collect_unexpected
+                        }
                         return __errors.push(__err::additional_properties(
-                            #additional_properties_path, __path.into(), #err_instance, vec![#owned_key],
+                            #additional_properties_path, __path.into(), #err_instance, __unexpected,
                         ));
                     }
                     __unexpected.push(#owned_key);
@@ -194,11 +219,18 @@ pub(crate) fn compile_errors<E: ValueEmitter>(
         quote! {}
     };
 
-    let entries = E::object_iter_entries(format_ident!("obj"));
-    let key_as_str = E::key_as_str(format_ident!("key"));
+    let entry_loop = if is_false {
+        quote! {
+            let mut __entries = #entries;
+            while let Some((key, value)) = __entries.next()
+        }
+    } else {
+        quote! { for (key, value) in #entries }
+    };
+
     Some(quote! {
         #unexpected_decl
-        for (key, value) in #entries {
+        #entry_loop {
             let key_str = #key_as_str;
             #covered_decl
             #match_block

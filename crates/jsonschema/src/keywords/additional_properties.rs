@@ -391,13 +391,17 @@ impl<F: Json> Validate<F> for AdditionalPropertiesFalseValidator {
         _ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            if let Some((property, _)) = object.members().next() {
+            let unexpected: Vec<_> = object
+                .members()
+                .map(|(property, _)| property.as_ref().to_owned())
+                .collect();
+            if !unexpected.is_empty() {
                 return Err(ValidationError::additional_properties(
                     self.site.location.clone(),
                     crate::paths::capture_evaluation_path(tracker, &self.site.location),
                     location.into(),
                     instance.lazy_value(),
-                    vec![property.as_ref().to_owned()],
+                    unexpected,
                 ));
             }
         }
@@ -474,6 +478,31 @@ impl<F: Json> AdditionalSchema<F> for FalseSchema {
     }
 }
 
+fn matches_any<F: Json, R: PropertyPattern>(
+    patterns: &[(R, SchemaNode<F>)],
+    name: &str,
+    ctx: &mut ValidationContext,
+) -> bool {
+    patterns
+        .iter()
+        .any(|(pattern, _)| pattern.is_match_in(name, ctx, || MatchSite::Unlocated))
+}
+
+/// The first unexpected name and those after it.
+fn unexpected_names<K: AsRef<str>, V>(
+    first: &str,
+    rest: impl Iterator<Item = (K, V)>,
+    mut is_expected: impl FnMut(&str) -> bool,
+) -> Vec<String> {
+    let mut names = vec![first.to_owned()];
+    for (name, _) in rest {
+        if !is_expected(name.as_ref()) {
+            names.push(name.as_ref().to_owned());
+        }
+    }
+    names
+}
+
 /// `additionalProperties` beside `properties`.
 struct AdditionalPropertiesNotEmptyValidator<A, M> {
     additional: A,
@@ -520,12 +549,16 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
+            let mut members = object.members();
+            while let Some((property, value)) = members.next() {
                 if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
                     node.validate(&value, &location.push(name.as_str()), tracker, ctx)?;
                 } else if let Some(node) = self.additional.node() {
                     node.validate(&value, &location.push(property.as_ref()), tracker, ctx)?;
                 } else {
+                    let unexpected = unexpected_names(property.as_ref(), members, |name| {
+                        self.properties.get_key_validator(name).is_some()
+                    });
                     return Err(ValidationError::additional_properties(
                         self.sites.additional.location.clone(),
                         crate::paths::capture_evaluation_path(
@@ -534,7 +567,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>> Validate<F>
                         ),
                         location.into(),
                         instance.lazy_value(),
-                        vec![property.as_ref().to_owned()],
+                        unexpected,
                     ));
                 }
             }
@@ -947,7 +980,8 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
+            let mut members = object.members();
+            while let Some((property, value)) = members.next() {
                 let property_location = location.push(property.as_ref());
                 let mut has_match = false;
                 for (re, node) in &self.patterns {
@@ -958,6 +992,9 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
                 }
                 if !has_match {
                     let Some(node) = self.additional.node() else {
+                        let unexpected = unexpected_names(property.as_ref(), members, |name| {
+                            matches_any(&self.patterns, name, ctx)
+                        });
                         return Err(ValidationError::additional_properties(
                             self.sites.additional.location.clone(),
                             crate::paths::capture_evaluation_path(
@@ -966,7 +1003,7 @@ impl<F: Json, A: AdditionalSchema<F>, R: PropertyPattern> Validate<F>
                             ),
                             location.into(),
                             instance.lazy_value(),
-                            vec![property.as_ref().to_owned()],
+                            unexpected,
                         ));
                     };
                     node.validate(&value, &property_location, tracker, ctx)?;
@@ -1162,7 +1199,8 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
         ctx: &mut ValidationContext,
     ) -> Result<(), ValidationError<'i>> {
         if let Some(object) = instance.as_object() {
-            for (property, value) in object.members() {
+            let mut members = object.members();
+            while let Some((property, value)) = members.next() {
                 if let Some((name, node)) = self.properties.get_key_validator(property.as_ref()) {
                     let name_location = location.push(name.as_str());
                     node.validate(&value, &name_location, tracker, ctx)?;
@@ -1199,6 +1237,10 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                     }
                     if !has_match {
                         let Some(node) = self.additional.node() else {
+                            let unexpected = unexpected_names(property.as_ref(), members, |name| {
+                                self.properties.get_key_validator(name).is_some()
+                                    || matches_any(&self.patterns, name, ctx)
+                            });
                             return Err(ValidationError::additional_properties(
                                 self.sites.additional.location.clone(),
                                 crate::paths::capture_evaluation_path(
@@ -1207,7 +1249,7 @@ impl<F: Json, A: AdditionalSchema<F>, M: PropertiesValidatorsMap<F>, R: Property
                                 ),
                                 location.into(),
                                 instance.lazy_value(),
-                                vec![property.as_ref().to_owned()],
+                                unexpected,
                             ));
                         };
                         node.validate(&value, &property_location, tracker, ctx)?;
@@ -2841,17 +2883,18 @@ mod tests {
         tests_util::is_valid(schema, &json!(["a"]));
     }
 
-    // Without `properties`, `additionalProperties: false` reports like it does beside an empty one
-    #[test_case(&json!({"additionalProperties": false}); "false alone")]
-    #[test_case(&json!({"properties": {}, "additionalProperties": false}); "beside empty properties")]
-    fn false_reports_every_unexpected_property(schema: &Value) {
+    #[test_case(&json!({"additionalProperties": false}), "'a', 'b', 'c'"; "false alone")]
+    #[test_case(&json!({"properties": {}, "additionalProperties": false}), "'a', 'b', 'c'"; "beside empty properties")]
+    #[test_case(&json!({"properties": {"b": {}}, "additionalProperties": false}), "'a', 'c'"; "beside properties")]
+    #[test_case(&json!({"patternProperties": {"^b": {}}, "additionalProperties": false}), "'a', 'c'"; "beside patternProperties")]
+    #[test_case(&json!({"properties": {"b": {}}, "patternProperties": {"^d": {}}, "additionalProperties": false}), "'a', 'c'"; "beside a matching property and patternProperties")]
+    #[test_case(&json!({"properties": {"d": {}}, "patternProperties": {"^b": {}}, "additionalProperties": false}), "'a', 'c'"; "beside properties and a matching pattern")]
+    fn false_reports_every_unexpected_property(schema: &Value, names: &str) {
         let validator = crate::validator_for(schema).expect("Invalid schema");
-        let instance = json!({"a": 1, "c": 2});
+        let instance = json!({"a": 1, "b": 2, "c": 3});
+        let message = format!("Additional properties are not allowed ({names} were unexpected)");
         let first = validator.validate(&instance).expect_err("Should fail");
-        assert_eq!(
-            first.to_string(),
-            "Additional properties are not allowed ('a' was unexpected)"
-        );
+        assert_eq!(first.to_string(), message);
         assert!(matches!(
             first.kind(),
             ValidationErrorKind::AdditionalProperties { .. }
@@ -2869,11 +2912,7 @@ mod tests {
             .collect();
         assert_eq!(
             errors,
-            [(
-                "Additional properties are not allowed ('a', 'c' were unexpected)".to_string(),
-                String::new(),
-                "/additionalProperties".to_string(),
-            )]
+            [(message, String::new(), "/additionalProperties".to_string(),)]
         );
     }
 }
