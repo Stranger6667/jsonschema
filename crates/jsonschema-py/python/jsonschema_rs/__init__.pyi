@@ -452,8 +452,9 @@ class ValidationErrorKind:
 
     @final
     class MinContains(ValidationErrorKind):
-        __match_args__ = ("limit",)
+        __match_args__ = ("limit", "matched_count")
         limit: int
+        matched_count: int | None
 
     @final
     class MinItems(ValidationErrorKind):
@@ -517,8 +518,9 @@ class ValidationErrorKind:
 
     @final
     class UnevaluatedItems(ValidationErrorKind):
-        __match_args__ = ("unexpected",)
-        unexpected: list[int]
+        __match_args__ = ("unexpected", "unexpected_indices")
+        unexpected: list[str]
+        unexpected_indices: list[int] | None
 
     @final
     class UnevaluatedProperties(ValidationErrorKind):

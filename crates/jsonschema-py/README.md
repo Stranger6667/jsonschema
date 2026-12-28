@@ -942,6 +942,8 @@ except jsonschema_rs.ValidationError as error:
         print(f"Exceeded maximum length of {error.kind.limit}")
 ```
 
+For `minContains`, `error.kind.matched_count` gives the number of matching items. For `unevaluatedItems`, `error.kind.unexpected_indices` gives the positions of rejected items, even when several items have the same value.
+
 The [type stubs](https://github.com/Stranger6667/jsonschema/blob/master/crates/jsonschema-py/python/jsonschema_rs/__init__.pyi) list every error kind and its attributes.
 
 ### Error Kind Properties

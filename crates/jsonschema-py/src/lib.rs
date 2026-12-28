@@ -373,49 +373,124 @@ pub(crate) fn referencing_error_pyerr(py: Python<'_>, message: String) -> PyResu
 #[pyclass(module = "jsonschema_rs")]
 #[derive(Debug)]
 enum ValidationErrorKind {
-    AdditionalItems { limit: usize },
-    AdditionalProperties { unexpected: Py<PyList> },
-    AnyOf { context: Py<PyList> },
-    BacktrackLimitExceeded { error: String },
-    Constant { expected_value: Py<PyAny> },
+    AdditionalItems {
+        limit: usize,
+    },
+    AdditionalProperties {
+        unexpected: Py<PyList>,
+    },
+    AnyOf {
+        context: Py<PyList>,
+    },
+    BacktrackLimitExceeded {
+        error: String,
+    },
+    Constant {
+        expected_value: Py<PyAny>,
+    },
     Contains {},
-    ContentEncoding { content_encoding: String },
-    ContentMediaType { content_media_type: String },
-    Custom { keyword: String, message: String },
-    Enum { options: Py<PyAny> },
-    ExclusiveMaximum { limit: Py<PyAny> },
-    ExclusiveMinimum { limit: Py<PyAny> },
+    ContentEncoding {
+        content_encoding: String,
+    },
+    ContentMediaType {
+        content_media_type: String,
+    },
+    Custom {
+        keyword: String,
+        message: String,
+    },
+    Enum {
+        options: Py<PyAny>,
+    },
+    ExclusiveMaximum {
+        limit: Py<PyAny>,
+    },
+    ExclusiveMinimum {
+        limit: Py<PyAny>,
+    },
     FalseSchema {},
-    Format { format: String },
-    FromUtf8 { error: String },
-    MaxContains { limit: u64 },
-    MaxItems { limit: u64 },
-    Maximum { limit: Py<PyAny> },
-    MaxLength { limit: u64 },
-    MaxProperties { limit: u64 },
-    MinContains { limit: u64 },
-    MinItems { limit: u64 },
-    Minimum { limit: Py<PyAny> },
-    MinLength { limit: u64 },
-    MinProperties { limit: u64 },
-    MultipleOf { multiple_of: Py<PyAny> },
-    Not { schema: Py<PyAny> },
-    OneOfMultipleValid { context: Py<PyList> },
-    OneOfNotValid { context: Py<PyList> },
-    Pattern { pattern: String },
-    PropertyNames { error: Py<PyAny> },
-    Required { property: Py<PyAny> },
-    Type { types: Py<PyList> },
-    UnevaluatedItems { unexpected: Py<PyList> },
-    UnevaluatedProperties { unexpected: Py<PyList> },
+    Format {
+        format: String,
+    },
+    FromUtf8 {
+        error: String,
+    },
+    MaxContains {
+        limit: u64,
+    },
+    MaxItems {
+        limit: u64,
+    },
+    Maximum {
+        limit: Py<PyAny>,
+    },
+    MaxLength {
+        limit: u64,
+    },
+    MaxProperties {
+        limit: u64,
+    },
+    #[pyo3(constructor = (limit, matched_count=None))]
+    MinContains {
+        limit: u64,
+        matched_count: Option<u64>,
+    },
+    MinItems {
+        limit: u64,
+    },
+    Minimum {
+        limit: Py<PyAny>,
+    },
+    MinLength {
+        limit: u64,
+    },
+    MinProperties {
+        limit: u64,
+    },
+    MultipleOf {
+        multiple_of: Py<PyAny>,
+    },
+    Not {
+        schema: Py<PyAny>,
+    },
+    OneOfMultipleValid {
+        context: Py<PyList>,
+    },
+    OneOfNotValid {
+        context: Py<PyList>,
+    },
+    Pattern {
+        pattern: String,
+    },
+    PropertyNames {
+        error: Py<PyAny>,
+    },
+    Required {
+        property: Py<PyAny>,
+    },
+    Type {
+        types: Py<PyList>,
+    },
+    #[pyo3(constructor = (unexpected, unexpected_indices=None))]
+    UnevaluatedItems {
+        unexpected: Py<PyList>,
+        unexpected_indices: Option<Vec<usize>>,
+    },
+    UnevaluatedProperties {
+        unexpected: Py<PyList>,
+    },
     UniqueItems {},
-    Referencing { error: Py<PyAny> },
+    Referencing {
+        error: Py<PyAny>,
+    },
 }
 
 impl ValidationErrorKind {
     fn try_new(
         py: Python<'_>,
         kind: jsonschema::error::ValidationErrorKind,
+        matched_count: Option<u64>,
+        unexpected_indices: Option<Vec<usize>>,
         mask: Option<&str>,
         root: Option<InstanceRoot<'_, '_>>,
     ) -> PyResult<Self> {
@@ -495,7 +570,10 @@ impl ValidationErrorKind {
                 ValidationErrorKind::MinItems { limit }
             }
             jsonschema::error::ValidationErrorKind::MinContains { limit } => {
-                ValidationErrorKind::MinContains { limit }
+                ValidationErrorKind::MinContains {
+                    limit,
+                    matched_count,
+                }
             }
             jsonschema::error::ValidationErrorKind::MaxContains { limit } => {
                 ValidationErrorKind::MaxContains { limit }
@@ -565,6 +643,7 @@ impl ValidationErrorKind {
             jsonschema::error::ValidationErrorKind::UnevaluatedItems { unexpected } => {
                 ValidationErrorKind::UnevaluatedItems {
                     unexpected: PyList::new(py, unexpected)?.unbind(),
+                    unexpected_indices,
                 }
             }
             jsonschema::error::ValidationErrorKind::UnevaluatedProperties { unexpected } => {
@@ -632,7 +711,7 @@ impl ValidationErrorKind {
         match self {
             Self::AdditionalItems { limit } => limit.into_pyobject(py).unwrap().into_any().unbind(),
             Self::AdditionalProperties { unexpected }
-            | Self::UnevaluatedItems { unexpected }
+            | Self::UnevaluatedItems { unexpected, .. }
             | Self::UnevaluatedProperties { unexpected } => unexpected.clone_ref(py).into_any(),
             Self::AnyOf { context }
             | Self::OneOfMultipleValid { context }
@@ -663,7 +742,7 @@ impl ValidationErrorKind {
             | Self::MaxItems { limit }
             | Self::MaxLength { limit }
             | Self::MaxProperties { limit }
-            | Self::MinContains { limit }
+            | Self::MinContains { limit, .. }
             | Self::MinItems { limit }
             | Self::MinLength { limit }
             | Self::MinProperties { limit } => limit.into_pyobject(py).unwrap().into_any().unbind(),
@@ -681,9 +760,17 @@ impl ValidationErrorKind {
         match self {
             Self::AdditionalItems { limit } => dict.set_item("limit", limit)?,
             Self::AdditionalProperties { unexpected }
-            | Self::UnevaluatedItems { unexpected }
             | Self::UnevaluatedProperties { unexpected } => {
                 dict.set_item("unexpected", unexpected)?;
+            }
+            Self::UnevaluatedItems {
+                unexpected,
+                unexpected_indices,
+            } => {
+                dict.set_item("unexpected", unexpected)?;
+                if let Some(indices) = unexpected_indices {
+                    dict.set_item("unexpected_indices", indices)?;
+                }
             }
             Self::AnyOf { context }
             | Self::OneOfMultipleValid { context }
@@ -713,10 +800,18 @@ impl ValidationErrorKind {
             | Self::MaxItems { limit }
             | Self::MaxLength { limit }
             | Self::MaxProperties { limit }
-            | Self::MinContains { limit }
             | Self::MinItems { limit }
             | Self::MinLength { limit }
             | Self::MinProperties { limit } => dict.set_item("limit", limit)?,
+            Self::MinContains {
+                limit,
+                matched_count,
+            } => {
+                dict.set_item("limit", limit)?;
+                if let Some(count) = matched_count {
+                    dict.set_item("matched_count", count)?;
+                }
+            }
             Self::MultipleOf { multiple_of } => dict.set_item("multiple_of", multiple_of)?,
             Self::Not { schema } => dict.set_item("schema", schema)?,
             Self::Pattern { pattern } => dict.set_item("pattern", pattern)?,
@@ -1019,7 +1114,14 @@ fn into_validation_error_args(
     } else {
         schema_location_to_list(py, &parts.evaluation_path, lists)?
     };
-    let kind = ValidationErrorKind::try_new(py, parts.kind, mask, root)?;
+    let kind = ValidationErrorKind::try_new(
+        py,
+        parts.kind,
+        parts.matched_count,
+        parts.unexpected_indices,
+        mask,
+        root,
+    )?;
     // Scalars convert faster than the path to them is followed.
     let original = match parts.instance.as_ref() {
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => match root {

@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `kind.matched_count` on `minContains` errors and `kind.unexpected_indices` on `unevaluatedItems` errors.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
