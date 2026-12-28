@@ -132,6 +132,14 @@ fn ref_call<E: ValueEmitter>(
     if !ctx.revisited_ref_targets.contains(location) {
         return ctx.is_valid_call(func_ident, location);
     }
+    kept_call(ctx, func_ident)
+}
+
+/// The call validating `instance` with `func_ident`, computed once per instance and run.
+pub(super) fn kept_call<E: ValueEmitter>(
+    ctx: &mut CompileContext<'_, E>,
+    func_ident: &proc_macro2::Ident,
+) -> TokenStream {
     let json = E::json_representation();
     match &mut ctx.ref_results_key {
         RefResultsKey::Instance => quote! { __ref_memo::is_valid::<#json>(#func_ident, instance) },

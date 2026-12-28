@@ -96,8 +96,30 @@ impl SchemaGraph<'_> {
     /// If the graph has 2^32 edges or more.
     #[must_use]
     pub fn memo_points(&self, exclusive: impl FnMut(NodeId) -> Vec<ExclusiveEdges>) -> Vec<NodeId> {
-        let edges: Vec<AppliedEdge> = self
-            .nodes()
+        let edges = MergedEdges::new(self.nodes.len(), &self.applied_edges(), RepeatedEdges::Kept);
+        let mut nodes = GraphNodes {
+            graph: self,
+            exclusive,
+        };
+        memo_points(&edges, &mut nodes)
+            .into_iter()
+            .map(|node| NodeId(node.0))
+            .collect()
+    }
+
+    /// The nodes on a path that leads from one of `ends` to another on one instance. See
+    /// [`nodes_between`].
+    #[must_use]
+    pub fn nodes_between(&self, ends: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
+        let ends: Vec<MemoNode> = ends.into_iter().map(|node| MemoNode(node.0)).collect();
+        nodes_between(self.nodes.len(), &self.applied_edges(), &ends)
+            .into_iter()
+            .map(|node| NodeId(node.0))
+            .collect()
+    }
+
+    fn applied_edges(&self) -> Vec<AppliedEdge> {
+        self.nodes()
             .flat_map(|node| {
                 SchemaGraph::edges(self, node)
                     .iter()
@@ -107,15 +129,6 @@ impl SchemaGraph<'_> {
                         kind: EdgeKind::new(edge.keyword, edge.position),
                     })
             })
-            .collect();
-        let edges = MergedEdges::new(self.nodes.len(), &edges, RepeatedEdges::Kept);
-        let mut nodes = GraphNodes {
-            graph: self,
-            exclusive,
-        };
-        memo_points(&edges, &mut nodes)
-            .into_iter()
-            .map(|node| NodeId(node.0))
             .collect()
     }
 
@@ -199,6 +212,59 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
         })
         .map(|node| MemoNode(merged_edges.original[node]))
         .collect()
+}
+
+/// The nodes, out of `node_count`, on a path of `edges` that leads from one of `ends` to another
+/// while the instance stays the same. The first end is not on it, unless another path leads there.
+#[must_use]
+pub fn nodes_between(node_count: usize, edges: &[AppliedEdge], ends: &[MemoNode]) -> Vec<MemoNode> {
+    if ends.len() < 2 {
+        return Vec::new();
+    }
+    let below = led_to(node_count, edges, ends, |edge| (edge.from, edge.to));
+    if !ends.iter().any(|end| below[end.index()]) {
+        return Vec::new();
+    }
+    let mut above = led_to(node_count, edges, ends, |edge| (edge.to, edge.from));
+    for end in ends {
+        above[end.index()] = true;
+    }
+    (0..to_u32(node_count))
+        .map(MemoNode)
+        .filter(|node| below[node.index()] && above[node.index()])
+        .collect()
+}
+
+/// Whether `edges` that keep the instance lead from one of `starts` to each node, taken in the
+/// direction `ends_of` gives them.
+fn led_to(
+    node_count: usize,
+    edges: &[AppliedEdge],
+    starts: &[MemoNode],
+    ends_of: impl Fn(&AppliedEdge) -> (MemoNode, MemoNode),
+) -> Vec<bool> {
+    const LAST: usize = usize::MAX;
+    // Each node's edges as a list: its first edge, and the one after each edge
+    let mut first = vec![LAST; node_count];
+    let mut following = vec![LAST; edges.len()];
+    for (index, edge) in edges.iter().enumerate() {
+        if step(edge.kind.bits) == SAME {
+            following[index] = std::mem::replace(&mut first[ends_of(edge).0.index()], index);
+        }
+    }
+    let mut reached = vec![false; node_count];
+    let mut pending = starts.to_vec();
+    while let Some(node) = pending.pop() {
+        let mut index = first[node.index()];
+        while index != LAST {
+            let (_, target) = ends_of(&edges[index]);
+            if !std::mem::replace(&mut reached[target.index()], true) {
+                pending.push(target);
+            }
+            index = following[index];
+        }
+    }
+    reached
 }
 
 /// Whether each component leads into a memoized component other than itself, or is a memoized

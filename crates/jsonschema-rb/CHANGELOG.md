@@ -16,6 +16,7 @@
 - Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 
 ## [0.68.0] - 2026-12-27
 

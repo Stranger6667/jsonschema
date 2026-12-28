@@ -172,8 +172,8 @@ impl<F: Json> Condition<F> {
     ) -> bool {
         match self {
             Condition::Present(key) => object.get(key).is_some(),
-            Condition::Valid(node) => node.is_valid(instance, ctx),
-            Condition::Invalid(node) => !node.is_valid(instance, ctx),
+            Condition::Valid(node) => node.is_valid_while_marking(instance, ctx),
+            Condition::Invalid(node) => !node.is_valid_while_marking(instance, ctx),
         }
     }
 
@@ -931,7 +931,7 @@ impl<F: Json> PropertyValidators<F> {
             if properties.is_complete() {
                 return;
             }
-            if node.is_valid(instance, ctx) {
+            if node.is_valid_while_marking(instance, ctx) {
                 validators.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
             }
         }
@@ -945,7 +945,7 @@ impl<F: Json> PropertyValidators<F> {
         let mut match_count = 0;
         let mut matched_validators = None;
         for (node, validators) in &self.one_of {
-            if node.is_valid(instance, ctx) {
+            if node.is_valid_while_marking(instance, ctx) {
                 match_count += 1;
                 if match_count > 1 {
                     break; // More than one match, don't mark any properties
@@ -993,7 +993,7 @@ impl<F: Json> ConditionalValidators<F> {
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
-        let branch = if self.condition.is_valid(instance, ctx) {
+        let branch = if self.condition.is_valid_while_marking(instance, ctx) {
             if let Some(if_) = &self.if_ {
                 if_.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
             }
@@ -1795,7 +1795,7 @@ pub(crate) fn compile<'a, F: Json>(
 mod tests {
     use crate::{error::ValidationErrorKind, tests_util};
     use serde_json::{json, Map, Value};
-    use test_case::test_case;
+    use test_case::{test_case, test_matrix};
 
     const LONG: &str = "aaaaaaaaXXbbbbbbbb";
     const LONG_OTHER_MIDDLE: &str = "aaaaaaaaYYbbbbbbbb";
@@ -2883,5 +2883,69 @@ mod tests {
     )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
+    }
+
+    fn nested_in_every_applicator(level: usize, inner: &Value) -> Value {
+        match level % 5 {
+            0 => json!({"allOf": [inner], "unevaluatedProperties": false}),
+            1 => json!({"anyOf": [inner], "unevaluatedProperties": false}),
+            2 => json!({"oneOf": [inner], "unevaluatedProperties": false}),
+            3 => json!({"if": inner, "else": false, "unevaluatedProperties": false}),
+            _ => json!({"dependentSchemas": {"a": inner}, "unevaluatedProperties": false}),
+        }
+    }
+
+    fn nested_in_all_of(_: usize, inner: &Value) -> Value {
+        json!({"allOf": [{"allOf": [inner]}], "unevaluatedProperties": false})
+    }
+
+    fn nested_in_lone_condition(_: usize, inner: &Value) -> Value {
+        json!({"if": inner, "unevaluatedProperties": false})
+    }
+
+    fn nested_in_negated_condition(_: usize, inner: &Value) -> Value {
+        json!({"if": {"not": inner}, "then": false, "else": {"properties": {"a": {}}}, "unevaluatedProperties": false})
+    }
+
+    // Every keyword validates the subschema below it and also checks what that one evaluates, so
+    // validating it each time never finishes
+    #[test_matrix(
+        [nested_in_every_applicator, nested_in_all_of, nested_in_lone_condition, nested_in_negated_condition],
+        [(json!({"a": 1}), true), (json!({"a": "x"}), false), (json!({"a": 1, "b": 1}), false)]
+    )]
+    fn nested(level: fn(usize, &Value) -> Value, (instance, expected): (Value, bool)) {
+        let schema = (0..45).fold(
+            json!({"properties": {"a": {"type": "integer"}}}),
+            |inner, depth| level(depth, &inner),
+        );
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    // `b` comes back to the root on the same object, so what it accepts depends on where validation
+    // entered the cycle
+    #[test]
+    fn nested_in_a_cycle() {
+        let schema = json!({
+            "$defs": {
+                "a": {
+                    "dependentSchemas": {
+                        "p": {"oneOf": [{"$ref": "#/$defs/b"}], "unevaluatedProperties": false}
+                    },
+                    "unevaluatedProperties": false
+                },
+                "b": {
+                    "if": {"$ref": "#/$defs/c"},
+                    "then": {"additionalProperties": {}},
+                    "unevaluatedProperties": false
+                },
+                "c": {"$ref": "#"}
+            },
+            "$ref": "#/$defs/a"
+        });
+        tests_util::is_not_valid(&schema, &json!({"p": 0}));
     }
 }

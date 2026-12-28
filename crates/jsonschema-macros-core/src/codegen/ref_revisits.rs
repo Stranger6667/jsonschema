@@ -62,22 +62,32 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
         };
     };
     let mut discriminators = HashMap::new();
-    let revisited =
+    let mut revisited =
         graph.memo_points(|node| exclusive_branches(ctx, &graph, node, &mut discriminators));
     let same_instance = nodes_in_cycles(&graph, |edge| {
         edge.position == Position::Instance && edge.keyword != Keyword::PropertyNames
     });
-    let same_instance = locations(ctx, &graph, &same_instance);
     let endless = if E::SELF_CONTAINING {
-        let targets = nodes_in_cycles(&graph, |edge| edge.keyword != Keyword::PropertyNames);
-        locations(ctx, &graph, &targets)
+        nodes_in_cycles(&graph, |edge| edge.keyword != Keyword::PropertyNames)
     } else {
         same_instance.clone()
     };
+    if endless.is_empty() {
+        // `unevaluatedProperties` and `unevaluatedItems` validate the subschemas beside them again
+        // to see what those evaluate. On an endless cycle that depends on where it was entered.
+        revisited.extend(graph.nodes_between(graph.nodes().filter(|&node| {
+            graph.edges(node).iter().any(|edge| {
+                matches!(
+                    edge.keyword,
+                    Keyword::UnevaluatedProperties | Keyword::UnevaluatedItems
+                )
+            })
+        })));
+    }
     let result = RefCycles {
         revisited: locations(ctx, &graph, &revisited),
-        same_instance,
-        endless,
+        same_instance: locations(ctx, &graph, &same_instance),
+        endless: locations(ctx, &graph, &endless),
         through_scope: graph
             .nodes()
             .flat_map(|node| graph.edges(node))

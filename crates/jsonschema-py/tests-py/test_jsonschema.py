@@ -315,6 +315,99 @@ def test_member_of_an_instance_that_contains_itself_is_walked_again():
     assert validator.evaluate(instance).valid
 
 
+def cyclic_dict():
+    instance = {}
+    instance["foo"] = instance
+    return instance
+
+
+def cyclic_list():
+    instance = []
+    instance.append(instance)
+    return instance
+
+
+def list_in_its_own_item():
+    instance = []
+    instance.append([instance, 1])
+    return instance
+
+
+# What a schema evaluates in such a value depends on where the walk entered it
+@pytest.mark.parametrize(
+    ("schema", "build", "expected"),
+    (
+        (
+            {
+                "if": {"$ref": "#/$defs/a"},
+                "else": {"oneOf": [{"oneOf": [{"$ref": "#"}], "unevaluatedItems": False}], "unevaluatedItems": False},
+                "unevaluatedItems": {"$ref": "#"},
+                "$defs": {"a": {"unevaluatedItems": False}},
+            },
+            list_in_its_own_item,
+            False,
+        ),
+        (
+            {
+                "allOf": [{"not": {"prefixItems": [{"$ref": "#/$defs/a"}]}, "unevaluatedItems": {"$ref": "#"}}],
+                "$defs": {
+                    "a": {
+                        "not": {"not": {"$ref": "#"}, "unevaluatedItems": False},
+                        "allOf": [
+                            {
+                                "if": {"items": {"$ref": "#"}},
+                                "then": {"items": {"$ref": "#/$defs/a"}},
+                                "unevaluatedProperties": False,
+                            }
+                        ],
+                        "unevaluatedItems": {"type": "integer"},
+                    }
+                },
+            },
+            cyclic_list,
+            False,
+        ),
+        (
+            {
+                "anyOf": [
+                    {
+                        "if": {
+                            "anyOf": [{"if": {"unevaluatedItems": False}, "unevaluatedProperties": {}}],
+                            "unevaluatedItems": False,
+                        },
+                        "else": {"if": {"prefixItems": [{"$ref": "#/$defs/a"}]}, "unevaluatedItems": False},
+                    }
+                ],
+                "$defs": {
+                    "a": {
+                        "if": {"allOf": [{"contains": {"$ref": "#/$defs/a"}}, {"prefixItems": [{"$ref": "#"}]}]},
+                        "then": {"not": {}},
+                        "unevaluatedItems": {"$ref": "#"},
+                    }
+                },
+            },
+            list_in_its_own_item,
+            True,
+        ),
+    ),
+    ids=("cycle_on_one_instance", "cycle_through_items", "nested_conditions"),
+)
+def test_nested_unevaluated_items_in_a_list_that_contains_itself(backend, schema, build, expected):
+    assert backend.is_valid(schema, build()) is expected
+
+
+# Validating each nested schema again to see what it evaluates never finishes
+@pytest.mark.parametrize(
+    ("instance", "expected"),
+    (({"a": 1}, True), ({"a": "x"}, False)),
+)
+def test_nested_unevaluated_properties(instance, expected):
+    schema = {"properties": {"a": {"type": "integer"}}}
+    for _ in range(64):
+        schema = {"anyOf": [schema], "unevaluatedProperties": False}
+    assert is_valid(schema, instance) is expected
+
+
 def test_recursive_dict_reports_nested_error(backend):
     instance = {"a": {}}
     instance["a"]["b"] = instance
@@ -426,18 +519,6 @@ def test_two_recursive_references_at_one_instance(length):
     # `inner` reports the value once per `outer` above it, and once more from `outer` at the value
     paths = [error.instance_path for error in iter_errors(NESTED_RECURSIVE_SCHEMA, instance)]
     assert paths == [["next"] * (length + 1)] * (length + 2)
-
-
-def cyclic_dict():
-    instance = {}
-    instance["foo"] = instance
-    return instance
-
-
-def cyclic_list():
-    instance = []
-    instance.append(instance)
-    return instance
 
 
 # Building the error materializes the instance, which walks the cycle

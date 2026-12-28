@@ -9,12 +9,7 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use crate::{
-    compiler,
-    node::SchemaNode,
-    validator::{Validate, ValidationContext},
-    Json, ValidationError,
-};
+use crate::{compiler, node::SchemaNode, validator::ValidationContext, Json, ValidationError};
 
 use super::{get_for_draft, ref_, BuiltinKeyword};
 
@@ -167,7 +162,7 @@ impl<F: Json, V> Checked<F, V> {
             || self
                 .check
                 .as_ref()
-                .is_none_or(|node| node.is_valid(instance, ctx))
+                .is_none_or(|node| node.is_valid_while_marking(instance, ctx))
     }
 }
 

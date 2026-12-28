@@ -86,6 +86,8 @@ pub struct ValidationContext {
     /// The lowest entry of `marking`, counted from 1, that the innermost visit to a `$ref` target
     /// assumed to be accepted, or 0.
     assumed_mark: u32,
+    /// See [`Self::was_cut_short`].
+    was_cut_short: bool,
     evaluation_path_calls: u32,
     /// The walk of the instance that `$ref` targets on a cycle run on.
     cycle: CycleWalk,
@@ -231,7 +233,7 @@ fn in_context<T>(
     result
 }
 
-/// A `$ref` target's result is only cached when validating it visited this many targets.
+/// A result is only cached when validating it visited this many targets.
 ///
 /// Cheaper results cost less to recompute than to store, and a subtree that is validated again and
 /// again reaches the threshold within a few levels, so repeated work stays bounded.
@@ -409,6 +411,7 @@ impl ValidationContext {
             return self.enter_counted(key);
         }
         if self.validating.contains(&key) {
+            self.was_cut_short = true;
             return true;
         }
         self.validating.push(key);
@@ -457,6 +460,7 @@ impl ValidationContext {
     #[inline(never)]
     fn enter_counted(&mut self, key: (usize, NodeIdentity)) -> bool {
         let Some(topmost) = self.topmost_entries(key) else {
+            self.was_cut_short = true;
             return true;
         };
         // The instance can also sit deeper on its own path, as in a self-referencing list.
@@ -465,6 +469,7 @@ impl ValidationContext {
             .get(&key.1)
             .is_some_and(|&count| count > topmost);
         if deeper && self.validating.contains(&key) {
+            self.was_cut_short = true;
             return true;
         }
         *self.guarded_instances().entry(key.1).or_insert(0) += 1;
@@ -518,6 +523,12 @@ impl ValidationContext {
         }
     }
 
+    /// Whether the guard cut the walk short at a value reached again on its own path.
+    #[inline]
+    pub(crate) fn was_cut_short(&self) -> bool {
+        self.was_cut_short
+    }
+
     /// Returns `true` if this `(validators, instance)` pair is already being marked (cycle).
     #[inline]
     pub(crate) fn enter_marking(
@@ -532,6 +543,7 @@ impl ValidationContext {
         let cycle = self.marking.contains(&key);
         self.record_marking(validators_id, identity, cycle);
         if cycle {
+            self.was_cut_short = true;
             return true;
         }
         self.marking.push(key);

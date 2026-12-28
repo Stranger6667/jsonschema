@@ -89,8 +89,43 @@ fn compile_branch_guard<E: ValueEmitter>(
             &func_ident,
         );
         call = super::ref_::shared_cycle_guarded_is_valid(&mark, &call);
+    } else if ctx.endless_ref_targets.is_empty() && unevaluated_depth(subschema) > 1 {
+        // The keyword applying the subschema validates it too, so each level would otherwise
+        // validate those below it twice.
+        ctx.kept_guard_calls += 1;
+        call = super::ref_::kept_call(ctx, &func_ident);
     }
     CompiledExpr::from_bool_expr(call, "", &err_instance)
+}
+
+/// How many schemas with `unevaluatedProperties` or `unevaluatedItems` nest on one instance in
+/// `schema`, references aside.
+fn unevaluated_depth(schema: &Value) -> usize {
+    let Value::Object(schema) = schema else {
+        return 0;
+    };
+    let nested = ["allOf", "anyOf", "oneOf"]
+        .into_iter()
+        .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
+        .flatten()
+        .chain(
+            ["not", "if", "then", "else"]
+                .into_iter()
+                .filter_map(|keyword| schema.get(keyword)),
+        )
+        .chain(
+            schema
+                .get("dependentSchemas")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(Map::values),
+        )
+        .map(unevaluated_depth)
+        .max()
+        .unwrap_or(0);
+    let own =
+        schema.contains_key("unevaluatedProperties") || schema.contains_key("unevaluatedItems");
+    nested + usize::from(own)
 }
 
 fn has_composable_applicators<E: ValueEmitter>(
