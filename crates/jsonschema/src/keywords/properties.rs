@@ -8,7 +8,7 @@ use crate::{
     keywords::{
         helpers::{unit, unit_over, SchemaSite},
         required::CheckedBySiblingValidator,
-        BoxedValidator, CompilationResult,
+        BoxedValidator, BuiltinKeyword, CompilationResult,
     },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
@@ -156,8 +156,8 @@ impl SmallPropertiesWithRequired2Validator {
             second_key: F::prepare_key(&second),
             first: PropertyName::new(first),
             second: PropertyName::new(second),
-            required: SchemaSite::new(ctx, ctx.location().join("required")),
-            properties_site: SchemaSite::new(ctx, ctx.location().join("properties")),
+            required: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::Required)),
+            properties_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::Properties)),
         }))
     }
 }

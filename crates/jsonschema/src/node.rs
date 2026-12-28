@@ -990,7 +990,7 @@ impl<F: Json> SchemaNode<F> {
     }
 
     /// The validator of `keyword` in this node.
-    pub(crate) fn keyword_validator(&self, keyword: &BuiltinKeyword) -> Option<&BoxedValidator<F>> {
+    pub(crate) fn keyword_validator(&self, keyword: BuiltinKeyword) -> Option<&BoxedValidator<F>> {
         let NodeValidators::Keyword(keyword_validators) = &self.inner.validators else {
             return None;
         };
@@ -1023,7 +1023,7 @@ impl<F: Json> SchemaNode<F> {
             }
             break;
         }
-        node.keyword_validator(&BuiltinKeyword::Type)
+        node.keyword_validator(BuiltinKeyword::Type)
             .and_then(|validator| validator.accepted_types())
             .unwrap_or(JsonTypeSet::all())
     }

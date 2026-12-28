@@ -1,8 +1,8 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{helpers::keyword_type_error, CompilationResult},
-    paths::{LazyLocation, Location, RefTracker},
+    keywords::{helpers::keyword_type_error, BuiltinKeyword, CompilationResult},
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
     Array, Json, Node,
@@ -17,12 +17,12 @@ fn has_unique_items<F: Json>(instance: &F::Node<'_>) -> bool {
 }
 
 pub(crate) struct UniqueItemsValidator {
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl UniqueItemsValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(location: Location) -> CompilationResult<'a, F> {
+    pub(crate) fn compile<'a, F: Json>(location: KeywordLocation) -> CompilationResult<'a, F> {
         Ok(Box::new(UniqueItemsValidator { location }))
     }
 }
@@ -60,7 +60,7 @@ pub(crate) fn compile<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
         Value::Bool(true) => Some(UniqueItemsValidator::compile(
-            ctx.location().join("uniqueItems"),
+            ctx.keyword_location(BuiltinKeyword::UniqueItems),
         )),
         Value::Bool(false) => None,
         _ => Some(Err(keyword_type_error(

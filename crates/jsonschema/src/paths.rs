@@ -5,6 +5,7 @@ use std::{
     cmp::Ordering,
     fmt,
     hash::{Hash, Hasher},
+    ops::Deref,
     sync::{Arc, OnceLock},
 };
 
@@ -14,7 +15,7 @@ use referencing::{
 };
 use serde_json::Value;
 
-use crate::keywords::Keyword;
+use crate::keywords::{BuiltinKeyword, Keyword};
 
 /// A location segment.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -45,6 +46,8 @@ const _: () = assert!(std::mem::size_of::<LazyLocation<'static, 'static>>() == 3
 
 /// Cached empty location - very common for root-level errors.
 static EMPTY_LOCATION: OnceLock<Location> = OnceLock::new();
+/// [`EMPTY_LOCATION`] as a [`KeywordLocation`].
+static EMPTY_KEYWORD_LOCATION: OnceLock<KeywordLocation> = OnceLock::new();
 
 /// Cached single-index paths for indices 0-15.
 /// Cloning these is just an atomic increment (Arc clone).
@@ -327,7 +330,7 @@ fn write_segments(value: &LazyLocation<'_, '_>, segments: usize, buffer: &mut St
 pub(crate) struct RefTracker<'a> {
     /// Location of the `$ref` keyword, below the `target_base` of its parent.
     /// E.g., `/$defs/Order/properties/item/$ref`.
-    location: &'a Location,
+    location: &'a KeywordLocation,
     /// The resource base of the `$ref` target.
     /// Used to compute validator suffixes at runtime.
     /// E.g., `/$defs/Person` when `$ref` points to `#/$defs/Person`.
@@ -345,7 +348,7 @@ impl<'a> RefTracker<'a> {
     #[inline]
     #[must_use]
     pub(crate) fn new(
-        location: &'a Location,
+        location: &'a KeywordLocation,
         target_base: &'a Location,
         parent: Option<&'a RefTracker<'a>>,
     ) -> Self {
@@ -435,7 +438,7 @@ impl<'a> RefTracker<'a> {
     // a prefix per level would hold memory quadratic in the `$ref` chain depth.
     fn compute_prefix(&self) -> Location {
         let Some(parent) = self.parent else {
-            return self.location.clone();
+            return Location::clone(self.location);
         };
         let mut suffixes = vec![self.suffix()];
         let mut base = Location::empty();
@@ -468,7 +471,7 @@ impl<'a> RefTracker<'a> {
     /// The parts of the prefix, from the last one to the nearest cached prefix.
     #[cold]
     fn prefix_parts(&self) -> Vec<(&Location, &str)> {
-        let mut parts = vec![(self.location, self.suffix())];
+        let mut parts: Vec<(&Location, &str)> = vec![(self.location, self.suffix())];
         let mut ancestor = self.parent;
         while let Some(tracker) = ancestor {
             if let Some(prefix) = tracker.cached_prefix.get() {
@@ -684,6 +687,53 @@ pub struct Location(Arc<str>);
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 const _: () = assert!(std::mem::size_of::<Location>() == 16);
+
+/// The location of a keyword, joined on first use: only errors and evaluation read it.
+#[derive(Debug)]
+pub(crate) struct KeywordLocation {
+    /// The schema's location, or the whole location without a `keyword`.
+    schema: Location,
+    keyword: Option<BuiltinKeyword>,
+    joined: OnceLock<Location>,
+}
+
+impl KeywordLocation {
+    pub(crate) fn new(schema: Location, keyword: BuiltinKeyword) -> Self {
+        KeywordLocation {
+            schema,
+            keyword: Some(keyword),
+            joined: OnceLock::new(),
+        }
+    }
+
+    /// The cached location of the document root.
+    pub(crate) fn empty() -> &'static KeywordLocation {
+        EMPTY_KEYWORD_LOCATION.get_or_init(|| Location::new().into())
+    }
+}
+
+impl From<Location> for KeywordLocation {
+    fn from(location: Location) -> Self {
+        KeywordLocation {
+            schema: location,
+            keyword: None,
+            joined: OnceLock::new(),
+        }
+    }
+}
+
+impl Deref for KeywordLocation {
+    type Target = Location;
+
+    fn deref(&self) -> &Location {
+        match &self.keyword {
+            Some(keyword) => self
+                .joined
+                .get_or_init(|| self.schema.join(keyword.as_str())),
+            None => &self.schema,
+        }
+    }
+}
 
 impl fmt::Debug for Location {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

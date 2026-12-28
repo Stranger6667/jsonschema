@@ -2,8 +2,8 @@ use crate::{
     compiler,
     error::ValidationError,
     hash::AHashSet,
-    keywords::{CompilationResult, NotNullable, Nullability, Nullable},
-    paths::{LazyLocation, Location, RefTracker},
+    keywords::{BuiltinKeyword, CompilationResult, NotNullable, Nullability, Nullable},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName},
     types::{JsonType, JsonTypeSet},
     validator::{Validate, ValidationContext},
@@ -21,7 +21,7 @@ pub(crate) struct EnumValidator {
     // Types that occur in items
     types: JsonTypeSet,
     items: Vec<Value>,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl EnumValidator {
@@ -29,7 +29,7 @@ impl EnumValidator {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         let mut types = JsonTypeSet::empty();
         for item in items {
@@ -76,7 +76,7 @@ impl<F: Json> Validate<F> for EnumValidator {
 pub(crate) struct SingleValueEnumValidator {
     value: Value,
     options: Arc<Value>,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl SingleValueEnumValidator {
@@ -84,7 +84,7 @@ impl SingleValueEnumValidator {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         value: &'a Value,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(SingleValueEnumValidator {
             options: Arc::new(schema.clone()),
@@ -124,7 +124,7 @@ impl<F: Json> Validate<F> for SingleValueEnumValidator {
 pub(crate) struct SmallStringEnumValidator<N> {
     options: Arc<Value>,
     items: Vec<PropertyName>,
-    location: Location,
+    location: KeywordLocation,
     nullability: PhantomData<N>,
 }
 
@@ -133,7 +133,7 @@ impl<N: Nullability> SmallStringEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(SmallStringEnumValidator::<N> {
             options: Arc::new(schema.clone()),
@@ -184,7 +184,7 @@ impl<F: Json, N: Nullability> Validate<F> for SmallStringEnumValidator<N> {
 pub(crate) struct BigStringEnumValidator<N> {
     options: Arc<Value>,
     items: AHashSet<Box<str>>,
-    location: Location,
+    location: KeywordLocation,
     nullability: PhantomData<N>,
 }
 
@@ -193,7 +193,7 @@ impl<N: Nullability> BigStringEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(BigStringEnumValidator::<N> {
             options: Arc::new(schema.clone()),
@@ -244,7 +244,7 @@ pub(crate) struct IntegerEnumValidator<N> {
     items: Vec<Value>,
     /// Sorted and deduplicated; checks instances written as an `i64`.
     integers: Vec<i64>,
-    location: Location,
+    location: KeywordLocation,
     nullability: PhantomData<N>,
 }
 
@@ -253,7 +253,7 @@ impl<N: Nullability> IntegerEnumValidator<N> {
     pub(crate) fn compile<'a, F: Json>(
         schema: &'a Value,
         items: &'a [Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         let mut integers: Vec<i64> = items.iter().filter_map(Value::as_i64).collect();
         integers.sort_unstable();
@@ -310,7 +310,7 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::Array(items) = schema {
-        let location = ctx.location().join("enum");
+        let location = ctx.keyword_location(BuiltinKeyword::Enum);
         if items.len() == 1 {
             let value = items.iter().next().expect("Vec is not empty");
             Some(SingleValueEnumValidator::compile(schema, value, location))

@@ -5,8 +5,8 @@ use std::borrow::Cow;
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BoxedValidator, CompilationResult},
-    paths::{lazy_evaluation_path, LazyLocation, Location, RefTracker},
+    keywords::{BoxedValidator, BuiltinKeyword, CompilationResult},
+    paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName, HASHMAP_THRESHOLD},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -173,14 +173,14 @@ pub(crate) struct RequiredValidator<F: Json = SerdeJson> {
     /// The distinct names in ascending byte order, when members come in that order and the names
     /// are too many for the bit scan.
     ordered: Box<[PropertyName]>,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl RequiredValidator {
     #[inline]
     pub(crate) fn compile<F: Json>(
         items: &[Value],
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'_, F> {
         let mut required = Vec::with_capacity(items.len());
         for item in items {
@@ -191,7 +191,7 @@ impl RequiredValidator {
                 _ => {
                     return Err(ValidationError::single_type_error(
                         location.clone(),
-                        location,
+                        location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
@@ -379,12 +379,15 @@ impl<F: Json> Validate<F> for RequiredValidator<F> {
 pub(crate) struct SingleItemRequiredValidator<F: Json = SerdeJson> {
     value: String,
     key: F::PreparedKey,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl SingleItemRequiredValidator {
     #[inline]
-    pub(crate) fn compile<F: Json>(value: &str, location: Location) -> CompilationResult<'_, F> {
+    pub(crate) fn compile<F: Json>(
+        value: &str,
+        location: KeywordLocation,
+    ) -> CompilationResult<'_, F> {
         Ok(Box::new(SingleItemRequiredValidator {
             value: value.to_string(),
             key: F::prepare_key(value),
@@ -437,7 +440,7 @@ pub(crate) struct Required2Validator<F: Json = SerdeJson> {
     first_key: F::PreparedKey,
     second: String,
     second_key: F::PreparedKey,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl Required2Validator {
@@ -445,7 +448,7 @@ impl Required2Validator {
     pub(crate) fn compile<F: Json>(
         first: String,
         second: String,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'static, F> {
         Ok(Box::new(Required2Validator {
             first_key: F::prepare_key(&first),
@@ -540,7 +543,7 @@ pub(crate) struct Required3Validator<F: Json = SerdeJson> {
     second_key: F::PreparedKey,
     third: PropertyName,
     third_key: F::PreparedKey,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl Required3Validator {
@@ -549,7 +552,7 @@ impl Required3Validator {
         first: String,
         second: String,
         third: String,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'static, F> {
         Ok(Box::new(Required3Validator {
             first_key: F::prepare_key(&first),
@@ -705,17 +708,17 @@ pub(crate) fn compile<'a, F: Json>(
             && !ctx.is_keyword_overridden("additionalProperties")
         {
             return Some(
-                compile_with_path(schema, ctx.location().join("required"))?.map(|inner| {
-                    Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>
-                }),
+                compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?.map(
+                    |inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>,
+                ),
             );
         }
 
         if checked_by_closed_object(ctx, parent).is_some() {
             return Some(
-                compile_with_path(schema, ctx.location().join("required"))?.map(|inner| {
-                    Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>
-                }),
+                compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?.map(
+                    |inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>,
+                ),
             );
         }
 
@@ -729,10 +732,11 @@ pub(crate) fn compile<'a, F: Json>(
                 if names_every_declared(items, properties) {
                     let declared = properties.len();
                     return Some(
-                        compile_with_path(schema, ctx.location().join("required"))?.map(|inner| {
-                            Box::new(EveryDeclaredRequiredValidator { inner, declared })
-                                as BoxedValidator<F>
-                        }),
+                        compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?
+                            .map(|inner| {
+                                Box::new(EveryDeclaredRequiredValidator { inner, declared })
+                                    as BoxedValidator<F>
+                            }),
                     );
                 }
             }
@@ -758,14 +762,14 @@ pub(crate) fn compile<'a, F: Json>(
             return None;
         }
     }
-    let location = ctx.location().join("required");
+    let location = ctx.keyword_location(BuiltinKeyword::Required);
     compile_with_path(schema, location)
 }
 
 #[inline]
 pub(crate) fn compile_with_path<F: Json>(
     schema: &Value,
-    location: Location,
+    location: KeywordLocation,
 ) -> Option<CompilationResult<'_, F>> {
     // IMPORTANT: If this function will ever return `None`, adjust `dependencies.rs` accordingly
     match schema {
@@ -777,7 +781,7 @@ pub(crate) fn compile_with_path<F: Json>(
                 } else {
                     Some(Err(ValidationError::single_type_error(
                         location.clone(),
-                        location,
+                        location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
@@ -793,7 +797,7 @@ pub(crate) fn compile_with_path<F: Json>(
                     (Value::String(_), other) | (other, _) => {
                         Some(Err(ValidationError::single_type_error(
                             location.clone(),
-                            location,
+                            location.clone(),
                             Location::new(),
                             LazyInstance::Ready(Cow::Borrowed(other)),
                             JsonType::String,
@@ -816,7 +820,7 @@ pub(crate) fn compile_with_path<F: Json>(
                     | (Value::String(_), other, _)
                     | (other, _, _) => Some(Err(ValidationError::single_type_error(
                         location.clone(),
-                        location,
+                        location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(other)),
                         JsonType::String,
@@ -827,7 +831,7 @@ pub(crate) fn compile_with_path<F: Json>(
         },
         _ => Some(Err(ValidationError::single_type_error(
             location.clone(),
-            location,
+            location.clone(),
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Array,

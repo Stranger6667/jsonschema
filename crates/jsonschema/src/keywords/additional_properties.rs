@@ -8,7 +8,7 @@ use crate::{
     hash::AHashMap,
     keywords::{
         helpers::{false_schema_unit, unit_over, SchemaSite},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
     node::SchemaNode,
     options::PatternEngineOptions,
@@ -38,11 +38,11 @@ pub(crate) struct ObjectSites {
 
 impl ObjectSites {
     fn new<F: Json>(ctx: &compiler::Context<F>, properties: bool, patterns: bool) -> Self {
-        let site = |keyword: &str| SchemaSite::new(ctx, ctx.location().join(keyword));
+        let site = |keyword| SchemaSite::new(ctx, ctx.keyword_location(keyword));
         ObjectSites {
-            properties: properties.then(|| site("properties")),
-            patterns: patterns.then(|| site("patternProperties")),
-            additional: site("additionalProperties"),
+            properties: properties.then(|| site(BuiltinKeyword::Properties)),
+            patterns: patterns.then(|| site(BuiltinKeyword::PatternProperties)),
+            additional: site(BuiltinKeyword::AdditionalProperties),
         }
     }
 

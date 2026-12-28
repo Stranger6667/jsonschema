@@ -307,7 +307,7 @@ impl<F: Json> MemoNodes for RecordedGraph<'_, '_, F> {
         ]
         .into_iter()
         .filter_map(|(keyword, builtin)| {
-            let lists = compiled.keyword_validator(&builtin)?.object_candidates()?;
+            let lists = compiled.keyword_validator(builtin)?.object_candidates()?;
             // A node's branches are its edges of that keyword, in order
             let positions: Vec<usize> = keywords
                 .iter()

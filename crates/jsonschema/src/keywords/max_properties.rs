@@ -3,9 +3,9 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        CompilationResult,
+        BuiltinKeyword, CompilationResult,
     },
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Json, Node, Object,
 };
@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 pub(crate) struct MaxPropertiesValidator {
     limit: u64,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl MaxPropertiesValidator {
@@ -21,10 +21,10 @@ impl MaxPropertiesValidator {
     pub(crate) fn compile<'a, F: Json>(
         ctx: &compiler::Context<F>,
         schema: &'a Value,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         let Some(limit) = size_limit(ctx, schema) else {
-            return Err(fail_on_non_positive_integer(schema, location));
+            return Err(fail_on_non_positive_integer(schema, location.clone()));
         };
         Ok(Box::new(MaxPropertiesValidator { limit, location }))
     }
@@ -78,7 +78,7 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
-    let location = ctx.location().join("maxProperties");
+    let location = ctx.keyword_location(BuiltinKeyword::MaxProperties);
     Some(MaxPropertiesValidator::compile(ctx, schema, location))
 }
 

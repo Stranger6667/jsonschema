@@ -6,10 +6,10 @@ use crate::{
     },
     keywords::{
         helpers::{unit, SchemaSite},
-        BoxedValidator, CompilationResult,
+        BoxedValidator, BuiltinKeyword, CompilationResult,
     },
     node::SchemaNode,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
     Array, Draft, Json, Node, SerdeJson, ValidationError,
@@ -304,7 +304,7 @@ impl<F: Json> Validate<F> for ItemsObjectSkipPrefixValidator<F> {
 pub(crate) trait ItemType: Send + Sync + 'static {
     fn matches<F: Json>(item: &F::Node<'_>) -> bool;
     /// The validator the draft's `type` keyword compiles to for this type.
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F>;
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F>;
 }
 
 pub(crate) struct NumberItems;
@@ -320,7 +320,7 @@ impl ItemType for NumberItems {
         item.is_number()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F> {
         super::type_::NumberTypeValidator::compile(location)
     }
 }
@@ -331,7 +331,7 @@ impl ItemType for StringItems {
         item.is_string()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F> {
         super::type_::StringTypeValidator::compile(location)
     }
 }
@@ -342,7 +342,7 @@ impl ItemType for BooleanItems {
         item.as_boolean().is_some()
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F> {
         super::type_::BooleanTypeValidator::compile(location)
     }
 }
@@ -354,7 +354,7 @@ impl ItemType for IntegerItems {
             .is_some_and(|n| super::type_::is_integer(&n))
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F> {
         super::type_::IntegerTypeValidator::compile(location)
     }
 }
@@ -366,7 +366,7 @@ impl ItemType for IntegerItemsDraft4 {
             .is_some_and(|n| super::legacy::type_draft_4::is_integer(&n))
     }
 
-    fn compile_type<F: Json>(location: Location) -> CompilationResult<'static, F> {
+    fn compile_type<F: Json>(location: KeywordLocation) -> CompilationResult<'static, F> {
         super::legacy::type_draft_4::IntegerTypeValidator::compile(location)
     }
 }
@@ -388,7 +388,7 @@ impl<T: ItemType> ItemsTypeValidator<T> {
         let items = ctx.location().join("items");
         let type_ = items.join("type");
         Ok(Box::new(ItemsTypeValidator::<T, F> {
-            type_validator: T::compile_type(type_.clone())?,
+            type_validator: T::compile_type(type_.clone().into())?,
             items: SchemaSite::new(ctx, items),
             type_: SchemaSite::new(ctx, type_),
             item_type: PhantomData,
@@ -663,16 +663,16 @@ impl ArrayShapeValidator {
         items: &'a Value,
     ) -> Result<(BoxedValidator<F>, Arc<ArrayShapeKeywords>), ValidationError<'a>> {
         let items = FusedItems::compile(ctx, items)?;
-        let constraint = |key: &str| -> Option<CountConstraint> {
+        let constraint = |keyword: BuiltinKeyword| -> Option<CountConstraint> {
             Some(CountConstraint {
-                limit: accepts_item_count(ctx, parent.get(key)?)?,
-                site: SchemaSite::new(ctx, ctx.location().join(key)),
+                limit: accepts_item_count(ctx, parent.get(keyword.as_str())?)?,
+                site: SchemaSite::new(ctx, ctx.keyword_location(keyword)),
             })
         };
         let array_shape_keywords = Arc::new(ArrayShapeKeywords {
-            type_: SchemaSite::new(ctx, ctx.location().join("type")),
-            min_items: constraint("minItems"),
-            max_items: constraint("maxItems"),
+            type_: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::Type)),
+            min_items: constraint(BuiltinKeyword::MinItems),
+            max_items: constraint(BuiltinKeyword::MaxItems),
         });
         let validator = Box::new(ArrayShapeValidator {
             items,

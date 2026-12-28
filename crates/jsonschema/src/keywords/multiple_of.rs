@@ -1,9 +1,9 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     numeric,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
@@ -20,7 +20,7 @@ const MAX_SAFE_INTEGER: u64 = 1 << 53;
 #[cfg(not(feature = "arbitrary-precision"))]
 pub(crate) struct MultipleOfFloatValidator {
     multiple_of: f64,
-    location: Location,
+    location: KeywordLocation,
 }
 
 #[cfg(not(feature = "arbitrary-precision"))]
@@ -28,7 +28,7 @@ impl MultipleOfFloatValidator {
     #[inline]
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: f64,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfFloatValidator {
             multiple_of,
@@ -73,7 +73,7 @@ pub(crate) struct MultipleOfWholeValidator {
     multiple_of: u64,
     // The divisor as `ValidationErrorKind::MultipleOf` reports it.
     reported: f64,
-    location: Location,
+    location: KeywordLocation,
 }
 
 #[cfg(not(feature = "arbitrary-precision"))]
@@ -108,7 +108,7 @@ pub(crate) struct MultipleOfIntegerValidator {
     multiple_of: f64,
     #[cfg(feature = "arbitrary-precision")]
     original_value: serde_json::Number,
-    location: Location,
+    location: KeywordLocation,
 }
 
 impl MultipleOfIntegerValidator {
@@ -116,7 +116,7 @@ impl MultipleOfIntegerValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: f64,
         #[cfg(feature = "arbitrary-precision")] original_value: &serde_json::Number,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfIntegerValidator {
             multiple_of,
@@ -173,7 +173,7 @@ impl<F: Json> Validate<F> for MultipleOfIntegerValidator {
 pub(crate) struct MultipleOfBigIntValidator {
     multiple_of: num_bigint::BigInt,
     original_value: serde_json::Number,
-    location: Location,
+    location: KeywordLocation,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -182,7 +182,7 @@ impl MultipleOfBigIntValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: num_bigint::BigInt,
         original_value: &serde_json::Number,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfBigIntValidator {
             multiple_of,
@@ -242,7 +242,7 @@ impl<F: Json> Validate<F> for MultipleOfBigIntValidator {
 pub(crate) struct MultipleOfBigFracValidator {
     multiple_of: fraction::BigFraction,
     original_value: serde_json::Number,
-    location: Location,
+    location: KeywordLocation,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -251,7 +251,7 @@ impl MultipleOfBigFracValidator {
     pub(crate) fn compile<'a, F: Json>(
         multiple_of: fraction::BigFraction,
         original_value: &serde_json::Number,
-        location: Location,
+        location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
         Ok(Box::new(MultipleOfBigFracValidator {
             multiple_of,
@@ -322,7 +322,7 @@ impl<F: Json> Validate<F> for MultipleOfBigFracValidator {
 pub(crate) struct MultipleOfDecimalValidator {
     multiple_of: numeric::bignum::Decimal,
     original_value: serde_json::Number,
-    location: Location,
+    location: KeywordLocation,
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -360,7 +360,7 @@ pub(crate) fn compile<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     if let Value::Number(multiple_of) = schema {
-        let location = ctx.location().join("multipleOf");
+        let location = ctx.keyword_location(BuiltinKeyword::MultipleOf);
 
         #[cfg(feature = "arbitrary-precision")]
         {

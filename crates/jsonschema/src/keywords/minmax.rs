@@ -1,9 +1,9 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{BuiltinKeyword, CompilationResult},
     numeric,
-    paths::{LazyLocation, Location, RefTracker},
+    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
     Json, LazyInstance, Node,
@@ -15,15 +15,15 @@ use std::borrow::Cow;
 macro_rules! define_numeric_keywords {
     ($($struct_name:ident => $fn_name:path => $error_fn_name:ident),* $(,)?) => {
         $(
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug)]
             pub(crate) struct $struct_name<T> {
                 pub(super) limit: T,
                 limit_val: Value,
-                location: Location,
+                location: KeywordLocation,
             }
 
-            impl<T> From<(T, Value, Location)> for $struct_name<T> {
-                fn from((limit, limit_val, location): (T, Value, Location)) -> Self {
+            impl<T> From<(T, Value, KeywordLocation)> for $struct_name<T> {
+                fn from((limit, limit_val, location): (T, Value, KeywordLocation)) -> Self {
                     Self { limit, limit_val, location }
                 }
             }
@@ -80,8 +80,8 @@ pub(crate) mod bigint_validators {
     use jsonschema_value::JsonNumber;
 
     use super::{
-        numeric, Json, LazyLocation, Location, Node, RefTracker, Validate, ValidationContext,
-        ValidationError, Value,
+        numeric, Json, KeywordLocation, LazyLocation, Node, RefTracker, Validate,
+        ValidationContext, ValidationError, Value,
     };
     use crate::numeric::bignum::{
         f64_ge_bigfrac, f64_ge_bigint, f64_gt_bigfrac, f64_gt_bigint, f64_le_bigfrac,
@@ -96,15 +96,15 @@ pub(crate) mod bigint_validators {
 
     macro_rules! define_bigint_validator {
         ($struct_name:ident, $u64_cmp:path, $i64_cmp:path, $f64_cmp:path, $bigint_op:tt, $error_fn:ident, $infinity_fn:expr) => {
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug)]
             pub(crate) struct $struct_name {
                 pub(super) limit: BigInt,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
+                pub(super) location: KeywordLocation,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: BigInt, limit_val: Value, location: Location) -> Self {
+                pub(crate) fn new(limit: BigInt, limit_val: Value, location: KeywordLocation) -> Self {
                     Self { limit, limit_val, location }
                 }
             }
@@ -214,15 +214,15 @@ pub(crate) mod bigint_validators {
 
     macro_rules! define_bigfrac_validator {
         ($struct_name:ident, $u64_cmp:path, $i64_cmp:path, $f64_cmp:path, $bigfrac_op:tt, $error_fn:ident) => {
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug)]
             pub(crate) struct $struct_name {
                 pub(super) limit: BigFraction,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
+                pub(super) location: KeywordLocation,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: BigFraction, limit_val: Value, location: Location) -> Self {
+                pub(crate) fn new(limit: BigFraction, limit_val: Value, location: KeywordLocation) -> Self {
                     Self { limit, limit_val, location }
                 }
             }
@@ -318,15 +318,15 @@ pub(crate) mod bigint_validators {
     // Limits with more digits than exact arithmetic takes on.
     macro_rules! define_decimal_validator {
         ($struct_name:ident, $op:tt, $error_fn:ident) => {
-            #[derive(Debug, Clone, PartialEq)]
+            #[derive(Debug)]
             pub(crate) struct $struct_name {
                 pub(super) limit: Decimal,
                 pub(super) limit_val: Value,
-                pub(super) location: Location,
+                pub(super) location: KeywordLocation,
             }
 
             impl $struct_name {
-                pub(crate) fn new(limit: Decimal, limit_val: Value, location: Location) -> Self {
+                pub(crate) fn new(limit: Decimal, limit_val: Value, location: KeywordLocation) -> Self {
                     Self { limit, limit_val, location }
                 }
             }
@@ -370,23 +370,23 @@ pub(crate) mod bigint_validators {
 #[inline]
 fn create_validator<T, V, F: Json>(
     ctx: &compiler::Context<F>,
-    keyword: &str,
+    keyword: BuiltinKeyword,
     limit: T,
     schema: &Value,
 ) -> CompilationResult<'static, F>
 where
-    V: From<(T, Value, Location)> + Validate<F> + 'static,
+    V: From<(T, Value, KeywordLocation)> + Validate<F> + 'static,
 {
-    let location = ctx.location().join(keyword);
+    let location = ctx.keyword_location(keyword);
     Ok(Box::new(V::from((limit, schema.clone(), location))))
 }
 
 fn number_type_error<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    keyword: &str,
+    keyword: BuiltinKeyword,
     schema: &'a Value,
 ) -> CompilationResult<'a, F> {
-    let location = ctx.location().join(keyword);
+    let location = ctx.location().join(keyword.as_str());
     Err(ValidationError::single_type_error(
         location.clone(),
         location,
@@ -441,7 +441,7 @@ macro_rules! create_numeric_validator {
 #[cfg(feature = "arbitrary-precision")]
 fn create_bigint_validator<F: Json>(
     ctx: &compiler::Context<F>,
-    keyword: &str,
+    keyword: BuiltinKeyword,
     limit: &serde_json::Number,
     schema: &Value,
 ) -> Option<CompilationResult<'static, F>> {
@@ -452,16 +452,20 @@ fn create_bigint_validator<F: Json>(
     };
 
     if let Some(decimal_limit) = numeric::bignum::past_digit_budget(limit.as_str()) {
-        let location = ctx.location().join(keyword);
+        let location = ctx.keyword_location(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(DecimalMinimum::new(decimal_limit, schema.clone(), location)),
-            "maximum" => Box::new(DecimalMaximum::new(decimal_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(DecimalExclusiveMinimum::new(
+            BuiltinKeyword::Minimum => {
+                Box::new(DecimalMinimum::new(decimal_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::Maximum => {
+                Box::new(DecimalMaximum::new(decimal_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::ExclusiveMinimum => Box::new(DecimalExclusiveMinimum::new(
                 decimal_limit,
                 schema.clone(),
                 location,
             )),
-            "exclusiveMaximum" => Box::new(DecimalExclusiveMaximum::new(
+            BuiltinKeyword::ExclusiveMaximum => Box::new(DecimalExclusiveMaximum::new(
                 decimal_limit,
                 schema.clone(),
                 location,
@@ -473,16 +477,20 @@ fn create_bigint_validator<F: Json>(
 
     // Try BigInt first for large integers
     if let Some(bigint_limit) = numeric::bignum::try_parse_bigint(limit) {
-        let location = ctx.location().join(keyword);
+        let location = ctx.keyword_location(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(BigIntMinimum::new(bigint_limit, schema.clone(), location)),
-            "maximum" => Box::new(BigIntMaximum::new(bigint_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(BigIntExclusiveMinimum::new(
+            BuiltinKeyword::Minimum => {
+                Box::new(BigIntMinimum::new(bigint_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::Maximum => {
+                Box::new(BigIntMaximum::new(bigint_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::ExclusiveMinimum => Box::new(BigIntExclusiveMinimum::new(
                 bigint_limit,
                 schema.clone(),
                 location,
             )),
-            "exclusiveMaximum" => Box::new(BigIntExclusiveMaximum::new(
+            BuiltinKeyword::ExclusiveMaximum => Box::new(BigIntExclusiveMaximum::new(
                 bigint_limit,
                 schema.clone(),
                 location,
@@ -494,16 +502,20 @@ fn create_bigint_validator<F: Json>(
 
     // If not a BigInt, try BigFraction for exact decimal precision
     if let Some(bigfrac_limit) = numeric::bignum::try_parse_bigfraction(limit) {
-        let location = ctx.location().join(keyword);
+        let location = ctx.keyword_location(keyword);
         let validator: Box<dyn Validate<F>> = match keyword {
-            "minimum" => Box::new(BigFracMinimum::new(bigfrac_limit, schema.clone(), location)),
-            "maximum" => Box::new(BigFracMaximum::new(bigfrac_limit, schema.clone(), location)),
-            "exclusiveMinimum" => Box::new(BigFracExclusiveMinimum::new(
+            BuiltinKeyword::Minimum => {
+                Box::new(BigFracMinimum::new(bigfrac_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::Maximum => {
+                Box::new(BigFracMaximum::new(bigfrac_limit, schema.clone(), location))
+            }
+            BuiltinKeyword::ExclusiveMinimum => Box::new(BigFracExclusiveMinimum::new(
                 bigfrac_limit,
                 schema.clone(),
                 location,
             )),
-            "exclusiveMaximum" => Box::new(BigFracExclusiveMaximum::new(
+            BuiltinKeyword::ExclusiveMaximum => Box::new(BigFracExclusiveMaximum::new(
                 bigfrac_limit,
                 schema.clone(),
                 location,
@@ -523,8 +535,10 @@ pub(crate) fn compile_minimum<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
-        Value::Number(limit) => create_numeric_validator!(Minimum, ctx, "minimum", limit, schema),
-        _ => Some(number_type_error(ctx, "minimum", schema)),
+        Value::Number(limit) => {
+            create_numeric_validator!(Minimum, ctx, BuiltinKeyword::Minimum, limit, schema)
+        }
+        _ => Some(number_type_error(ctx, BuiltinKeyword::Minimum, schema)),
     }
 }
 
@@ -535,8 +549,10 @@ pub(crate) fn compile_maximum<'a, F: Json>(
     schema: &'a Value,
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
-        Value::Number(limit) => create_numeric_validator!(Maximum, ctx, "maximum", limit, schema),
-        _ => Some(number_type_error(ctx, "maximum", schema)),
+        Value::Number(limit) => {
+            create_numeric_validator!(Maximum, ctx, BuiltinKeyword::Maximum, limit, schema)
+        }
+        _ => Some(number_type_error(ctx, BuiltinKeyword::Maximum, schema)),
     }
 }
 
@@ -548,9 +564,19 @@ pub(crate) fn compile_exclusive_minimum<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
         Value::Number(limit) => {
-            create_numeric_validator!(ExclusiveMinimum, ctx, "exclusiveMinimum", limit, schema)
+            create_numeric_validator!(
+                ExclusiveMinimum,
+                ctx,
+                BuiltinKeyword::ExclusiveMinimum,
+                limit,
+                schema
+            )
         }
-        _ => Some(number_type_error(ctx, "exclusiveMinimum", schema)),
+        _ => Some(number_type_error(
+            ctx,
+            BuiltinKeyword::ExclusiveMinimum,
+            schema,
+        )),
     }
 }
 
@@ -562,9 +588,19 @@ pub(crate) fn compile_exclusive_maximum<'a, F: Json>(
 ) -> Option<CompilationResult<'a, F>> {
     match schema {
         Value::Number(limit) => {
-            create_numeric_validator!(ExclusiveMaximum, ctx, "exclusiveMaximum", limit, schema)
+            create_numeric_validator!(
+                ExclusiveMaximum,
+                ctx,
+                BuiltinKeyword::ExclusiveMaximum,
+                limit,
+                schema
+            )
         }
-        _ => Some(number_type_error(ctx, "exclusiveMaximum", schema)),
+        _ => Some(number_type_error(
+            ctx,
+            BuiltinKeyword::ExclusiveMaximum,
+            schema,
+        )),
     }
 }
 
