@@ -851,6 +851,16 @@ fn enqueue_resources<'a>(
     known_resources: &mut KnownResources,
     state: &mut BuildState<'a>,
 ) {
+    // A single document keeps the small maps inline
+    if added.len() > 1 {
+        let additional = added.len();
+        documents.reserve(additional);
+        known_resources.reserve(additional);
+        state.added.reserve(additional);
+        state.queue.reserve(additional);
+        state.index.resources.reserve(additional);
+        state.index.anchors.reserve(additional);
+    }
     for resource in added {
         let Added {
             key,

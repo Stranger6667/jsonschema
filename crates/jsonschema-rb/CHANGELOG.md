@@ -8,7 +8,7 @@
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a validator up to 8% faster for small schemas.
-- Building a `Registry` of many documents about 8% faster.
+- Building a `Registry` of many documents about 17% faster.
 
 ### Fixed
 
