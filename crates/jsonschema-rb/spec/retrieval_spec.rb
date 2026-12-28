@@ -235,13 +235,13 @@ RSpec.describe "an exception that reaches a thread while it retrieves a document
 
   it "waits for the document while signals keep arriving" do
     signals = 0
-    previous = trap("USR1") { signals += 1 }
+    # Stays installed: Ruby can handle a signal after the sender exits, and the default handler ends the process
+    trap("USR1") { signals += 1 }
     sender = spawn("count=0; while [ $count -lt 20000 ] && kill -USR1 #{Process.pid}; do count=$((count + 1)); done")
     sleep 0.01 until signals.positive?
     expect(Array.new(5) { JSONSchema.validator_for(schema).valid?("a") }).to eq([false] * 5)
   ensure
     Process.wait(sender)
-    trap("USR1", previous)
   end
 
   {
