@@ -115,7 +115,7 @@ impl<'a> StoredResource<'a> {
 }
 
 pub(super) type ResourceStore<'a> = AHashMap<Arc<Uri<String>>, Arc<StoredResource<'a>>>;
-pub(super) type KnownResources = AHashSet<Uri<String>>;
+pub(super) type KnownResources = AHashSet<Arc<Uri<String>>>;
 type VisitedLocalRefs<'a> = AHashSet<(NonZeroUsize, &'a str)>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -547,7 +547,7 @@ pub(super) fn build_index_from_stored<'a>(
     let mut known_resources = KnownResources::default();
 
     for (doc_uri, document) in documents {
-        known_resources.insert((**doc_uri).clone());
+        known_resources.insert(Arc::clone(doc_uri));
         state.index.register_document(doc_uri, document);
     }
 
@@ -848,6 +848,11 @@ fn enqueue_resources<'a>(
     known_resources: &mut KnownResources,
     state: &mut BuildState<'a>,
 ) {
+    documents.reserve(added.len());
+    known_resources.reserve(added.len());
+    state.added.reserve(added.len());
+    state.queue.reserve(added.len());
+    state.index.resources.reserve(added.len());
     for resource in added {
         let Added {
             key,
@@ -857,7 +862,7 @@ fn enqueue_resources<'a>(
         } = resource.clone();
         state.added.push(resource);
         documents.insert(Arc::clone(&key), Arc::clone(&document));
-        known_resources.insert((*key).clone());
+        known_resources.insert(Arc::clone(&key));
 
         if let Some(base_uri) = base_uri {
             // The document is not a schema: only its Schema Objects are crawled.
@@ -865,7 +870,7 @@ fn enqueue_resources<'a>(
                 .index
                 .register_openapi_document(&key, &document, &base_uri);
             if base_uri != key {
-                known_resources.insert((*base_uri).clone());
+                known_resources.insert(Arc::clone(&base_uri));
                 state
                     .index
                     .register_openapi_document(&base_uri, &document, &base_uri);
@@ -1914,7 +1919,7 @@ fn fetch_external_resources<'a>(
                     continue;
                 }
             };
-            known_resources.insert(fragmentless.clone());
+            known_resources.insert(Arc::new(fragmentless.clone()));
             added.push(Added::retrieved(fragmentless, retrieved, default_draft));
         }
         if kind == ReferenceKind::DollarRef {
@@ -3083,7 +3088,7 @@ fn inject_bundled<'a>(
             Arc::clone(&key),
             Arc::new(StoredResource::borrowed(schema, draft)),
         );
-        known_resources.insert((*key).clone());
+        known_resources.insert(Arc::clone(&key));
         state.index.register_document(
             &key,
             documents
@@ -3322,7 +3327,7 @@ fn resolve_schema_id(
     if is_document_root {
         let shared_ids = resolution_cache.shared_ids();
         if let Some(shared_id) = shared_ids.get(current_base_uri.as_str()) {
-            known_resources.insert((**shared_id).clone());
+            known_resources.insert(Arc::clone(shared_id));
             state
                 .index
                 .add_document_with_id(Arc::clone(shared_id), current_base_uri);
@@ -3338,7 +3343,7 @@ fn resolve_schema_id(
         Err(error) => return Err(error),
     };
     let uri_changed = base != *current_base_uri;
-    known_resources.insert((*base).clone());
+    known_resources.insert(Arc::clone(&base));
     if is_document_root && uri_changed {
         state
             .index
