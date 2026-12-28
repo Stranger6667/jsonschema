@@ -6,6 +6,7 @@
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
 - Building a validator up to 20% faster for small schemas such as `true` or `{"type": "string"}`, where most of the time is the fixed cost of a build.
+- Building a validator up to 2% faster for schemas with `enum`.
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - Building a `Registry` of many documents about 17% faster.

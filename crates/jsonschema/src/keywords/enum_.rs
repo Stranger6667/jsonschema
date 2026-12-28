@@ -11,13 +11,67 @@ use crate::{
 };
 use jsonschema_value::JsonNumber;
 use serde_json::{Map, Value};
-use std::{borrow::Cow, marker::PhantomData, sync::Arc};
+use std::{
+    borrow::Cow,
+    marker::PhantomData,
+    sync::{Arc, OnceLock},
+};
 
 const STRING_ENUM_THRESHOLD: usize = 10;
 
+/// Marks an array without `null`; no array is long enough to have this position.
+const NO_NULL: usize = usize::MAX;
+
+/// The `enum` array that errors report, rebuilt from a validator's items on the first error, so a
+/// build does not keep a second copy of it.
+#[derive(Debug)]
+struct EnumOptions {
+    built: OnceLock<Arc<Value>>,
+    /// Where the array holds `null`, for items that leave it out.
+    null: usize,
+}
+
+impl EnumOptions {
+    /// Options for items that hold the whole array.
+    fn complete() -> EnumOptions {
+        EnumOptions {
+            built: OnceLock::new(),
+            null: NO_NULL,
+        }
+    }
+
+    /// Options for items that leave out the `null`s of `array`.
+    fn without_nulls(array: &[Value]) -> EnumOptions {
+        let mut nulls = (0..array.len()).filter(|&position| array[position].is_null());
+        let null = nulls.next().unwrap_or(NO_NULL);
+        if nulls.next().is_some() {
+            // One position cannot describe several `null`s.
+            return EnumOptions {
+                built: OnceLock::from(Arc::new(Value::Array(array.to_vec()))),
+                null: NO_NULL,
+            };
+        }
+        EnumOptions {
+            built: OnceLock::new(),
+            null,
+        }
+    }
+
+    /// The array, given the items in their order.
+    fn get(&self, items: impl FnOnce() -> Vec<Value>) -> &Arc<Value> {
+        self.built.get_or_init(|| {
+            let mut array = items();
+            if self.null != NO_NULL {
+                array.insert(self.null, Value::Null);
+            }
+            Arc::new(Value::Array(array))
+        })
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct EnumValidator {
-    options: Arc<Value>,
+    options: EnumOptions,
     // Types that occur in items
     types: JsonTypeSet,
     items: Vec<Value>,
@@ -26,17 +80,16 @@ pub(crate) struct EnumValidator {
 
 impl EnumValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        schema: &'a Value,
-        items: &'a [Value],
+    pub(crate) fn compile<F: Json>(
+        items: &[Value],
         location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
+    ) -> CompilationResult<'_, F> {
         let mut types = JsonTypeSet::empty();
         for item in items {
             types = types.insert(JsonType::from(item));
         }
         Ok(Box::new(EnumValidator {
-            options: Arc::new(schema.clone()),
+            options: EnumOptions::complete(),
             items: items.to_vec(),
             types,
             location,
@@ -60,7 +113,7 @@ impl<F: Json> Validate<F> for EnumValidator {
                 crate::paths::capture_evaluation_path(tracker, &self.location),
                 location.into(),
                 instance.lazy_value(),
-                &self.options,
+                self.options.get(|| self.items.clone()),
             ))
         }
     }
@@ -75,19 +128,18 @@ impl<F: Json> Validate<F> for EnumValidator {
 #[derive(Debug)]
 pub(crate) struct SingleValueEnumValidator {
     value: Value,
-    options: Arc<Value>,
+    options: EnumOptions,
     location: KeywordLocation,
 }
 
 impl SingleValueEnumValidator {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        schema: &'a Value,
-        value: &'a Value,
+    pub(crate) fn compile<F: Json>(
+        value: &Value,
         location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
+    ) -> CompilationResult<'_, F> {
         Ok(Box::new(SingleValueEnumValidator {
-            options: Arc::new(schema.clone()),
+            options: EnumOptions::complete(),
             value: value.clone(),
             location,
         }))
@@ -110,7 +162,7 @@ impl<F: Json> Validate<F> for SingleValueEnumValidator {
                 crate::paths::capture_evaluation_path(tracker, &self.location),
                 location.into(),
                 instance.lazy_value(),
-                &self.options,
+                self.options.get(|| vec![self.value.clone()]),
             ))
         }
     }
@@ -122,7 +174,7 @@ impl<F: Json> Validate<F> for SingleValueEnumValidator {
 
 #[derive(Debug)]
 pub(crate) struct SmallStringEnumValidator<N> {
-    options: Arc<Value>,
+    options: EnumOptions,
     items: Vec<PropertyName>,
     location: KeywordLocation,
     nullability: PhantomData<N>,
@@ -130,13 +182,12 @@ pub(crate) struct SmallStringEnumValidator<N> {
 
 impl<N: Nullability> SmallStringEnumValidator<N> {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        schema: &'a Value,
-        items: &'a [Value],
+    pub(crate) fn compile<F: Json>(
+        items: &[Value],
         location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
+    ) -> CompilationResult<'_, F> {
         Ok(Box::new(SmallStringEnumValidator::<N> {
-            options: Arc::new(schema.clone()),
+            options: EnumOptions::without_nulls(items),
             items: items
                 .iter()
                 .filter_map(Value::as_str)
@@ -164,7 +215,12 @@ impl<F: Json, N: Nullability> Validate<F> for SmallStringEnumValidator<N> {
                 crate::paths::capture_evaluation_path(tracker, &self.location),
                 location.into(),
                 instance.lazy_value(),
-                &self.options,
+                self.options.get(|| {
+                    self.items
+                        .iter()
+                        .map(|item| Value::String(item.as_str().to_owned()))
+                        .collect()
+                }),
             ))
         }
     }
@@ -240,7 +296,7 @@ impl<F: Json, N: Nullability> Validate<F> for BigStringEnumValidator<N> {
 
 #[derive(Debug)]
 pub(crate) struct IntegerEnumValidator<N> {
-    options: Arc<Value>,
+    options: EnumOptions,
     items: Vec<Value>,
     /// Sorted and deduplicated; checks instances written as an `i64`.
     integers: Vec<i64>,
@@ -250,16 +306,15 @@ pub(crate) struct IntegerEnumValidator<N> {
 
 impl<N: Nullability> IntegerEnumValidator<N> {
     #[inline]
-    pub(crate) fn compile<'a, F: Json>(
-        schema: &'a Value,
-        items: &'a [Value],
+    pub(crate) fn compile<F: Json>(
+        items: &[Value],
         location: KeywordLocation,
-    ) -> CompilationResult<'a, F> {
+    ) -> CompilationResult<'_, F> {
         let mut integers: Vec<i64> = items.iter().filter_map(Value::as_i64).collect();
         integers.sort_unstable();
         integers.dedup();
         Ok(Box::new(IntegerEnumValidator::<N> {
-            options: Arc::new(schema.clone()),
+            options: EnumOptions::without_nulls(items),
             items: items.iter().filter(|v| !v.is_null()).cloned().collect(),
             integers,
             location,
@@ -284,7 +339,7 @@ impl<F: Json, N: Nullability> Validate<F> for IntegerEnumValidator<N> {
                 crate::paths::capture_evaluation_path(tracker, &self.location),
                 location.into(),
                 instance.lazy_value(),
-                &self.options,
+                self.options.get(|| self.items.clone()),
             ))
         }
     }
@@ -313,7 +368,7 @@ pub(crate) fn compile<'a, F: Json>(
         let location = ctx.keyword_location(BuiltinKeyword::Enum);
         if items.len() == 1 {
             let value = items.iter().next().expect("Vec is not empty");
-            Some(SingleValueEnumValidator::compile(schema, value, location))
+            Some(SingleValueEnumValidator::compile(value, location))
         } else if items
             .iter()
             .all(|v| matches!(v, Value::String(_) | Value::Null))
@@ -321,10 +376,10 @@ pub(crate) fn compile<'a, F: Json>(
             let small = items.len() <= STRING_ENUM_THRESHOLD;
             match (small, items.iter().any(Value::is_null)) {
                 (true, true) => Some(SmallStringEnumValidator::<Nullable>::compile(
-                    schema, items, location,
+                    items, location,
                 )),
                 (true, false) => Some(SmallStringEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
+                    items, location,
                 )),
                 (false, true) => Some(BigStringEnumValidator::<Nullable>::compile(
                     schema, items, location,
@@ -335,16 +390,14 @@ pub(crate) fn compile<'a, F: Json>(
             }
         } else if items.iter().all(|v| v.is_null() || v.as_i64().is_some()) {
             if items.iter().any(Value::is_null) {
-                Some(IntegerEnumValidator::<Nullable>::compile(
-                    schema, items, location,
-                ))
+                Some(IntegerEnumValidator::<Nullable>::compile(items, location))
             } else {
                 Some(IntegerEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
+                    items, location,
                 ))
             }
         } else {
-            Some(EnumValidator::compile(schema, items, location))
+            Some(EnumValidator::compile(items, location))
         }
     } else {
         let location = ctx.location().join("enum");
@@ -360,9 +413,29 @@ pub(crate) fn compile<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
+    use crate::{error::ValidationErrorKind, tests_util};
     use serde_json::{json, Value};
     use test_case::test_case;
+
+    #[test_case(&json!([1]), &json!(2))]
+    #[test_case(&json!(["a"]), &json!("b"))]
+    #[test_case(&json!([1, {"a": 1}]), &json!(2))]
+    #[test_case(&json!(["a", "b"]), &json!("c"))]
+    #[test_case(&json!(["a", null, "b"]), &json!("c"))]
+    #[test_case(&json!([null, "a", null, null, "b", null]), &json!("c"))]
+    #[test_case(&json!(["a", "a", null]), &json!(1))]
+    #[test_case(&json!([1, 2, 3]), &json!(4))]
+    #[test_case(&json!([null, 1, 2, null]), &json!(4.5))]
+    fn error_reports_the_enum_as_written(options: &Value, instance: &Value) {
+        let validator = crate::validator_for(&json!({"enum": options})).expect("Valid schema");
+        for _ in 0..2 {
+            let error = validator.validate(instance).expect_err("Invalid instance");
+            let ValidationErrorKind::Enum { options: reported } = error.kind() else {
+                panic!("Unexpected error kind: {:?}", error.kind());
+            };
+            assert_eq!(&**reported, options);
+        }
+    }
 
     #[test_case(&json!({"enum": [1]}), &json!(2), "/enum")]
     #[test_case(&json!({"enum": [1, 3]}), &json!(2), "/enum")]
