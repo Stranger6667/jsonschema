@@ -74,9 +74,14 @@ impl Json for Magnus {
         if let Some(prepared) = cache.get(key) {
             return *prepared;
         }
+        // Ruby may read through the pointer even for an empty name, and that of an empty `str` can dangle.
+        let bytes = if key.is_empty() {
+            c"".as_ptr()
+        } else {
+            key.as_ptr().cast()
+        };
         // Interning raw bytes assumes US-ASCII and raises above that range, so name the encoding.
-        let id =
-            unsafe { rb_intern3(key.as_ptr().cast(), key.len() as c_long, rb_utf8_encoding()) };
+        let id = unsafe { rb_intern3(bytes, key.len() as c_long, rb_utf8_encoding()) };
         let symbol = unsafe { rb_id2sym(id) };
         let string = unsafe { rb_sym2str(symbol) };
         // Pin the name: compaction would otherwise move it out from under the raw `VALUE` held

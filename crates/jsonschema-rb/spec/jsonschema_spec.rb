@@ -23,6 +23,13 @@ RSpec.describe JSONSchema do
       expect(JSONSchema.valid?(schema, 42)).to be false
     end
 
+    it "accepts an empty property name" do
+      schema = { "required" => [""] }
+      expect(JSONSchema.valid?(schema, { "" => 1 })).to be true
+      expect(JSONSchema.valid?(schema, { "": 1 })).to be true
+      expect(JSONSchema.valid?(schema, { "foo" => 1 })).to be false
+    end
+
     it "rejects 0 alongside -0.0 under uniqueItems" do
       schema = { "uniqueItems" => true }
       expect(JSONSchema.valid?(schema, [0, 1, 2, -0.0])).to be false
