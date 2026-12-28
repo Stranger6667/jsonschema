@@ -50,22 +50,32 @@ use std::{
     fmt::{self, Formatter, Write},
     slice,
     string::FromUtf8Error,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     vec,
 };
 
 /// An error from validating an instance or from building a validator.
-#[derive(Debug)]
 pub struct ValidationError<'a> {
     repr: Box<ValidationErrorRepr<'a>>,
+}
+
+impl fmt::Debug for ValidationError<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        self.complete_holder();
+        f.debug_struct("ValidationError")
+            .field("repr", &self.repr)
+            .finish()
+    }
 }
 
 #[cfg(all(target_arch = "x86_64", target_pointer_width = "64"))]
 const _: () = assert!(std::mem::size_of::<ValidationError<'static>>() == 8);
 
 struct ValidationErrorRepr<'a> {
-    instance: LazyInstance<'a>,
+    instance: ErrorInstance<'a>,
     kind: ValidationErrorKind,
+    /// What the errors in `kind` whose instances are parts of this one point into.
+    holder: Option<Arc<Holder>>,
     instance_path: Location,
     /// Canonical schema location without `$ref` traversals (`schemaLocation` in evaluation output)
     schema_path: Location,
@@ -76,6 +86,111 @@ struct ValidationErrorRepr<'a> {
 }
 
 type ErrorSource = Box<dyn error::Error + Send + Sync>;
+
+/// The instance of an error that holds other errors, which report parts of it without a copy each.
+struct Holder {
+    /// Length of the instance path of the error.
+    path_len: usize,
+    /// Set before the held errors are visible to callers.
+    instance: OnceLock<HolderInstance>,
+}
+
+enum HolderInstance {
+    Copy(Cow<'static, Value>),
+    /// A part of the instance of the next error out.
+    Within(Arc<Holder>),
+}
+
+impl Holder {
+    /// The copy the outermost holder keeps, and the length of the instance path to it.
+    fn outermost(&self) -> (&Cow<'static, Value>, usize) {
+        let mut holder = self;
+        loop {
+            match holder.instance.get().expect("set before it is visible") {
+                HolderInstance::Copy(instance) => return (instance, holder.path_len),
+                HolderInstance::Within(outer) => holder = outer,
+            }
+        }
+    }
+}
+
+impl fmt::Debug for Holder {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Holder").finish_non_exhaustive()
+    }
+}
+
+/// The instance an error reports.
+enum ErrorInstance<'a> {
+    Own(LazyInstance<'a>),
+    /// The copy this error keeps for the errors it holds.
+    Shared(Arc<Holder>),
+    /// The part at `path` of the instance of the error that holds this one.
+    Held {
+        holder: Arc<Holder>,
+        path: Location,
+        /// For callers that ask for a `Cow`.
+        copy: OnceLock<Cow<'static, Value>>,
+    },
+}
+
+impl<'a> ErrorInstance<'a> {
+    fn value(&self) -> &Value {
+        match self {
+            ErrorInstance::Own(instance) => instance.get(),
+            ErrorInstance::Shared(holder) => holder.outermost().0,
+            ErrorInstance::Held { holder, path, .. } => {
+                let (instance, path_len) = holder.outermost();
+                instance
+                    .pointer(&path.as_str()[path_len..])
+                    .expect("a held error is inside the instance")
+            }
+        }
+    }
+
+    fn get(&self) -> &Cow<'a, Value> {
+        match self {
+            ErrorInstance::Own(instance) => instance.get(),
+            ErrorInstance::Shared(holder) => holder.outermost().0,
+            ErrorInstance::Held { holder, path, copy } => {
+                let (instance, path_len) = holder.outermost();
+                if path.as_str().len() == path_len {
+                    instance
+                } else {
+                    copy.get_or_init(|| Cow::Owned(self.value().clone()))
+                }
+            }
+        }
+    }
+
+    fn into_cow(self) -> Cow<'a, Value> {
+        match self {
+            ErrorInstance::Own(instance) => instance.into_cow(),
+            ErrorInstance::Shared(_) | ErrorInstance::Held { .. } => {
+                Cow::Owned(self.value().clone())
+            }
+        }
+    }
+
+    /// Whether owning this instance copies more than a scalar, or parses it.
+    fn is_costly_to_own(&self) -> bool {
+        match self {
+            ErrorInstance::Own(LazyInstance::Ready(Cow::Borrowed(value))) => {
+                matches!(value, Value::String(_) | Value::Array(_) | Value::Object(_))
+            }
+            ErrorInstance::Own(LazyInstance::Deferred { .. }) => true,
+            ErrorInstance::Own(LazyInstance::Ready(Cow::Owned(_)))
+            | ErrorInstance::Shared(_)
+            | ErrorInstance::Held { .. } => false,
+        }
+    }
+}
+
+impl fmt::Debug for ErrorInstance<'_> {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self.value(), f)
+    }
+}
 
 /// Where the schema node that ran the failing keyword located it.
 #[derive(Clone)]
@@ -446,8 +561,9 @@ impl<'a> ValidationError<'a> {
     ) -> Self {
         Self {
             repr: Box::new(ValidationErrorRepr {
-                instance,
+                instance: ErrorInstance::Own(instance),
                 kind,
+                holder: None,
                 instance_path,
                 schema_path,
                 tracker: tracker.into(),
@@ -491,6 +607,7 @@ impl<'a> ValidationError<'a> {
     #[inline]
     #[must_use]
     pub fn kind(&self) -> &ValidationErrorKind {
+        self.complete_holder();
         &self.repr.kind
     }
 
@@ -647,14 +764,16 @@ impl<'a> ValidationError<'a> {
     pub(crate) fn moved_to(mut self, site: ValidationError<'static>) -> Self {
         let site = *site.repr;
         let path = site.instance_path.as_str();
-        self.repr.instance = LazyInstance::Ready(match self.repr.instance.into_cow() {
-            Cow::Borrowed(root) => root
-                .pointer(path)
-                .map_or(Cow::Borrowed(root), Cow::Borrowed),
-            Cow::Owned(mut root) => {
-                Cow::Owned(root.pointer_mut(path).map(Value::take).unwrap_or(root))
-            }
-        });
+        self.complete_holder();
+        self.repr.instance =
+            ErrorInstance::Own(LazyInstance::Ready(match self.repr.instance.into_cow() {
+                Cow::Borrowed(root) => root
+                    .pointer(path)
+                    .map_or(Cow::Borrowed(root), Cow::Borrowed),
+                Cow::Owned(mut root) => {
+                    Cow::Owned(root.pointer_mut(path).map(Value::take).unwrap_or(root))
+                }
+            }));
         self.repr.instance_path = site.instance_path;
         self.repr.schema_path = site.schema_path;
         self.repr.tracker = site.tracker;
@@ -673,6 +792,7 @@ impl<'a> ValidationError<'a> {
     #[inline]
     #[must_use]
     pub fn into_parts(self) -> ValidationErrorParts<'a> {
+        self.complete_holder();
         let repr = *self.repr;
         let evaluation_path = repr.tracker.into_owned(repr.schema_path.clone());
         ValidationErrorParts {
@@ -683,6 +803,66 @@ impl<'a> ValidationError<'a> {
             evaluation_path,
             absolute_keyword_location: repr.absolute_keyword_location.into_uri(),
             source: repr.source,
+        }
+    }
+
+    /// An error for `instance` that holds `context`, the errors of each branch.
+    fn holding(
+        instance: LazyInstance<'a>,
+        context: Vec<Vec<ValidationError<'a>>>,
+        kind: impl FnOnce(Vec<Vec<ValidationError<'static>>>) -> ValidationErrorKind,
+        instance_path: Location,
+        schema_path: Location,
+        tracker: impl Into<LazyEvaluationPath>,
+    ) -> Self {
+        let path_len = instance_path.as_str().len();
+        let mut holder = None;
+        let mut hold = |mut error: ValidationError<'a>| {
+            if error.repr.instance.is_costly_to_own() {
+                let path = &error.repr.instance_path;
+                debug_assert_eq!(
+                    path.as_str()
+                        .strip_prefix(instance_path.as_str())
+                        .and_then(|pointer| instance.get().pointer(pointer)),
+                    Some(error.repr.instance.value()),
+                    "a held error reports the part of the instance at its path"
+                );
+                let holder = holder.get_or_insert_with(|| {
+                    Arc::new(Holder {
+                        path_len,
+                        instance: OnceLock::new(),
+                    })
+                });
+                if let Some(inner) = &error.repr.holder {
+                    // An error that was read already keeps its copy.
+                    let _ = inner
+                        .instance
+                        .set(HolderInstance::Within(Arc::clone(holder)));
+                }
+                error.repr.instance = ErrorInstance::Held {
+                    holder: Arc::clone(holder),
+                    path: path.clone(),
+                    copy: OnceLock::new(),
+                };
+            }
+            error.to_owned()
+        };
+        let context = context
+            .into_iter()
+            .map(|errors| errors.into_iter().map(&mut hold).collect())
+            .collect();
+        let mut error =
+            Self::borrowed(instance, kind(context), instance_path, schema_path, tracker);
+        error.repr.holder = holder;
+        error
+    }
+
+    /// Copies the instance for the held errors that report parts of it, unless they have a copy.
+    fn complete_holder(&self) {
+        if let Some(holder) = &self.repr.holder {
+            holder.instance.get_or_init(|| {
+                HolderInstance::Copy(Cow::Owned(self.repr.instance.value().clone()))
+            });
         }
     }
 
@@ -718,10 +898,29 @@ impl<'a> ValidationError<'a> {
     #[must_use]
     pub fn to_owned(self) -> ValidationError<'static> {
         let repr = *self.repr;
+        let instance = match repr.instance {
+            ErrorInstance::Own(instance) => {
+                let instance = Cow::Owned(instance.into_cow().into_owned());
+                match &repr.holder {
+                    Some(holder) if holder.instance.get().is_none() => {
+                        holder
+                            .instance
+                            .get_or_init(|| HolderInstance::Copy(instance));
+                        ErrorInstance::Shared(Arc::clone(holder))
+                    }
+                    _ => ErrorInstance::Own(LazyInstance::Ready(instance)),
+                }
+            }
+            ErrorInstance::Shared(holder) => ErrorInstance::Shared(holder),
+            ErrorInstance::Held { holder, path, copy } => {
+                ErrorInstance::Held { holder, path, copy }
+            }
+        };
         ValidationError {
             repr: Box::new(ValidationErrorRepr {
-                instance: LazyInstance::Ready(Cow::Owned(repr.instance.into_cow().into_owned())),
+                instance,
                 kind: repr.kind,
+                holder: repr.holder,
                 instance_path: repr.instance_path,
                 schema_path: repr.schema_path,
                 // Copied as is: `is_unlocated` reads it, since generated validators locate only
@@ -786,14 +985,10 @@ impl<'a> ValidationError<'a> {
         instance: LazyInstance<'a>,
         context: Vec<Vec<ValidationError<'a>>>,
     ) -> ValidationError<'a> {
-        let context = context
-            .into_iter()
-            .map(|errors| errors.into_iter().map(ValidationError::to_owned).collect())
-            .collect::<Vec<_>>();
-
-        Self::borrowed(
+        Self::holding(
             instance,
-            ValidationErrorKind::AnyOf { context },
+            context,
+            |context| ValidationErrorKind::AnyOf { context },
             instance_path,
             schema_path,
             tracker,
@@ -1156,14 +1351,10 @@ impl<'a> ValidationError<'a> {
         instance: LazyInstance<'a>,
         context: Vec<Vec<ValidationError<'a>>>,
     ) -> ValidationError<'a> {
-        let context = context
-            .into_iter()
-            .map(|errors| errors.into_iter().map(ValidationError::to_owned).collect())
-            .collect::<Vec<_>>();
-
-        Self::borrowed(
+        Self::holding(
             instance,
-            ValidationErrorKind::OneOfMultipleValid { context },
+            context,
+            |context| ValidationErrorKind::OneOfMultipleValid { context },
             instance_path,
             schema_path,
             tracker,
@@ -1176,14 +1367,10 @@ impl<'a> ValidationError<'a> {
         instance: LazyInstance<'a>,
         context: Vec<Vec<ValidationError<'a>>>,
     ) -> ValidationError<'a> {
-        let context = context
-            .into_iter()
-            .map(|errors| errors.into_iter().map(ValidationError::to_owned).collect())
-            .collect::<Vec<_>>();
-
-        Self::borrowed(
+        Self::holding(
             instance,
-            ValidationErrorKind::OneOfNotValid { context },
+            context,
+            |context| ValidationErrorKind::OneOfNotValid { context },
             instance_path,
             schema_path,
             tracker,
@@ -1575,7 +1762,7 @@ pub(crate) struct InstanceValue<'a, 'e>(pub(crate) &'a ValidationError<'e>);
 
 impl fmt::Display for InstanceValue<'_, '_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(&**self.0.instance(), f)
+        fmt::Display::fmt(self.0.repr.instance.value(), f)
     }
 }
 
@@ -1588,7 +1775,7 @@ pub(crate) fn write_message(
     value: &dyn fmt::Display,
     masked: bool,
 ) -> fmt::Result {
-    match error.kind() {
+    match &error.repr.kind {
         ValidationErrorKind::Referencing(error) => fmt::Display::fmt(error, f),
         ValidationErrorKind::BacktrackLimitExceeded { error } => fmt::Display::fmt(error, f),
         ValidationErrorKind::Format { format } => {
@@ -1597,7 +1784,9 @@ pub(crate) fn write_message(
         ValidationErrorKind::AdditionalItems { limit } if masked => {
             // `limit` is how many items the schema allows; report how many exceed it.
             let extra = error
-                .instance()
+                .repr
+                .instance
+                .value()
                 .as_array()
                 .map_or(0, |array| array.len().saturating_sub(*limit));
             f.write_str("Additional items are not allowed (")?;
@@ -1605,7 +1794,12 @@ pub(crate) fn write_message(
         }
         ValidationErrorKind::AdditionalItems { limit } => {
             f.write_str("Additional items are not allowed (")?;
-            let array = error.instance().as_array().expect("Always valid");
+            let array = error
+                .repr
+                .instance
+                .value()
+                .as_array()
+                .expect("Always valid");
             let mut iter = array.iter().skip(*limit);
 
             if let Some(item) = iter.next() {
@@ -1807,7 +2001,7 @@ mod tests {
     use referencing::{Registry, Resource};
     use serde_json::json;
 
-    use test_case::test_case;
+    use test_case::{test_case, test_matrix};
 
     // `ValidationErrorIterator` requires `Send + Sync` (see its definition above);
     // `LazyInstance::Deferred` caches in a `OnceLock`, not a `OnceCell`, to keep this holding.
@@ -1861,6 +2055,101 @@ mod tests {
             collected[1].to_string(),
             "3 is greater than the maximum of 2"
         );
+    }
+
+    fn assert_held_instances(error: &ValidationError<'_>, root: &Value) {
+        let expected = root
+            .pointer(error.instance_path().as_str())
+            .expect("the error is inside the instance");
+        assert_eq!(error.instance().as_ref(), expected);
+        if let ValidationErrorKind::AnyOf { context }
+        | ValidationErrorKind::OneOfNotValid { context }
+        | ValidationErrorKind::OneOfMultipleValid { context } = error.kind()
+        {
+            for held in context.iter().flatten() {
+                assert_held_instances(held, root);
+            }
+        }
+    }
+
+    fn read_in_place(error: ValidationError<'_>, root: &Value) {
+        assert_held_instances(&error, root);
+        drop(error);
+    }
+
+    fn read_owned(error: ValidationError<'_>, root: &Value) {
+        assert_held_instances(&error.to_owned(), root);
+    }
+
+    fn read_then_own(error: ValidationError<'_>, root: &Value) {
+        assert_held_instances(&error, root);
+        assert_held_instances(&error.to_owned(), root);
+    }
+
+    fn read_after_the_outer_error(error: ValidationError<'_>, root: &Value) {
+        let (ValidationErrorKind::AnyOf { context }
+        | ValidationErrorKind::OneOfNotValid { context }
+        | ValidationErrorKind::OneOfMultipleValid { context }) = error.into_parts().kind
+        else {
+            panic!("expected a union error")
+        };
+        for held in context.into_iter().flatten() {
+            assert_held_instances(&held, root);
+            let path = held.instance_path().clone();
+            let expected = root.pointer(path.as_str()).expect("inside the instance");
+            assert_eq!(held.into_parts().instance.as_ref(), expected);
+        }
+    }
+
+    #[test_matrix(
+        [
+            &json!({"anyOf": [{"type": "null"}, {"items": {"$ref": "#"}, "maxItems": 1, "properties": {"a/b": {"$ref": "#"}}, "required": ["c"]}]}),
+            &json!({"oneOf": [{"type": "null"}, {"items": {"$ref": "#"}, "maxItems": 1, "properties": {"a/b": {"$ref": "#"}}, "required": ["c"]}]}),
+            &json!({"oneOf": [true, true, {"items": {"$ref": "#"}, "properties": {"a/b": {"$ref": "#"}}}]}),
+            &json!({"anyOf": [{"anyOf": [{"items": {"oneOf": [{"type": "null"}, {"maxLength": 1, "maxItems": 1, "required": ["c"]}]}}]}]})
+        ],
+        [read_in_place, read_owned, read_then_own, read_after_the_outer_error]
+    )]
+    fn held_errors_report_their_instances(schema: &Value, read: fn(ValidationError<'_>, &Value)) {
+        let instance = json!([[{"a/b": [["text"], 1]}, "text"], {"a/b": {"a/b": "text"}}]);
+        let validator = crate::validator_for(schema).expect("valid schema");
+        let errors: Vec<_> = validator.iter_errors(&instance).collect();
+        assert!(!errors.is_empty());
+        for error in errors {
+            read(error, &instance);
+        }
+    }
+
+    #[test]
+    fn held_errors_report_property_names() {
+        let validator = crate::validator_for(&json!({
+            "anyOf": [{"propertyNames": {"anyOf": [{"maxLength": 1}, {"pattern": "^x"}]}}]
+        }))
+        .expect("valid schema");
+        let instance = json!({"name": {}});
+        let error = validator.validate(&instance).expect_err("a long name");
+        let ValidationErrorKind::AnyOf { context } = error.kind() else {
+            panic!("expected an `anyOf` error")
+        };
+        assert_eq!(context[0][0].instance().as_ref(), &instance);
+        let ValidationErrorKind::PropertyNames { error } = context[0][0].kind() else {
+            panic!("expected a `propertyNames` error")
+        };
+        assert_eq!(error.instance().as_ref(), &json!("name"));
+        let ValidationErrorKind::AnyOf { context } = error.kind() else {
+            panic!("expected an `anyOf` error")
+        };
+        assert_eq!(context[0][0].instance().as_ref(), &json!("name"));
+        assert_eq!(context[1][0].to_string(), r#""name" does not match "^x""#);
+    }
+
+    #[test]
+    fn debug_output_includes_held_errors() {
+        let validator =
+            crate::validator_for(&json!({"anyOf": [{"maxItems": 0}]})).expect("valid schema");
+        let instance = json!(["value"]);
+        let error = validator.validate(&instance).expect_err("one item");
+        assert_eq!(format!("{error:?}").matches("\"value\"").count(), 2);
     }
 
     #[test]
