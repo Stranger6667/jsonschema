@@ -2995,6 +2995,71 @@ fn test_output_file_keeps_existing_permissions(command: &str) {
     );
 }
 
+#[cfg(unix)]
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+#[test_case("canonicalize"; "canonicalize")]
+fn test_output_file_follows_symlink(command: &str) {
+    let dir = tempdir().unwrap();
+    let schema = create_temp_file(&dir, "schema.json", r#"{"type":"integer"}"#);
+    let target = create_temp_file(&dir, "target.json", "ORIGINAL");
+    let link = dir.path().join("out.json");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+
+    cli()
+        .args([command, &schema, "--output", link.to_str().unwrap()])
+        .assert()
+        .success();
+
+    assert!(link.is_symlink());
+    assert_ne!(fs::read_to_string(&target).unwrap(), "ORIGINAL");
+}
+
+// The device is reached through a link, so a wrong rename replaces the link and not the device.
+#[cfg(unix)]
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+#[test_case("canonicalize"; "canonicalize")]
+fn test_output_file_writes_into_device(command: &str) {
+    let dir = tempdir().unwrap();
+    let content = "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\"\n}";
+    let schema = create_temp_file(&dir, "schema.json", content);
+    let link = dir.path().join("out.json");
+    std::os::unix::fs::symlink("/dev/stdout", &link).unwrap();
+
+    cli()
+        .args([command, &schema, "--output", link.to_str().unwrap()])
+        .assert()
+        .success()
+        .stdout(content);
+
+    assert!(link.is_symlink());
+}
+
+#[cfg(unix)]
+#[test_case("bundle"; "bundle")]
+#[test_case("dereference"; "dereference")]
+#[test_case("canonicalize"; "canonicalize")]
+fn test_output_to_stdout_keeps_redirected_file(command: &str) {
+    let dir = tempdir().unwrap();
+    let content = "{\n  \"$schema\": \"https://json-schema.org/draft/2020-12/schema\"\n}";
+    let schema = create_temp_file(&dir, "schema.json", content);
+    let log = create_temp_file(&dir, "log.txt", "ORIGINAL\n");
+    let stdout = fs::OpenOptions::new().append(true).open(&log).unwrap();
+
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_jsonschema-cli"))
+        .args([command, &schema, "--output", "/dev/stdout"])
+        .stdout(stdout)
+        .status()
+        .unwrap();
+
+    assert!(status.success());
+    assert_eq!(
+        fs::read_to_string(&log).unwrap(),
+        format!("ORIGINAL\n{content}\n")
+    );
+}
+
 #[test]
 fn test_self_describing_offline_refuses_remote_schema() {
     let dir = tempdir().unwrap();

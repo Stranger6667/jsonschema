@@ -25,6 +25,7 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 - **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
+- **CLI**: `--output` of `bundle`, `dereference` and `canonicalize` replacing a symbolic link, device or pipe with a regular file instead of writing to it.
 
 ## [0.68.0] - 2026-12-27
 
