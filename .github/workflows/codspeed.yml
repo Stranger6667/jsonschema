@@ -77,7 +77,7 @@ jobs:
 
       - run: cargo codspeed build -p ${{ matrix.package }} ${{ matrix.features }} ${{ matrix.benches }}
 
-      - uses: CodSpeedHQ/action@3035313c2eadbc2a714709ef24bffd2f82b9c469 # v5.8.2
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           run: cargo codspeed run -p ${{ matrix.package }}
           mode: "simulation"
@@ -118,7 +118,7 @@ jobs:
 
       - run: cargo codspeed build -m memory -p jsonschema ${{ matrix.features }} ${{ matrix.benches }}
 
-      - uses: CodSpeedHQ/action@3035313c2eadbc2a714709ef24bffd2f82b9c469 # v5.8.2
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           run: cargo codspeed run -p jsonschema
           mode: "memory"
@@ -151,7 +151,7 @@ jobs:
           uv venv --python 3.14
           uv pip install ".[bench]" ../jsonschema-bench-pyo3
 
-      - uses: CodSpeedHQ/action@3035313c2eadbc2a714709ef24bffd2f82b9c469 # v5.8.2
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           working-directory: crates/jsonschema-py
           run: .venv/bin/pytest benches/bench.py -k '(jsonschema-rs or not jsonschema) and not py-parse' --codspeed
@@ -192,7 +192,7 @@ jobs:
         env:
           JSONSCHEMA_RB_CODEGEN_BENCH: ${{ matrix.codegen }}
 
-      - uses: CodSpeedHQ/action@3035313c2eadbc2a714709ef24bffd2f82b9c469 # v5.8.2
+      - uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           working-directory: crates/jsonschema-rb
           config: crates/jsonschema-rb/codspeed-${{ matrix.group }}.yml
