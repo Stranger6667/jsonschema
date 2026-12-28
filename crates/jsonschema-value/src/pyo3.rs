@@ -41,6 +41,15 @@ type PyNode<'py> = Borrowed<'py, 'py, PyAny>;
 
 pub struct Pyo3;
 
+impl Pyo3 {
+    /// Report a binding error from a validator that cannot return it. The enclosing
+    /// `inspect` call returns this error even if validation succeeds.
+    #[doc(hidden)]
+    pub fn record_error(error: PyErr) {
+        record_error(error);
+    }
+}
+
 impl Json for Pyo3 {
     type Node<'py> = PyNode<'py>;
     type PreparedKey = Py<PyString>;

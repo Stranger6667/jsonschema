@@ -792,6 +792,18 @@ except jsonschema_rs.ValidationError as exc:
 
 `bundle`, `dereference` and `canonicalize` take `offline` too.
 
+For optional branches, pass `defer_missing=True` to `validator_for` or a draft validator with `offline=True`. A missing document raises `ReferencingError` only when validation reaches the reference. A broken pointer in a known document still fails at construction.
+
+```python
+schema = {"properties": {"item": {"$ref": "https://example.com/item"}}}
+validator = jsonschema_rs.validator_for(schema, offline=True, defer_missing=True)
+assert validator.is_valid({})
+try:
+    validator.is_valid({"item": 1})
+except jsonschema_rs.ReferencingError as exc:
+    assert "https://example.com/item" in str(exc)
+```
+
 ## Schema Registry
 
 A `Registry` holds schemas by URI, so a validator resolves `$ref`s to them without fetching anything:
