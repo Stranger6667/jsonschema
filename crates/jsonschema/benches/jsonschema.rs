@@ -180,6 +180,33 @@ mod bench {
 
     const CUSTOM_FORMATS: usize = 16;
 
+    // A service may prepare one registry of all its documents and build many small validators
+    // with it, so a build should not cost more as the registry grows.
+    pub(crate) fn run_registry_size_benchmarks(c: &mut Criterion) {
+        let schema = json!({"type": "string"});
+        for size in [1, 1_000, 10_000] {
+            let documents: Vec<(String, Value)> = (0..size)
+                .map(|index| {
+                    let next = (index + 1) % size;
+                    (
+                        format!("https://example.com/{index}.json"),
+                        json!({"properties": {"next": {"$ref": format!("{next}.json")}}}),
+                    )
+                })
+                .collect();
+            let registry = Registry::new()
+                .extend(documents.iter().map(|(uri, document)| (uri, document)))
+                .and_then(RegistryBuilder::prepare)
+                .expect("Valid documents");
+            let options = jsonschema::options().with_registry(&registry);
+            c.bench_with_input(
+                BenchmarkId::new("build_with_registry", format!("{size} documents")),
+                &schema,
+                |b, schema| b.iter_with_large_drop(|| options.build(schema).expect("Valid schema")),
+            );
+        }
+    }
+
     // Request bodies are often small, so the per-call cost of each API matters more than the
     // cost per keyword.
     pub(crate) fn run_small_instance_benchmarks(c: &mut Criterion) {
@@ -219,7 +246,8 @@ mod bench {
         run_synthetic_benchmarks,
         run_multi_document_benchmarks,
         run_small_schema_benchmarks,
-        run_small_instance_benchmarks
+        run_small_instance_benchmarks,
+        run_registry_size_benchmarks
     );
 }
 
