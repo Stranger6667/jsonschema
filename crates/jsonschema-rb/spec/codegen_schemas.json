@@ -31,6 +31,7 @@
       "$ref": "#/$defs/node"
     },
     {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"},
-    {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"}
+    {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"},
+    {"if": {"prefixItems": [{"$ref": "#/$defs/a"}], "minItems": 0}, "unevaluatedItems": {}, "$defs": {"a": {"anyOf": [{"$ref": "#"}], "unevaluatedItems": {}}}}
   ]
 }

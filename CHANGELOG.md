@@ -23,6 +23,7 @@
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
+- Stack overflow in `Pyo3` and `Magnus` validators with `unevaluatedProperties` or `unevaluatedItems` on an instance that contains itself.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.

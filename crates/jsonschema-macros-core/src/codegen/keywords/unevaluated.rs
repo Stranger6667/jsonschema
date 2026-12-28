@@ -81,7 +81,7 @@ fn compile_branch_guard<E: ValueEmitter>(
     let func_ident = format_ident!("{}", func_name);
     let mut call = quote! { #func_ident(instance) };
     // A guard still compiling closes a cycle, as a `$ref` to a target still compiling does.
-    if ctx.is_valid_fns.is_compiling(&location) && !ctx.same_instance_ref_targets.is_empty() {
+    if ctx.is_valid_fns.is_compiling(&location) && !ctx.endless_ref_targets.is_empty() {
         ctx.uses_ref_cycle = true;
         let mark = super::ref_::ref_mark(
             &E::node_param(None),
