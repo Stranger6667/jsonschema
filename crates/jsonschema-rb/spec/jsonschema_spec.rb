@@ -3274,6 +3274,17 @@ RSpec.describe "Native instance validation" do
       expect(backend.valid?(schema, instance)).to be true
     end
 
+    it "validates self-referential arrays through `unevaluatedItems` with the #{backend_name} backend" do
+      schema = {
+        "if" => { "prefixItems" => [{ "$ref" => "#/$defs/a" }], "minItems" => 0 },
+        "unevaluatedItems" => {},
+        "$defs" => { "a" => { "anyOf" => [{ "$ref" => "#" }], "unevaluatedItems" => {} } }
+      }
+      instance = []
+      instance << instance
+      expect(backend.valid?(schema, instance)).to be true
+    end
+
     it "validates self-referential hashes through `oneOf` with the #{backend_name} backend" do
       schema = {
         "additionalProperties" => { "oneOf" => [{ "type" => "string" }, { "$ref" => "#" }] },

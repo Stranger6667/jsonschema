@@ -327,6 +327,12 @@ def cyclic_list():
     return instance
 
 
+def dict_in_its_own_member():
+    instance = {}
+    instance["x"] = instance
+    return instance
+
+
 def list_in_its_own_item():
     instance = []
     instance.append([instance, 1])
@@ -389,10 +395,34 @@ def list_in_its_own_item():
             list_in_its_own_item,
             True,
         ),
+        (
+            {
+                "if": {"prefixItems": [{"$ref": "#/$defs/a"}], "minItems": 0},
+                "unevaluatedItems": {},
+                "$defs": {"a": {"anyOf": [{"$ref": "#"}], "unevaluatedItems": {}}},
+            },
+            cyclic_list,
+            True,
+        ),
+        (
+            {
+                "if": {"properties": {"x": {"$ref": "#/$defs/a"}}, "minProperties": 0},
+                "unevaluatedProperties": {},
+                "$defs": {"a": {"anyOf": [{"$ref": "#"}], "unevaluatedProperties": {}}},
+            },
+            dict_in_its_own_member,
+            True,
+        ),
     ),
-    ids=("cycle_on_one_instance", "cycle_through_items", "nested_conditions"),
+    ids=(
+        "cycle_on_one_instance",
+        "cycle_through_items",
+        "nested_conditions",
+        "condition_on_every_item",
+        "condition_on_every_property",
+    ),
 )
-def test_nested_unevaluated_items_in_a_list_that_contains_itself(backend, schema, build, expected):
+def test_nested_unevaluated_in_a_value_that_contains_itself(backend, schema, build, expected):
     assert backend.is_valid(schema, build()) is expected
 
 
