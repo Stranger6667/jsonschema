@@ -1,7 +1,7 @@
 use crate::codegen::emit::ValueEmitter;
 use std::{borrow::Cow, sync::Arc};
 
-use referencing::{parse_index, unescape_segment, Registry, Resolved, Uri};
+use referencing::{parse_index, unescape_segment, uri, Registry, Resolved, Uri};
 use serde_json::Value;
 
 use super::{draft::DraftExt, helpers::anchor_pointer, CompileContext};
@@ -79,7 +79,7 @@ pub(crate) fn resolve_ref<'cfg, E: ValueEmitter>(
         .map_or("", |(_, fragment)| fragment);
     // An anchor names a schema of the resource it sits in, by its pointer from that resource's
     // root.
-    let (pointer, resource_start) = if !fragment.starts_with('/') && !fragment.is_empty() {
+    let (pointer, resource_start) = if !uri::is_pointer_fragment(fragment) && !fragment.is_empty() {
         let root = resolved
             .resolver()
             .lookup("")

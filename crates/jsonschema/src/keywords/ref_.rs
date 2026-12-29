@@ -107,7 +107,7 @@ impl<F: Json, T: ReferenceTarget<F>> Validate<F> for RefValidator<T> {
 fn extract_ref_target_base<F: Json>(ctx: &compiler::Context<F>, alias: &Uri<String>) -> Location {
     if let Some(fragment) = alias.fragment() {
         let fragment = fragment.as_str();
-        if fragment.starts_with('/') {
+        if uri::is_pointer_fragment(fragment) {
             // Fragment is URI percent-encoded (RFC 3986); Location stores JSON Pointers (RFC 6901).
             let decoded = percent_encoding::percent_decode_str(fragment).decode_utf8_lossy();
             return Location::within(&decoded, || Some(document_of(ctx, alias).ok()?.contents()));
@@ -145,7 +145,7 @@ fn pointer_uri(base: &Uri<String>, location: &Location) -> Arc<Uri<String>> {
 /// Whether `alias` names its target by an anchor rather than a JSON Pointer.
 fn is_named(alias: &referencing::Uri<String>) -> bool {
     alias.fragment().is_some_and(|fragment| {
-        !fragment.as_str().is_empty() && !fragment.as_str().starts_with('/')
+        !fragment.as_str().is_empty() && !uri::is_pointer_fragment(fragment.as_str())
     })
 }
 
@@ -951,6 +951,15 @@ mod tests {
         &[("/properties/data/$ref/type", "/$defs/Request class/type")];
         "percent-encoded key"
     )]
+    #[test_case(
+        &json!({
+            "properties": {"data": {"$ref": "#%2F$defs%2Fname"}},
+            "$defs": {"name": {"type": "string"}}
+        }),
+        &json!({"data": 42}),
+        &[("/properties/data/$ref/type", "/$defs/name/type")];
+        "percent-encoded leading slash"
+    )]
     fn error_paths_through_references(schema: &Value, instance: &Value, expected: &[(&str, &str)]) {
         let validator = crate::validator_for(schema).expect("Invalid schema");
         let paths = |error: ValidationError<'_>| {
@@ -1446,6 +1455,27 @@ mod tests {
         ],
         &["https://example.com/leaf#/properties/x/type"]
     ; "Draft 2019-09 pointer below an embedded resource")]
+    #[test_case(
+        &json!({
+            "$id": "https://example.com/root",
+            "properties": {"a": {"$ref": "#%2F$defs%2Fleaf%2Fproperties%2Fx"}},
+            "$defs": {
+                "leaf": {
+                    "$id": "https://example.com/leaf",
+                    "properties": {"x": {"type": "string"}}
+                }
+            }
+        }),
+        &[],
+        &[
+            ("", "https://example.com/root#"),
+            ("/properties", "https://example.com/root#/properties"),
+            ("/properties/a", "https://example.com/root#/properties/a"),
+            ("/properties/a/$ref", "https://example.com/leaf#/properties/x"),
+            ("/properties/a/$ref/type", "https://example.com/leaf#/properties/x/type"),
+        ],
+        &["https://example.com/leaf#/properties/x/type"]
+    ; "percent-encoded pointer below an embedded resource")]
     fn pointer_through_embedded_resource(
         schema: &Value,
         resources: &[(&str, Value)],

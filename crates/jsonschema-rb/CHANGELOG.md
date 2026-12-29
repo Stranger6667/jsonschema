@@ -21,6 +21,7 @@
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 
 ## [0.68.0] - 2026-12-27

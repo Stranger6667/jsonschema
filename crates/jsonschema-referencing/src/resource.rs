@@ -299,6 +299,19 @@ mod tests {
         assert_eq!(resolved.contents(), schema.contents());
     }
 
+    #[test_case("#%2Fproperties%2Ffoo"; "every slash encoded")]
+    #[test_case("#%2fproperties%2ffoo"; "lowercase hex digits")]
+    #[test_case("#%2Fproperties/foo"; "first slash encoded")]
+    #[test_case("http://example.com#%2Fproperties%2Ffoo"; "absolute reference")]
+    fn test_percent_encoded_leading_slash_is_a_pointer(reference: &str) {
+        let registry = create_test_registry();
+        let resolver = registry
+            .resolver(crate::uri::from_str("http://example.com").expect("Invalid base URI"));
+
+        let resolved = resolver.lookup(reference).expect("Lookup failed");
+        assert_eq!(resolved.contents(), &json!({"type": "string"}));
+    }
+
     #[test]
     fn test_percent_encoded_non_utf8() {
         let registry = create_test_registry();

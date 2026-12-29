@@ -1960,12 +1960,10 @@ fn without_fragment(uri: &Uri<String>) -> Cow<'_, Uri<String>> {
 
 /// The JSON Pointer in the fragment of `uri`, percent-decoded.
 fn pointer_of(uri: &Uri<String>) -> Option<String> {
-    let fragment = uri.fragment()?.as_str();
-    if !fragment.starts_with('/') {
-        return None;
-    }
-    let pointer = percent_decode_str(fragment).decode_utf8().ok()?;
-    Some(pointer.into_owned())
+    let pointer = percent_decode_str(uri.fragment()?.as_str())
+        .decode_utf8()
+        .ok()?;
+    pointer.starts_with('/').then(|| pointer.into_owned())
 }
 
 /// Defer the targets of references into documents already stored, keeping the references that still
@@ -5055,6 +5053,7 @@ mod tests {
     #[test_case("#/components/schemas/User/properties/100%25/type"; "percent sign")]
     #[test_case("#/components/schemas/User/properties/a%2520b/type"; "percent sign before two digits")]
     #[test_case("#/components/schemas/Us%65r/properties/first%20name/type"; "in the name of the schema object too")]
+    #[test_case("#%2Fcomponents%2Fschemas%2FUser%2Fproperties%2Ffirst%20name%2Ftype"; "every slash encoded")]
     fn test_openapi_pointer_with_percent_encoding_inside_schema_object(pointer: &str) {
         let document = json!({"openapi": "3.1.0", "components": {"schemas": {
             "User": {"properties": {

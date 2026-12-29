@@ -312,6 +312,52 @@ const DRAFT202012: &str = "https://json-schema.org/draft/2020-12/schema";
     requested: &["http://x/api.json", "http://x/schemas.json"],
 }; "open api document")]
 #[test_case(&Row {
+    root: json!({"$ref": "http://x/api.json#%2Fcomponents%2Fschemas%2FA"}),
+    documents: json!({
+        "http://x/api.json": {
+            "openapi": "3.1.0",
+            "info": {"title": "T", "version": "1"},
+            "paths": {},
+            "components": {"schemas": {"A": {"properties": {"b": {"$ref": "schemas.json#/B"}}}}},
+        },
+        "http://x/schemas.json": {"B": {"type": "integer"}},
+    }),
+    accepted: json!([{"b": 1}]),
+    rejected: json!([{"b": "a"}]),
+    requested: &["http://x/api.json", "http://x/schemas.json"],
+}; "percent-encoded pointer into an open api document")]
+#[test_case(&Row {
+    root: json!({"$ref": "http://x/doc.json#%2F$defs%2Fa"}),
+    documents: json!({"http://x/doc.json": {"$defs": {"a": {"type": "integer"}}}}),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &["http://x/doc.json"],
+}; "percent-encoded pointer into another document")]
+#[test_case(&Row {
+    root: json!({"$ref": "#%2F$defs%2Fa", "$defs": {"a": {"type": "integer"}}}),
+    documents: json!({}),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &[],
+}; "percent-encoded pointer in the root")]
+#[test_case(&Row {
+    root: json!({"$ref": "http://x/doc.json#%2Fpaths%2F~1x/responses/200"}),
+    documents: json!({
+        "http://x/doc.json": {"paths": {"/x": {"responses": {"200": {"$ref": "leaf.json"}}}}},
+        "http://x/leaf.json": {"type": "integer"},
+    }),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &["http://x/doc.json", "http://x/leaf.json"],
+}; "percent-encoded pointer below unknown keywords of another document")]
+#[test_case(&Row {
+    root: json!({"$ref": "#%2Fresponses%2F200", "responses": {"200": {"$ref": "http://x/leaf.json"}}}),
+    documents: json!({"http://x/leaf.json": {"type": "integer"}}),
+    accepted: json!([1]),
+    rejected: json!(["a"]),
+    requested: &["http://x/leaf.json"],
+}; "percent-encoded pointer below unknown keywords of the root")]
+#[test_case(&Row {
     root: json!({
         "$schema": DRAFT201909, "$id": "http://x/a", "$recursiveAnchor": true, "$ref": "b", "maxProperties": 1,
         "$defs": {

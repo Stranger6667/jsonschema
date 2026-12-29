@@ -558,7 +558,7 @@ impl<'r> Walker<'r> {
             };
             if !ref_str.starts_with('#') {
                 self.follow(reference, ref_str, resolver, required)?;
-            } else if ref_str.starts_with("#/") {
+            } else if pointer_in(ref_str).is_some() {
                 if let Some(moved) = self.moved_fragment(&resolver.base_uri(), ref_str) {
                     self.references.insert(ptr::from_ref(reference), moved);
                 }
@@ -661,7 +661,7 @@ impl<'r> Walker<'r> {
                 .insert(ptr::from_ref(reference), format!("{document}{fragment}"));
         }
         self.needs_root_identifier |= self.is_lost(document, resolver, &base_uri)?;
-        if fragment.starts_with("#/") && !is_walked(fragment, inner_draft) {
+        if pointer_in(fragment).is_some() && !is_walked(fragment, inner_draft) {
             self.add_target(resolver.enter(&target), required);
         }
         Ok(())
@@ -699,7 +699,7 @@ impl<'r> Walker<'r> {
         if !self.moved.contains(base_uri.as_str()) {
             return None;
         }
-        let pointer = fragment.strip_prefix("#/")?;
+        let pointer = pointer_in(fragment)?;
         let keyword = pointer.split('/').next()?;
         let keyword = percent_encoding::percent_decode_str(keyword)
             .decode_utf8()
@@ -716,6 +716,16 @@ impl<'r> Walker<'r> {
             required,
         });
     }
+}
+
+/// The JSON Pointer that the fragment `reference` writes, still percent-encoded and without its
+/// leading `/`.
+fn pointer_in(reference: &str) -> Option<&str> {
+    let fragment = reference.strip_prefix('#')?;
+    if !uri::is_pointer_fragment(fragment) {
+        return None;
+    }
+    Some(fragment.strip_prefix('/').unwrap_or_else(|| &fragment[3..]))
 }
 
 /// Whether every segment of `fragment` is a keyword that holds named subschemas or such a name, so

@@ -5,7 +5,7 @@ use fluent_uri::Uri;
 use serde_json::Value;
 
 use crate::{
-    list::List, spec::openapi, Anchor, Draft, Error, Registry, ResourceRef, VocabularySet,
+    list::List, spec::openapi, uri, Anchor, Draft, Error, Registry, ResourceRef, VocabularySet,
 };
 
 /// A reference resolver.
@@ -158,6 +158,7 @@ impl<'r> Resolver<'r> {
             None => uri,
         };
 
+        let fragment: &str = &with_decoded_leading_slash(fragment);
         if fragment.starts_with('/') {
             // One call of `ResourceRef::pointer` below, so that it stays inlined.
             let mut resolver = self.evolve(Arc::clone(&uri));
@@ -557,6 +558,16 @@ impl<'r> Resolver<'r> {
             .contents()
             .get("$schema")?
             .as_str()
+    }
+}
+
+/// `fragment` with a percent-encoded leading `/` decoded, so that it reads as the JSON Pointer it is.
+/// The rest stays encoded: the pointer is decoded as a whole when followed.
+fn with_decoded_leading_slash(fragment: &str) -> Cow<'_, str> {
+    if !fragment.starts_with('/') && uri::is_pointer_fragment(fragment) {
+        Cow::Owned(format!("/{}", &fragment[3..]))
+    } else {
+        Cow::Borrowed(fragment)
     }
 }
 

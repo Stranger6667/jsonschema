@@ -1313,6 +1313,11 @@ fn test_bundle_embeds_resource_that_is_a_reference(
     "https://example.com/total#/allOf/0/%24defs/size";
     "percent-encoded keyword without subschemas"
 )]
+#[test_case(
+    "https://example.com/total#%2Fcomponents/size",
+    "https://example.com/total#/allOf/0/components/size";
+    "percent-encoded leading slash"
+)]
 fn test_bundle_points_reference_at_a_keyword_that_moves_with_the_reference_beside_it(
     reference: &str,
     expected: &str,
@@ -2149,6 +2154,14 @@ fn count_schema() -> Value {
     &json!({"$ref": "#/$defs/group%2Fcount", "$defs": {"group": {"count": {"$ref": COUNT_URI}}}});
     "below a definition with a percent-encoded pointer"
 )]
+#[test_case(
+    &json!({"$ref": "#%2Fcomponents%2Fcount", "components": {"count": {"$ref": COUNT_URI}}});
+    "percent-encoded leading slash"
+)]
+#[test_case(
+    &json!({"$ref": "#/a", "a": {"$ref": COUNT_URI}});
+    "pointer with one character"
+)]
 fn test_bundle_embeds_resource_of_a_reference_under_a_keyword_without_subschemas(root: &Value) {
     let resources = [(COUNT_URI, count_schema())];
 
@@ -2194,6 +2207,11 @@ fn test_bundle_embeds_resource_of_a_reference_under_a_keyword_without_subschemas
     &json!({"$ref": "https://example.com/name#/components/count"}),
     &json!({"$id": NAME_URI, "components": {"count": {"$ref": COUNT_URI}}});
     "reference into the document"
+)]
+#[test_case(
+    &json!({"$ref": "https://example.com/name#%2Fcomponents%2Fcount"}),
+    &json!({"$id": NAME_URI, "components": {"count": {"$ref": COUNT_URI}}});
+    "percent-encoded reference into the document"
 )]
 #[test_case(
     &json!({"allOf": [{"$ref": NAME_URI}, {"$ref": "https://example.com/name#/components/count"}]}),
