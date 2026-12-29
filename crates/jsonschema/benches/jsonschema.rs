@@ -294,6 +294,84 @@ mod bench {
         });
     }
 
+    // Levels where `unevaluatedProperties` or `unevaluatedItems` checks what the keywords beside it
+    // evaluate.
+    pub(crate) fn run_nested_unevaluated_benchmarks(c: &mut Criterion) {
+        let schema = nested(
+            json!({"type": "integer"}),
+            |inner| json!({"contains": inner, "unevaluatedItems": false}),
+        );
+        let name = format!("Nested contains beside unevaluatedItems/Depth {VALUE_DEPTH}");
+        bench_is_valid(c, &name, &schema, &nested(json!(1), |inner| json!([inner])));
+
+        let schema = nested(
+            json!({"type": "integer"}),
+            |inner| json!({"anyOf": [{"properties": {"child": inner}}], "unevaluatedProperties": false}),
+        );
+        let name = format!("Nested anyOf beside unevaluatedProperties/Depth {VALUE_DEPTH}");
+        let instance = nested(json!(1), |inner| json!({"child": inner}));
+        bench_is_valid(c, &name, &schema, &instance);
+
+        let schema = nested(
+            json!({"type": "integer"}),
+            |inner| json!({"unevaluatedItems": inner}),
+        );
+        let name = format!("Nested unevaluatedItems/Depth {VALUE_DEPTH}, invalid");
+        let instance = nested(json!("a"), |inner| json!([inner]));
+        bench_is_valid(c, &name, &schema, &instance);
+
+        let schema = definitions(
+            CONDITION_DEPTH,
+            json!({"type": "integer"}),
+            |index, next| {
+                if index % 2 == 0 {
+                    json!({"anyOf": [next, next], "unevaluatedProperties": false})
+                } else {
+                    json!({"if": true, "then": next})
+                }
+            },
+        );
+        let name = format!("anyOf and then on a string/Depth {CONDITION_DEPTH}, invalid");
+        bench_is_valid(c, &name, &schema, &json!("a"));
+
+        let first = json!({"$ref": "#/$defs/Level0", "unevaluatedProperties": true});
+        let schema = definitions(
+            CYCLE_DEPTH,
+            first,
+            |_, next| json!({"allOf": [next], "unevaluatedProperties": false}),
+        );
+        let name = format!("Ref cycle through unevaluatedProperties/{CYCLE_DEPTH} definitions");
+        bench_build(c, &name, &schema);
+
+        let schema = (0..SELF_REFERENCE_DEPTH).fold(
+            json!({"$ref": "#", "unevaluatedItems": true}),
+            |inner, _| json!({"anyOf": [inner], "unevaluatedItems": false}),
+        );
+        let name = format!("Self-reference below unevaluatedItems/Depth {SELF_REFERENCE_DEPTH}");
+        bench_is_valid(c, &name, &schema, &json!([1]));
+    }
+
+    fn nested(innermost: Value, level: impl Fn(Value) -> Value) -> Value {
+        (0..VALUE_DEPTH).fold(innermost, |inner, _| level(inner))
+    }
+
+    // Each definition refers to the next one.
+    fn definitions(count: usize, last: Value, level: impl Fn(usize, &Value) -> Value) -> Value {
+        let mut definitions: BTreeMap<_, _> = (0..count)
+            .map(|index| {
+                let next = json!({"$ref": format!("#/$defs/Level{}", index + 1)});
+                (format!("Level{index}"), level(index, &next))
+            })
+            .collect();
+        definitions.insert(format!("Level{count}"), last);
+        json!({"$defs": definitions, "$ref": "#/$defs/Level0"})
+    }
+
+    const VALUE_DEPTH: usize = 12;
+    const CONDITION_DEPTH: usize = 24;
+    const CYCLE_DEPTH: usize = 64;
+    const SELF_REFERENCE_DEPTH: usize = 4;
+
     const OBJECT_BRANCHES: usize = 128;
     const CONTAINS_BRANCHES: usize = 64;
     const UNEVALUATED_DEPTH: usize = 64;
@@ -308,7 +386,8 @@ mod bench {
         run_small_schema_benchmarks,
         run_shared_registry_benchmarks,
         run_small_instance_benchmarks,
-        run_repeated_keyword_benchmarks
+        run_repeated_keyword_benchmarks,
+        run_nested_unevaluated_benchmarks
     );
 }
 
