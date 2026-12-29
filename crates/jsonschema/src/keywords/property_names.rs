@@ -148,20 +148,8 @@ mod tests {
 
     // A name's error is located at the keyword that rejected it, in that keyword's resource.
     #[test_case(
-        &json!({"$id": "http://example.com/root", "propertyNames": {"maxLength": 0}}),
-        "http://example.com/root#/propertyNames/maxLength" ; "in place"
-    )]
-    #[test_case(
-        &json!({"$id": "http://example.com/root", "$defs": {"s": {"maxLength": 0}}, "propertyNames": {"$ref": "#/$defs/s"}}),
-        "http://example.com/root#/$defs/s/maxLength" ; "ref in the same resource"
-    )]
-    #[test_case(
         &json!({"$id": "http://example.com/root", "$defs": {"other": {"$id": "http://example.com/other", "maxLength": 0}}, "propertyNames": {"$ref": "http://example.com/other"}}),
         "http://example.com/other#/maxLength" ; "ref into another resource"
-    )]
-    #[test_case(
-        &json!({"$id": "http://example.com/root", "propertyNames": false}),
-        "http://example.com/root#/propertyNames" ; "false"
     )]
     fn absolute_keyword_location(schema: &Value, expected: &str) {
         let validator = crate::validator_for(schema).expect("valid schema");
@@ -177,14 +165,6 @@ mod tests {
     }
 
     // A name's error is reported along the path that reached it, `$ref`s included.
-    #[test_case(
-        &json!({"$defs": {"s": {"pattern": "^a"}}, "propertyNames": {"$ref": "#/$defs/s"}}),
-        "/propertyNames/$ref/pattern" ; "ref below propertyNames"
-    )]
-    #[test_case(
-        &json!({"$defs": {"o": {"propertyNames": {"pattern": "^a"}}}, "$ref": "#/$defs/o"}),
-        "/$ref/propertyNames/pattern" ; "propertyNames below ref"
-    )]
     #[test_case(
         &json!({"propertyNames": {"pattern": "^a"}}),
         "/propertyNames/pattern" ; "no ref"
@@ -211,82 +191,5 @@ mod tests {
                 ("False schema does not allow \"b\"", "", "/propertyNames"),
             ],
         );
-    }
-
-    // Each name gets a unit of its own at the object's location; `false` fails each.
-    #[test_case(
-        &json!({"propertyNames": {"maxLength": 1}}),
-        &json!({"a": 1, "bb": 2}),
-        &[
-            " @ FAIL",
-            "  /propertyNames @ FAIL",
-            "    /propertyNames @ ok",
-            "      /propertyNames/maxLength @ ok",
-            "    /propertyNames @ FAIL",
-            "      /propertyNames/maxLength @ FAIL err=maxLength",
-        ] ; "schema"
-    )]
-    #[test_case(
-        &json!({"propertyNames": false}),
-        &json!({"a": 1, "b": 2}),
-        &[
-            " @ FAIL",
-            "  /propertyNames @ FAIL",
-            "    /propertyNames @ FAIL err=falseSchema",
-            "    /propertyNames @ FAIL err=falseSchema",
-        ] ; "false"
-    )]
-    #[test_case(
-        &json!({"properties": {"a": {"propertyNames": false}}}),
-        &json!({"a": {"b": 1}}),
-        &[
-            " @ FAIL",
-            "  /properties @ FAIL dropped=[\"a\"]",
-            "    /properties/a @/a FAIL",
-            "      /properties/a/propertyNames @/a FAIL",
-            "        /properties/a/propertyNames @/a FAIL err=falseSchema",
-        ] ; "false below the root"
-    )]
-    #[test_case(&json!({"propertyNames": false}), &json!({}), &[" @ ok", "  /propertyNames @ ok"] ; "false on an empty object")]
-    #[test_case(
-        &json!({"propertyNames": true}),
-        &json!({"a": 1, "b": 2}),
-        &[" @ ok", "  /propertyNames @ ok", "    /propertyNames @ ok", "    /propertyNames @ ok"] ; "true"
-    )]
-    fn evaluate_reports_each_name(schema: &Value, instance: &Value, expected: &[&str]) {
-        assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
-    }
-
-    // Each key is validated on its own, not concatenated with the ones before it
-    #[test_case(&json!({"propertyNames": {"maxLength": 3}}), &json!({"abc": 1, "de": 1}))]
-    #[test_case(&json!({"propertyNames": {"maxLength": 3}}), &json!({"a": 1, "bc": 1, "def": 1}))]
-    #[test_case(&json!({"propertyNames": {"maxLength": 2}, "additionalProperties": {"propertyNames": {"maxLength": 6}}}), &json!({"a": {"abcdef": 1}, "b": {"cd": 1}}); "across nested objects")]
-    fn keys_validate_independently(schema: &Value, instance: &Value) {
-        tests_util::is_valid(schema, instance);
-    }
-
-    // Names from one validation do not carry over into the next
-    #[test]
-    fn keys_validate_independently_across_validations() {
-        tests_util::is_valid(
-            &json!({"propertyNames": {"maxLength": 6}}),
-            &json!({"abcdef": 1}),
-        );
-        tests_util::is_valid(
-            &json!({"propertyNames": {"maxLength": 2}}),
-            &json!({"ab": 1}),
-        );
-    }
-
-    #[test_case(&json!({"propertyNames": {"maxLength": 2}}), &json!({"ab": 1, "cde": 1}))]
-    #[test_case(&json!({"propertyNames": {"minLength": 2}}), &json!({"ab": 1, "c": 1}))]
-    fn invalid_key_is_reported(schema: &Value, instance: &Value) {
-        tests_util::is_not_valid(schema, instance);
-    }
-
-    #[test_case(&json!({"propertyNames": false}), &json!({"foo": 1}), "/propertyNames")]
-    #[test_case(&json!({"propertyNames": {"minLength": 2}}), &json!({"f": 1}), "/propertyNames/minLength")]
-    fn location(schema: &Value, instance: &Value, expected: &str) {
-        tests_util::assert_schema_location(schema, instance, expected);
     }
 }

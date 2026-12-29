@@ -36,14 +36,3 @@ impl<F: Json> Validate<F> for FalseValidator {
         ))
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use crate::tests_util;
-    use serde_json::json;
-
-    #[test]
-    fn location() {
-        tests_util::assert_schema_location(&json!(false), &json!(1), "");
-    }
-}

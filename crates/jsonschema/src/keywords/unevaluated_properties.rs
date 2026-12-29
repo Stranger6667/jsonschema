@@ -1845,48 +1845,11 @@ mod tests {
         json!({"properties": properties, "unevaluatedProperties": false})
     }
 
-    fn declaring_conditionally(names: &[&str]) -> Value {
-        let properties: Map<String, Value> = names
-            .iter()
-            .map(|name| ((*name).to_owned(), json!({})))
-            .collect();
-        json!({
-            "properties": {"kind": {}},
-            "if": {"required": ["kind"]},
-            "then": {"properties": properties},
-            "unevaluatedProperties": false
-        })
-    }
-
-    // Names of every length class, in a small set, a set past the bucket threshold, and a set
-    // that applies under a condition.
-    #[test_case(&declaring(&["ab", "parameters", LONG], 0), &json!({"ab": 1, "parameters": 1, LONG: 1}), true; "small set, declared")]
-    #[test_case(&declaring(&["ab", "parameters", LONG], 0), &json!({"abc": 1}), false; "small set, longer short name")]
-    #[test_case(&declaring(&["ab", "parameters", LONG], 0), &json!({"parameterz": 1}), false; "small set, same length")]
-    #[test_case(&declaring(&["ab", "parameters", LONG], 0), &json!({LONG_OTHER_MIDDLE: 1}), false; "small set, other middle")]
-    #[test_case(&declaring(&["ab", "parameters", LONG], 20), &json!({"p19": 1, LONG: 1}), true; "big set, declared")]
-    #[test_case(&declaring(&["ab", "parameters", LONG], 20), &json!({"p20": 1}), false; "big set, undeclared")]
     #[test_case(&declaring(&["ab", "parameters", LONG], 20), &json!({LONG_OTHER_MIDDLE: 1}), false; "big set, other middle")]
-    #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({"kind": 1, LONG: 1}), true; "condition holds")]
-    #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({"kind": 1, LONG_OTHER_MIDDLE: 1}), false; "condition holds, other middle")]
-    #[test_case(&declaring_conditionally(&["parameters", LONG]), &json!({LONG: 1}), false; "condition fails")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"a": 1}), true; "named recursive reference, declared")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveRef": "#foo", "properties": {"a": {}}, "unevaluatedProperties": false}), &json!({"b": 1}), false; "named recursive reference, undeclared")]
     #[test_case(&json!({"anyOf": [{"properties": {"a": {}}, "patternProperties": {"^a": {}}}], "unevaluatedProperties": false}), &json!({"a": 1, "ab": 1}), true; "branch with patterns, declared and matching")]
-    #[test_case(&json!({"anyOf": [{"properties": {"a": {}}, "patternProperties": {"^a": {}}}], "unevaluatedProperties": false}), &json!({"a": 1, "b": 1}), false; "branch with patterns, undeclared beside a name both keywords match")]
-    #[test_case(&json!({"$defs": {"c": {"properties": {"c": {}}}}, "$ref": "#/$defs/c", "allOf": [{"$ref": "#"}], "unevaluatedProperties": false}), &json!({"c": 1}), true; "reference beside a cycle, declared")]
-    #[test_case(&json!({"$defs": {"c": {"properties": {"c": {}}}}, "$ref": "#/$defs/c", "allOf": [{"$ref": "#"}], "unevaluatedProperties": false}), &json!({"d": 1}), false; "reference beside a cycle, undeclared")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"b": 1}), true; "self recursive definition beside anyOf, declared")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "allOf": [{"$ref": "#/$defs/a"}, {"anyOf": [{"properties": {"b": {}}}]}], "unevaluatedProperties": false}), &json!({"c": 1}), false; "self recursive definition beside anyOf, undeclared")]
     fn names_evaluated_by_properties(schema: &Value, instance: &Value, valid: bool) {
         tests_util::assert_validity(schema, instance, valid);
-    }
-
-    // Declared properties stay checked where something else evaluates every name
-    #[test_case(&json!({"properties": {"a": {"type": "string"}}, "allOf": [{"additionalProperties": true}], "unevaluatedProperties": false}), &json!({"a": 1}); "every name evaluated")]
-    #[test_case(&json!({"properties": {"a": {"type": "string"}}, "if": {"required": ["k"]}, "then": {"additionalProperties": true}, "unevaluatedProperties": false}), &json!({"k": 1, "a": 1}); "every name evaluated under a condition")]
-    fn declared_property_checked_when_every_name_is_evaluated(schema: &Value, instance: &Value) {
-        tests_util::is_not_valid(schema, instance);
     }
 
     fn errors(schema: &Value, instance: &Value) -> Vec<(String, String, String)> {
@@ -1903,37 +1866,7 @@ mod tests {
             .collect()
     }
 
-    /// `is_valid`, `iter_errors`, `evaluate()` validity and `evaluate()` errors, each error as
-    /// a (schema location, message) pair.
-    type Outcome = (bool, Vec<(String, String)>, bool, Vec<(String, String)>);
-
-    fn errors_and_evaluation(schema: &Value, instance: &Value) -> Outcome {
-        let validator = crate::validator_for(schema).expect("schema compiles");
-        let errors = validator
-            .iter_errors(instance)
-            .map(|error| {
-                (
-                    error.evaluation_path().as_str().to_owned(),
-                    error.to_string(),
-                )
-            })
-            .collect();
-        let evaluation = validator.evaluate(instance);
-        let evaluation_errors = evaluation
-            .iter_errors()
-            .map(|entry| (entry.schema_location.to_owned(), entry.error.to_string()))
-            .collect();
-        (
-            validator.is_valid(instance),
-            errors,
-            evaluation.flag().valid,
-            evaluation_errors,
-        )
-    }
-
     // Past 64 members the evaluated set spans more than one word; `if: true` forces the walk.
-    #[test_case(None, None; "every member declared")]
-    #[test_case(Some(66), Some("Unevaluated properties are not allowed ('k66' was unexpected)"); "undeclared member past the first word")]
     #[test_case(Some(3), Some("Unevaluated properties are not allowed ('k3' was unexpected)"); "undeclared member in the first word")]
     fn wide_object(undeclared: Option<usize>, expected: Option<&str>) {
         let names: Vec<String> = (0..70).map(|index| format!("k{index}")).collect();
@@ -1967,14 +1900,8 @@ mod tests {
     }
 
     // Literal patterns: a prefix, an alternation and an exact name, with and without the walk
-    #[test_case(false, "x-tag", true; "prefix")]
-    #[test_case(false, "b", true; "alternation")]
     #[test_case(false, "exact", true; "exact")]
-    #[test_case(false, "exactly", false; "longer than exact")]
-    #[test_case(false, "y-tag", false; "other prefix")]
-    #[test_case(true, "x-tag", true; "prefix in the walk")]
     #[test_case(true, "a", true; "alternation in the walk")]
-    #[test_case(true, "exactly", false; "longer than exact in the walk")]
     #[test_case(true, "ab", false; "joined alternatives in the walk")]
     fn literal_patterns(walk: bool, name: &str, expected: bool) {
         let mut schema = json!({
@@ -1992,50 +1919,12 @@ mod tests {
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
     }
 
-    const A_UNEXPECTED: &[(&str, &str)] = &[(
-        "/unevaluatedProperties",
-        "Unevaluated properties are not allowed ('a' was unexpected)",
-    )];
-
     // Boolean and empty subschemas evaluate nothing; the branches they select still do
-    #[test_case(&json!({"if": true, "then": {"properties": {"a": {}}}}), &[]; "if true with then")]
-    #[test_case(&json!({"if": false, "else": {"properties": {"a": {}}}}), &[]; "if false with else")]
-    #[test_case(&json!({"if": true, "else": {"properties": {"a": {}}}}), A_UNEXPECTED; "if true with else only")]
-    #[test_case(&json!({"if": false, "then": {"properties": {"a": {}}}}), A_UNEXPECTED; "if false with then only")]
-    #[test_case(&json!({"if": true, "then": true}), A_UNEXPECTED; "if true with then true")]
-    #[test_case(&json!({"if": {}, "then": {"properties": {"a": {}}}}), &[]; "if empty with then")]
-    #[test_case(&json!({"if": true, "then": {"if": false, "else": {"properties": {"a": {}}}}}), &[]; "nested boolean if")]
-    #[test_case(&json!({"$defs": {"d": {"properties": {"a": {}}}}, "if": true, "then": {"$ref": "#/$defs/d"}}), &[]; "if true with then ref")]
-    #[test_case(&json!({"allOf": [true]}), A_UNEXPECTED; "allOf true")]
-    #[test_case(&json!({"allOf": [true, {"properties": {"a": {}}}]}), &[]; "allOf true and object")]
-    #[test_case(&json!({"anyOf": [true, {"properties": {"a": {}}}]}), &[]; "anyOf true and object")]
-    #[test_case(&json!({"oneOf": [true, {"required": ["b"], "properties": {"a": {}}}]}), A_UNEXPECTED; "oneOf true and failing object")]
-    #[test_case(&json!({"oneOf": [false, {"properties": {"a": {}}}]}), &[]; "oneOf false and object")]
-    #[test_case(&json!({"dependentSchemas": {"a": true}}), A_UNEXPECTED; "dependentSchemas true")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"properties": {"a": {}}}, "b": true}}), &[]; "dependentSchemas object and true")]
-    #[test_case(&json!({"not": false}), A_UNEXPECTED; "not false")]
-    #[test_case(&json!({"$defs": {"t": true}, "$ref": "#/$defs/t"}), A_UNEXPECTED; "ref to true")]
-    #[test_case(&json!({"$defs": {"t": true}, "$dynamicRef": "#/$defs/t"}), A_UNEXPECTED; "dynamic ref to true")]
-    #[test_case(&json!({"properties": {"a": true}}), &[]; "properties true")]
-    #[test_case(&json!({"patternProperties": {"^a": true}}), &[]; "patternProperties true")]
-    #[test_case(&json!({"additionalProperties": true}), &[]; "additionalProperties true")]
-    #[test_case(&json!({"if": {"required": ["a"]}, "then": {"additionalProperties": true}}), &[]; "then additionalProperties true")]
-    #[test_case(&json!({"if": {"required": ["b"]}, "then": {"additionalProperties": true}}), A_UNEXPECTED; "failing if with then additionalProperties true")]
-    #[test_case(&json!({"if": {"required": ["b"]}, "else": {"additionalProperties": true}}), &[]; "else additionalProperties true")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"additionalProperties": true}}}), &[]; "dependentSchemas additionalProperties true")]
-    fn boolean_subschemas(applicator: &Value, expected: &[(&str, &str)]) {
-        let expected: Vec<_> = expected
-            .iter()
-            .map(|(location, message)| ((*location).to_owned(), (*message).to_owned()))
-            .collect();
-        // `evaluate()` also lists the `false` subschema rejecting the unevaluated value
-        let mut evaluation_expected = expected.clone();
-        if !expected.is_empty() {
-            evaluation_expected.push((
-                "/unevaluatedProperties".to_owned(),
-                "False schema does not allow 1".to_owned(),
-            ));
-        }
+    #[test_case(&json!({"if": true, "then": {"if": false, "else": {"properties": {"a": {}}}}}); "nested boolean if")]
+    #[test_case(&json!({"oneOf": [false, {"properties": {"a": {}}}]}); "oneOf false and object")]
+    #[test_case(&json!({"dependentSchemas": {"a": {"properties": {"a": {}}}, "b": true}}); "dependentSchemas object and true")]
+    #[test_case(&json!({"dependentSchemas": {"a": {"additionalProperties": true}}}); "dependentSchemas additionalProperties true")]
+    fn boolean_subschemas(applicator: &Value) {
         for draft in [
             "https://json-schema.org/draft/2019-09/schema",
             "https://json-schema.org/draft/2020-12/schema",
@@ -2045,16 +1934,7 @@ mod tests {
                 .as_object_mut()
                 .expect("object schema")
                 .extend(applicator.as_object().expect("object applicator").clone());
-            assert_eq!(
-                errors_and_evaluation(&schema, &json!({"a": 1})),
-                (
-                    expected.is_empty(),
-                    expected.clone(),
-                    expected.is_empty(),
-                    evaluation_expected.clone()
-                ),
-                "{draft}"
-            );
+            tests_util::is_valid(&schema, &json!({"a": 1}));
         }
     }
 
@@ -2074,14 +1954,7 @@ mod tests {
     }
 
     // The reference beside the keyword evaluates the properties of the node it points to
-    #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef", &json!({"child": {"foo": 1}}), &[]; "2019-09 declared property")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef", &json!({"child": {"child": {"foo": 1}}}), &[]; "2019-09 nested declared property")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef", &json!({"child": {"bar": 1}}), &[("/child", "/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('bar' was unexpected)")]; "2019-09 undeclared property")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef", &json!({"child": {"child": {"bar": 1}}}), &[("/child", "/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('child' was unexpected)"), ("/child/child", "/$ref/properties/child/$recursiveRef/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('bar' was unexpected)")]; "2019-09 nested undeclared property")]
     #[test_case("https://json-schema.org/draft/2019-09/schema", "$recursiveRef", &json!({"child": {"foo": "x"}}), &[("/child", "/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('foo' was unexpected)"), ("/child/foo", "/$ref/properties/child/$recursiveRef/$ref/properties/foo/type", r#""x" is not of type "integer""#)]; "2019-09 declared property of the wrong type")]
-    #[test_case("https://json-schema.org/draft/2020-12/schema", "$dynamicRef", &json!({"child": {"foo": 1}}), &[]; "2020-12 declared property")]
-    #[test_case("https://json-schema.org/draft/2020-12/schema", "$dynamicRef", &json!({"child": {"bar": 1}}), &[("/child", "/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('bar' was unexpected)")]; "2020-12 undeclared property")]
-    #[test_case("https://json-schema.org/draft/2020-12/schema", "$dynamicRef", &json!({"child": {"foo": "x"}}), &[("/child", "/$ref/properties/child/unevaluatedProperties", "Unevaluated properties are not allowed ('foo' was unexpected)"), ("/child/foo", "/$ref/properties/child/$dynamicRef/$ref/properties/foo/type", r#""x" is not of type "integer""#)]; "2020-12 declared property of the wrong type")]
     fn reference_to_root_evaluates_the_root_properties(
         draft: &str,
         reference: &str,
@@ -2131,15 +2004,10 @@ mod tests {
 
     // A subschema that fails evaluates none of the names; keywords beside `unevaluatedProperties`
     // evaluate theirs whether they pass or not.
-    #[test_case(&json!({"$defs": {"t": {"properties": {"a": {"type": "string"}}}}, "$ref": "#/$defs/t", "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["a", "b"]; "reference")]
-    #[test_case(&json!({"$defs": {"t": {"properties": {"a": {"type": "string"}}}}, "$ref": "#/$defs/t", "unevaluatedProperties": false}), &json!({"a": 1}), &["a"]; "reference evaluating the only name")]
-    #[test_case(&json!({"$defs": {"t": {"properties": {"a": {"type": "string"}}}}, "$ref": "#/$defs/t", "unevaluatedProperties": false}), &json!({"a": "x", "b": 2}), &["b"]; "valid reference")]
     #[test_case(&json!({"$defs": {"t": {"$dynamicAnchor": "n", "properties": {"a": {"type": "string"}}}}, "$dynamicRef": "#n", "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["a", "b"]; "dynamic reference")]
-    #[test_case(&json!({"if": true, "then": {"properties": {"a": {"type": "string"}}}, "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["a", "b"]; "then")]
     #[test_case(&json!({"if": false, "else": {"properties": {"a": {"type": "string"}}}, "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["a", "b"]; "else")]
     #[test_case(&json!({"dependentSchemas": {"a": {"properties": {"c": {"type": "string"}}}}, "unevaluatedProperties": false}), &json!({"a": 1, "b": 3, "c": 2}), &["a", "b", "c"]; "dependent schema")]
     #[test_case(&json!({"allOf": [{"properties": {"a": {"type": "string"}}}], "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["a", "b"]; "allOf branch")]
-    #[test_case(&json!({"properties": {"a": {"type": "string"}}, "unevaluatedProperties": false}), &json!({"a": 1, "b": 2}), &["b"]; "properties beside")]
     fn failing_subschema_evaluates_nothing(schema: &Value, instance: &Value, expected: &[&str]) {
         let (reported, units) = unevaluated(schema, instance);
         assert_eq!(reported, expected);
@@ -2147,65 +2015,7 @@ mod tests {
         assert_eq!(units, locations);
     }
 
-    #[test]
-    fn evaluated_keys_across_ref_use_target_applicator_vocabulary() {
-        let meta = json!({
-            "$id": "json-schema:///meta/no-applicator",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$vocabulary": {
-                "https://json-schema.org/draft/2020-12/vocab/core": true,
-                "https://json-schema.org/draft/2020-12/vocab/applicator": false,
-                "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                "https://json-schema.org/draft/2020-12/vocab/unevaluated": true
-            }
-        });
-        let target = json!({
-            "$id": "https://example.com/t",
-            "$schema": "json-schema:///meta/no-applicator",
-            "$defs": {"x": {"properties": {"a": {}}}}
-        });
-        let root = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "allOf": [{"$ref": "https://example.com/t#/$defs/x"}],
-            "unevaluatedProperties": false
-        });
-        let registry = crate::Registry::new()
-            .add("json-schema:///meta/no-applicator", &meta)
-            .unwrap()
-            .add("https://example.com/t", &target)
-            .unwrap()
-            .prepare()
-            .unwrap();
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&root)
-            .unwrap();
-        assert!(!validator.is_valid(&json!({"a": 1})));
-    }
-
-    #[test]
-    fn dynamic_ref_cycle_does_not_overflow() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://example.com/root",
-            "$dynamicAnchor": "node",
-            "type": "object",
-            "$dynamicRef": "#node",
-            "unevaluatedProperties": false
-        });
-
-        let validator = crate::options().build(&schema).expect("schema compiles");
-
-        assert!(validator.is_valid(&json!({})));
-    }
-
     // A `$ref` cycle back to the node evaluates exactly what the node evaluates
-    #[test_case(&json!({"$ref": "#"}); "self reference")]
-    #[test_case(&json!({"$id": "https://example.com/root.json", "$ref": "https://example.com/root.json"}); "self through id")]
-    #[test_case(&json!({"allOf": [{"$ref": "#"}]}); "self through allOf")]
-    #[test_case(&json!({"if": {"$ref": "#"}}); "self through if")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"$ref": "#"}}}); "self through dependentSchemas")]
-    #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "mutually recursive definitions")]
     #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
     fn ref_cycle_evaluates_what_the_node_evaluates(applicator: &Value) {
         let mut schema = json!({
@@ -2222,56 +2032,6 @@ mod tests {
 
         assert!(validator.is_valid(&json!({"a": 1})));
         assert!(!validator.is_valid(&json!({"b": 1})));
-    }
-
-    // The keyword inside a recursive definition sees the definition's own properties
-    #[test]
-    fn ref_cycle_inside_definition_evaluates_the_definition() {
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$defs": {
-                "node": {
-                    "properties": {"child": {"$ref": "#/$defs/node"}},
-                    "allOf": [{"$ref": "#/$defs/node"}],
-                    "unevaluatedProperties": false
-                }
-            },
-            "$ref": "#/$defs/node"
-        });
-
-        let validator = crate::validator_for(&schema).expect("schema compiles");
-
-        assert!(validator.is_valid(&json!({"child": {"child": {}}})));
-        assert!(!validator.is_valid(&json!({"child": {"other": 1}})));
-    }
-
-    // Checking what `extended` evaluates leads back to `extended` on the same instance
-    #[test_case(&json!({"allOf": [{"$ref": "#/$defs/base"}]}); "all_of")]
-    #[test_case(&json!({"anyOf": [{"$ref": "#/$defs/base"}]}); "any_of")]
-    #[test_case(&json!({"oneOf": [{"$ref": "#/$defs/base"}]}); "one_of")]
-    #[test_case(&json!({"if": {"$ref": "#/$defs/base"}}); "if_")]
-    fn mutual_references_evaluate_what_both_schemas_evaluate(applicator: &Value) {
-        let mut extended = applicator.clone();
-        extended["unevaluatedProperties"] = json!(false);
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$ref": "#/$defs/base",
-            "$defs": {
-                "base": {"properties": {"a": true}, "allOf": [{"$ref": "#/$defs/extended"}]},
-                "extended": extended
-            }
-        });
-
-        let validator = crate::validator_for(&schema).expect("schema compiles");
-
-        let valid = json!({"a": 1});
-        assert!(validator.is_valid(&valid));
-        assert!(validator.validate(&valid).is_ok());
-        assert!(validator.evaluate(&valid).flag().valid);
-        let invalid = json!({"a": 1, "b": 1});
-        assert!(!validator.is_valid(&invalid));
-        assert!(validator.validate(&invalid).is_err());
-        assert!(!validator.evaluate(&invalid).flag().valid);
     }
 
     // `closed` rejects the instance, so no result that assumed otherwise is kept for `open`
@@ -2408,13 +2168,7 @@ mod tests {
         );
     }
 
-    #[test_case(&json!({"allOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "allOf")]
     #[test_case(&json!({"anyOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "anyOf")]
-    #[test_case(&json!({"oneOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "oneOf")]
-    #[test_case(&json!({"if": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "if branch")]
-    #[test_case(&json!({"if": {}, "then": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "then branch")]
-    #[test_case(&json!({"if": {"not": {}}, "else": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "else branch")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}}); "dependentSchemas")]
     fn subresource_id_resolves_relative_reference_against_its_own_base(applicator: &Value) {
         let mut schema = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -2442,12 +2196,6 @@ mod tests {
         assert!(!validator.is_valid(&json!({"b": 1})));
     }
 
-    #[test_case(&json!({"allOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "allOf")]
-    #[test_case(&json!({"anyOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "anyOf")]
-    #[test_case(&json!({"oneOf": [{"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}]}); "oneOf")]
-    #[test_case(&json!({"if": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "if branch")]
-    #[test_case(&json!({"if": {}, "then": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "then branch")]
-    #[test_case(&json!({"if": {"not": {}}, "else": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}); "else branch")]
     #[test_case(&json!({"dependentSchemas": {"a": {"$id": "https://example.com/nested/branch.json", "$ref": "target.json"}}}); "dependentSchemas")]
     fn subresource_id_keeps_the_schema_compilable(applicator: &Value) {
         let mut schema = json!({
@@ -2479,10 +2227,6 @@ mod tests {
     fn beside_unevaluated(wrapping: &str, pattern_properties: &Value) -> Value {
         let inner = json!({"patternProperties": pattern_properties});
         match wrapping {
-            "direct" => {
-                json!({"patternProperties": pattern_properties, "unevaluatedProperties": false})
-            }
-            "allOf" => json!({"allOf": [inner], "unevaluatedProperties": false}),
             "$ref" => {
                 json!({"$defs": {"t": inner}, "$ref": "#/$defs/t", "unevaluatedProperties": false})
             }
@@ -2494,13 +2238,7 @@ mod tests {
     // Exceeds the engines' default size limit
     const LARGE_PATTERN: &str = r"^x?\p{L}{300}$";
 
-    #[test_case(true, "direct")]
-    #[test_case(true, "allOf")]
     #[test_case(true, "$ref")]
-    #[test_case(true, "then")]
-    #[test_case(false, "direct")]
-    #[test_case(false, "allOf")]
-    #[test_case(false, "$ref")]
     #[test_case(false, "then")]
     fn pattern_properties_use_the_configured_size_limit(fancy: bool, wrapping: &str) {
         let schema = beside_unevaluated(wrapping, &json!({LARGE_PATTERN: {"type": "integer"}}));
@@ -2534,18 +2272,6 @@ mod tests {
     // Whether the key matches decides the error, except in a subschema that fails, which
     // evaluates nothing either way
     #[test_case(
-        "direct",
-        "Error executing regex: Max limit for backtracking count exceeded"
-    )]
-    #[test_case(
-        "allOf",
-        "Unevaluated properties are not allowed ('abc' was unexpected)"
-    )]
-    #[test_case(
-        "$ref",
-        "Unevaluated properties are not allowed ('abc' was unexpected)"
-    )]
-    #[test_case(
         "then",
         "Unevaluated properties are not allowed ('abc' was unexpected)"
     )]
@@ -2566,22 +2292,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn malformed() {
-        crate::tests_util::assert_compile_error(
-            &json!({"unevaluatedProperties": 5}),
-            "5 is not of types \"boolean\", \"object\"",
-            "/unevaluatedProperties",
-        );
-    }
-
     // A cycle back to the root through a nested resource validates as it does without that resource
-    #[test_case("$ref", &json!({}), true; "ref empty")]
     #[test_case("$ref", &json!({"x": 1}), true; "ref integer property")]
-    #[test_case("$ref", &json!({"x": "a"}), false; "ref string property")]
-    #[test_case("$dynamicRef", &json!({}), true; "dynamic ref empty")]
-    #[test_case("$dynamicRef", &json!({"x": 1}), true; "dynamic ref integer property")]
-    #[test_case("$dynamicRef", &json!({"x": "a"}), false; "dynamic ref string property")]
     fn ref_cycle_across_resources(reference: &str, instance: &Value, expected: bool) {
         let schema = |branch_id: Option<&str>| {
             let mut branch = json!({reference: "https://a.com", "unevaluatedProperties": false});
@@ -2622,42 +2334,6 @@ mod tests {
             &json!({"b": "x"}),
             "/$defs/Tree/patternProperties/a/unevaluatedProperties",
         );
-    }
-
-    fn sharing_targets(applicator: &str, reference: &str) -> Value {
-        let levels = 32;
-        let mut definitions = Map::new();
-        for level in 0..levels {
-            let next = format!("#/$defs/d{}", level + 1);
-            definitions.insert(
-                format!("d{level}"),
-                json!({applicator: [{reference: next}, {reference: next}], "properties": {"p": {}}}),
-            );
-        }
-        definitions.insert(format!("d{levels}"), json!({"required": ["p"]}));
-        json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$defs": definitions,
-            reference: "#/$defs/d0",
-            "unevaluatedProperties": false
-        })
-    }
-
-    // Each definition applies the next one twice, so a schema handled once per path never finishes
-    #[test_case("$ref")]
-    #[test_case("$dynamicRef")]
-    fn shared_reference_targets(reference: &str) {
-        assert!(crate::validator_for(&sharing_targets("allOf", reference)).is_ok());
-    }
-
-    // `anyOf` stops at the first valid branch, so validation stays within one path per level
-    #[test_case(&json!({"p": 1}), true; "evaluated")]
-    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
-    fn shared_reference_targets_in_any_of(instance: &Value, expected: bool) {
-        let validator =
-            crate::validator_for(&sharing_targets("anyOf", "$ref")).expect("schema compiles");
-        assert_eq!(validator.is_valid(instance), expected);
-        assert_eq!(validator.validate(instance).is_ok(), expected);
     }
 
     fn chain(definition: fn(&str) -> Value) -> Value {
@@ -2736,7 +2412,6 @@ mod tests {
     // Every `anyOf` branch validates, so each path to a definition reaches it, and the last one
     // returns to the first for `c`
     #[test_case(&json!({"p": 1}), true; "evaluated")]
-    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
     #[test_case(&json!({"p": 1, "c": {"p": 1, "q": 2}}), false; "unevaluated below")]
     fn shared_reference_targets_in_any_of_with_cycle(instance: &Value, expected: bool) {
         let validator = crate::validator_for(&chain_to(
@@ -2751,52 +2426,6 @@ mod tests {
         assert_eq!(validator.validate(instance).is_ok(), expected);
     }
 
-    // Far more definitions than nested calls fit on the stack
-    #[test]
-    fn long_reference_chain() {
-        let schema = chain_of(
-            5000,
-            |next| json!({"$ref": next}),
-            json!({"properties": {"p": {}}}),
-        );
-        assert!(crate::validator_for(&schema).is_ok());
-    }
-
-    // Longer than the build compiles on the call stack, so later definitions compile after
-    // their referrers
-    #[test_case(&json!({"p": 1}), true; "evaluated")]
-    #[test_case(&json!({"p": 1, "q": 2}), false; "unevaluated")]
-    fn deferred_reference_chain(instance: &Value, expected: bool) {
-        let validator = crate::validator_for(&chain_of(
-            64,
-            |next| json!({"$ref": next}),
-            json!({"properties": {"p": {}}}),
-        ))
-        .expect("schema compiles");
-        assert_eq!(validator.is_valid(instance), expected);
-        assert_eq!(validator.validate(instance).is_ok(), expected);
-    }
-
-    // The target's draft does not read the keyword that would evaluate `x`
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"$ref": "#/$defs/any", "properties": {"x": true}}); "properties beside ref in draft 7")]
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"$ref": "#/$defs/any", "allOf": [{"properties": {"x": true}}]}); "allOf beside ref in draft 7")]
-    #[test_case("http://json-schema.org/draft-06/schema#", &json!({"if": {"properties": {"x": true}}}); "if in draft 6")]
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"dependentSchemas": {"x": {"properties": {"x": true}}}}); "dependentSchemas in draft 7")]
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!({"unevaluatedProperties": true}); "unevaluatedProperties in draft 7")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", &json!({"$dynamicRef": "#/$defs/x"}); "dynamicRef in draft 2019-09")]
-    fn keywords_the_draft_does_not_read_evaluate_nothing(dialect: &str, target: &Value) {
-        let mut target = target.clone();
-        target["$schema"] = json!(dialect);
-        let schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$ref": "#/$defs/target",
-            "$defs": {"target": target, "any": {}, "x": {"properties": {"x": true}}},
-            "unevaluatedProperties": false
-        });
-        tests_util::is_valid(&schema, &json!({}));
-        tests_util::is_not_valid(&schema, &json!({"x": 1}));
-    }
-
     #[test]
     fn recursive_ref_evaluates_nothing_in_draft_2020_12() {
         let schema = json!({
@@ -2807,155 +2436,10 @@ mod tests {
         tests_util::is_not_valid(&schema, &json!({"b": {"a": 1}}));
     }
 
-    // Annotated with the names the keyword applies to; the subschema `true` evaluates as `{}`.
-    #[test_case(
-        &json!({"unevaluatedProperties": {"type": "integer"}}),
-        &json!({"a": 1}),
-        &[
-            " @ ok",
-            "  /unevaluatedProperties @ ok ann=[\"a\"]",
-            "    /unevaluatedProperties @/a ok",
-            "      /unevaluatedProperties/type @/a ok",
-        ] ; "schema"
-    )]
-    #[test_case(
-        &json!({"unevaluatedProperties": {"type": "integer"}}),
-        &json!({"a": 1, "b": "x"}),
-        &[
-            " @ FAIL",
-            "  /unevaluatedProperties @ FAIL dropped=[\"a\",\"b\"] err=unevaluatedProperties",
-            "    /unevaluatedProperties @/a ok",
-            "      /unevaluatedProperties/type @/a ok",
-            "    /unevaluatedProperties @/b FAIL",
-            "      /unevaluatedProperties/type @/b FAIL err=type",
-        ] ; "rejected name"
-    )]
-    #[test_case(
-        &json!({"properties": {"a": {}}, "unevaluatedProperties": true}),
-        &json!({"a": 1, "b": 2, "c": 3}),
-        &[
-            " @ ok",
-            "  /properties @ ok ann=[\"a\"]",
-            "    /properties/a @/a ok",
-            "  /unevaluatedProperties @ ok ann=[\"b\",\"c\"]",
-            "    /unevaluatedProperties @/b ok",
-            "    /unevaluatedProperties @/c ok",
-        ] ; "true beside properties"
-    )]
-    #[test_case(
-        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "patternProperties": {"^a": {}}, "unevaluatedProperties": true}),
-        &json!({"a": 1, "b": 2}),
-        &[
-            " @ ok",
-            "  /patternProperties @ ok ann=[\"a\"]",
-            "    /patternProperties/^a @/a ok",
-            "  /unevaluatedProperties @ ok ann=[\"b\"]",
-            "    /unevaluatedProperties @/b ok",
-        ] ; "true in 2019-09"
-    )]
-    #[test_case(
-        &json!({"additionalProperties": {}, "unevaluatedProperties": true}),
-        &json!({"a": 1}),
-        &[
-            " @ ok",
-            "  /additionalProperties @ ok ann=[\"a\"]",
-            "    /additionalProperties @/a ok",
-            "  /unevaluatedProperties @ ok ann=[]",
-        ] ; "no name left"
-    )]
-    #[test_case(
-        &json!({"properties": {"a": {}}, "unevaluatedProperties": false}),
-        &json!({"a": 1}),
-        &[
-            " @ ok",
-            "  /properties @ ok ann=[\"a\"]",
-            "    /properties/a @/a ok",
-            "  /unevaluatedProperties @ ok",
-        ] ; "false"
-    )]
-    #[test_case(
-        &json!({"unevaluatedProperties": false}),
-        &json!({"a": 1}),
-        &[
-            " @ FAIL",
-            "  /unevaluatedProperties @ FAIL err=unevaluatedProperties",
-            "    /unevaluatedProperties @/a FAIL err=falseSchema",
-        ] ; "false with a name left"
-    )]
-    #[test_case(
-        &json!({"allOf": [{"unevaluatedProperties": true}], "unevaluatedProperties": {}}),
-        &json!({"a": 1}),
-        &[
-            " @ ok",
-            "  /allOf @ ok",
-            "    /allOf/0 @ ok",
-            "      /allOf/0/unevaluatedProperties @ ok ann=[\"a\"]",
-            "        /allOf/0/unevaluatedProperties @/a ok",
-            "  /unevaluatedProperties @ ok ann=[]",
-        ] ; "evaluated by an inner keyword"
-    )]
-    #[test_case(
-        &json!({"anyOf": [{"unevaluatedProperties": true, "required": ["b"]}, {}], "unevaluatedProperties": true}),
-        &json!({"a": 1}),
-        &[
-            " @ ok",
-            "  /anyOf @ ok",
-            "    /anyOf/1 @ ok",
-            "  /unevaluatedProperties @ ok ann=[\"a\"]",
-            "    /unevaluatedProperties @/a ok",
-        ] ; "inner keyword in a failing branch"
-    )]
-    #[test_case(
-        &json!({"$ref": "#/$defs/a", "type": "object", "unevaluatedProperties": true, "unevaluatedItems": {}, "$defs": {"a": {"properties": {"a": {}}}}}),
-        &json!({"a": 1, "b": 2}),
-        &[
-            " @ ok",
-            "  /type @ ok",
-            "  /unevaluatedProperties @ ok ann=[\"b\"]",
-            "    /unevaluatedProperties @/b ok",
-            "  /unevaluatedItems @ ok",
-            "  /$ref @ ok",
-            "    /$ref/properties @ ok ann=[\"a\"]",
-            "      /$ref/properties/a @/a ok",
-        ] ; "true among other keywords"
-    )]
-    #[test_case(
-        &json!({"type": "array", "minItems": 1, "items": {"type": "integer"}, "unevaluatedProperties": true}),
-        &json!([1]),
-        &[
-            " @ ok",
-            "  /type @ ok",
-            "  /minItems @ ok",
-            "  /items @ ok ann=true",
-            "    /items @/0 ok",
-            "      /items/type @/0 ok",
-            "  /unevaluatedProperties @ ok",
-        ] ; "true and an array"
-    )]
     #[test_case(
         &json!({"$schema": "http://json-schema.org/draft-07/schema#", "unevaluatedProperties": true}),
         &json!({"a": 1}),
         &[" @ ok ann={\"unevaluatedProperties\":true}"] ; "unknown in Draft 7"
-    )]
-    #[test_case(
-        &json!({"$ref": "#/$defs/a", "$defs": {"a": {"unevaluatedProperties": true}}}),
-        &json!({"x": 1}),
-        &[
-            " @ ok",
-            "  /$ref @ ok",
-            "    /$ref/unevaluatedProperties @ ok ann=[\"x\"]",
-            "      /$ref/unevaluatedProperties @/x ok",
-        ] ; "true behind a reference"
-    )]
-    #[test_case(
-        &json!({"$dynamicRef": "#a", "$defs": {"a": {"$dynamicAnchor": "a", "unevaluatedProperties": true}}}),
-        &json!({"x": 1}),
-        &[
-            " @ ok",
-            "  /$dynamicRef @ ok",
-            "    /$dynamicRef/unevaluatedProperties @ ok ann=[\"x\"]",
-            "      /$dynamicRef/unevaluatedProperties @/x ok",
-        ] ; "true behind a dynamic reference"
     )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);

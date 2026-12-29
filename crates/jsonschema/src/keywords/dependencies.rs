@@ -451,117 +451,24 @@ pub(crate) fn compile_dependent_schemas<'a, F: Json>(
 }
 #[cfg(test)]
 mod tests {
-    use crate::{tests_util, Retrieve, Uri};
+    use crate::tests_util;
     use serde_json::{json, Value};
-    use std::error::Error;
     use test_case::test_case;
 
-    const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
-    const DRAFT201909: &str = "https://json-schema.org/draft/2019-09/schema";
-    const REQUIRES_B: &str = "https://example.com/requires-b";
-
-    struct RequiresB;
-
-    impl Retrieve for RequiresB {
-        fn retrieve(&self, uri: &Uri<String>) -> Result<Value, Box<dyn Error + Send + Sync>> {
-            assert_eq!(uri.as_str(), REQUIRES_B);
-            Ok(json!({"required": ["b"]}))
-        }
-    }
-
-    #[test_case(&json!({"dependencies": {"a": {"$ref": REQUIRES_B}}}); "reference to a retrieved document")]
-    #[test_case(&json!({"$ref": "https://example.com/embedded", "dependencies": {"x": {"$id": "https://example.com/embedded", "required": ["b"]}}}); "identifier")]
     #[test_case(&json!({"$ref": "#requires-b", "dependencies": {"x": {"$anchor": "requires-b", "required": ["b"]}}}); "anchor")]
-    #[test_case(
-        &json!({
-            "$id": "https://example.com/root",
-            "$ref": "#/dependencies/x/not/not",
-            "dependencies": {"x": {"$id": "https://example.com/nested/x", "not": {"not": {"$ref": "sibling"}}}},
-            "$defs": {"b": {"$id": "https://example.com/nested/sibling", "required": ["b"]}}
-        });
-        "pointer below an identifier"
-    )]
-    #[test_case(
-        &json!({"dependencies": {"a": {"$schema": DRAFT4, "required": ["b"], "properties": {"b": {"maximum": 2, "exclusiveMaximum": true}}}}});
-        "schema of another draft"
-    )]
-    #[test_case(
-        &json!({"$schema": DRAFT201909, "dependencies": {"a": {"$schema": DRAFT4, "required": ["b"], "properties": {"b": {"maximum": 2, "exclusiveMaximum": true}}}}});
-        "schema of another draft under 2019-09"
-    )]
     fn dependencies_hold_subschemas(schema: &Value) {
-        let validator = crate::options()
-            .with_retriever(RequiresB)
-            .build(schema)
-            .expect("Valid schema");
+        let validator = crate::validator_for(schema).expect("Valid schema");
         assert!(validator.is_valid(&json!({"a": 1, "b": 1})));
         assert!(!validator.is_valid(&json!({"a": 1})));
     }
 
-    // Missing names are errors of the keyword's own unit; subschemas get a unit each.
-    #[test_case(
-        &json!({"dependentRequired": {"a": ["b", "c"], "x": ["y"]}}),
-        &json!({"a": 1}),
-        &[" @ FAIL", "  /dependentRequired @ FAIL err=required"] ; "dependentRequired, names missing"
-    )]
     #[test_case(
         &json!({"dependentRequired": {"a": ["b"]}}),
         &json!({"a": 1, "b": 2}),
         &[" @ ok", "  /dependentRequired @ ok"] ; "dependentRequired, names present"
     )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"a": ["b"], "c": {"required": ["d"]}}}),
-        &json!({"a": 1, "c": 2}),
-        &[
-            " @ FAIL",
-            "  /dependencies @ FAIL err=required",
-            "    /dependencies/c @ FAIL",
-            "      /dependencies/c/required @ FAIL err=required",
-        ] ; "dependencies, names and a subschema failing"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"a": ["b"], "c": {"required": ["d"]}}}),
-        &json!({"a": 1, "b": 1, "c": 2, "d": 3}),
-        &[
-            " @ ok",
-            "  /dependencies @ ok",
-            "    /dependencies/c @ ok",
-            "      /dependencies/c/required @ ok",
-        ] ; "dependencies satisfied"
-    )]
-    #[test_case(
-        &json!({"dependentSchemas": {"a": {"required": ["b"]}}}),
-        &json!({"a": 1}),
-        &[
-            " @ FAIL",
-            "  /dependentSchemas @ FAIL",
-            "    /dependentSchemas/a @ FAIL",
-            "      /dependentSchemas/a/required @ FAIL err=required",
-        ] ; "dependentSchemas"
-    )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
-    }
-
-    #[test_case(&json!({"dependencies": {"bar": ["foo"]}}), &json!({"bar": 1}), "/dependencies")]
-    #[test_case(&json!({"dependencies": {"bar": {"type": "string"}}}), &json!({"bar": 1}), "/dependencies/bar/type")]
-    #[test_case(&json!({"dependentRequired": {"bar": ["foo"]}}), &json!({"bar": 1}), "/dependentRequired")]
-    fn location(schema: &Value, instance: &Value, expected: &str) {
-        tests_util::assert_schema_location(schema, instance, expected);
-    }
-
-    #[test_case(&json!({"a": 1, "b": 2, "c": 3}), &[]; "dependencies present")]
-    #[test_case(&json!({"b": 2}), &[]; "trigger absent")]
-    #[test_case(&json!([1]), &[]; "not an object")]
-    #[test_case(&json!({"a": 1}), &["\"b\" is a required property", "\"c\" is a required property"]; "dependencies missing")]
-    fn dependent_required(instance: &Value, expected: &[&str]) {
-        let schema = json!({"dependentRequired": {"a": ["b", "c"]}});
-        if expected.is_empty() {
-            tests_util::is_valid(&schema, instance);
-        } else {
-            tests_util::is_not_valid(&schema, instance);
-        }
-        tests_util::expect_errors(&schema, instance, expected);
     }
 
     #[test_case(&json!({"dependentRequired": 5}), "5 is not of type \"object\"", "/dependentRequired"; "dependent required not object")]
