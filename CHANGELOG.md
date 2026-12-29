@@ -12,6 +12,7 @@
 - Building a `Registry` of many documents about 17% faster.
 - Validating JSON text up to 18x faster on objects checked against `required` with more than 16 names.
 - `evaluate` up to 10% faster, with up to 59% fewer allocations, for schemas with `properties`.
+- `CanonicalSchema::covers` up to 190x faster for schemas with a long `enum`.
 
 ### Changed
 
