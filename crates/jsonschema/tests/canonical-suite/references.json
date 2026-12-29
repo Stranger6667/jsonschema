@@ -603,7 +603,8 @@
         }
       ],
       "$defs": {
-        "node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}},
+        "node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}, "propertyNames": {"$ref": "#/$defs/name"}},
+        "name": {"maxLength": 5},
         "string": {"type": "string"},
         "null": {"type": "null"}
       }
@@ -628,7 +629,8 @@
         }
       ],
       "$defs": {
-        "node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}},
+        "name": {"anyOf": [{"type": ["null", "boolean", "number", "array", "object"]}, {"type": "string", "maxLength": 5}]},
+        "node": {"type": "object", "properties": {"child": {"$ref": "#/$defs/node"}}, "propertyNames": {"allOf": [{"type": "string"}, {"$ref": "#/$defs/name"}]}},
         "null": {"type": "null"},
         "string": {"type": "string"}
       }
@@ -954,6 +956,38 @@
     ]
   },
   {
+    "description": "reference branches whose targets merge into disjoint types degrade to a union",
+    "schema": {
+      "oneOf": [
+        {"$ref": "#/$defs/one"},
+        {"$ref": "#/$defs/two"}
+      ],
+      "$defs": {
+        "one": {"allOf": [{"$ref": "#/$defs/string"}, {"minLength": 1}]},
+        "two": {"type": "integer"},
+        "string": {"type": "string"}
+      }
+    },
+    "kind": "any_of",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"$ref": "#/$defs/one"},
+        {"$ref": "#/$defs/two"}
+      ],
+      "$defs": {
+        "one": {"type": "string", "minLength": 1},
+        "two": {"type": "integer"}
+      }
+    },
+    "tests": [
+      {"data": "a", "valid": true},
+      {"data": 1, "valid": true},
+      {"data": "", "valid": false},
+      {"data": 1.5, "valid": false}
+    ]
+  },
+  {
     "description": "reference condition keeps its symbolic negation",
     "schema": {
       "if": {"$ref": "#/$defs/condition"},
@@ -1064,6 +1098,25 @@
     "tests": [
       {"data": [1], "valid": true},
       {"data": ["x"], "valid": false}
+    ]
+  },
+  {
+    "description": "contains that no item of a referenced items schema can match is unsatisfiable",
+    "schema": {
+      "type": "array",
+      "items": {"$ref": "#/$defs/text"},
+      "contains": {"type": "integer"},
+      "$defs": {
+        "text": {"type": "string"}
+      }
+    },
+    "kind": "false",
+    "satisfiable": false,
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "tests": [
+      {"data": [], "valid": false},
+      {"data": ["x"], "valid": false},
+      {"data": [1], "valid": false}
     ]
   },
   {
@@ -2322,7 +2375,7 @@
     "description": "a cycle sharing an allOf with a well-founded reference stays symbolic",
     "schema": {"$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/s"}]}, "s": {"type": "string"}}},
     "satisfiable": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"$ref": "#"}, {"$ref": "#/$defs/s"}]}, "s": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/a", "$defs": {"a": {"allOf": [{"type": "string"}, {"$ref": "#"}]}}},
     "tests": [
       {"data": "a", "valid": true},
       {"data": 1, "valid": false},
@@ -3028,6 +3081,91 @@
       {"data": {"x": {"a1": "s"}}, "valid": false},
       {"data": {"x": {"a2": 1}}, "valid": false},
       {"data": {"x": {"b": 1}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference beside a recursive one merges with its target",
+    "schemas": [
+      {"$ref": "#/$defs/0", "$defs": {"0": {"$ref": "#/$defs/a", "properties": {"": {"$ref": "#/$defs/0"}}}, "a": {"required": ["a"]}}},
+      {"$ref": "#/$defs/0", "$defs": {"0": {"allOf": [{"$ref": "#/$defs/a"}, {"properties": {"": {"$ref": "#/$defs/0"}}}]}, "a": {"required": ["a"]}}},
+      {"$ref": "#/$defs/0", "$defs": {"0": {"required": ["a"], "properties": {"": {"$ref": "#/$defs/0"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/0", "$defs": {"0": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"": {"$ref": "#/$defs/0"}}, "required": ["a"]}]}}},
+    "tests": [
+      {"data": {"a": 0, "0": 0}, "valid": true},
+      {"data": {"a": 0, "": {"a": 1}}, "valid": true},
+      {"data": "x", "valid": true},
+      {"data": {}, "valid": false},
+      {"data": {"a": 0, "": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference beside a member of a recursive pair merges with its target",
+    "schemas": [
+      {"$ref": "#/$defs/b0", "$defs": {"b0": {"$ref": "#/$defs/a", "properties": {"n": {"$ref": "#/$defs/b1"}}}, "b1": {"properties": {"m": {"$ref": "#/$defs/b0"}}}, "a": {"required": ["a"]}}},
+      {"$ref": "#/$defs/b0", "$defs": {"b0": {"required": ["a"], "properties": {"n": {"$ref": "#/$defs/b1"}}}, "b1": {"properties": {"m": {"$ref": "#/$defs/b0"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/b0", "$defs": {"b0": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"n": {"$ref": "#/$defs/b1"}}, "required": ["a"]}]}, "b1": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"m": {"$ref": "#/$defs/b0"}}}]}}},
+    "tests": [
+      {"data": {"a": 0, "n": {"m": {"a": 1}}}, "valid": true},
+      {"data": {"a": 0, "n": {"m": {}}}, "valid": false},
+      {"data": {"n": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference to a definition that reads a recursive one merges with its target",
+    "schemas": [
+      {"$ref": "#/$defs/x", "required": ["r"], "$defs": {"x": {"required": ["x"], "properties": {"c": {"$ref": "#/$defs/c"}}}, "c": {"properties": {"c": {"$ref": "#/$defs/c"}}}}},
+      {"required": ["r", "x"], "properties": {"c": {"$ref": "#/$defs/c"}}, "$defs": {"c": {"properties": {"c": {"$ref": "#/$defs/c"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"c": {"$ref": "#/$defs/c"}}, "required": ["r", "x"]}], "$defs": {"c": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"c": {"$ref": "#/$defs/c"}}}]}}},
+    "tests": [
+      {"data": {"r": 0, "x": 0, "c": {"c": 1}}, "valid": true},
+      {"data": {"r": 0, "c": {}}, "valid": false},
+      {"data": {"x": 0}, "valid": false}
+    ]
+  },
+  {
+    "description": "a cycle that merging its members would break is left as written",
+    "schema": {"properties": {"p": {"$ref": "#/$defs/d"}}, "$defs": {"c": {"$ref": "#/$defs/f", "properties": {"": {"$ref": "#/$defs/d"}}}, "d": {"$ref": "#/$defs/c", "required": ["q"]}, "f": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"p": {"$ref": "#/$defs/d"}}}], "$defs": {"c": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/f"}]}, {"allOf": [{"type": "object", "properties": {"": {"$ref": "#/$defs/d"}}}, {"$ref": "#/$defs/f"}]}]}, "d": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/c"}]}, {"allOf": [{"type": "object", "required": ["q"]}, {"$ref": "#/$defs/c"}]}]}, "f": {"type": "string"}}},
+    "tests": [
+      {"data": {"p": "x"}, "valid": true},
+      {"data": {"p": 1}, "valid": false},
+      {"data": {"p": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a cycle that a merge would prove to accept nothing is left as written",
+    "schema": {"$ref": "#/$defs/c", "$defs": {"c": {"$ref": "#/$defs/a", "properties": {"x": {"$ref": "#/$defs/c"}}}, "a": {"type": "object", "required": ["x"]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/c", "$defs": {"a": {"type": "object", "required": ["x"]}, "c": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/a"}]}, {"allOf": [{"type": "object", "properties": {"x": {"$ref": "#/$defs/c"}}}, {"$ref": "#/$defs/a"}]}]}}},
+    "tests": [
+      {"data": {}, "valid": false},
+      {"data": {"x": {}}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference beside a recursion through the root merges with its target",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/Named"}, {"type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#"}}}}], "$defs": {"Named": {"type": "object", "required": ["name"]}}},
+      {"type": "object", "required": ["name"], "properties": {"related": {"type": "array", "items": {"$ref": "#"}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#"}}}, "required": ["name"]},
+    "tests": [
+      {"data": {"name": "n", "related": [{"name": "m"}]}, "valid": true},
+      {"data": {"name": "n", "related": [{}]}, "valid": false},
+      {"data": {}, "valid": false}
+    ]
+  },
+  {
+    "description": "a recursion through the root that a merge would prove to accept nothing is left as written",
+    "schema": {"$ref": "#/$defs/a", "properties": {"x": {"$ref": "#"}}, "$defs": {"a": {"type": "object", "required": ["x"]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/a"}]}, {"allOf": [{"type": "object", "properties": {"x": {"$ref": "#"}}}, {"$ref": "#/$defs/a"}]}], "$defs": {"a": {"type": "object", "required": ["x"]}}},
+    "tests": [
+      {"data": {}, "valid": false},
+      {"data": {"x": {}}, "valid": false},
+      {"data": 1, "valid": false}
     ]
   }
 ]

@@ -835,6 +835,7 @@ impl PreparedDocument<'_> {
             emptiness::resolve_definitions(&parsed, |assumptions, pruning| {
                 parse(&context, assumptions, pruning)
             })?
+            .simplified
         };
         let mut report = Self::report_of(parsed, roots, resolver, explain, &context);
         if let Some(simplified) = simplified {
@@ -898,9 +899,10 @@ impl PreparedDocument<'_> {
             let whole = (!parsed.is_isolated)
                 .then(|| ref_merge::MergedDocument::of(&parsed, context))
                 .flatten();
-            // The first pass gives up on a document with a recursive body, and lacks the bodies only
-            // a node simplified away names. The second resolves every subschema that reaches no
-            // recursive body, but none that names one or the document root.
+            // The first pass gives up on a document whose merge would break one of its cycles, and
+            // lacks the bodies only a node simplified away names. The second resolves every
+            // subschema that reaches no recursive body, but none that names one or the document
+            // root.
             let is_partial =
                 whole.is_none() || parsed.definitions.len() < parsed.read_definitions.len();
             let partial = is_partial
@@ -1041,9 +1043,10 @@ impl PreparedDocument<'_> {
             opaque(target, reason, pointer)
         };
         let simplified = |parsed: parse::ParseOutput, context: &CanonicalizationContext| {
-            let parsed = emptiness::simplify_definitions(parsed, target, context, &resolver)?;
+            let (parsed, order) =
+                emptiness::simplify_definitions(parsed, target, context, &resolver)?;
             // Simplified with every body known, so this entry point and the set operations agree.
-            Ok::<_, CanonicalizationError>(ref_merge::through_targets(parsed, context))
+            Ok::<_, CanonicalizationError>(ref_merge::through_targets(parsed, order, context))
         };
         let context = self.selecting(selected_from);
         let seed = self.seed();
