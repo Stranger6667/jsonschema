@@ -996,6 +996,13 @@ impl<F: Json> SchemaNode<F> {
         self.inner.kept_results.store(kept as u8, Ordering::Relaxed);
     }
 
+    /// Whether validation may come back to a node on the same instance while an
+    /// `unevaluatedProperties` or `unevaluatedItems` checks what this one evaluates.
+    #[inline]
+    pub(crate) fn is_reached_from_cycle(&self) -> bool {
+        self.inner.kept_results() == KeptResults::EvaluatingCycle
+    }
+
     /// `is_valid` of a subschema that `unevaluatedProperties` or `unevaluatedItems` checks to see
     /// what it evaluates.
     ///

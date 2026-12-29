@@ -196,9 +196,9 @@ impl ItemsValidatorsPendingKey {
     }
 }
 
-/// A `$ref` target compiled for `unevaluatedProperties` or `unevaluatedItems`. Its validators
-/// depend only on the target and how references inside it resolve, so every `$ref` to it shares
-/// them.
+/// A `$ref` target or subschema compiled for `unevaluatedProperties` or `unevaluatedItems`. Its
+/// validators depend only on the schema and how references inside it resolve, so everything that
+/// applies it shares them.
 #[derive(PartialEq, Eq, Clone)]
 struct EvaluatedTargetKey {
     schema_ptr: usize,
@@ -1210,6 +1210,76 @@ impl<'a, F: Json> Context<'a, F> {
         .map(ReferenceTarget::Owned)
     }
 
+    /// The validators of `schema`, a subschema with its own `unevaluatedProperties` that a schema
+    /// applies in place, from `compile` on first use.
+    pub(crate) fn property_validators_for_subschema<E>(
+        &self,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<PropertyValidators<F>, E>,
+    ) -> Result<PendingPropertyValidators<F>, E> {
+        self.evaluated_subschema(
+            &self.shared.property_validators_by_target,
+            CachedKey::PropertyValidators,
+            schema,
+            compile,
+        )
+    }
+
+    /// The validators of `schema`, a subschema with its own `unevaluatedItems` that a schema
+    /// applies in place, from `compile` on first use.
+    pub(crate) fn items_validators_for_subschema<E>(
+        &self,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<ItemsValidators<F>, E>,
+    ) -> Result<PendingItemsValidators<F>, E> {
+        self.evaluated_subschema(
+            &self.shared.items_validators_by_target,
+            CachedKey::ItemsValidators,
+            schema,
+            compile,
+        )
+    }
+
+    /// Reuse what `cache` holds for `schema`, or keep what `compile` returns. Only final
+    /// validators are reused: what a schema on a reference cycle evaluates depends on where
+    /// validation entered the cycle.
+    fn evaluated_subschema<V, E>(
+        &self,
+        cache: &SharedCache<EvaluatedTargetKey, EvaluatedTarget<Arc<OnceLock<V>>>>,
+        cached: fn(EvaluatedTargetKey) -> CachedKey,
+        schema: &Map<String, Value>,
+        compile: impl FnOnce() -> Result<V, E>,
+    ) -> Result<Arc<OnceLock<V>>, E> {
+        let key = self.evaluated_target_key(schema);
+        if let Some(target) = cache.borrow().get(&key).filter(|target| target.is_final) {
+            return Ok(Arc::clone(&target.validators));
+        }
+        let outer = self.start_node();
+        let compiled = compile();
+        let is_final = self.finish_node(outer);
+        let validators = Arc::new(OnceLock::from(compiled?));
+        if is_final {
+            self.shared.record_cached(|| cached(key.clone()));
+            cache.borrow_mut().insert(
+                key,
+                EvaluatedTarget {
+                    validators: Arc::clone(&validators),
+                    round: self.shared.round.get(),
+                    is_final,
+                },
+            );
+        }
+        Ok(validators)
+    }
+
+    fn evaluated_target_key(&self, schema: &Map<String, Value>) -> EvaluatedTargetKey {
+        EvaluatedTargetKey {
+            schema_ptr: std::ptr::from_ref(schema) as usize,
+            base_uri: BaseUriKey(self.resolver.base_uri()),
+            dynamic_scope: self.resolver.dynamic_scope(),
+        }
+    }
+
     /// Reuse what `cache` holds for `schema`, or compile it with `fill` and keep it. Past
     /// `MAX_NESTED_EVALUATED_TARGETS` targets on the call stack, `schema` goes to `deferred` instead.
     fn evaluated_target<K: Clone, V>(
@@ -1221,11 +1291,7 @@ impl<'a, F: Json> Context<'a, F> {
         schema: &'a Map<String, Value>,
         fill: FillEvaluatedTarget<'a, F, V>,
     ) -> Result<Arc<OnceLock<V>>, ValidationError<'static>> {
-        let key = EvaluatedTargetKey {
-            schema_ptr: std::ptr::from_ref(schema) as usize,
-            base_uri: BaseUriKey(self.resolver.base_uri()),
-            dynamic_scope: self.resolver.dynamic_scope(),
-        };
+        let key = self.evaluated_target_key(schema);
         if let Some(target) = cache.borrow().get(&key) {
             // Validators that are not final are owned only from their own round, as `may_own`
             // requires
