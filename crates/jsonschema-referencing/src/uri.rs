@@ -80,6 +80,16 @@ pub fn pointer_reference(pointer: &str) -> String {
     format!("#{}", fragment.as_str())
 }
 
+/// Whether `fragment`, as written in a URI, is a JSON Pointer rather than an anchor.
+#[doc(hidden)]
+#[must_use]
+pub fn is_pointer_fragment(fragment: &str) -> bool {
+    fragment.starts_with('/')
+        || fragment
+            .get(..3)
+            .is_some_and(|head| head.eq_ignore_ascii_case("%2F"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
