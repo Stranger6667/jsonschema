@@ -28,6 +28,7 @@
 #### `CanonicalSchema#covers` answering `:unknown` instead of `:no`
 
 - For a schema that refers to itself under many properties.
+- For `patternProperties` whose patterns match different keys.
 
 ## [0.68.0] - 2026-12-27
 
