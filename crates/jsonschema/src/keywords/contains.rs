@@ -143,6 +143,10 @@ impl<F: Json> Validate<F> for ContainsValidator<F> {
             let mut results = ChildList::default();
             let mut indices = Vec::with_capacity(array.len());
             for (idx, item) in array.elements().enumerate() {
+                // The output leaves rejected items out, so only matching ones are evaluated.
+                if !self.node.is_valid_child(&item, ctx) {
+                    continue;
+                }
                 let path = location.push(idx);
                 let result = self
                     .node
@@ -195,6 +199,10 @@ fn evaluate_bounded<F: Json, V: Validate<F>>(
     let mut children = ChildList::default();
     let mut indices = Vec::new();
     for (idx, item) in array.elements().enumerate() {
+        // The output leaves rejected items out, so only matching ones are evaluated.
+        if !node.is_valid_child(&item, ctx) {
+            continue;
+        }
         let child = node.evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
         if child.valid {
             indices.push(idx);
