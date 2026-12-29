@@ -235,6 +235,71 @@ mod bench {
         }
     }
 
+    // Schemas that repeat a keyword in many branches or levels.
+    pub(crate) fn run_repeated_keyword_benchmarks(c: &mut Criterion) {
+        // Every branch names few members of the object.
+        let schema = json!({
+            "allOf": (0..OBJECT_BRANCHES)
+                .map(|index| json!({"properties": {format!("field{index}"): {"type": "integer"}}}))
+                .collect::<Vec<_>>()
+        });
+        let instance: Value = (0..2 * OBJECT_BRANCHES)
+            .map(|index| (format!("field{index}"), json!(index)))
+            .collect();
+        let name = format!("Object in {OBJECT_BRANCHES} branches");
+        bench_evaluate(c, &name, &schema, &instance);
+
+        // Every branch matches one item and rejects the others.
+        let schema = json!({
+            "allOf": (0..CONTAINS_BRANCHES)
+                .map(|index| json!({"contains": {"const": index}}))
+                .collect::<Vec<_>>()
+        });
+        let instance = json!((0..CONTAINS_BRANCHES).collect::<Vec<_>>());
+        let name = format!("contains in {CONTAINS_BRANCHES} branches");
+        bench_evaluate(c, &name, &schema, &instance);
+
+        let schema = (0..UNEVALUATED_DEPTH).fold(
+            json!({"properties": {"id": true}}),
+            |inner, _| json!({"allOf": [inner], "unevaluatedProperties": false}),
+        );
+        let name = format!("Nested unevaluatedProperties/Depth {UNEVALUATED_DEPTH}");
+        bench_build(c, &name, &schema);
+        bench_is_valid(c, &name, &schema, &json!({"id": 1}));
+
+        let reference = json!({"$ref": "#/$defs/Record"});
+        let schema = json!({
+            "$defs": {"Record": {"properties": {"id": {"type": "integer"}}}},
+            "allOf": vec![&reference; REFERENCES]
+        });
+        let name = format!("Definition in {REFERENCES} branches");
+        bench_build(c, &name, &schema);
+
+        // The first validation finishes work that the build leaves out.
+        let properties: Value = (0..DEFINITION_PROPERTIES)
+            .map(|index| (format!("field{index}"), json!({"type": "integer"})))
+            .collect();
+        let schema = json!({
+            "$defs": {"Record": {"properties": properties}},
+            "allOf": [reference, reference]
+        });
+        let instance = json!({"field0": 1});
+        let name = format!("Definition of {DEFINITION_PROPERTIES} properties in two branches");
+        c.bench_function(&format!("build_and_is_valid/{name}"), |b| {
+            b.iter_with_large_drop(|| {
+                let validator = jsonschema::validator_for(&schema).expect("Valid schema");
+                black_box(validator.is_valid(&instance));
+                validator
+            });
+        });
+    }
+
+    const OBJECT_BRANCHES: usize = 128;
+    const CONTAINS_BRANCHES: usize = 64;
+    const UNEVALUATED_DEPTH: usize = 64;
+    const REFERENCES: usize = 256;
+    const DEFINITION_PROPERTIES: usize = 1024;
+
     criterion_group!(
         jsonschema,
         run_benchmarks,
@@ -242,7 +307,8 @@ mod bench {
         run_multi_document_benchmarks,
         run_small_schema_benchmarks,
         run_shared_registry_benchmarks,
-        run_small_instance_benchmarks
+        run_small_instance_benchmarks,
+        run_repeated_keyword_benchmarks
     );
 }
 
