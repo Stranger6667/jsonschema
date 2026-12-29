@@ -529,6 +529,13 @@ impl ValidationContext {
         self.was_cut_short
     }
 
+    /// Whether validation came back to a schema on an instance it was checking, which it then
+    /// assumes to be valid.
+    #[inline]
+    pub(crate) fn assumed_validity(&self) -> bool {
+        self.was_cut_short || self.assumed_mark != 0
+    }
+
     /// Returns `true` if this `(validators, instance)` pair is already being marked (cycle).
     #[inline]
     pub(crate) fn enter_marking(

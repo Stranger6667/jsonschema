@@ -473,6 +473,54 @@ def test_nested_unevaluated_in_a_value_that_contains_itself(backend, schema, bui
     assert backend.is_valid(schema, build()) is expected
 
 
+def dict_beside_a_number():
+    instance = {"a": 1}
+    instance["b"] = instance
+    return instance
+
+
+def dict_in_a_list_in_itself():
+    instance = {"a": 1}
+    instance["b"] = [instance]
+    return instance
+
+
+# Validation comes back to the value inside itself and assumes that it is valid there, which does not
+# make its members evaluated
+@pytest.mark.parametrize(
+    ("schema", "build"),
+    (
+        (
+            {
+                "$ref": "#/$defs/a",
+                "$defs": {
+                    "a": {"unevaluatedProperties": {"$ref": "#/$defs/b"}},
+                    "b": {
+                        "anyOf": [{"$ref": "#", "unevaluatedProperties": False}],
+                        "unevaluatedProperties": False,
+                    },
+                },
+            },
+            dict_beside_a_number,
+        ),
+        (
+            {
+                "$ref": "#/$defs/a",
+                "unevaluatedProperties": False,
+                "$defs": {
+                    "a": {"unevaluatedProperties": {"$ref": "#"}, "unevaluatedItems": {"$ref": "#/$defs/b"}},
+                    "b": {"$ref": "#", "unevaluatedProperties": False},
+                },
+            },
+            dict_in_a_list_in_itself,
+        ),
+    ),
+    ids=("branch", "reference"),
+)
+def test_unevaluated_properties_below_an_assumed_result(schema, build):
+    assert not is_valid(schema, build())
+
+
 # Validating each nested schema again to see what it evaluates never finishes
 @pytest.mark.parametrize(
     ("instance", "expected"),

@@ -20,7 +20,7 @@ use crate::{
 
 use super::{
     ref_,
-    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget},
+    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget, Subschema},
     CompilationResult,
 };
 
@@ -29,6 +29,8 @@ pub(crate) type PendingItemsValidators<F = SerdeJson> = Arc<OnceLock<ItemsValida
 
 /// A reference keyword and the validators of its target.
 type ItemsReference<F> = Checked<F, ReferenceTarget<ItemsValidators<F>>>;
+type ItemsSubschema<F> = Subschema<ItemsValidators<F>>;
+type CompiledItemsSubschemas<F> = Vec<(SchemaNode<F>, ItemsSubschema<F>)>;
 
 /// Items of one array already evaluated, by their position in it.
 struct EvaluatedIndexes {
@@ -79,9 +81,9 @@ pub(crate) struct ItemsValidators<F: Json = SerdeJson> {
     items_all: bool,
     prefix_items: Option<usize>,
     conditional: Option<Box<ConditionalValidators<F>>>,
-    all_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
-    any_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
-    one_of: Option<Vec<(SchemaNode<F>, ItemsValidators<F>)>>,
+    all_of: Option<CompiledItemsSubschemas<F>>,
+    any_of: Option<CompiledItemsSubschemas<F>>,
+    one_of: Option<CompiledItemsSubschemas<F>>,
     /// The cell references back into this schema point at, when this is a copy of it.
     referenced: Option<PendingItemsValidators<F>>,
 }
@@ -127,9 +129,9 @@ impl<F: Json> fmt::Debug for ItemsValidators<F> {
 struct ConditionalValidators<F: Json = SerdeJson> {
     condition: SchemaNode<F>,
     /// `None` for a boolean `if`, which evaluates nothing.
-    if_: Option<ItemsValidators<F>>,
-    then_: Option<Checked<F, ItemsValidators<F>>>,
-    else_: Option<Checked<F, ItemsValidators<F>>>,
+    if_: Option<ItemsSubschema<F>>,
+    then_: Option<Checked<F, ItemsSubschema<F>>>,
+    else_: Option<Checked<F, ItemsSubschema<F>>>,
 }
 
 impl<F: Json> Clone for ConditionalValidators<F> {
@@ -200,7 +202,8 @@ impl<F: Json> ItemsValidators<F> {
                 // A `$ref` target is reached along many paths, which would otherwise repeat its walk
                 // once per path
                 if indexes.marked.insert(std::ptr::from_ref(&*target) as usize) {
-                    target.mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
+                    let marking = reference.validators.marking(marking);
+                    target.mark_evaluated_indexes(instance, indexes, ctx, marking);
                 }
             }
         }
@@ -259,7 +262,7 @@ impl<F: Json> ItemsValidators<F> {
                         instance,
                         indexes,
                         ctx,
-                        Marking::Verdict,
+                        Marking::Validated,
                     );
                 }
             }
@@ -276,7 +279,7 @@ impl<F: Json> ItemsValidators<F> {
                         instance,
                         indexes,
                         ctx,
-                        Marking::Verdict,
+                        Marking::Validated,
                     );
                 }
             }
@@ -301,7 +304,7 @@ impl<F: Json> ItemsValidators<F> {
             }
             if match_count == 1 {
                 if let Some(validators) = matched_validators {
-                    validators.mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
+                    validators.mark_evaluated_indexes(instance, indexes, ctx, Marking::Validated);
                 }
             }
         }
@@ -315,6 +318,12 @@ impl<F: Json> ItemsValidators<F> {
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
+        if let Some(unevaluated) = &self.unevaluated {
+            if unevaluated::evaluates_every_member(unevaluated, marking, ctx) {
+                indexes.fill(true);
+                return;
+            }
+        }
         self.mark_evaluated_indexes_impl(instance, indexes, ctx, true, marking);
     }
 
@@ -342,7 +351,7 @@ impl<F: Json> ConditionalValidators<F> {
     ) {
         let branch = if self.condition.is_valid_while_marking(instance, ctx) {
             if let Some(if_) = &self.if_ {
-                if_.mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
+                if_.mark_evaluated_indexes(instance, indexes, ctx, Marking::Validated);
             }
             &self.then_
         } else {
@@ -352,7 +361,7 @@ impl<F: Json> ConditionalValidators<F> {
             if branch.counts(instance, ctx, marking) {
                 branch
                     .validators
-                    .mark_evaluated_indexes(instance, indexes, ctx, Marking::Verdict);
+                    .mark_evaluated_indexes(instance, indexes, ctx, marking.below());
             }
         }
     }
@@ -382,6 +391,21 @@ fn compile_items_validators<'a, F: Json>(
         .ok()
         .and_then(OnceLock::into_inner)
         .expect("pending node is initialized before it is returned"))
+}
+
+/// The validators of `schema`, which another one applies in place. Every schema around one with
+/// `unevaluatedItems` checks what it evaluates, so those share its validators.
+fn compile_subschema<'a, F: Json>(
+    ctx: &compiler::Context<'_, F>,
+    schema: &'a Map<String, Value>,
+) -> Result<ItemsSubschema<F>, ValidationError<'a>> {
+    let compile = || compile_items_validators(ctx, schema, false);
+    let validators = if unevaluated::keyword(ctx, schema, "unevaluatedItems").is_some() {
+        ctx.items_validators_for_subschema(schema, compile)?
+    } else {
+        Arc::new(OnceLock::from(compile()?))
+    };
+    Ok(Subschema::new(validators))
 }
 
 /// The validators of the `$ref` target `parent`, into the cell references to it share.
@@ -667,7 +691,7 @@ fn compile_branch<'a, F: Json>(
     parent: &'a Map<String, Value>,
     keyword: &'static str,
     root: bool,
-) -> Result<Option<Checked<F, ItemsValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<Checked<F, ItemsSubschema<F>>>, ValidationError<'a>> {
     let Some(value) = parent.get(keyword) else {
         return Ok(None);
     };
@@ -683,7 +707,7 @@ fn compile_branch<'a, F: Json>(
     };
     Ok(Some(Checked::new(
         check,
-        compile_items_validators(&inner_ctx, schema, false).map_err(ValidationError::to_owned)?,
+        compile_subschema(&inner_ctx, schema).map_err(ValidationError::to_owned)?,
     )))
 }
 
@@ -702,10 +726,7 @@ fn compile_conditional<'a, F: Json>(
     let condition = compiler::compile(&if_ctx, if_resource).map_err(ValidationError::to_owned)?;
     let if_ = if let Value::Object(if_parent) = subschema {
         let if_inner_ctx = if_ctx.in_subresource(if_resource)?;
-        Some(
-            compile_items_validators(&if_inner_ctx, if_parent, false)
-                .map_err(ValidationError::to_owned)?,
-        )
+        Some(compile_subschema(&if_inner_ctx, if_parent).map_err(ValidationError::to_owned)?)
     } else {
         None
     };
@@ -717,8 +738,6 @@ fn compile_conditional<'a, F: Json>(
         else_: compile_branch(ctx, parent, "else", root)?,
     })))
 }
-
-type CompiledItemsSubschemas<F> = Vec<(SchemaNode<F>, ItemsValidators<F>)>;
 
 fn compile_all_of<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
@@ -738,8 +757,7 @@ fn compile_all_of<'a, F: Json>(
                 let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
-                    compile_items_validators(&inner_ctx, parent, false)
-                        .map_err(ValidationError::to_owned)?,
+                    compile_subschema(&inner_ctx, parent).map_err(ValidationError::to_owned)?,
                 ));
             }
         }
@@ -768,8 +786,7 @@ fn compile_any_of<'a, F: Json>(
                 let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
-                    compile_items_validators(&inner_ctx, parent, false)
-                        .map_err(ValidationError::to_owned)?,
+                    compile_subschema(&inner_ctx, parent).map_err(ValidationError::to_owned)?,
                 ));
             }
         }
@@ -798,8 +815,7 @@ fn compile_one_of<'a, F: Json>(
                 let inner_ctx = subschema_ctx.in_subresource(resource)?;
                 result.push((
                     node,
-                    compile_items_validators(&inner_ctx, parent, false)
-                        .map_err(ValidationError::to_owned)?,
+                    compile_subschema(&inner_ctx, parent).map_err(ValidationError::to_owned)?,
                 ));
             }
         }
@@ -840,8 +856,13 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
                 return true;
             }
             let mut indexes = EvaluatedIndexes::new(array.len());
-            self.validators
-                .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Verdict);
+            self.validators.mark_evaluated_indexes_impl(
+                instance,
+                &mut indexes,
+                ctx,
+                true,
+                Marking::Verdict,
+            );
 
             for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
                 if !is_evaluated {
@@ -865,8 +886,13 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
     ) -> Result<(), ValidationError<'i>> {
         if let Some(array) = instance.as_array() {
             let mut indexes = EvaluatedIndexes::new(array.len());
-            self.validators
-                .mark_evaluated_indexes(instance, &mut indexes, ctx, Marking::Report);
+            self.validators.mark_evaluated_indexes_impl(
+                instance,
+                &mut indexes,
+                ctx,
+                true,
+                Marking::Report,
+            );
             let mut unevaluated = vec![];
 
             for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
@@ -1881,6 +1907,27 @@ mod tests {
         assert_eq!(validator.validate(&instance).is_ok(), expected);
         assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    // The `$ref` comes back to the schema around the keyword, which evaluates nothing of its own
+    #[test]
+    fn nested_beside_a_reference_to_the_root() {
+        let schema = json!({
+            "anyOf": [{"$ref": "#", "unevaluatedItems": false}],
+            "unevaluatedItems": false
+        });
+        let expected = [
+            (
+                "/anyOf",
+                "[1] is not valid under any of the schemas listed in the 'anyOf' keyword",
+            ),
+            (
+                "/unevaluatedItems",
+                "Unevaluated items are not allowed ('1' was unexpected)",
+            ),
+        ]
+        .map(|(path, message)| (String::new(), path.to_owned(), message.to_owned()));
+        assert_eq!(errors(&schema, &json!([1])), expected);
     }
 
     // The `if` comes back to `a` on the same array. Alone it rejects nothing, but `unevaluatedItems`

@@ -21,6 +21,65 @@ pub(crate) enum Marking {
     Verdict,
     /// Members as errors and `evaluate()` report them: a subschema counts only where it validates.
     Report,
+    /// Below a subschema that validates, so every one it applies in place validates too.
+    Validated,
+    /// Through a reference back to a schema that is marking, which may still fail.
+    Cycle,
+}
+
+impl Marking {
+    /// For a subschema that validates if its caller does: a reference target, a taken `then` or
+    /// `else`, or a `dependentSchemas` entry. A report checked it already.
+    pub(crate) fn below(self) -> Marking {
+        match self {
+            Marking::Report => Marking::Validated,
+            Marking::Verdict | Marking::Validated | Marking::Cycle => self,
+        }
+    }
+}
+
+/// Whether a schema with `unevaluated`, its own `unevaluatedProperties` or `unevaluatedItems`,
+/// evaluates every member of the instance `marking` applies it to: the keyword accepts whatever
+/// the others leave.
+///
+/// `false` where validating the schema may have come back to it on this instance, as it then
+/// accepts what it did not check.
+pub(crate) fn evaluates_every_member<F: Json>(
+    unevaluated: &SchemaNode<F>,
+    marking: Marking,
+    ctx: &ValidationContext,
+) -> bool {
+    let validates = match marking {
+        Marking::Validated => true,
+        // A subschema that fails fails the schema too, whatever it evaluates. Where the instance
+        // contains itself, it may be assumed to be valid instead.
+        Marking::Verdict => F::ACYCLIC,
+        Marking::Report | Marking::Cycle => false,
+    };
+    validates && !unevaluated.is_reached_from_cycle() && !ctx.assumed_validity()
+}
+
+/// The validators of a subschema applied in place, shared by the schemas around it.
+pub(crate) struct Subschema<V>(Arc<OnceLock<V>>);
+
+impl<V> Subschema<V> {
+    pub(crate) fn new(validators: Arc<OnceLock<V>>) -> Self {
+        Subschema(validators)
+    }
+}
+
+impl<V> Clone for Subschema<V> {
+    fn clone(&self) -> Self {
+        Subschema(Arc::clone(&self.0))
+    }
+}
+
+impl<V> Deref for Subschema<V> {
+    type Target = V;
+
+    fn deref(&self) -> &V {
+        expect_initialized(&self.0)
+    }
 }
 
 /// The validators a reference target compiles to.
@@ -94,6 +153,14 @@ impl<V> ReferenceTarget<V> {
         }
     }
 
+    /// How to mark what the target evaluates when `marking` applies to the reference.
+    pub(crate) fn marking(&self, marking: Marking) -> Marking {
+        match self {
+            ReferenceTarget::Owned(_) => marking.below(),
+            ReferenceTarget::Cycle(_) => Marking::Cycle,
+        }
+    }
+
     /// Whether other references reach the same validators.
     pub(crate) fn is_shared(&self) -> bool {
         match self {
@@ -158,7 +225,7 @@ impl<F: Json, V> Checked<F, V> {
         ctx: &mut ValidationContext,
         marking: Marking,
     ) -> bool {
-        marking == Marking::Verdict
+        marking != Marking::Report
             || self
                 .check
                 .as_ref()

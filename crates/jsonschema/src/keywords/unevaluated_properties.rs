@@ -24,7 +24,7 @@ use super::{
     pattern_properties::invalid_regex,
     properties::{checked_by_unevaluated, SmallPropertiesValidator},
     ref_,
-    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget},
+    unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget, Subschema},
     CompilationResult,
 };
 
@@ -33,6 +33,8 @@ pub(crate) type PendingPropertyValidators<F = SerdeJson> = Arc<OnceLock<Property
 
 /// A reference keyword and the validators of its target.
 type PropertyReference<F> = Checked<F, ReferenceTarget<PropertyValidators<F>>>;
+type PropertySubschema<F> = Subschema<PropertyValidators<F>>;
+type CompiledPropertySubschemas<F> = Vec<(SchemaNode<F>, PropertySubschema<F>)>;
 
 /// Evaluated properties for a schema whose set cannot depend on the instance.
 #[derive(Default)]
@@ -472,9 +474,9 @@ pub(crate) struct PropertyValidators<F: Json = SerdeJson> {
     additional: Option<SchemaNode<F>>,
     pattern_properties: Patterns,
     unevaluated: Option<SchemaNode<F>>,
-    all_of: Vec<(SchemaNode<F>, PropertyValidators<F>)>,
-    any_of: Vec<(SchemaNode<F>, PropertyValidators<F>)>,
-    one_of: Vec<(SchemaNode<F>, PropertyValidators<F>)>,
+    all_of: CompiledPropertySubschemas<F>,
+    any_of: CompiledPropertySubschemas<F>,
+    one_of: CompiledPropertySubschemas<F>,
     conditional: Option<Box<ConditionalValidators<F>>>,
     ref_: Option<PropertyReference<F>>,
     dynamic_ref: Option<PropertyReference<F>>,
@@ -526,9 +528,9 @@ impl<F: Json> fmt::Debug for PropertyValidators<F> {
 struct ConditionalValidators<F: Json = SerdeJson> {
     condition: SchemaNode<F>,
     /// `None` for a boolean `if`, which evaluates nothing.
-    if_: Option<PropertyValidators<F>>,
-    then_: Option<Checked<F, PropertyValidators<F>>>,
-    else_: Option<Checked<F, PropertyValidators<F>>>,
+    if_: Option<PropertySubschema<F>>,
+    then_: Option<Checked<F, PropertySubschema<F>>>,
+    else_: Option<Checked<F, PropertySubschema<F>>>,
 }
 
 impl<F: Json> Clone for ConditionalValidators<F> {
@@ -862,15 +864,18 @@ impl<F: Json> PropertyValidators<F> {
                     .marked
                     .insert(std::ptr::from_ref(&*target) as usize)
                 {
-                    target.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
+                    let marking = reference.validators.marking(marking);
+                    target.mark_evaluated_properties(instance, properties, ctx, marking);
                 }
             }
         }
 
         if let Some(obj) = instance.as_object() {
-            for (index, (property, _)) in obj.members().enumerate() {
-                if self.properties.contains(property.as_ref()) {
-                    properties.insert(index);
+            if !self.properties.is_empty() {
+                for (index, (property, _)) in obj.members().enumerate() {
+                    if self.properties.contains(property.as_ref()) {
+                        properties.insert(index);
+                    }
                 }
             }
 
@@ -913,7 +918,7 @@ impl<F: Json> PropertyValidators<F> {
                         instance,
                         properties,
                         ctx,
-                        Marking::Verdict,
+                        marking.below(),
                     );
                 }
             }
@@ -932,7 +937,7 @@ impl<F: Json> PropertyValidators<F> {
                 return;
             }
             if node.is_valid_while_marking(instance, ctx) {
-                validators.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
+                validators.mark_evaluated_properties(instance, properties, ctx, Marking::Validated);
             }
         }
 
@@ -955,7 +960,7 @@ impl<F: Json> PropertyValidators<F> {
         }
         if match_count == 1 {
             if let Some(validators) = matched_validators {
-                validators.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
+                validators.mark_evaluated_properties(instance, properties, ctx, Marking::Validated);
             }
         }
     }
@@ -968,6 +973,12 @@ impl<F: Json> PropertyValidators<F> {
         ctx: &mut ValidationContext,
         marking: Marking,
     ) {
+        if let Some(unevaluated) = &self.unevaluated {
+            if unevaluated::evaluates_every_member(unevaluated, marking, ctx) {
+                properties.insert_all(properties.members);
+                return;
+            }
+        }
         self.mark_evaluated_properties_impl(instance, properties, ctx, true, marking);
     }
 
@@ -995,7 +1006,7 @@ impl<F: Json> ConditionalValidators<F> {
     ) {
         let branch = if self.condition.is_valid_while_marking(instance, ctx) {
             if let Some(if_) = &self.if_ {
-                if_.mark_evaluated_properties(instance, properties, ctx, Marking::Verdict);
+                if_.mark_evaluated_properties(instance, properties, ctx, Marking::Validated);
             }
             &self.then_
         } else {
@@ -1007,7 +1018,7 @@ impl<F: Json> ConditionalValidators<F> {
                     instance,
                     properties,
                     ctx,
-                    Marking::Verdict,
+                    marking.below(),
                 );
             }
         }
@@ -1038,6 +1049,21 @@ fn compile_property_validators<'a, F: Json>(
         .ok()
         .and_then(OnceLock::into_inner)
         .expect("pending node is initialized before it is returned"))
+}
+
+/// The validators of `schema`, which another one applies in place. Every schema around one with
+/// `unevaluatedProperties` checks what it evaluates, so those share its validators.
+fn compile_subschema<'a, F: Json>(
+    ctx: &compiler::Context<'_, F>,
+    schema: &'a Map<String, Value>,
+) -> Result<PropertySubschema<F>, ValidationError<'a>> {
+    let compile = || compile_property_validators(ctx, schema, false);
+    let validators = if unevaluated::keyword(ctx, schema, "unevaluatedProperties").is_some() {
+        ctx.property_validators_for_subschema(schema, compile)?
+    } else {
+        Arc::new(OnceLock::from(compile()?))
+    };
+    Ok(Subschema::new(validators))
 }
 
 /// The validators of the `$ref` target `parent`, into the cell references to it share.
@@ -1182,8 +1208,6 @@ fn compile_unevaluated<'a, F: Json>(
     Ok(Some(node))
 }
 
-type CompiledPropertySubschemas<F> = Vec<(SchemaNode<F>, PropertyValidators<F>)>;
-
 fn compile_all_of<'a, F: Json>(
     ctx: &compiler::Context<'_, F>,
     parent: &'a Map<String, Value>,
@@ -1204,7 +1228,7 @@ fn compile_all_of<'a, F: Json>(
 
         if let Value::Object(obj) = subschema {
             let inner_ctx = subschema_ctx.in_subresource(resource)?;
-            let validators = compile_property_validators(&inner_ctx, obj, false)?;
+            let validators = compile_subschema(&inner_ctx, obj)?;
             result.push((node, validators));
         }
     }
@@ -1232,7 +1256,7 @@ fn compile_any_of<'a, F: Json>(
 
         if let Value::Object(obj) = subschema {
             let inner_ctx = subschema_ctx.in_subresource(resource)?;
-            let validators = compile_property_validators(&inner_ctx, obj, false)?;
+            let validators = compile_subschema(&inner_ctx, obj)?;
             result.push((node, validators));
         }
     }
@@ -1260,7 +1284,7 @@ fn compile_one_of<'a, F: Json>(
 
         if let Value::Object(obj) = subschema {
             let inner_ctx = subschema_ctx.in_subresource(resource)?;
-            let validators = compile_property_validators(&inner_ctx, obj, false)?;
+            let validators = compile_subschema(&inner_ctx, obj)?;
             result.push((node, validators));
         }
     }
@@ -1275,7 +1299,7 @@ fn compile_branch<'a, F: Json>(
     parent: &'a Map<String, Value>,
     keyword: &'static str,
     root: bool,
-) -> Result<Option<Checked<F, PropertyValidators<F>>>, ValidationError<'a>> {
+) -> Result<Option<Checked<F, PropertySubschema<F>>>, ValidationError<'a>> {
     let Some(value) = parent.get(keyword) else {
         return Ok(None);
     };
@@ -1291,7 +1315,7 @@ fn compile_branch<'a, F: Json>(
     };
     Ok(Some(Checked::new(
         check,
-        compile_property_validators(&inner_ctx, schema, false)?,
+        compile_subschema(&inner_ctx, schema)?,
     )))
 }
 
@@ -1310,11 +1334,7 @@ fn compile_conditional<'a, F: Json>(
     let condition = compiler::compile(&if_ctx, if_resource).map_err(ValidationError::to_owned)?;
     let if_ = if let Value::Object(if_schema) = if_value {
         let if_inner_ctx = if_ctx.in_subresource(if_resource)?;
-        Some(compile_property_validators(
-            &if_inner_ctx,
-            if_schema,
-            false,
-        )?)
+        Some(compile_subschema(&if_inner_ctx, if_schema)?)
     } else {
         None
     };
@@ -1441,7 +1461,7 @@ fn compile_recursive_ref<'a, F: Json>(
 
 type DependentEntry<F> = (
     Arc<<F as Json>::PreparedKey>,
-    Checked<F, PropertyValidators<F>>,
+    Checked<F, PropertySubschema<F>>,
 );
 
 fn compile_dependent<'a, F: Json>(
@@ -1465,7 +1485,7 @@ fn compile_dependent<'a, F: Json>(
             } else {
                 None
             };
-            let validators = compile_property_validators(&inner_ctx, obj, false)?;
+            let validators = compile_subschema(&inner_ctx, obj)?;
             result.push((
                 Arc::new(F::prepare_key(property)),
                 Checked::new(check, validators),
@@ -1683,10 +1703,11 @@ impl<F: Json> Validate<F> for UnevaluatedPropertiesValidator<F> {
                 return false;
             }
             let mut evaluated = Evaluated::new(object.len());
-            self.validators.mark_evaluated_properties(
+            self.validators.mark_evaluated_properties_impl(
                 instance,
                 &mut evaluated,
                 ctx,
+                true,
                 Marking::Verdict,
             );
 
@@ -2940,6 +2961,14 @@ mod tests {
         assert_eq!(validator.validate(&instance).is_ok(), expected);
         assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    // The `$ref` comes back to the schema around the keyword, which evaluates nothing of its own
+    #[test]
+    fn nested_beside_a_reference_to_the_root() {
+        let schema =
+            json!({"dependentSchemas": {"a": {"$ref": "#", "unevaluatedProperties": false}}});
+        tests_util::is_not_valid(&schema, &json!({"a": 1}));
     }
 
     // `b` comes back to the root on the same object, so what it accepts depends on where validation
