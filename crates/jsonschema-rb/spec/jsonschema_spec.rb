@@ -3298,6 +3298,34 @@ RSpec.describe "Native instance validation" do
       expect(backend.valid?(schema, instance)).to be false
     end
 
+    it "validates self-referential arrays through `$recursiveRef` with the #{backend_name} backend" do
+      schema = {
+        "$schema" => "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor" => true,
+        "anyOf" => [{ "items" => [{ "$recursiveRef" => "#" }] }],
+        "unevaluatedItems" => false
+      }
+      instance = []
+      instance << instance
+      expect(backend.valid?(schema, instance)).to be true
+      instance << 1
+      expect(backend.valid?(schema, instance)).to be false
+    end
+
+    it "validates self-referential hashes through `$recursiveRef` with the #{backend_name} backend" do
+      schema = {
+        "$schema" => "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor" => true,
+        "anyOf" => [{ "properties" => { "x" => { "$recursiveRef" => "#" } } }],
+        "unevaluatedProperties" => false
+      }
+      instance = {}
+      instance["x"] = instance
+      expect(backend.valid?(schema, instance)).to be true
+      instance["y"] = 1
+      expect(backend.valid?(schema, instance)).to be false
+    end
+
     it "reports errors for self-referential hashes without materializing them with the #{backend_name} backend" do
       schema = {
         "$defs" => {

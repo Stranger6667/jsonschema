@@ -20,6 +20,8 @@
     {"anyOf": [{"pattern": "^(?:((a|aa)(?=a?))+$|a+!$)"}, {"type": "string"}]},
     {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
     {"$defs": {"node": {"type": "array", "items": {"$ref": "#/$defs/node"}}}, "$ref": "#/$defs/node"},
+    {"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "anyOf": [{"items": [{"$recursiveRef": "#"}]}], "unevaluatedItems": false},
+    {"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "anyOf": [{"properties": {"x": {"$recursiveRef": "#"}}}], "unevaluatedProperties": false},
     {
       "$defs": {
         "node": {

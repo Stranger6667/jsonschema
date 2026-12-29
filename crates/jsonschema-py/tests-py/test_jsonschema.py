@@ -218,6 +218,53 @@ def test_recursive_list_through_one_of(backend):
     assert not backend.is_valid(schema, instance)
 
 
+def test_recursive_list_through_recursive_ref_with_unevaluated_items(backend):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor": True,
+        "anyOf": [{"items": [{"$recursiveRef": "#"}]}],
+        "unevaluatedItems": False,
+    }
+    instance = []
+    instance.append(instance)
+    assert backend.is_valid(schema, instance)
+    instance.append(1)
+    assert not backend.is_valid(schema, instance)
+
+
+def test_recursive_list_through_ref_from_an_item_with_recursive_anchor(backend):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$id": "https://example.com/root",
+        "items": {
+            "$id": "item",
+            "$recursiveAnchor": True,
+            "type": "array",
+            "anyOf": [{"$ref": "root"}, {"items": [{"$recursiveRef": "#"}]}],
+            "unevaluatedItems": False,
+        },
+    }
+    instance = []
+    instance.append(instance)
+    assert backend.is_valid(schema, instance)
+    instance.append(1)
+    assert not backend.is_valid(schema, instance)
+
+
+def test_recursive_dict_through_recursive_ref_with_unevaluated_properties(backend):
+    schema = {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$recursiveAnchor": True,
+        "anyOf": [{"properties": {"x": {"$recursiveRef": "#"}}}],
+        "unevaluatedProperties": False,
+    }
+    instance = {}
+    instance["x"] = instance
+    assert backend.is_valid(schema, instance)
+    instance["y"] = 1
+    assert not backend.is_valid(schema, instance)
+
+
 def self_containing_dict(**extra):
     instance = {"value": 1, **extra}
     instance["next"] = instance

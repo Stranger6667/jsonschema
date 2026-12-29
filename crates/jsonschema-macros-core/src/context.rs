@@ -12,7 +12,7 @@ use referencing::{
 };
 
 use crate::codegen::{
-    counting_nesting, emit::ValueEmitter, reads_level, CompiledExpr, EvaluatedBound,
+    counting_nesting, emit::ValueEmitter, reads_exact, reads_level, CompiledExpr, EvaluatedBound,
 };
 
 /// `Deref`/`DerefMut` to `CompileContext` for a scope guard holding `ctx: &mut CompileContext`.
@@ -736,6 +736,20 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             quote! { __nesting::with(|__level| { #body }) }
         } else {
             body
+        }
+    }
+
+    /// `body` of a closure stored as a `fn` pointer, which can't capture the nesting level.
+    pub(crate) fn fn_pointer_body(&self, body: &TokenStream) -> TokenStream {
+        if self.counts_nesting() && (reads_level(body) || reads_exact(body)) {
+            quote! {
+                __nesting::with(|__level| {
+                    let __exact = __level.is_exact();
+                    #body
+                })
+            }
+        } else {
+            body.clone()
         }
     }
 

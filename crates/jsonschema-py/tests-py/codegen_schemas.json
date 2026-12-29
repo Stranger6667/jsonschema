@@ -62,6 +62,9 @@
       },
       "$ref": "#/$defs/node"
     },
+    {"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "anyOf": [{"items": [{"$recursiveRef": "#"}]}], "unevaluatedItems": false},
+    {"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "anyOf": [{"properties": {"x": {"$recursiveRef": "#"}}}], "unevaluatedProperties": false},
+    {"$schema": "https://json-schema.org/draft/2019-09/schema", "$id": "https://example.com/root", "items": {"$id": "item", "$recursiveAnchor": true, "type": "array", "anyOf": [{"$ref": "root"}, {"items": [{"$recursiveRef": "#"}]}], "unevaluatedItems": false}},
     {"additionalProperties": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "object"},
     {"items": {"oneOf": [{"type": "string"}, {"$ref": "#"}]}, "type": "array"},
     {"$defs": {"node": {"type": "object", "additionalProperties": {"$ref": "#/$defs/node"}}}, "not": {"$ref": "#/$defs/node"}},
