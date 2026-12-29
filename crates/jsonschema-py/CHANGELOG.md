@@ -23,6 +23,10 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 
+#### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
+
+- For a schema that refers to itself under many properties.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added

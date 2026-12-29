@@ -23,6 +23,10 @@
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 
+#### `CanonicalSchema#covers` answering `:unknown` instead of `:no`
+
+- For a schema that refers to itself under many properties.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added
