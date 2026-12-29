@@ -4818,6 +4818,45 @@ fn test_recursive_ref_cross_resource_match_runtime(instance: serde_json::Value, 
     );
 }
 
+const RECURSIVE_ANCHOR_IN_BRANCH_BESIDE_UNEVALUATED_ITEMS: &str = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"allOf":[{"$id":"https://example.com/n","$recursiveAnchor":true,"anyOf":[{"type":"array"}]}],"unevaluatedItems":{"$recursiveRef":"#"}}"##;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$recursiveAnchor":true,"allOf":[{"$id":"https://example.com/n","$recursiveAnchor":true,"anyOf":[{"type":"array"}]}],"unevaluatedItems":{"$recursiveRef":"#"}}"##
+)]
+struct RecursiveAnchorInBranchBesideUnevaluatedItems;
+
+#[test_case(serde_json::json!({"x": 1}), false ; "not an array")]
+#[test_case(serde_json::json!([]), true ; "empty array")]
+#[test_case(serde_json::json!([[]]), true ; "array in array")]
+#[test_case(serde_json::json!([1]), false ; "integer in array")]
+#[test_case(serde_json::json!([[1]]), false ; "integer in nested array")]
+fn test_recursive_anchor_in_branch_beside_unevaluated_items(
+    instance: serde_json::Value,
+    expected: bool,
+) {
+    let schema = serde_json::from_str(RECURSIVE_ANCHOR_IN_BRANCH_BESIDE_UNEVALUATED_ITEMS)
+        .expect("valid JSON");
+    let runtime = jsonschema::validator_for(&schema).expect("valid schema");
+    assert_eq!(runtime.is_valid(&instance), expected);
+    assert_validate_parity(
+        RecursiveAnchorInBranchBesideUnevaluatedItems::is_valid(&instance),
+        RecursiveAnchorInBranchBesideUnevaluatedItems::validate(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_iter_errors_parity(
+        RecursiveAnchorInBranchBesideUnevaluatedItems::iter_errors(&instance),
+        &runtime,
+        &instance,
+    );
+    assert_eq!(
+        evaluation_outputs(&RecursiveAnchorInBranchBesideUnevaluatedItems::evaluate(
+            &instance
+        )),
+        evaluation_outputs(&runtime.evaluate(&instance)),
+    );
+}
+
 #[test_case(serde_json::json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "anyOf": [{"type": "string"}, {"type": 1}]}), false ; "nested_illegal_type_rejected")]
 #[test_case(serde_json::json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "anyOf": [{"type": "string"}, {"type": "integer"}]}), true ; "nested_legal_type_accepted")]
 fn test_generated_2019_09_metaschema(schema: serde_json::Value, expected: bool) {
