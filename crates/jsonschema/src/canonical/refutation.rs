@@ -124,6 +124,8 @@ struct PlaceWalk<'a> {
     anything: &'a Schema,
     path: Vec<Step<'a>>,
     opened: Vec<TargetPair<'a>>,
+    /// Comparisons left to the same pair of targets being compared further up.
+    left_to_opened: usize,
     /// The `oneOf`s the walk is in a branch of, outermost first.
     one_ofs: Vec<EnclosingOneOf<'a>>,
     places: Vec<DifferingPlace<'a>>,
@@ -144,6 +146,7 @@ pub(crate) fn refuting_value(
         anything: &anything,
         path: Vec::new(),
         opened: Vec::new(),
+        left_to_opened: 0,
         one_ofs: Vec::new(),
         places: Vec::new(),
     };
@@ -210,8 +213,9 @@ pub(crate) fn refuting_value(
 }
 
 impl<'a> PlaceWalk<'a> {
-    /// Record the places where the two differ, innermost first: a place whose parts account for
-    /// the whole difference is left out.
+    /// Record the places where the two differ, innermost first. A place is left out where its
+    /// parts account for the whole difference, or where it differs only in a pair of targets being
+    /// compared further up: what tells that pair apart is recorded there.
     fn compare(&mut self, covering: &'a Schema, covered: &'a Schema, depth: usize) {
         if covering == covered || self.places.len() == PLACES {
             return;
@@ -230,16 +234,19 @@ impl<'a> PlaceWalk<'a> {
             .map(|(covering, covered)| TargetPair { covering, covered });
         // The pair is already being compared further up.
         if pair.as_ref().is_some_and(|pair| self.opened.contains(pair)) {
+            self.left_to_opened += 1;
             return;
         }
         let opens = pair.is_some();
         self.opened.extend(pair);
         let recorded = self.places.len();
+        let left_to_opened = self.left_to_opened;
         let differs_here = self.compare_parts(covering.node, covered.node, depth);
         if opens {
             self.opened.pop();
         }
-        if (differs_here || self.places.len() == recorded) && self.places.len() < PLACES {
+        let nothing_below = self.places.len() == recorded && self.left_to_opened == left_to_opened;
+        if (differs_here || nothing_below) && self.places.len() < PLACES {
             self.places.push(DifferingPlace {
                 path: self.path.clone(),
                 covering: covering.node,

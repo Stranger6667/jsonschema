@@ -12940,6 +12940,30 @@ fn covers_decides_a_recursive_pair_alike_in_either_order(wider_first: bool) {
     assert_ne!(results.1, Containment::Yes);
 }
 
+#[test_case(&json!(["x", "y"]), &json!(["x"]), Containment::Yes; "the leaf of the receiver is wider")]
+#[test_case(&json!(["x"]), &json!(["x", "y"]), Containment::No; "the leaf of the receiver is narrower")]
+fn covers_decides_a_target_holding_itself_under_many_keys(
+    receiver_leaf: &Value,
+    argument_leaf: &Value,
+    expected: Containment,
+) {
+    let node = |leaf: &Value| {
+        let mut properties: Map<String, Value> = (0..16)
+            .map(|index| {
+                (
+                    format!("a{index:02}"),
+                    json!({"anyOf": [{"type": "string"}, {"$ref": "#/$defs/node"}]}),
+                )
+            })
+            .collect();
+        properties.insert("z".into(), json!({"type": "string", "enum": leaf}));
+        json!({"$ref": "#/$defs/node", "$defs": {"node": {"type": "object", "properties": properties}}})
+    };
+    let receiver = canonicalize(&node(receiver_leaf)).expect("canonicalizes");
+    let argument = canonicalize(&node(argument_leaf)).expect("canonicalizes");
+    assert_eq!(receiver.covers(&argument).expect("compares"), expected);
+}
+
 // Every target may hold any of the others, so the union of pointers compares every pair of targets
 // and each pair opens a nested proof of its own. Those stay within a thread's default stack.
 // Spawning a thread with a set stack size is unsupported on wasm targets.

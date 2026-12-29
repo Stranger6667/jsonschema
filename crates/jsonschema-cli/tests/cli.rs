@@ -3492,7 +3492,7 @@ fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) 
     "too many alternatives to combine"
 )]
 #[test_case(
-    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+(?:\\.\\d+)?)(ms|s|m)? {0,3000}$"})),
+    &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(m|s) {0,3000}$"})),
     &expression_tree_of_many_kinds(128, &["expr"], &json!({"type": "string", "pattern": "^(\\d+)(s|m) {0,3000}$"})),
     "compare_undecided_too_many_recursive_references";
     "too many recursive references"

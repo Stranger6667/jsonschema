@@ -32,6 +32,10 @@
 - **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
 - **CLI**: `--output` of `bundle`, `dereference` and `canonicalize` replacing a symbolic link, device or pipe with a regular file instead of writing to it.
 
+#### `CanonicalSchema::covers` answering `Unknown` instead of `No`
+
+- For a schema that refers to itself under many properties.
+
 ## [0.68.0] - 2026-12-27
 
 ### Added
