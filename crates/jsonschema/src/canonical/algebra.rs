@@ -3,6 +3,7 @@ use std::{
     cell::{Cell, OnceCell},
     collections::BTreeSet,
     ops::ControlFlow,
+    slice,
     sync::Arc,
 };
 
@@ -266,6 +267,15 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
                 None => opaque_intersection(left.clone(), right.clone(), ctx),
             }
         }
+        // Two value sets keep the values listed in both. The shorter list is the one walked, so a
+        // single `const` against a long `enum` leaves the list uncopied.
+        (
+            first @ (SchemaKind::Const(_) | SchemaKind::Enum(_)),
+            second @ (SchemaKind::Const(_) | SchemaKind::Enum(_)),
+        ) => canonicalize_value_set(shared_members(
+            listed_members(first),
+            listed_members(second),
+        )),
         // `Const`/`Enum` is a fixed set of allowed values. Keep only those values the other side also accepts.
         (values @ (SchemaKind::Const(_) | SchemaKind::Enum(_)), _) => {
             restrict_members(members_of(values), right, ctx)
@@ -3331,9 +3341,13 @@ fn distribute(
 }
 
 fn members_of(kind: &SchemaKind) -> Vec<CanonicalJson> {
+    listed_members(kind).to_vec()
+}
+
+fn listed_members(kind: &SchemaKind) -> &[CanonicalJson] {
     match kind {
-        SchemaKind::Const(value) => vec![value.clone()],
-        SchemaKind::Enum(values) => values.as_slice().to_vec(),
+        SchemaKind::Const(value) => slice::from_ref(value),
+        SchemaKind::Enum(values) => values.as_slice(),
         other @ (SchemaKind::MultiType(_)
         | SchemaKind::TypedGroup { .. }
         | SchemaKind::String(_)
@@ -3352,6 +3366,27 @@ fn members_of(kind: &SchemaKind) -> Vec<CanonicalJson> {
     }
 }
 
+/// The values of the sorted list `left` that the sorted list `right` also holds, in order and as
+/// `left` writes them.
+fn shared_members(left: &[CanonicalJson], right: &[CanonicalJson]) -> Vec<CanonicalJson> {
+    if left.len() <= right.len() {
+        return left
+            .iter()
+            .filter(|member| right.binary_search(member).is_ok())
+            .cloned()
+            .collect();
+    }
+    let mut shared = Vec::new();
+    let mut rest = left;
+    for value in right {
+        let start = rest.partition_point(|member| member < value);
+        let end = start + rest[start..].partition_point(|member| member <= value);
+        shared.extend_from_slice(&rest[start..end]);
+        rest = &rest[end..];
+    }
+    shared
+}
+
 /// Keep only the `members` that `other` also accepts, packed back into a canonical value set.
 fn restrict_members(
     members: Vec<CanonicalJson>,
@@ -3359,15 +3394,8 @@ fn restrict_members(
     ctx: &CanonicalizationContext,
 ) -> Schema {
     match other.kind() {
-        // `other` is itself a value set: keep the members present in both.
-        kind @ (SchemaKind::Const(_) | SchemaKind::Enum(_)) => {
-            let accepted = members_of(kind);
-            canonicalize_value_set(
-                members
-                    .into_iter()
-                    .filter(|member| accepted.binary_search(member).is_ok())
-                    .collect(),
-            )
+        SchemaKind::Const(_) | SchemaKind::Enum(_) => {
+            unreachable!("two value sets are intersected before either is restricted")
         }
         // `other` allows a set of JSON types: keep the members whose type is allowed.
         SchemaKind::MultiType(set) => parse::restrict_values_to_types(members, *set, ctx),
@@ -3413,7 +3441,7 @@ fn restrict_members(
         }
         // `other` is a typed group: keep the members that match its type AND sit in its value set.
         SchemaKind::TypedGroup { ty, body } => {
-            let accepted = members_of(body.kind());
+            let accepted = listed_members(body.kind());
             let kept: Vec<_> = members
                 .into_iter()
                 .filter(|member| {
