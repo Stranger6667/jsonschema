@@ -28,6 +28,7 @@
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
+- `Pyo3` and `Magnus` validators failing to compile for Draft 2019-09 schemas with `$recursiveAnchor` and `unevaluatedProperties` or `unevaluatedItems`.
 - **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
 - **CLI**: `--output` of `bundle`, `dereference` and `canonicalize` replacing a symbolic link, device or pipe with a regular file instead of writing to it.
 

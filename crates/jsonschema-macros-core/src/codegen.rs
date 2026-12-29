@@ -37,7 +37,7 @@ mod refs;
 mod regex;
 mod stack_emit;
 
-pub(crate) use expr::{counting_nesting, reads_level, CompiledExpr};
+pub(crate) use expr::{counting_nesting, reads_exact, reads_level, CompiledExpr};
 pub(crate) use helpers::DynamicAnchorBinding;
 pub(crate) use keywords::unevaluated::EvaluatedBound;
 

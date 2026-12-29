@@ -133,9 +133,18 @@ pub(crate) fn item_predicate(is_valid: &TokenStream) -> TokenStream {
 
 /// Whether `code` reads the nesting level.
 pub(crate) fn reads_level(code: &TokenStream) -> bool {
+    has_ident(code, "__level")
+}
+
+/// Whether `code` reads whether the run is an exact one.
+pub(crate) fn reads_exact(code: &TokenStream) -> bool {
+    has_ident(code, "__exact")
+}
+
+fn has_ident(code: &TokenStream, name: &str) -> bool {
     code.clone().into_iter().any(|token| match token {
-        TokenTree::Ident(ident) => ident == "__level",
-        TokenTree::Group(group) => reads_level(&group.stream()),
+        TokenTree::Ident(ident) => ident == name,
+        TokenTree::Group(group) => has_ident(&group.stream(), name),
         TokenTree::Punct(_) | TokenTree::Literal(_) => false,
     })
 }

@@ -77,6 +77,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     if uses_recursive_stack {
         let root_key_eval_ident =
             proc_macro2::Ident::new("__root_key_eval", proc_macro2::Span::call_site());
+        let root_key_eval = ctx.fn_pointer_body(&evaluated_expr);
         let recursive_push = push_recursive_key_eval(&root_key_eval_ident, true);
         let recursive_pop = pop_recursive_key_eval();
         let is_valid = quote! {
@@ -85,7 +86,7 @@ pub(crate) fn compile<E: ValueEmitter>(
                     #node,
                     #map,
                     &str
-                ) -> bool = |instance, obj, key_str| { #evaluated_expr };
+                ) -> bool = |instance, obj, key_str| { #root_key_eval };
                 #recursive_push
                 let __result = #entries.all(|(__key, __value)| {
                     let key_str = #key_as_str;
@@ -106,7 +107,7 @@ pub(crate) fn compile<E: ValueEmitter>(
                     #node,
                     #map,
                     &str
-                ) -> bool = |instance, obj, key_str| { #evaluated_expr };
+                ) -> bool = |instance, obj, key_str| { #root_key_eval };
                 #recursive_push
                 #(#report_cells)*
                 let mut __unexpected: Vec<String> = Vec::new();

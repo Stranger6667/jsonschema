@@ -97,6 +97,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     {
         let root_item_eval_ident =
             proc_macro2::Ident::new("__root_item_eval", proc_macro2::Span::call_site());
+        let root_item_eval = ctx.fn_pointer_body(&quote! { #(#guard_bindings)* #evaluated_expr });
         let recursive_push = push_recursive_item_eval(&root_item_eval_ident, true);
         let recursive_pop = pop_recursive_item_eval();
         let is_valid = quote! {
@@ -106,7 +107,7 @@ pub(crate) fn compile<E: ValueEmitter>(
                     #array,
                     usize,
                     #node
-                ) -> bool = |instance, arr, idx, item| { #(#guard_bindings)* #evaluated_expr };
+                ) -> bool = |instance, arr, idx, item| { #root_item_eval };
                 #recursive_push
                 let __result = #iter_expr.enumerate().all(|(idx, item)| {
                     if __root_item_eval(instance, arr, idx, item) {
@@ -127,7 +128,7 @@ pub(crate) fn compile<E: ValueEmitter>(
                     #array,
                     usize,
                     #node
-                ) -> bool = |instance, arr, idx, item| { #(#guard_bindings)* #evaluated_expr };
+                ) -> bool = |instance, arr, idx, item| { #root_item_eval };
                 #recursive_push
                 #(#reported_bindings)*
                 #(#report_cells)*
