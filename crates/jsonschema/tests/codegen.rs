@@ -12232,3 +12232,33 @@ fn test_nested_unevaluated(
     instance.clone_from(&rejected);
     assert!(!is_valid(&instance));
 }
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"unevaluatedItems":{"type":"integer"}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}"##
+)]
+struct UnevaluatedItemsNestedInItself;
+
+#[test_case(&serde_json::json!(1), 0 ; "accepted")]
+#[test_case(&serde_json::json!("x"), 1 ; "rejected")]
+fn test_unevaluated_items_nested_in_itself(value: &serde_json::Value, errors: usize) {
+    let instance = (0..30).fold(value.clone(), |inner, _| serde_json::json!([inner]));
+    let expected = errors == 0;
+    assert_eq!(
+        UnevaluatedItemsNestedInItself::is_valid(&instance),
+        expected
+    );
+    assert_eq!(
+        UnevaluatedItemsNestedInItself::validate(&instance).is_ok(),
+        expected
+    );
+    assert_eq!(
+        UnevaluatedItemsNestedInItself::iter_errors(&instance).count(),
+        errors
+    );
+    assert_eq!(
+        UnevaluatedItemsNestedInItself::evaluate(&instance)
+            .flag()
+            .valid,
+        expected
+    );
+}

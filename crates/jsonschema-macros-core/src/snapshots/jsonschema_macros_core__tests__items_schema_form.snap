@@ -10,11 +10,7 @@ match instance {
                     if let __Value::Array(arr) = instance {
                         let mut __unexpected: Vec<String> = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
-                            if !((idx < 1usize)
-                                || (|instance: &__Value| match instance {
-                                    __Value::Number(n) => __types::is_integer(n),
-                                    _ => false,
-                                })(item))
+                            if !(idx < 1usize)
                                 && !((|instance: &__Value| match instance {
                                     __Value::Number(n) => __types::is_integer(n),
                                     _ => false,

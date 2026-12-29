@@ -198,7 +198,8 @@ pub(crate) fn get_or_create_item_eval_fn<E: ValueEmitter>(
         let body = ctx.with_item_eval_scope(location, |ctx| {
             ctx.with_schema_env(schema, schema_base_uri, dialect, |ctx| {
                 let mut hoist = GuardHoist::inline();
-                let compiled = compile_index_evaluated_expr(ctx, schema_obj, &mut hoist, None);
+                let compiled =
+                    compile_index_evaluated_expr(ctx, schema_obj, true, &mut hoist, None);
                 let is_recursive_anchor = ctx.draft.supports_recursive_ref_keyword()
                     && schema_obj.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true);
                 let dynamic_bindings = if ctx.uses_dynamic_ref {

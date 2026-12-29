@@ -460,6 +460,7 @@ def list_in_its_own_item():
             dict_in_its_own_member,
             True,
         ),
+        ({"unevaluatedItems": {"not": {"$ref": "#"}}}, cyclic_list, True),
     ),
     ids=(
         "cycle_on_one_instance",
@@ -467,6 +468,7 @@ def list_in_its_own_item():
         "nested_conditions",
         "condition_on_every_item",
         "condition_on_every_property",
+        "negated_item",
     ),
 )
 def test_nested_unevaluated_in_a_value_that_contains_itself(backend, schema, build, expected):

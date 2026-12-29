@@ -777,7 +777,7 @@ fn recurse_eval<E: ValueEmitter>(
 ) -> TokenStream {
     in_resource_of(ctx, schema, kind, |ctx| match kind {
         EvalKind::Key => compile_key_evaluated_expr(ctx, schema, true, None),
-        EvalKind::Item => compile_index_evaluated_expr(ctx, schema, hoist, None),
+        EvalKind::Item => compile_index_evaluated_expr(ctx, schema, true, hoist, None),
     })
 }
 
@@ -1069,6 +1069,7 @@ pub(crate) fn compile_key_evaluated_expr<E: ValueEmitter>(
 pub(crate) fn compile_index_evaluated_expr<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     schema: &Map<String, Value>,
+    include_own_unevaluated: bool,
     hoist: &mut GuardHoist,
     mut report: Option<&mut ReportGuards>,
 ) -> TokenStream {
@@ -1129,7 +1130,7 @@ pub(crate) fn compile_index_evaluated_expr<E: ValueEmitter>(
 
     let evaluated_without_unevaluated = super::combine_or(parts);
 
-    if ctx.supports_unevaluated_items() {
+    if include_own_unevaluated && ctx.supports_unevaluated_items() {
         if let Some(unevaluated) = schema.get("unevaluatedItems") {
             if unevaluated.as_bool() == Some(true) {
                 return quote! { true };
