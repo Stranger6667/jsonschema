@@ -57,7 +57,8 @@ fn compile_branch_guard<E: ValueEmitter>(
     let Value::Object(obj) = subschema else {
         return compile_schema(ctx, subschema);
     };
-    if obj.len() <= 1 && !has_composable_applicators(ctx, obj) {
+    let nests_unevaluated = unevaluated_depth(ctx.draft, subschema) > 1;
+    if obj.len() <= 1 && !nests_unevaluated && !has_composable_applicators(ctx, obj) {
         return compile_schema(ctx, subschema);
     }
     let dialect = ctx.dialect_of(subschema);
@@ -89,7 +90,7 @@ fn compile_branch_guard<E: ValueEmitter>(
             &func_ident,
         );
         call = super::ref_::shared_cycle_guarded_is_valid(&mark, &call);
-    } else if ctx.endless_ref_targets.is_empty() && unevaluated_depth(subschema) > 1 {
+    } else if ctx.endless_ref_targets.is_empty() && nests_unevaluated {
         // The keyword applying the subschema validates it too, so each level would otherwise
         // validate those below it twice.
         ctx.kept_guard_calls += 1;
@@ -98,33 +99,16 @@ fn compile_branch_guard<E: ValueEmitter>(
     CompiledExpr::from_bool_expr(call, "", &err_instance)
 }
 
-/// How many schemas with `unevaluatedProperties` or `unevaluatedItems` nest on one instance in
-/// `schema`, references aside.
-fn unevaluated_depth(schema: &Value) -> usize {
-    let Value::Object(schema) = schema else {
-        return 0;
-    };
-    let nested = ["allOf", "anyOf", "oneOf"]
-        .into_iter()
-        .filter_map(|keyword| schema.get(keyword).and_then(Value::as_array))
-        .flatten()
-        .chain(
-            ["not", "if", "then", "else"]
-                .into_iter()
-                .filter_map(|keyword| schema.get(keyword)),
-        )
-        .chain(
-            schema
-                .get("dependentSchemas")
-                .and_then(Value::as_object)
-                .into_iter()
-                .flat_map(Map::values),
-        )
-        .map(unevaluated_depth)
+/// How many schemas with `unevaluatedProperties` or `unevaluatedItems` nest in `schema`, references
+/// aside.
+fn unevaluated_depth(draft: Draft, schema: &Value) -> usize {
+    let nested = draft
+        .subresources_of(schema)
+        .map(|subschema| unevaluated_depth(draft, subschema))
         .max()
         .unwrap_or(0);
     let own =
-        schema.contains_key("unevaluatedProperties") || schema.contains_key("unevaluatedItems");
+        schema.get("unevaluatedProperties").is_some() || schema.get("unevaluatedItems").is_some();
     nested + usize::from(own)
 }
 
