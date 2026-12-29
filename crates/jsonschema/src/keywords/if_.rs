@@ -20,6 +20,23 @@ struct Conditional<'a, F: Json> {
     otherwise: Option<(&'a SchemaNode<F>, &'a SchemaSite)>,
 }
 
+/// The unit of the `if` subschema when it accepts `instance`. The output leaves a rejecting one
+/// out, so it is not evaluated.
+fn evaluate_condition<F: Json>(
+    condition: &SchemaNode<F>,
+    instance: &F::Node<'_>,
+    location: &LazyLocation,
+    instance_location: InstancePosition,
+    tracker: Option<&RefTracker>,
+    ctx: &mut ValidationContext,
+) -> Option<ChildList> {
+    if !condition.is_valid(instance, ctx) {
+        return None;
+    }
+    let node = condition.evaluate_instance_at(instance, location, instance_location, tracker, ctx);
+    node.valid.then(|| ChildList::of(ctx.arena(), node))
+}
+
 /// `if` reports its own unit, holding its subschema only when it passes; the branch taken
 /// reports a unit of its own beside it. Returns whether that branch fails.
 fn evaluate_conditional<F: Json>(
@@ -32,18 +49,20 @@ fn evaluate_conditional<F: Json>(
     children: &mut ChildList,
 ) -> bool {
     let (condition, condition_site) = conditional.condition;
-    let node = condition.evaluate_instance_at(instance, location, instance_location, tracker, ctx);
-    let passed = node.valid;
-    let held = if passed {
-        ChildList::of(ctx.arena(), node)
-    } else {
-        ChildList::default()
-    };
+    let held = evaluate_condition(
+        condition,
+        instance,
+        location,
+        instance_location,
+        tracker,
+        ctx,
+    );
+    let passed = held.is_some();
     let unit = unit_over(
         condition_site,
         Vec::new(),
         None,
-        held,
+        held.unwrap_or_default(),
         instance_location,
         tracker,
         ctx,
@@ -458,16 +477,17 @@ impl<F: Json> Validate<F> for IfValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        let node =
-            self.schema
-                .evaluate_instance_at(instance, location, instance_location, tracker, ctx);
         EvaluationResult::Valid {
             annotations: None,
-            children: if node.valid {
-                ChildList::of(ctx.arena(), node)
-            } else {
-                ChildList::default()
-            },
+            children: evaluate_condition(
+                &self.schema,
+                instance,
+                location,
+                instance_location,
+                tracker,
+                ctx,
+            )
+            .unwrap_or_default(),
         }
     }
 }

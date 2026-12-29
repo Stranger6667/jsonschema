@@ -5,6 +5,7 @@
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.
+- `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - Building a validator up to 20% faster for small schemas such as `true` or `{"type": "string"}`, where most of the time is the fixed cost of a build.
 - Building a validator up to 2% faster for schemas with `enum`.
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
