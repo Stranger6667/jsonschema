@@ -734,10 +734,8 @@ fn extract_required2<'a, F: Json>(
         return None;
     }
     if let Some(Value::Array(items)) = parent.get("required") {
-        if items.len() == 2 {
-            if let (Some(Value::String(first)), Some(Value::String(second))) =
-                (items.first(), items.get(1))
-            {
+        if let [Value::String(first), Value::String(second)] = items.as_slice() {
+            if first != second {
                 return Some((first, second));
             }
         }

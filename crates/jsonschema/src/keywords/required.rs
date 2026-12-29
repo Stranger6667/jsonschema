@@ -1,5 +1,6 @@
 use super::all_of::ObjectPart;
 use crate::{evaluation::InstancePosition, LazyInstance};
+use ahash::AHashSet;
 use std::borrow::Cow;
 
 use crate::{
@@ -9,6 +10,7 @@ use crate::{
     paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, Location, RefTracker},
     properties::{KeyHead, NameBuckets, PropertyName, HASHMAP_THRESHOLD},
     types::JsonType,
+    unique,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
@@ -209,7 +211,6 @@ impl RequiredValidator {
         let ordered = if F::SORTED_MEMBERS && required.len() > MAX_SCANNED_REQUIRED {
             let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
             names.sort_unstable();
-            names.dedup();
             names.into_iter().map(PropertyName::new).collect()
         } else {
             Box::default()
@@ -219,7 +220,6 @@ impl RequiredValidator {
             .then(|| {
                 let mut names: Vec<&str> = required.iter().map(|(name, _)| name.as_str()).collect();
                 names.sort_unstable();
-                names.dedup();
                 NameBuckets::new(
                     names
                         .into_iter()
@@ -845,6 +845,7 @@ pub(crate) fn compile<'a, F: Json>(
             .and_then(Value::as_object)
             .is_some_and(|m| m.len() < HASHMAP_THRESHOLD);
         if items.len() == 2
+            && items[0] != items[1]
             && has_properties
             && !ctx.is_keyword_overridden("properties")
             && properties_below_threshold
@@ -867,6 +868,18 @@ pub(crate) fn compile_with_path<F: Json>(
 ) -> Option<CompilationResult<'_, F>> {
     // IMPORTANT: If this function will ever return `None`, adjust `dependencies.rs` accordingly
     match schema {
+        // The validators below count names, so each is there once. Of the items that are not
+        // strings, the first stays to be reported.
+        Value::Array(items) if !unique::is_unique(items) => {
+            let mut seen = AHashSet::with_capacity(items.len());
+            let distinct = items
+                .iter()
+                .filter(|item| seen.insert(item.as_str()))
+                .cloned()
+                .collect();
+            compile_with_path(&Value::Array(distinct), location)
+                .map(|validator| validator.map_err(ValidationError::to_owned))
+        }
         Value::Array(items) => match items.len() {
             1 => {
                 let item = &items[0];
@@ -1118,8 +1131,63 @@ mod tests {
     #[test_case(&json!({"required": ["a", 1, "c"]}), "1 is not of type \"string\""; "three second")]
     #[test_case(&json!({"required": [1, "b", "c"]}), "1 is not of type \"string\""; "three first")]
     #[test_case(&json!({"required": ["a", "b", "c", 1]}), "1 is not of type \"string\""; "many")]
+    #[test_case(&json!({"required": ["a", 1, "a", 1]}), "1 is not of type \"string\""; "repeated")]
     fn malformed(schema: &Value, message: &str) {
         tests_util::assert_compile_error(schema, message, "/required");
+    }
+
+    // Only the root schema is checked against the meta-schema, which rejects repeated names.
+    // The list cycles through the names until it is `listed` long.
+    fn repeating(distinct: usize, listed: usize, siblings: &Value) -> (Vec<String>, Value) {
+        let names: Vec<String> = (0..distinct).map(|index| format!("n{index:02}")).collect();
+        let mut target = siblings.clone();
+        target["required"] = names.iter().cycle().take(listed).cloned().collect();
+        let schema = json!({"$ref": "#/x/target", "x": {"target": target}});
+        (names, schema)
+    }
+
+    #[test_case(1, 2, &json!({}); "two listed")]
+    #[test_case(2, 3, &json!({}); "three listed")]
+    #[test_case(11, 12, &json!({}); "twelve listed")]
+    #[test_case(15, 16, &json!({}); "sixteen listed")]
+    #[test_case(16, 17, &json!({}); "seventeen listed")]
+    #[test_case(17, 20, &json!({}); "twenty listed")]
+    #[test_case(1, 2, &json!({"properties": {"n00": {}}}); "two listed beside properties")]
+    #[test_case(2, 3, &json!({"properties": {"n00": {}}}); "three listed beside properties")]
+    #[test_case(2, 3, &json!({"properties": {"n00": {}, "n01": {}}, "additionalProperties": false}); "every declared name of a closed object")]
+    #[test_case(2, 3, &json!({"properties": {"n00": {}, "n01": {}, "n02": {}}, "additionalProperties": false}); "as many listed as a closed object declares")]
+    fn repeated_names_present(distinct: usize, listed: usize, siblings: &Value) {
+        let (names, schema) = repeating(distinct, listed, siblings);
+        let instance: Map<String, Value> = names.into_iter().map(|name| (name, json!(1))).collect();
+        assert_eq!(
+            outcome(&schema, &Value::Object(instance)),
+            (true, None, vec![], vec![])
+        );
+    }
+
+    // Each missing name is reported once, in the order of the list
+    #[test_case(1, 2, &json!({}); "two listed")]
+    #[test_case(2, 3, &json!({}); "three listed")]
+    #[test_case(15, 16, &json!({}); "sixteen listed")]
+    #[test_case(17, 20, &json!({}); "twenty listed")]
+    #[test_case(1, 2, &json!({"properties": {"n00": {}}}); "two listed beside properties")]
+    #[test_case(2, 3, &json!({"properties": {"n00": {}}}); "three listed beside properties")]
+    #[test_case(1, 2, &json!({"properties": {"n00": {}}, "additionalProperties": false}); "two listed in a closed object")]
+    #[test_case(2, 3, &json!({"properties": {"n00": {}, "n01": {}, "n02": {}}, "additionalProperties": false}); "as many listed as a closed object declares")]
+    fn repeated_names_missing(distinct: usize, listed: usize, siblings: &Value) {
+        let (names, schema) = repeating(distinct, listed, siblings);
+        let messages: Vec<String> = names
+            .iter()
+            .map(|name| format!("\"{name}\" is a required property"))
+            .collect();
+        let errors: Vec<(String, String)> = messages
+            .iter()
+            .map(|message| ("/x/target/required".to_owned(), message.clone()))
+            .collect();
+        assert_eq!(
+            outcome(&schema, &json!({})),
+            (false, messages.first().cloned(), errors.clone(), errors)
+        );
     }
 
     // Required names and instance keys that agree on length and on long prefixes

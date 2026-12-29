@@ -582,4 +582,20 @@ mod tests {
             "/dependencies",
         );
     }
+
+    #[test_case(&json!({"a": 1, "b": 2, "c": 3}), &[]; "present")]
+    #[test_case(&json!({"a": 1}), &["\"b\" is a required property", "\"c\" is a required property"]; "missing")]
+    fn dependencies_with_a_repeated_name(instance: &Value, expected: &[&str]) {
+        let validator = crate::validator_for(&json!({
+            "$ref": "#/x/target",
+            "x": {"target": {"dependencies": {"a": ["b", "c", "b"]}}}
+        }))
+        .expect("schema compiles");
+        let errors: Vec<String> = validator
+            .iter_errors(instance)
+            .map(|error| error.to_string())
+            .collect();
+        assert_eq!(errors, expected);
+        assert_eq!(validator.is_valid(instance), expected.is_empty());
+    }
 }

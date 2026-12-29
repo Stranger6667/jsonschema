@@ -3188,8 +3188,9 @@ impl<'v> Keywords<'v> {
             || !pattern_properties.is_empty()
             || additional_schema.is_some()
         {
-            // Every draft marks `required` as unique, so the meta-validated list only needs ordering.
+            // A `$ref` target outside the meta-schema's reach can repeat a name.
             required.sort();
+            required.dedup();
             parts.push((
                 PartKind::Object,
                 object_keywords_schema(

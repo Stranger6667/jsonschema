@@ -33,7 +33,9 @@ pub(crate) fn compile<E: ValueEmitter>(
                     let Some(prop_name) = required_prop.as_str() else {
                         return invalid_schema_type_expression(required_prop, &["string"]);
                     };
-                    props.push(prop_name);
+                    if !props.contains(&prop_name) {
+                        props.push(prop_name);
+                    }
                 }
                 if props.is_empty() {
                     CompiledExpr::always_true()

@@ -285,5 +285,26 @@
       {"data": {"a": 1, "b": 2}, "valid": true},
       {"data": {"a": 1}, "valid": false}
     ]
+  },
+  {
+    "description": "ir: a name listed twice behind a reference is required once",
+    "schema": {
+      "$ref": "#/x/target",
+      "x": {"target": {"type": "object", "required": ["b", "a", "b"]}}
+    },
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$defs": {
+        "urn:jsonschema:canonical:json-schema%3A%2F%2F%2F%23%2Fx%2Ftarget": {
+          "type": "object",
+          "required": ["a", "b"]
+        }
+      },
+      "$ref": "#/$defs/urn:jsonschema:canonical:json-schema%253A%252F%252F%252F%2523%252Fx%252Ftarget"
+    },
+    "tests": [
+      {"data": {"a": 1, "b": 2}, "valid": true},
+      {"data": {"a": 1}, "valid": false}
+    ]
   }
 ]
