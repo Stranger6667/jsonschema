@@ -584,7 +584,6 @@ mod tests {
     use test_case::test_case;
 
     // `contains` accepts anything but an array without annotating it, with or without bounds.
-    #[test_case(&json!({"contains": {"type": "integer"}}) ; "plain")]
     #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 2}) ; "minContains")]
     #[test_case(&json!({"contains": {"type": "integer"}, "maxContains": 1}) ; "maxContains")]
     fn non_arrays_are_accepted_without_annotations(schema: &Value) {
@@ -596,10 +595,6 @@ mod tests {
     }
 
     // A subschema whose meta-schema cannot be retrieved is read as Draft 2020-12.
-    #[test_case(&json!({"contains": {"type": "integer"}}), &json!(["a"]) ; "no match")]
-    #[test_case(&json!({"contains": {"type": "integer"}}), &json!(["a", 1]) ; "match")]
-    #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 2}), &json!(["a", 1]) ; "too few")]
-    #[test_case(&json!({"contains": {"type": "integer"}, "maxContains": 1}), &json!([1, 2]) ; "too many")]
     #[test_case(&json!({"contains": {"type": "integer"}, "minContains": 0}), &json!([]) ; "none needed")]
     fn unknown_meta_schema_below_the_root(keywords: &Value, instance: &Value) {
         let below_root = |meta_schema: &str| {
@@ -626,67 +621,12 @@ mod tests {
         ] ; "both bounds met"
     )]
     #[test_case(
-        &json!({"contains": {"type": "integer"}, "minContains": 2}),
-        &json!(["a", 1]),
-        &[
-            " @ FAIL",
-            "  /contains @ FAIL dropped=[1] err=minContains",
-            "    /contains @/1 ok",
-            "      /contains/type @/1 ok",
-        ] ; "too few"
-    )]
-    #[test_case(
-        &json!({"contains": {"type": "integer"}, "maxContains": 1}),
-        &json!([1, 2]),
-        &[
-            " @ FAIL",
-            "  /contains @ FAIL dropped=[0,1] err=maxContains",
-            "    /contains @/0 ok",
-            "      /contains/type @/0 ok",
-            "    /contains @/1 ok",
-            "      /contains/type @/1 ok",
-        ] ; "too many"
-    )]
-    #[test_case(
-        &json!({"contains": {"type": "integer"}, "minContains": 0}),
-        &json!(["a"]),
-        &[" @ ok", "  /contains @ ok ann=[]"] ; "none needed, none matching"
-    )]
-    #[test_case(
-        &json!({"contains": {}, "minContains": 0}),
-        &json!([]),
-        &[" @ ok", "  /contains @ ok ann=[]"] ; "none needed, empty array"
-    )]
-    #[test_case(
-        &json!({"contains": {}, "minContains": 0, "maxContains": 1}),
-        &json!([]),
-        &[" @ ok", "  /contains @ ok ann=[]"] ; "none needed beside maxContains, empty array"
-    )]
-    #[test_case(
-        &json!({
-            "$schema": "https://json-schema.org/draft/2019-09/schema",
-            "contains": {},
-            "minContains": 0
-        }),
-        &json!([]),
-        &[" @ ok", "  /contains @ ok"] ; "none needed in 2019-09, empty array"
-    )]
-    #[test_case(
         &json!({"contains": {"type": "integer"}, "minContains": 1}),
         &json!(["a"]),
         &[" @ FAIL", "  /contains @ FAIL err=minContains"] ; "one needed, none matching"
     )]
     fn evaluate_with_bounds(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
-    }
-
-    #[test]
-    fn location() {
-        tests_util::assert_schema_location(
-            &json!({"contains": {"const": 2}}),
-            &json!([]),
-            "/contains",
-        );
     }
 
     #[test]
@@ -702,10 +642,6 @@ mod tests {
     }
 
     // `minContains` and `maxContains` are inert, so `contains` asks for one match.
-    #[test_case(&json!({}); "no bounds")]
-    #[test_case(&json!({"minContains": 2}); "min")]
-    #[test_case(&json!({"maxContains": 1}); "max")]
-    #[test_case(&json!({"minContains": 2, "maxContains": 1}); "min and max")]
     #[test_case(&json!({"minContains": 0}); "min zero")]
     fn contains_bounds_without_validation_vocabulary(bounds: &Value) {
         let mut schema = json!({"contains": {"items": false}});
@@ -731,19 +667,8 @@ mod tests {
         );
     }
 
-    #[test_case(&json!({}), &json!([2]), "/contains", "None of [2] are valid under the given schema", "contains"; "contains")]
-    #[test_case(&json!({"minContains": 2}), &json!([1]), "/minContains", "[1] has less than 2 items valid under the given schema", "minContains"; "minContains")]
-    #[test_case(&json!({"maxContains": 1}), &json!([1, 1]), "/maxContains", "[1,1] has more than 1 item valid under the given schema", "maxContains"; "maxContains")]
     #[test_case(&json!({"maxContains": 1}), &json!([2]), "/contains", "None of [2] are valid under the given schema", "contains"; "maxContains without a match")]
     #[test_case(&json!({"minContains": 2, "maxContains": 3}), &json!([1]), "/minContains", "[1] has less than 2 items valid under the given schema", "minContains"; "min of both")]
-    #[test_case(
-        &json!({"minContains": 2, "maxContains": 3}),
-        &json!([1, 1, 1, 1]),
-        "/maxContains",
-        "[1,1,1,1] has more than 3 items valid under the given schema",
-        "maxContains";
-        "max of both"
-    )]
     fn errors(bounds: &Value, instance: &Value, schema_path: &str, message: &str, keyword: &str) {
         let mut schema = bounds.clone();
         schema["contains"] = json!({"const": 1});

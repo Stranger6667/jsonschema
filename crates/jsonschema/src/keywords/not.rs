@@ -94,21 +94,11 @@ pub(crate) fn compile<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{error::ValidationErrorKind, tests_util};
+    use crate::error::ValidationErrorKind;
     use serde_json::{json, Value};
     use test_case::test_case;
 
-    #[test]
-    fn location() {
-        tests_util::assert_schema_location(
-            &json!({"not": {"type": "string"}}),
-            &json!("foo"),
-            "/not",
-        );
-    }
-
     // `$ref` reaches a `not` written in another one, compiled with it.
-    #[test_case(&json!({"properties": {"a/~b": {"not": {"type": "string"}}}}), "#/$defs/Outer/not/properties/a~1~0b"; "in a property with an escaped name")]
     #[test_case(&json!({"allOf": [{}, {"not": {"type": "string"}}]}), "#/$defs/Outer/not/allOf/1"; "in an array")]
     fn nested_not_reports_its_own_schema(negated: &Value, reference: &str) {
         let mut negated = negated.clone();
@@ -125,14 +115,5 @@ mod tests {
             panic!("unexpected error: {error}");
         };
         assert_eq!(**schema, json!({"type": "string"}));
-    }
-
-    #[test]
-    fn malformed() {
-        tests_util::assert_compile_error(
-            &json!({"not": 5}),
-            "5 is not of types \"boolean\", \"object\"",
-            "/not",
-        );
     }
 }

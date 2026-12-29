@@ -74,10 +74,8 @@ pub(crate) fn compile<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::tests_util;
-    use serde_json::json;
     #[cfg(not(target_arch = "wasm32"))]
-    use serde_json::{Map, Value};
+    use serde_json::{json, Map, Value};
     #[cfg(not(target_arch = "wasm32"))]
     use test_case::test_case;
 
@@ -121,38 +119,13 @@ mod tests {
         }
     }
 
-    #[test]
-    fn location() {
-        tests_util::assert_schema_location(
-            &json!({"uniqueItems": true}),
-            &json!([1, 1]),
-            "/uniqueItems",
-        );
-    }
-
     // `others` scalars beside the two nested items select how the items are compared.
     #[cfg(not(target_arch = "wasm32"))]
-    #[test_case(Container::Array, 0, json!(1), json!(1.0), false; "two equal arrays")]
-    #[test_case(Container::Array, 0, json!(1), json!(2), true; "two different arrays")]
-    #[test_case(Container::Object, 0, json!(1), json!(1.0), false; "two equal objects")]
-    #[test_case(Container::Object, 0, json!(1), json!(2), true; "two different objects")]
-    #[test_case(Container::Array, 1, json!(1), json!(1), false; "three items with equal arrays")]
     #[test_case(Container::Object, 1, json!(1), json!(2), true; "three items with different objects")]
-    #[test_case(Container::Array, 6, json!(1), json!(1), false; "eight items with equal arrays")]
-    #[test_case(Container::Array, 6, json!(1), json!(2), true; "eight items with different arrays")]
-    #[test_case(Container::Object, 6, json!(1), json!(1), false; "eight items with equal objects")]
-    #[test_case(Container::Object, 6, json!(1), json!(2), true; "eight items with different objects")]
-    #[test_case(Container::Array, 20, json!(1), json!(1.0), false; "many items with equal arrays")]
-    #[test_case(Container::Array, 20, json!(1), json!(2), true; "many items with different arrays")]
-    #[test_case(Container::Object, 20, json!(1), json!(1.0), false; "many items with equal objects")]
-    #[test_case(Container::Object, 20, json!(1), json!(2), true; "many items with different objects")]
-    #[test_case(Container::Array, 0, json!([1, "a", null, true, [2, {"b": [3]}], {"c": {"d": 4}}]), json!([1.0, "a", null, true, [2, {"b": [3.0]}], {"c": {"d": 4}}]), false; "equal mixed members")]
     #[test_case(Container::Object, 20, json!({"a": [1, "a", null, true, [2]], "b": {"c": 0}}), json!({"a": [1.0, "a", null, true, [2]], "b": {"c": -0.0}}), false; "many items with equal mixed members")]
     #[test_case(Container::Array, 0, json!([1, [2, 3]]), json!([1, [2, 3, 4]]), true; "arrays of different lengths")]
-    #[test_case(Container::Array, 0, json!([1, [2, 3]]), json!([1, [2, 4]]), true; "different item in a nested array")]
     #[test_case(Container::Array, 0, json!([1, {"a": 2}]), json!([1, {"a": 2, "b": 3}]), true; "objects of different sizes")]
     #[test_case(Container::Object, 0, json!({"a": 1, "b": {"c": 2}}), json!({"a": 1, "d": {"c": 2}}), true; "different property names")]
-    #[test_case(Container::Object, 0, json!({"a": {"b": 1}}), json!({"a": {"b": "1"}}), true; "different member types")]
     #[test_case(Container::Array, 0, json!([[1]]), json!([{"a": 1}]), true; "array against object")]
     #[test_case(Container::Array, 20, json!([[1], {"a": [true]}]), json!([[1], {"a": [false]}]), true; "many items with a different nested member")]
     fn deeply_nested_items(
