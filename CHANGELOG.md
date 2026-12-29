@@ -33,11 +33,30 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
+- `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
+- `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - `Pyo3` and `Magnus` validators failing to compile for Draft 2019-09 schemas with `$recursiveAnchor` and `unevaluatedProperties` or `unevaluatedItems`.
 - **CLI**: `jsonschema-cli validate` stopping at the first instance that cannot be read or parsed, leaving the instances after it unchecked.
 - **CLI**: `--output` of `bundle`, `dereference` and `canonicalize` replacing a symbolic link, device or pipe with a regular file instead of writing to it.
+
+#### `canonicalize` keeping a document `Raw`
+
+- For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
+- For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
+
+#### `PreparedDocument::unsatisfiable`
+
+- Leaving out subschemas that accept no value because a recursive definition requires itself.
+- Leaving out a `$ref` beside a `$dynamicRef` or `$recursiveRef` when no value satisfies both.
+- Leaving out a `not` directly under another `not`.
+- Leaving out subschemas of a schema that has no canonical form and changes nothing where it is.
+- Listing `contentSchema` beside a `$ref`, `unevaluatedProperties` or `unevaluatedItems`, and `additionalItems` there without an array in `items`.
+- Naming keywords and subschemas in the reasons that accept every value, such as `uniqueItems: false`.
+- Naming keywords in the reasons, and in those of `PreparedDocument::unsatisfiable_branches`, for a type that another keyword rules out, such as `maxItems` beside `type: object`.
+- Naming keywords in the reasons because of an `unevaluatedProperties` or `unevaluatedItems` that the draft ignores.
+- Leaving `type` out of the reasons for number keywords beside `type: integer`.
 
 #### `CanonicalSchema::covers` answering `Unknown` instead of `No`
 

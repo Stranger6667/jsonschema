@@ -5,8 +5,8 @@ use ahash::{AHashMap, AHashSet};
 use serde_json::{Map, Value};
 
 use super::{
-    address, algebra, drill, kept_parts_for, union_branches, CanonicalizationContext, Kept,
-    NodeReading, Operand, PartKind, RecordedCause, RecordedReason, Schema, SchemaKind,
+    address, algebra, applying, drill, kept_parts_for, union_branches, CanonicalizationContext,
+    Kept, NodeReading, Operand, PartKind, RecordedCause, RecordedReason, Schema, SchemaKind,
 };
 use crate::canonical::{context::Allowance, ref_merge::MergedDocument};
 
@@ -56,6 +56,30 @@ fn branches_of<'p>(cause: &RecordedCause, unions: &Unions<'p>) -> &'p [Value] {
 struct Explained {
     reason: RecordedReason,
     around: usize,
+}
+
+impl Explained {
+    /// No value satisfies all of `outside` and `inside` together, which leaves out those that do not
+    /// apply to what the others leave.
+    fn conflict(
+        outside: &[RecordedCause],
+        inside: Vec<RecordedCause>,
+        ctx: &CanonicalizationContext,
+    ) -> Self {
+        let mut causes = outside.to_vec();
+        causes.extend(inside);
+        let applies = applying(&causes, ctx);
+        let around = applies[..outside.len()]
+            .iter()
+            .filter(|applies| **applies)
+            .count();
+        let mut applies = applies.into_iter();
+        causes.retain(|_| applies.next().expect("one answer per cause"));
+        Explained {
+            reason: RecordedReason::Conflict(causes),
+            around,
+        }
+    }
 }
 
 impl<'p> Explainer<'p> {
@@ -183,26 +207,20 @@ impl<'p> Explainer<'p> {
                 cause: other.clone(),
                 parts: kept_parts_for(other, &other.schema, &self.kept),
             };
-            let causes = match drill(&outside, &inside, self.ctx) {
-                Some(pair) => pair.into(),
-                None => std::iter::once(other.clone())
-                    .chain(parts_of(&inside))
-                    .collect(),
-            };
-            return Some(Explained {
-                reason: RecordedReason::Conflict(causes),
-                around: 1,
+            return Some(match drill(&outside, &inside, self.ctx) {
+                Some(pair) => Explained {
+                    reason: RecordedReason::Conflict(pair.into()),
+                    around: 1,
+                },
+                None => {
+                    Explained::conflict(std::slice::from_ref(other), parts_of(&inside), self.ctx)
+                }
             });
         }
         if !self.shares_nothing(together?, &accepted) {
             return None;
         }
-        Some(Explained {
-            reason: RecordedReason::Conflict(
-                others.iter().cloned().chain(parts_of(&inside)).collect(),
-            ),
-            around: others.len(),
-        })
+        Some(Explained::conflict(others, parts_of(&inside), self.ctx))
     }
 
     /// What all of `others` accept together. `None` for a single one, which is compared on its own,

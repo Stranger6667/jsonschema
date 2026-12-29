@@ -83,7 +83,8 @@ fn run_case(case: CanonicalCase) {
                 case.description
             );
             for (branch, reason) in &branches {
-                // Naming the branch itself says it accepts nothing anywhere, which it is reported for.
+                // Naming the branch itself says it accepts nothing anywhere, which its own entry is
+                // checked for above. Taking the other branches out could change what it refers to.
                 if matches!(reason, UnsatisfiableReason::Empty(cause) if cause.pointer == *branch && cause.keywords.is_empty())
                 {
                     assert!(
@@ -91,6 +92,7 @@ fn run_case(case: CanonicalCase) {
                         "case `{}`: `{branch}` has no entry for {input}",
                         case.description
                     );
+                    continue;
                 }
                 assert_branch_fails(&case, input, &pointer, branch);
             }

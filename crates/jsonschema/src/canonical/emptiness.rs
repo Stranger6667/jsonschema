@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::canonical::{
     context::CanonicalizationContext,
     ir::{BoundCardinality, ObjectViolation, Schema, SchemaKind},
-    parse::{self, Assumptions, ParseOutput},
+    parse::{self, Assumptions, ParseOutput, Pruning},
     schema::DefinitionMap,
     CanonicalizationError, ROOT_DEFINITION_KEY,
 };
@@ -28,6 +28,17 @@ pub(crate) enum Position {
     InPlace,
     /// Evaluated against a proper sub-value: a property value, an array element, a property name.
     Consuming,
+}
+
+/// Whether some body in `definitions` references the document root.
+pub(crate) fn reads_root(definitions: &DefinitionMap) -> bool {
+    definitions.values().any(|body| {
+        let mut references = Vec::new();
+        collect_classified_references(body, Position::InPlace, &mut references);
+        references
+            .iter()
+            .any(|(uri, _)| uri.as_ref() == ROOT_DEFINITION_KEY)
+    })
 }
 
 /// Every reference written inside `schema`, paired with the position it occupies.
@@ -506,19 +517,33 @@ fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
 }
 
 /// `value`'s canonical form with every resolved target replaced by `false` or `true`.
-///
-/// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
-/// round missed, so this repeats until nothing new is resolved and re-canonicalizing the result
-/// simplifies nothing further.
 pub(crate) fn simplify_definitions<'a>(
-    mut parsed: ParseOutput,
+    parsed: ParseOutput,
     value: &'a Value,
     ctx: &CanonicalizationContext,
     resolver: &Resolver<'a>,
 ) -> Result<ParseOutput, CanonicalizationError> {
+    let simplified = resolve_definitions(&parsed, |assumptions, pruning| {
+        parse::parse_with(value, ctx, resolver, assumptions, pruning)
+    })?;
+    Ok(simplified.unwrap_or(parsed))
+}
+
+/// What `parse` makes of the document behind `first`, its form without assumptions, once every
+/// resolved target is replaced by `false` or `true`. `None` where nothing is resolved.
+///
+/// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
+/// round missed, so this repeats until nothing new is resolved and re-canonicalizing the result
+/// simplifies nothing further.
+pub(crate) fn resolve_definitions<E>(
+    first: &ParseOutput,
+    parse: impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
+) -> Result<Option<ParseOutput>, E> {
     // Terminates because both sets only grow, into the document's finite set of keys.
     let mut assumptions = Assumptions::default();
+    let mut simplified: Option<ParseOutput> = None;
     loop {
+        let parsed = simplified.as_ref().unwrap_or(first);
         let mut grew = false;
         let edges = reference_edges(&parsed.root, &parsed.definitions);
         // Proving a target empty can leave a cycle with nothing on it, and removing one can
@@ -529,23 +554,23 @@ pub(crate) fn simplify_definitions<'a>(
         // under `allOf` or `anyOf` - the only operators a qualifying body is built from - puts an
         // inversion anywhere.
         debug_assert!(
-            !inverts_on_a_cycle(&parsed, &edges) || assumptions.accepts_all.is_empty(),
+            !inverts_on_a_cycle(parsed, &edges) || assumptions.accepts_all.is_empty(),
             "resolving a target as `true` never puts an inversion over a later round"
         );
-        for uri in unconstrained_members(&parsed, &edges) {
+        for uri in unconstrained_members(parsed, &edges) {
             grew |= assumptions.accepts_all.insert(uri);
         }
-        for uri in resolve_empty_definitions(&parsed, &edges, value, ctx, resolver, &assumptions)? {
+        for uri in resolve_empty_definitions(parsed, &edges, &parse, &assumptions)? {
             grew |= assumptions.empty.insert(uri);
         }
         if !grew {
-            return Ok(parsed);
+            return Ok(simplified);
         }
         // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
-        let Some(reparsed) = parse::parse_with(value, ctx, resolver, &assumptions)? else {
-            return Ok(parsed);
+        let Some(reparsed) = parse(&assumptions, Pruning::Prune)? else {
+            return Ok(simplified);
         };
-        parsed = reparsed;
+        simplified = Some(reparsed);
     }
 }
 
@@ -679,14 +704,12 @@ fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
 ///
 /// `proven` holds earlier rounds' results. `parsed` reflects them, `value` does not, so every
 /// hypothesis includes `proven` beside the assumptions under test.
-fn resolve_empty_definitions<'a>(
+fn resolve_empty_definitions<E>(
     parsed: &ParseOutput,
     edges: &ReferenceEdges,
-    value: &'a Value,
-    ctx: &CanonicalizationContext,
-    resolver: &Resolver<'a>,
+    parse: &impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
     proven: &Assumptions,
-) -> Result<AHashSet<Arc<str>>, CanonicalizationError> {
+) -> Result<AHashSet<Arc<str>>, E> {
     // `reference_to_definition` is the only producer of `Reference`, so without one there is no
     // graph, no cycle, and nothing to prove.
     if !parsed.has_references {
@@ -706,7 +729,9 @@ fn resolve_empty_definitions<'a>(
         };
         // A hypothesis that keeps the document `Raw` proves nothing; giving up reports less but is
         // safe.
-        let Some(hypothetical) = parse::parse_hypothesis(value, ctx, resolver, &hypothesis)? else {
+        // Replacing every reference to a key makes its body unreachable, and that body decides
+        // whether the assumption held, so it is kept.
+        let Some(hypothetical) = parse(&hypothesis, Pruning::Keep)? else {
             return Ok(AHashSet::default());
         };
         let survivors: AHashSet<Arc<str>> = assumed
@@ -831,7 +856,8 @@ fn may_become_false(schema: &Schema, assumed: &AHashSet<Arc<str>>) -> bool {
     }
 }
 
-/// `assumed` grown with every definition that could become `false` once the assumptions hold.
+/// `assumed` grown with every definition, and the document root, that could become `false` once the
+/// assumptions hold.
 ///
 /// A cycle can collapse through a definition outside it, so filtering against the bare assumptions
 /// would miss those.
@@ -840,9 +866,10 @@ fn possibly_false_closure(
     assumed: &AHashSet<Arc<str>>,
 ) -> AHashSet<Arc<str>> {
     let mut candidates = assumed.clone();
+    let root = Arc::from(ROOT_DEFINITION_KEY);
     loop {
         let mut grew = false;
-        for (key, body) in &parsed.definitions {
+        for (key, body) in parsed.definitions.iter().chain([(&root, &parsed.root)]) {
             if !candidates.contains(key) && may_become_false(body, &candidates) {
                 candidates.insert(Arc::clone(key));
                 grew = true;

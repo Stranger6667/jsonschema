@@ -1,13 +1,14 @@
 //! Parsing many schemas of one document, each on its own, over definition bodies parsed once.
 use std::{convert::Infallible, mem, sync::Arc};
 
-use ahash::{AHashMap, AHashSet};
+use ahash::AHashSet;
 use referencing::{Draft, Resolver};
 use serde_json::Value;
 
 use super::{
     address, definition_origins, is_written_in, parse_rounds, Assumptions, DocumentParse,
-    DynamicScope, InScope, KeepParts, Notes, ParseOutput, ParseState, Recording, Schema, Scope,
+    DynamicScope, KeepParts, Notes, ParseOutput, ParseState, Recording, Schema, Scope,
+    UnnotedNodes,
 };
 use crate::canonical::context::{Allowance, CanonicalizationContext};
 
@@ -33,11 +34,10 @@ pub(crate) fn parse_schemas<'a>(
     roots: &[SchemaRoot<'a>],
     ctx: &CanonicalizationContext,
     resolver: &Resolver<'a>,
+    assumptions: &Assumptions,
 ) -> Option<ParseOutput> {
-    let Ok((output, _)) = parse_rounds::<Infallible>(
-        &Assumptions::default(),
-        ctx,
-        |assumptions, tracks_dynamic_scope| {
+    let Ok((output, _)) =
+        parse_rounds::<Infallible>(assumptions, ctx, |assumptions, tracks_dynamic_scope| {
             Ok(parse_schemas_once(
                 document,
                 roots,
@@ -46,8 +46,7 @@ pub(crate) fn parse_schemas<'a>(
                 assumptions,
                 tracks_dynamic_scope,
             ))
-        },
-    );
+        });
     output
 }
 
@@ -87,7 +86,7 @@ fn parse_schemas_once<'a>(
             break;
         }
     }
-    state.note_subschemas_of_copied(document, ctx);
+    state.note_unnoted_subschemas(document, ctx);
     let needs_dynamic_scope = state.dynamic_scope.needs_tracking();
     let notes = state.finished_notes();
     DocumentParse {
@@ -256,26 +255,26 @@ impl<'a> ParseState<'a, '_> {
         self.close_schema(parsed, ctx);
     }
 
-    /// Take the nodes parsed through a copy off every schema that has a form or, once those have
+    /// Take the nodes with subschemas left to note off every schema that has a form or, once those have
     /// none left, off the ones without a form.
-    pub(super) fn take_copied(&mut self) -> (AHashMap<usize, Vec<InScope<Scope<'a>>>>, bool) {
+    pub(super) fn take_unnoted(&mut self) -> (UnnotedNodes<'a>, bool) {
         let mut taken = Notes {
-            copied: mem::take(&mut self.notes.copied),
+            unnoted: mem::take(&mut self.notes.unnoted),
             ..Notes::default()
         };
         let Some(isolation) = &mut self.isolation else {
-            return (taken.copied, false);
+            return (taken.unnoted, false);
         };
         for notes in &mut isolation.finished {
-            taken.add_copied(mem::take(&mut notes.copied));
+            taken.add_unnoted(mem::take(&mut notes.unnoted));
         }
-        let is_left_out = taken.copied.is_empty();
+        let is_left_out = taken.unnoted.is_empty();
         if is_left_out {
             for notes in &mut isolation.left_out {
-                taken.add_copied(mem::take(&mut notes.copied));
+                taken.add_unnoted(mem::take(&mut notes.unnoted));
             }
         }
-        (taken.copied, is_left_out)
+        (taken.unnoted, is_left_out)
     }
 
     fn finished_notes(&mut self) -> Notes<'a> {

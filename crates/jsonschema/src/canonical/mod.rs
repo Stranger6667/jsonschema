@@ -214,6 +214,7 @@ pub(crate) mod emit;
 pub(crate) mod emptiness;
 pub(crate) mod error;
 pub(crate) mod ir;
+mod keywords;
 pub(crate) mod negate;
 pub(crate) mod options;
 pub(crate) mod parse;

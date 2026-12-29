@@ -8,7 +8,7 @@ use std::{collections::BTreeSet, iter, ops::Range, slice, sync::Arc};
 
 use ahash::AHashMap;
 use jsonschema_regex::StringSearch;
-use referencing::{Draft, Resolver, Uri};
+use referencing::{Draft, Uri};
 use serde_json::{json, map, Map, Value};
 
 use crate::{
@@ -16,7 +16,8 @@ use crate::{
         context::{CanonicalizationContext, CheckedValues},
         emptiness,
         ir::{BoundCardinality, SchemaKind, StringFormat},
-        parse::{self, Scope},
+        keywords::{self, AppliedTo, ReferenceKeyword},
+        parse::{self, schema_objects::SchemaRoot, Scope},
         ref_merge, CanonicalizationError,
     },
     JsonType, JsonTypeSet,
@@ -50,32 +51,22 @@ pub struct AlwaysValid {
     pub keywords: BTreeSet<String>,
 }
 
-/// A schema of the document to start from.
-pub(super) struct Root<'a> {
-    pub(super) pointer: String,
-    pub(super) value: &'a Value,
-    pub(super) resolver: Resolver<'a>,
-    pub(super) draft: Draft,
-}
-
 /// The subschemas and keywords under `roots` that accept every value. `context` gives the settings
 /// to read a schema of the given draft with.
 pub(super) fn find(
-    roots: Vec<Root<'_>>,
+    roots: &[SchemaRoot<'_>],
     context: &dyn Fn(Draft) -> CanonicalizationContext,
 ) -> AlwaysValid {
     let mut graph = Graph::new(context);
-    let mut starts = Vec::with_capacity(roots.len());
     for root in roots {
-        let scope = Scope::of_document(root.resolver, &context(root.draft));
-        graph.add_resource(root.value, scope);
-        starts.push((root.pointer, root.value));
+        let scope = Scope::of_document(root.resolver.clone(), &context(root.draft));
+        graph.add_resource(root.schema, scope);
     }
     graph.expand();
     graph.read_all();
     let mut found = AlwaysValid::default();
-    for (pointer, value) in starts {
-        graph.report(pointer, value, &mut found);
+    for root in roots {
+        graph.report(root.pointer.clone(), root.schema, &mut found);
     }
     found
 }
@@ -231,55 +222,6 @@ impl Proven {
     }
 }
 
-/// How a keyword holds subschemas.
-#[derive(Clone, Copy)]
-enum Holds {
-    One,
-    Each,
-    Named,
-}
-
-/// What a keyword applies the subschemas it holds to.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AppliedTo {
-    /// The value the keyword itself reads.
-    SameValue,
-    /// A part of that value: an item, a property or a property name.
-    PartOfValue,
-    /// Nothing: only references lead to these subschemas.
-    Nothing,
-}
-
-/// How `key` holds subschemas in a schema object of `draft`, if it does.
-fn subschemas_of(key: &str, entry: &Value, draft: Draft) -> Option<(Holds, AppliedTo)> {
-    if !draft.is_known_keyword(key) {
-        return None;
-    }
-    Some(match key {
-        "not" | "if" | "then" | "else" => (Holds::One, AppliedTo::SameValue),
-        "allOf" | "anyOf" | "oneOf" => (Holds::Each, AppliedTo::SameValue),
-        "dependencies" | "dependentSchemas" => (Holds::Named, AppliedTo::SameValue),
-        "items" if entry.is_array() => (Holds::Each, AppliedTo::PartOfValue),
-        "prefixItems" => (Holds::Each, AppliedTo::PartOfValue),
-        "items"
-        | "additionalItems"
-        | "contains"
-        | "unevaluatedItems"
-        | "additionalProperties"
-        | "propertyNames"
-        | "unevaluatedProperties" => (Holds::One, AppliedTo::PartOfValue),
-        "properties" | "patternProperties" => (Holds::Named, AppliedTo::PartOfValue),
-        "$defs" | "definitions" => (Holds::Named, AppliedTo::Nothing),
-        _ => return None,
-    })
-}
-
-/// Whether `draft` ignores the keywords beside a `$ref`.
-fn hides_siblings_of_ref(map: &Map<String, Value>, draft: Draft) -> bool {
-    matches!(draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
-        && map.get("$ref").is_some_and(Value::is_string)
-}
-
 /// Another schema a schema leads to, or that leads to it.
 #[derive(Clone, Copy)]
 struct Link {
@@ -315,7 +257,7 @@ struct Graph<'a, 'c> {
     leads_to: Vec<Link>,
     led_from: Vec<Link>,
     /// The target of each reference keyword that has one.
-    references: Vec<(&'static str, usize)>,
+    references: Vec<(ReferenceKeyword, usize)>,
     /// Schemas by the address of their value, which is only compared.
     by_address: AHashMap<*const Value, usize>,
     proven: Vec<Proven>,
@@ -389,8 +331,16 @@ impl<'a, 'c> Graph<'a, 'c> {
         &self.led_from[self.schemas[schema].led_from.clone()]
     }
 
-    fn references(&self, schema: usize) -> &[(&'static str, usize)] {
+    fn references(&self, schema: usize) -> &[(ReferenceKeyword, usize)] {
         &self.references[self.schemas[schema].references.clone()]
+    }
+
+    /// The schema the reference keyword `key` leads to.
+    fn target_of(&self, schema: usize, key: &str) -> Option<usize> {
+        self.references(schema)
+            .iter()
+            .find(|(keyword, _)| keyword.name() == key)
+            .map(|(_, target)| *target)
     }
 
     /// Fill `led_from` with the links of `leads_to` the other way round.
@@ -440,14 +390,8 @@ impl<'a, 'c> Graph<'a, 'c> {
     }
 
     fn add_references(&mut self, from: usize, map: &'a Map<String, Value>, scope: &Scope<'a>) {
-        for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
-            if !is_reference_keyword(keyword, scope.draft()) {
-                continue;
-            }
-            let Some(reference) = map.get(keyword).and_then(Value::as_str) else {
-                continue;
-            };
-            let target = if keyword == "$ref" {
+        for (keyword, reference) in keywords::references(map, scope.draft()) {
+            let target = if keyword == ReferenceKeyword::Ref {
                 let written = (scope.base_uri(), reference);
                 if let Some(target) = self.ref_targets.get(&written) {
                     *target
@@ -473,51 +417,38 @@ impl<'a, 'c> Graph<'a, 'c> {
 
     /// Add the schema a reference leads to. `None` if it leads nowhere, or where it leads depends on
     /// how the schema holding it was reached.
-    fn add_target(&mut self, keyword: &str, reference: &str, scope: &Scope<'a>) -> Option<usize> {
+    fn add_target(
+        &mut self,
+        keyword: ReferenceKeyword,
+        reference: &str,
+        scope: &Scope<'a>,
+    ) -> Option<usize> {
         let (target, resolver, draft) = scope.lookup(reference).ok()?.into_inner();
         let is_dynamic = match keyword {
-            "$dynamicRef" => target.get("$dynamicAnchor").is_some(),
-            "$recursiveRef" => {
+            ReferenceKeyword::Ref => false,
+            ReferenceKeyword::DynamicRef => target.get("$dynamicAnchor").is_some(),
+            ReferenceKeyword::RecursiveRef => {
                 !matches!(reference, "" | "#") || scope.has_recursive_anchor(draft, target)
             }
-            _ => false,
         };
         (!is_dynamic).then(|| self.add_resource(target, scope.at(resolver, draft)))
     }
 
     fn add_subschemas(&mut self, map: &'a Map<String, Value>, scope: &Scope<'a>) {
-        let hides_siblings = hides_siblings_of_ref(map, scope.draft());
-        for (key, entry) in map {
-            if hides_siblings && key != "definitions" {
-                continue;
-            }
-            let Some((holds, applied_to)) = subschemas_of(key, entry, scope.draft()) else {
-                continue;
-            };
-            let subschemas: Box<dyn Iterator<Item = &'a Value>> = match (holds, entry) {
-                (Holds::One, value) => Box::new(iter::once(value)),
-                (Holds::Each, Value::Array(items)) => Box::new(items.iter()),
-                (Holds::Named, Value::Object(entries)) => Box::new(entries.values()),
-                (Holds::Each | Holds::Named, _) => continue,
-            };
-            for subschema in subschemas {
-                if !(subschema.is_object() || subschema.is_boolean()) {
-                    continue;
+        for (applied_to, subschema) in keywords::subschemas(map, scope.draft()) {
+            let added = match scope.descend_into(subschema) {
+                Ok(inner) if subschema.get("$schema").is_some() => {
+                    self.add_resource(subschema, inner)
                 }
-                let added = match scope.descend_into(subschema) {
-                    Ok(inner) if subschema.get("$schema").is_some() => {
-                        self.add_resource(subschema, inner)
-                    }
-                    Ok(inner) => self.add(subschema, inner, true),
-                    // Its identifier is not a URI.
-                    Err(_) => self.add(subschema, scope.clone(), false),
-                };
-                if applied_to != AppliedTo::Nothing {
-                    self.leads_to.push(Link {
-                        schema: added,
-                        same_value: applied_to == AppliedTo::SameValue,
-                    });
-                }
+                Ok(inner) => self.add(subschema, inner, true),
+                // Its identifier is not a URI.
+                Err(_) => self.add(subschema, scope.clone(), false),
+            };
+            if applied_to != AppliedTo::Nothing {
+                self.leads_to.push(Link {
+                    schema: added,
+                    same_value: applied_to == AppliedTo::SameValue,
+                });
             }
         }
     }
@@ -667,26 +598,27 @@ impl<'a, 'c> Graph<'a, 'c> {
     ) -> Option<Proven> {
         let dialect = self.schemas[schema].scope.dialect;
         let draft = dialect.draft;
-        if is_reference_keyword(key, draft) {
-            let target = self
-                .references(schema)
-                .iter()
-                .find(|(keyword, _)| *keyword == key);
-            return Some(target.map_or(Proven::NOTHING, |(_, target)| self.proven[*target]));
-        }
-        if hides_siblings_of_ref(map, draft) || !draft.is_known_keyword(key) {
+        if !keywords::is_read(key, draft)
+            || (key != "$ref" && keywords::ref_replaces_siblings(map, draft))
+        {
             return None;
         }
         Some(match (key, entry) {
-            // `if` rejects only through `then` and `else`. Draft 2020-12 has the tuple under
-            // `prefixItems`, which `additionalItems` does not follow.
+            // `if` rejects only through `then` and `else`.
             (
                 "$schema" | "$id" | "id" | "$anchor" | "$dynamicAnchor" | "$recursiveAnchor"
-                | "$recursiveRef" | "$defs" | "definitions" | "if" | "contentSchema",
+                | "$defs" | "definitions" | "if",
                 _,
             ) => return None,
-            ("additionalItems", _) if draft == Draft::Draft202012 => return None,
-            ("contentEncoding" | "contentMediaType", _) if draft != Draft::Draft7 => return None,
+            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => self
+                .target_of(schema, key)
+                .map_or(Proven::NOTHING, |target| self.proven[target]),
+            ("additionalItems" | "then" | "else", Value::Object(_) | Value::Bool(_))
+            | ("minContains" | "maxContains", Value::Number(_))
+                if !keywords::has_what_it_needs(key, map) =>
+            {
+                Proven::ACCEPTS_ALL
+            }
 
             ("type", value) => match parse::parse_type_set(value) {
                 Some(types) => {
@@ -751,9 +683,6 @@ impl<'a, 'c> Graph<'a, 'c> {
             }
             ("maxItems", Value::Number(_)) => Proven::about(Kinds::ARRAY, false),
             ("uniqueItems", Value::Bool(is_unique)) => Proven::about(Kinds::ARRAY, !is_unique),
-            ("additionalItems", _) if !map.get("items").is_some_and(Value::is_array) => {
-                Proven::ACCEPTS_ALL
-            }
             ("items" | "prefixItems", Value::Array(items)) => {
                 Proven::about(Kinds::ARRAY, self.all_accept(items, Kinds::ALL))
             }
@@ -787,15 +716,11 @@ impl<'a, 'c> Graph<'a, 'c> {
                     }
                 }
             }
-            ("minContains", Value::Number(_)) => Proven::about(
-                Kinds::ARRAY,
-                is_zero(entry) || !map.contains_key("contains"),
-            ),
-            ("maxContains", Value::Number(_)) => Proven::about(
-                Kinds::ARRAY,
-                map.get("contains")
-                    .is_none_or(|contains| self.subschema(contains).rejects_all()),
-            ),
+            ("minContains", Value::Number(_)) => Proven::about(Kinds::ARRAY, is_zero(entry)),
+            ("maxContains", Value::Number(_)) => {
+                let holds = self.subschema(&map["contains"]).rejects_all();
+                Proven::about(Kinds::ARRAY, holds)
+            }
 
             ("minProperties", Value::Number(_)) => {
                 let checked = if is_one(entry) {
@@ -867,9 +792,7 @@ impl<'a, 'c> Graph<'a, 'c> {
                 self.or_by_negation(schema, "not", proven, &[("not", entry)])
             }
             ("then" | "else", Value::Object(_) | Value::Bool(_)) => {
-                let Some(condition) = map.get("if") else {
-                    return Some(Proven::ACCEPTS_ALL);
-                };
+                let condition = &map["if"];
                 let accepts_condition = self.subschema(condition);
                 let branch = self.subschema(entry);
                 if key == "then" {
@@ -932,23 +855,22 @@ impl<'a, 'c> Graph<'a, 'c> {
             ("patternProperties", _) if self.patterns_cover_names(map) => Kinds::OBJECT,
             ("items" | "unevaluatedItems", Value::Object(_) | Value::Bool(_)) => Kinds::ARRAY,
             ("additionalItems", Value::Object(_) | Value::Bool(_))
-                if draft == Draft::Draft201909 && map.get("items").is_some_and(Value::is_array) =>
+                if keywords::is_read(key, draft) && keywords::has_what_it_needs(key, map) =>
             {
                 Kinds::ARRAY
             }
             // Only Draft 2020-12 counts the items that match as evaluated.
             ("contains", _)
-                if draft == Draft::Draft202012 && self.subschema(entry).accepts_all() =>
+                if keywords::contains_evaluates_items(draft)
+                    && self.subschema(entry).accepts_all() =>
             {
                 Kinds::ARRAY
             }
-            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => self
-                .references(schema)
-                .iter()
-                .find(|(keyword, _)| *keyword == key)
-                .map_or(Kinds::NONE, |(_, target)| {
-                    self.proven[*target].accepted.and(self.evaluated[*target])
-                }),
+            ("$ref" | "$dynamicRef" | "$recursiveRef", _) => {
+                self.target_of(schema, key).map_or(Kinds::NONE, |target| {
+                    self.proven[target].accepted.and(self.evaluated[target])
+                })
+            }
             ("allOf", Value::Array(branches)) => branches
                 .iter()
                 .map(|branch| self.always_evaluated(branch))
@@ -1188,15 +1110,6 @@ impl<'a> Children<'a> {
                 Some(value)
             }
         }
-    }
-}
-
-fn is_reference_keyword(key: &str, draft: Draft) -> bool {
-    match key {
-        "$ref" => true,
-        "$dynamicRef" => draft == Draft::Draft202012,
-        "$recursiveRef" => draft == Draft::Draft201909,
-        _ => false,
     }
 }
 

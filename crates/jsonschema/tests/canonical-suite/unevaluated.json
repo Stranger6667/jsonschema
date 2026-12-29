@@ -3746,5 +3746,26 @@
       {"data": [1, 2], "valid": false},
       {"data": 1, "valid": true}
     ]
+  },
+  {
+    "description": "an unevaluated* whose schema has no keywords rejects nothing",
+    "schemas": [
+      {"type": "object", "dependencies": {"a": ["b"]}, "unevaluatedProperties": {}},
+      {"type": "object", "dependencies": {"a": ["b"]}, "unevaluatedProperties": {"title": "Any"}},
+      {"type": "object", "dependencies": {"a": ["b"]}, "unevaluatedItems": {}},
+      {"type": "object", "dependencies": {"a": ["b"]}, "unevaluatedItems": {"$recursiveRef": "#"}},
+      {"type": "object", "dependencies": {"a": ["b"]}}
+    ],
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {"type": "object", "properties": {"a": false}},
+        {"type": "object", "required": ["b"]}
+      ]
+    },
+    "tests": [
+      {"data": {"b": 1, "c": 1}, "valid": true},
+      {"data": {"a": 1}, "valid": false}
+    ]
   }
 ]

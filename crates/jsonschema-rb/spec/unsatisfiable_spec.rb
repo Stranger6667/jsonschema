@@ -30,7 +30,7 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
     [
       "a numeric window nothing falls in",
       { "properties" => { "a" => { "type" => "integer", "minimum" => 5, "maximum" => 3 } } },
-      { "/properties/a" => ["empty", ["/properties/a", %w[minimum maximum]]] }
+      { "/properties/a" => ["conflict", [["/properties/a", %w[type]], ["/properties/a", %w[minimum maximum]]]] }
     ],
     [
       "siblings empty beside a reference",
@@ -107,7 +107,7 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
       {
         "properties" => {
           "a" => false,
-          "b" => { "type" => "integer", "minimum" => 5, "maximum" => 3 },
+          "b" => { "type" => "string", "enum" => [1] },
           "c" => { "type" => "string", "minLength" => 5, "maxLength" => 2 }
         }
       }
@@ -122,12 +122,12 @@ RSpec.describe "JSONSchema::Canonical.find_unsatisfiable" do
 
   it "matches a cause by pattern" do
     reason = JSONSchema::Canonical.find_unsatisfiable(
-      { "properties" => { "a" => { "type" => "integer", "minimum" => 5, "maximum" => 3 } } }
+      { "properties" => { "a" => { "type" => "string", "enum" => [1] } } }
     )["/properties/a"]
 
     case reason.cause
     in JSONSchema::Canonical::Cause[pointer:, keywords:] => cause
-      expect([pointer, keywords]).to eq(["/properties/a", %w[minimum maximum]])
+      expect([pointer, keywords]).to eq(["/properties/a", %w[type enum]])
       expect(cause).not_to eq(pointer)
     end
   end

@@ -1164,7 +1164,7 @@ def reason_data(reason):
         ({"properties": {"a": False}}, {"/properties/a": "literal"}),
         (
             {"properties": {"a": {"type": "integer", "minimum": 5, "maximum": 3}}},
-            {"/properties/a": ("empty", ("/properties/a", ["minimum", "maximum"]))},
+            {"/properties/a": ("conflict", [("/properties/a", ["type"]), ("/properties/a", ["minimum", "maximum"])])},
         ),
         (
             {"$defs": {"I": {"type": "integer"}}, "$ref": "#/$defs/I", "type": "string", "enum": [1]},

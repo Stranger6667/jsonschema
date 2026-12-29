@@ -1267,6 +1267,364 @@
     ]
   },
   {
+    "description": "$recursiveRef and $recursiveAnchor in a then under 2020-12 assert nothing",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "a": true
+        },
+        "allOf": [
+          {
+            "$id": "https://example.com/branch",
+            "if": {
+              "required": [
+                "a"
+              ]
+            },
+            "then": {
+              "$recursiveRef": "#",
+              "$recursiveAnchor": "node",
+              "properties": {
+                "b": true
+              }
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "a": true
+        },
+        "allOf": [
+          {
+            "$id": "https://example.com/branch",
+            "if": {
+              "required": [
+                "a"
+              ]
+            },
+            "then": {
+              "properties": {
+                "b": true
+              }
+            }
+          }
+        ],
+        "unevaluatedProperties": false
+      }
+    ],
+    "kind": "any_of",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {
+          "type": "object",
+          "required": [
+            "a"
+          ],
+          "propertyNames": {
+            "enum": [
+              "a",
+              "b"
+            ]
+          }
+        },
+        {
+          "const": {}
+        }
+      ]
+    },
+    "tests": [
+      {
+        "data": {
+          "a": 1,
+          "b": 1
+        },
+        "valid": true
+      },
+      {
+        "data": {
+          "b": 1
+        },
+        "valid": false
+      }
+    ]
+  },
+  {
+    "description": "$dynamicRef and $dynamicAnchor in an anyOf branch under 2019-09 assert nothing",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "properties": {
+          "a": true
+        },
+        "allOf": [
+          {
+            "$id": "https://example.com/branch",
+            "anyOf": [
+              {
+                "$dynamicRef": "#node",
+                "$dynamicAnchor": "node",
+                "required": [
+                  "a"
+                ],
+                "properties": {
+                  "b": true
+                }
+              },
+              {
+                "required": [
+                  "c"
+                ]
+              }
+            ]
+          }
+        ],
+        "unevaluatedProperties": false
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "properties": {
+          "a": true
+        },
+        "allOf": [
+          {
+            "$id": "https://example.com/branch",
+            "anyOf": [
+              {
+                "required": [
+                  "a"
+                ],
+                "properties": {
+                  "b": true
+                }
+              },
+              {
+                "required": [
+                  "c"
+                ]
+              }
+            ]
+          }
+        ],
+        "unevaluatedProperties": false
+      }
+    ],
+    "kind": "object",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "type": "object",
+      "required": [
+        "a"
+      ],
+      "propertyNames": {
+        "enum": [
+          "a",
+          "b"
+        ]
+      }
+    },
+    "tests": [
+      {
+        "data": {
+          "a": 1,
+          "b": 1
+        },
+        "valid": true
+      },
+      {
+        "data": {
+          "b": 1,
+          "c": 1
+        },
+        "valid": false
+      }
+    ]
+  },
+  {
+    "description": "$recursiveRef under a nested 2019-09 $schema in a then under 2020-12 is a reference",
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "a": true
+      },
+      "allOf": [
+        {
+          "$id": "https://example.com/branch",
+          "if": {
+            "required": [
+              "a"
+            ]
+          },
+          "then": {
+            "properties": {
+              "b": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$recursiveRef": "#"
+              }
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "kind": "raw",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "a": true
+      },
+      "allOf": [
+        {
+          "$id": "https://example.com/branch",
+          "if": {
+            "required": [
+              "a"
+            ]
+          },
+          "then": {
+            "properties": {
+              "b": {
+                "$schema": "https://json-schema.org/draft/2019-09/schema",
+                "$recursiveRef": "#"
+              }
+            }
+          }
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "tests": [
+      {
+        "data": {
+          "a": 1,
+          "b": 1
+        },
+        "valid": true
+      },
+      {
+        "data": {
+          "b": 1
+        },
+        "valid": false
+      }
+    ]
+  },
+  {
+    "description": "$recursiveRef beside unevaluatedProperties under 2020-12 asserts nothing",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$recursiveRef": "#",
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        },
+        "unevaluatedProperties": false
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "a": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      }
+    ],
+    "kind": "object",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "a": {
+          "type": "string"
+        }
+      },
+      "propertyNames": {
+        "const": "a"
+      }
+    },
+    "tests": [
+      {
+        "data": {
+          "a": "x"
+        },
+        "valid": true
+      },
+      {
+        "data": {
+          "b": "x"
+        },
+        "valid": false
+      }
+    ]
+  },
+  {
+    "description": "$dynamicRef beside unevaluatedItems under 2019-09 asserts nothing",
+    "schemas": [
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$dynamicRef": "#item",
+        "type": "array",
+        "items": [
+          {
+            "type": "string"
+          }
+        ],
+        "unevaluatedItems": false
+      },
+      {
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "array",
+        "items": [
+          {
+            "type": "string"
+          }
+        ],
+        "additionalItems": false
+      }
+    ],
+    "kind": "array",
+    "expected": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "type": "array",
+      "maxItems": 1,
+      "items": [
+        {
+          "type": "string"
+        }
+      ]
+    },
+    "tests": [
+      {
+        "data": [
+          "x"
+        ],
+        "valid": true
+      },
+      {
+        "data": [
+          "x",
+          "y"
+        ],
+        "valid": false
+      }
+    ]
+  },
+  {
     "description": "$recursiveRef beside $ref under 2020-12 asserts nothing",
     "schemas": [
       {
