@@ -529,6 +529,26 @@ fn prepared_document_returns_what_the_one_shot_entry_points_return(
     }
 }
 
+// Its own subschema selected, so that the rewrite of `unevaluatedItems` reaches it again.
+#[test_case(&json!({}); "no keywords")]
+#[test_case(&json!(true); "true")]
+fn an_unevaluated_properties_that_rejects_nothing_does_not_change_a_recursive_selection(
+    accepting: &Value,
+) {
+    let mut document = json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$defs": {"Tree": {"additionalProperties": {
+            "$ref": "#/$defs/Tree",
+            "unevaluatedItems": {"const": "a"}
+        }}}
+    });
+    let pointer = "/$defs/Tree/additionalProperties";
+    let without = canonicalize_at(&document, pointer).expect("canonicalizes");
+    document["$defs"]["Tree"]["additionalProperties"]["unevaluatedProperties"] = accepting.clone();
+    let with = canonicalize_at(&document, pointer).expect("canonicalizes");
+    assert_eq!(with.to_json_schema(), without.to_json_schema());
+}
+
 #[test]
 fn prepared_document_rejects_the_same_pointers() {
     let document = pet_document();
@@ -1188,7 +1208,10 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
 )]
 #[test_case(
     &json!({"properties": {"total": {"type": "integer", "minimum": 10, "maximum": 5}}}),
-    &[("/properties/total", UnsatisfiableReason::Empty(cause("/properties/total", &["minimum", "maximum"])))];
+    &[("/properties/total", UnsatisfiableReason::Conflict(vec![
+        cause("/properties/total", &["type"]),
+        cause("/properties/total", &["minimum", "maximum"]),
+    ]))];
     "crossed integer bounds"
 )]
 #[test_case(
@@ -1198,6 +1221,15 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
         cause("/properties/total", &["minimum", "maximum"]),
     ]))];
     "crossed number bounds"
+)]
+#[test_case(
+    &json!({"type": "integer", "allOf": [{"enum": [1, "a"]}], "maximum": 0}),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("/allOf/0", &[]),
+        cause("", &["maximum"]),
+    ]))];
+    "an integer bound and constants with a string between them"
 )]
 #[test_case(
     &json!({"properties": {"a": {"enum": []}}}),
@@ -2462,6 +2494,195 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     ];
     "a referenced subschema of an unevaluatedProperties that changes nothing and has no exact form"
 )]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "$recursiveRef": "#", "properties": {"a": false}, "unevaluatedProperties": false}),
+    &[
+        ("/properties/a", UnsatisfiableReason::Literal),
+        ("/unevaluatedProperties", UnsatisfiableReason::Literal),
+    ];
+    "unevaluated properties beside a recursive reference that the draft lacks"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/S", "$dynamicRef": "#/$defs/I", "$defs": {"S": {"type": "string"}, "I": {"type": "integer"}}}),
+    &[("", UnsatisfiableReason::Conflict(vec![cause("/$defs/S", &["type"]), cause("/$defs/I", &["type"])]))];
+    "two references whose targets collide"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/S", "$dynamicRef": "#/$defs/I", "minLength": 1, "$defs": {"S": {"type": "string"}, "I": {"type": "integer"}}}),
+    &[("", UnsatisfiableReason::Conflict(vec![cause("/$defs/S", &["type"]), cause("/$defs/I", &["type"])]))];
+    "two references whose targets collide beside another keyword"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$ref": "#/$defs/S", "$recursiveRef": "#", "type": ["string", "integer"], "minimum": 1, "$defs": {"S": {"type": "string", "enum": [1]}}}),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/S", UnsatisfiableReason::Empty(cause("/$defs/S", &["type", "enum"]))),
+    ];
+    "one of two references leading to a schema that accepts nothing"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/A", "$dynamicRef": "#/$defs/S", "type": "string", "$defs": {"A": {"type": ["string", "null"]}, "S": {"type": "string", "enum": [1]}}}),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$dynamicRef"]))),
+        ("/$defs/S", UnsatisfiableReason::Empty(cause("/$defs/S", &["type", "enum"]))),
+    ];
+    "a dynamic reference beside another leading to a schema that accepts nothing"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "$ref": "https://example.com/r#/$defs/B",
+        "$defs": {"R": {"$id": "https://example.com/r", "type": "string", "enum": [1], "$defs": {
+            "A": {"type": ["string", "null"]},
+            "B": {"$ref": "#/$defs/A", "$recursiveRef": "#", "type": "string"}
+        }}}
+    }),
+    &[
+        ("", UnsatisfiableReason::Empty(cause("", &["$ref"]))),
+        ("/$defs/R", UnsatisfiableReason::Empty(cause("/$defs/R", &["type", "enum"]))),
+        ("/$defs/R/$defs/B", UnsatisfiableReason::Empty(cause("/$defs/R/$defs/B", &["$recursiveRef"]))),
+    ];
+    "a recursive reference beside another leading to a schema that accepts nothing"
+)]
+#[test_case(
+    &json!({"properties": {"a": {"not": {"not": {"minLength": 0}}}}}),
+    &[("/properties/a/not", UnsatisfiableReason::Empty(cause("/properties/a/not", &["not"])))];
+    "a negation under another"
+)]
+#[test_case(
+    &json!({"not": {"not": {"$ref": "#/$defs/Any"}}, "$defs": {"Any": {"minLength": 0}}}),
+    &[("/not", UnsatisfiableReason::Empty(cause("/not", &["not"])))];
+    "a negated reference under another negation"
+)]
+#[test_case(
+    &json!({"prefixItems": [true], "unevaluatedItems": {"type": "string"}, "contentSchema": false}),
+    &[];
+    "contentSchema beside unevaluatedItems"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": {"type": "string"}, "additionalItems": false}),
+    &[];
+    "additionalItems without a tuple"
+)]
+#[test_case(
+    &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$ref": "#/$defs/A", "items": {"type": "string"}, "additionalItems": false, "$defs": {"A": {"type": "array"}}}),
+    &[];
+    "additionalItems without a tuple beside a reference"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 2, "maxItems": 1, "uniqueItems": false, "items": {"minLength": 0}}),
+    &[("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["minItems", "maxItems"])]))];
+    "keywords that accept every value"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "array", "items": [{}], "additionalItems": false, "minItems": 2, "uniqueItems": false}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["items", "additionalItems", "minItems"])])),
+        ("/additionalItems", UnsatisfiableReason::Literal),
+    ];
+    "a tuple that accepts every value beside additionalItems"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 1, "contains": {}, "minContains": 0, "maxContains": 0}),
+    &[("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["contains", "maxContains", "minItems"])]))];
+    "contains that accepts every value beside maxContains"
+)]
+#[test_case(
+    &json!({
+        "$defs": {"Any": {}},
+        "$ref": "#/$defs/Any",
+        "type": ["string", "integer"],
+        "allOf": [{"type": ["string", "null"]}, {"type": ["integer", "null"]}]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("/allOf/0", &[]), cause("/allOf/1", &[])]))];
+    "a reference that accepts every value beside three that conflict only together"
+)]
+#[test_case(
+    &json!({"type": "object", "allOf": [{"properties": {"a": false}}], "maxItems": 2, "required": ["a"]}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("/allOf/0", &[]), cause("", &["required"])])),
+        ("/allOf/0/properties/a", UnsatisfiableReason::Literal),
+    ];
+    "a keyword for another type beside three that conflict only together"
+)]
+#[test_case(
+    &json!({"type": "object", "allOf": [{"maxLength": 1}, {"properties": {"a": false}}], "required": ["a"]}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("/allOf/1", &[]), cause("", &["required"])])),
+        ("/allOf/1/properties/a", UnsatisfiableReason::Literal),
+    ];
+    "a subschema for another type beside three that conflict only together"
+)]
+#[test_case(
+    &json!({"additionalProperties": {}, "unevaluatedProperties": {"dependencies": {}, "unevaluatedItems": false}}),
+    &[("/unevaluatedProperties/unevaluatedItems", UnsatisfiableReason::Literal)];
+    "a subschema of one without a form that changes nothing"
+)]
+#[test_case(
+    &json!({"$schema": "http://json-schema.org/draft-07/schema#", "type": "object", "items": {}, "maxItems": 2, "unevaluatedItems": false, "allOf": [{"properties": {"a": false}}], "required": ["a"]}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("/allOf/0", &[]), cause("", &["required"])])),
+        ("/allOf/0/properties/a", UnsatisfiableReason::Literal),
+    ];
+    "a keyword for another type beside unevaluatedItems in a draft without it"
+)]
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "maxProperties": 0,
+        "maxItems": 2,
+        "unevaluatedItems": false,
+        "allOf": [
+            {"required": ["t"]},
+            {"if": {"properties": {"t": {"const": "a"}}}, "then": {"minProperties": 1}},
+            {"if": {"properties": {"t": {"const": "b"}}}, "then": {"minProperties": 2}}
+        ]
+    }),
+    &[("", UnsatisfiableReason::Conflict(vec![
+        cause("", &["type"]),
+        cause("", &["maxProperties"]),
+        cause("/allOf/0", &[]),
+        cause("/allOf/1", &[]),
+        cause("/allOf/2", &[]),
+    ]))];
+    "a keyword for another type beside conditionals on one key and unevaluatedItems in a draft without it"
+)]
+#[test_case(
+    &json!({"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#"}}}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["properties", "required"])])),
+        ("/properties/a", UnsatisfiableReason::Empty(cause("/properties/a", &["$ref"]))),
+    ];
+    "a document root required inside itself"
+)]
+#[test_case(
+    &json!({
+        "$defs": {
+            "a": {"type": "object", "required": ["b"], "properties": {"b": {"$ref": "#/$defs/b"}}},
+            "b": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/a"}}
+        },
+        "properties": {"optional": {"$ref": "#/$defs/a"}}
+    }),
+    &[
+        ("/$defs/a", UnsatisfiableReason::Conflict(vec![cause("/$defs/a", &["type"]), cause("/$defs/a", &["properties", "required"])])),
+        ("/$defs/a/properties/b", UnsatisfiableReason::Empty(cause("/$defs/a/properties/b", &["$ref"]))),
+        ("/$defs/b", UnsatisfiableReason::Conflict(vec![cause("/$defs/b", &["type"]), cause("/$defs/b", &["items", "minItems"])])),
+        ("/$defs/b/items", UnsatisfiableReason::Empty(cause("/$defs/b/items", &["$ref"]))),
+        ("/properties/optional", UnsatisfiableReason::Empty(cause("/properties/optional", &["$ref"]))),
+    ];
+    "two definitions that require each other"
+)]
+#[test_case(
+    &json!({"type": "array", "minItems": 1, "items": {"allOf": [{"$ref": "#"}, {"not": {"$ref": "#"}}]}}),
+    &[
+        ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["items", "minItems"])])),
+        ("/items", UnsatisfiableReason::Empty(cause("/items/allOf/0", &[]))),
+        ("/items/allOf/0", UnsatisfiableReason::Empty(cause("/items/allOf/0", &["$ref"]))),
+        ("/items/allOf/1/not", UnsatisfiableReason::Empty(cause("/items/allOf/1/not", &["$ref"]))),
+    ];
+    "a reference to a root that accepts nothing beside its negation"
+)]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
     let expected: BTreeMap<String, UnsatisfiableReason> = expected
@@ -2515,6 +2736,43 @@ fn conflict(causes: &[Cause]) -> UnsatisfiableReason {
         ])),
     ];
     "one branch against one keyword and one against two"
+)]
+#[test_case(
+    &json!({"type": "string", "minLength": 5, "anyOf": [{"maxLength": 2, "maximum": 3}]}),
+    "",
+    &[("/anyOf/0", conflict(&[
+        cause("", &["type"]),
+        cause("", &["minLength"]),
+        cause("/anyOf/0", &["maxLength"]),
+    ]))];
+    "a keyword for another type inside a branch"
+)]
+#[test_case(
+    &json!({"type": ["string", "number"], "minLength": 5, "minimum": 3, "anyOf": [
+        {"anyOf": [{"enum": ["a", null]}]},
+        {"maxLength": 2, "maximum": 1}
+    ]}),
+    "",
+    &[
+        ("/anyOf/0", conflict(&[
+            cause("", &["type"]),
+            cause("", &["minLength"]),
+            cause("/anyOf/0", &["anyOf"]),
+        ])),
+        ("/anyOf/0/anyOf/0", conflict(&[
+            cause("", &["type"]),
+            cause("", &["minLength"]),
+            cause("/anyOf/0/anyOf/0", &["enum"]),
+        ])),
+        ("/anyOf/1", conflict(&[
+            cause("", &["type"]),
+            cause("", &["minLength"]),
+            cause("", &["minimum"]),
+            cause("/anyOf/1", &["maxLength"]),
+            cause("/anyOf/1", &["maximum"]),
+        ])),
+    ];
+    "a keyword beside a union that the constants of one branch leave out"
 )]
 #[test_case(
     &json!({"type": "string", "anyOf": [
@@ -2988,9 +3246,10 @@ fn components_reading_item(value: &Value, own: &Value, name: &str, other: &Value
         ("/paths/~1users~1{id}/parameters/0/schema", UnsatisfiableReason::Empty(
             cause("/paths/~1users~1{id}/parameters/0/schema", &["type", "enum"])
         )),
-        ("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", UnsatisfiableReason::Empty(
-            cause("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", &["minimum", "maximum"])
-        )),
+        ("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", conflict(&[
+            cause("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", &["type"]),
+            cause("/paths/~1users~1{id}/post/requestBody/content/application~1json/schema", &["minimum", "maximum"]),
+        ])),
         ("/paths/~1users~1{id}/post/responses/200/content/application~1json/schema/items", UnsatisfiableReason::Literal),
         ("/paths/~1users~1{id}/post/responses/200/content/application~1json/schema/properties/a", UnsatisfiableReason::Literal),
         ("/paths/~1users~1{id}/post/responses/200/headers/X-Rate/schema", UnsatisfiableReason::Empty(
@@ -3319,6 +3578,21 @@ fn components_reading_item(value: &Value, own: &Value, name: &str, other: &Value
     "components that refer to each other"
 )]
 #[test_case(&json!({"openapi": "3.1.0"}), &[]; "no schema objects")]
+#[test_case(
+    &openapi_with_schemas(&json!({
+        "Node": {"type": "object", "required": ["next"], "properties": {"next": {"$ref": "#/components/schemas/Node"}}}
+    })),
+    &[
+        ("/components/schemas/Node", conflict(&[
+            cause("/components/schemas/Node", &["type"]),
+            cause("/components/schemas/Node", &["properties", "required"]),
+        ])),
+        ("/components/schemas/Node/properties/next", UnsatisfiableReason::Empty(
+            cause("/components/schemas/Node/properties/next", &["$ref"]),
+        )),
+    ];
+    "a component required inside itself"
+)]
 fn prepared_openapi_document_names_why_schema_objects_accept_nothing(
     document: &Value,
     expected: &[(&str, UnsatisfiableReason)],
@@ -3452,10 +3726,13 @@ fn prepared_openapi_3_0_document_reports_schema_objects_read_as_draft_4() {
         prepared.unsatisfiable(),
         BTreeMap::from([(
             "/components/schemas/Count".to_string(),
-            UnsatisfiableReason::Empty(cause(
-                "/components/schemas/Count",
-                &["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]
-            ))
+            conflict(&[
+                cause("/components/schemas/Count", &["type"]),
+                cause(
+                    "/components/schemas/Count",
+                    &["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"]
+                ),
+            ])
         )])
     );
 }
@@ -4598,6 +4875,12 @@ fn unsatisfiable_passes_over_a_definition_the_document_never_reads() {
     &["/patternProperties/("],
     &["/propertyNames"];
     "an invalid pattern of property names in draft 7"
+)]
+#[test_case(
+    &json!({"additionalItems": {"minLength": 0}, "minItems": 0}),
+    &[""],
+    &["/minItems"];
+    "a subschema of a keyword the draft ignores"
 )]
 fn always_valid_lists_what_accepts_every_value(
     document: &Value,

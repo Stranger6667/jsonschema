@@ -2,7 +2,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{btree_map, BTreeMap, BTreeSet, VecDeque},
     convert::Infallible,
     iter, slice,
     sync::{Arc, Mutex, OnceLock},
@@ -21,11 +21,12 @@ use crate::{
         },
         draft4, emptiness,
         ir::{RawJson, RawReason, Schema, SchemaKind},
+        keywords,
         parse::{
             self,
             branches::Explainer,
             schema_objects::{self, SchemaRoot},
-            ParseOutput, Seed,
+            Assumptions, ParseOutput, Pruning, Seed,
         },
         ref_merge,
         schema::CanonicalSchema,
@@ -64,6 +65,42 @@ pub struct Cause {
     /// The group's keywords that constrain values at `pointer`, such as `minimum` and `maximum`;
     /// empty for a whole subschema.
     pub keywords: Vec<String>,
+}
+
+impl Cause {
+    /// Whether what it names accepts every value.
+    fn accepts_all(&self, always_valid: &AlwaysValid) -> bool {
+        if self.keywords.is_empty() {
+            return always_valid.subschemas.contains(&self.pointer);
+        }
+        self.keywords.iter().all(|keyword| {
+            always_valid
+                .keywords
+                .contains(&format!("{}/{keyword}", self.pointer))
+        })
+    }
+
+    /// Leave out the keywords in `accepting`, which accept every value, but for one that a keyword
+    /// left here says nothing without.
+    fn leave_out(&mut self, accepting: &BTreeSet<String>) {
+        let (accepting, constraining): (Vec<_>, Vec<_>) = self
+            .keywords
+            .iter()
+            .partition(|keyword| accepting.contains(&format!("{}/{keyword}", self.pointer)));
+        if accepting.is_empty() || constraining.is_empty() {
+            return;
+        }
+        let needed: Vec<_> = constraining
+            .iter()
+            .filter_map(|keyword| keywords::needed_by(keyword))
+            .collect();
+        self.keywords = self
+            .keywords
+            .iter()
+            .filter(|keyword| constraining.contains(keyword) || needed.contains(&keyword.as_str()))
+            .cloned()
+            .collect();
+    }
 }
 
 /// Configurable canonicalization entry point. Construct via [`options`].
@@ -308,6 +345,60 @@ struct Report {
     branches: BTreeMap<String, BTreeMap<String, UnsatisfiableReason>>,
 }
 
+impl Report {
+    /// Whether a reason names enough to be left with one when a part of it accepts every value.
+    fn may_name_accepting(&self) -> bool {
+        let branches = self.branches.values().flat_map(BTreeMap::values);
+        self.reasons
+            .values()
+            .chain(branches)
+            .any(|reason| match reason {
+                UnsatisfiableReason::Literal => false,
+                UnsatisfiableReason::Empty(cause) => cause.keywords.len() > 1,
+                UnsatisfiableReason::Conflict(causes) => {
+                    causes.len() > 2 || causes.iter().any(|cause| cause.keywords.len() > 1)
+                }
+            })
+    }
+
+    /// Add the subschemas that only `other` reports.
+    fn add(&mut self, mut other: Report) {
+        for (pointer, reason) in other.reasons {
+            if let btree_map::Entry::Vacant(entry) = self.reasons.entry(pointer) {
+                if let Some(branches) = other.branches.remove(entry.key()) {
+                    self.branches.insert(entry.key().clone(), branches);
+                }
+                entry.insert(reason);
+            }
+        }
+    }
+
+    /// Leave the causes and keywords that accept every value out of the reasons.
+    fn leave_out(&mut self, always_valid: &AlwaysValid) {
+        let branches = self.branches.values_mut().flat_map(BTreeMap::values_mut);
+        for reason in self.reasons.values_mut().chain(branches) {
+            match reason {
+                UnsatisfiableReason::Literal => {}
+                UnsatisfiableReason::Empty(cause) => cause.leave_out(&always_valid.keywords),
+                UnsatisfiableReason::Conflict(causes) => {
+                    causes.retain(|cause| !cause.accepts_all(always_valid));
+                    debug_assert!(
+                        !causes.is_empty(),
+                        "some part of a conflict rejects a value"
+                    );
+                    for cause in causes.iter_mut() {
+                        cause.leave_out(&always_valid.keywords);
+                    }
+                    // The others accept every value, so the one left accepts none.
+                    if let [cause] = causes.as_slice() {
+                        *reason = UnsatisfiableReason::Empty(cause.clone());
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A schema in a Schema Object, with where it resolves its references from and its draft.
 struct SchemaObject<'v> {
     schema: &'v Value,
@@ -406,16 +497,20 @@ impl PreparedOpenApi<'_> {
         let (registry, base_uri) = self.registry();
         let resolver = registry.resolver(base_uri.clone());
         let roots = self.schema_roots(&resolver);
-        let Ok(report) =
-            self.document
-                .report_under::<Infallible>(&roots, &resolver, explain, |context| {
-                    Ok(schema_objects::parse_schemas(
-                        self.document.document,
-                        &roots,
-                        context,
-                        &resolver,
-                    ))
-                });
+        let Ok(report) = self.document.report_under::<Infallible>(
+            &roots,
+            &resolver,
+            explain,
+            |context, assumptions, _| {
+                Ok(schema_objects::parse_schemas(
+                    self.document.document,
+                    &roots,
+                    context,
+                    &resolver,
+                    assumptions,
+                ))
+            },
+        );
         report
     }
 
@@ -455,19 +550,19 @@ impl PreparedOpenApi<'_> {
     /// whose verdict depends on one.
     #[must_use]
     pub fn always_valid(&self) -> AlwaysValid {
-        let roots = OpenApi::document(self.document.document)
+        let roots: Vec<_> = OpenApi::document(self.document.document)
             .schema_objects()
-            .filter_map(|(pointer, value)| {
-                let (resolver, draft) = self.document.resource_of(&pointer, value)?;
-                Some(always_valid::Root {
+            .filter_map(|(pointer, schema)| {
+                let (resolver, draft) = self.document.resource_of(&pointer, schema)?;
+                Some(SchemaRoot {
                     pointer,
-                    value,
+                    schema,
                     resolver,
                     draft,
                 })
             })
             .collect();
-        always_valid::find(roots, &|draft| self.document.selecting(Some(draft)))
+        self.document.always_valid_under(&roots)
     }
 }
 
@@ -605,13 +700,22 @@ impl PreparedDocument<'_> {
         let Some((registry, base_uri)) = &self.resolution else {
             return AlwaysValid::default();
         };
-        let root = always_valid::Root {
+        let root = self.root(registry.resolver(base_uri.clone()));
+        self.always_valid_under(&[root])
+    }
+
+    fn always_valid_under(&self, roots: &[SchemaRoot<'_>]) -> AlwaysValid {
+        always_valid::find(roots, &|draft| self.selecting(Some(draft)))
+    }
+
+    /// The document as a schema. `resolver` is at its base URI.
+    fn root<'v>(&'v self, resolver: Resolver<'v>) -> SchemaRoot<'v> {
+        SchemaRoot {
             pointer: String::new(),
-            value: self.document,
-            resolver: registry.resolver(base_uri.clone()),
+            schema: self.document,
+            resolver,
             draft: self.draft,
-        };
-        always_valid::find(vec![root], &|draft| self.selecting(Some(draft)))
+        }
     }
 
     /// Where `target`, the schema at `pointer`, resolves its references from, and the draft of the
@@ -686,15 +790,15 @@ impl PreparedDocument<'_> {
             return Ok(Report::default());
         };
         let resolver = registry.resolver(base_uri.clone());
-        let root = SchemaRoot {
-            pointer: String::new(),
-            schema: self.document,
-            resolver: resolver.clone(),
-            draft: self.draft,
-        };
-        self.report_under(&[root], &resolver, explain, |context| {
-            parse::parse_tracking_nodes(self.document, context, &resolver)
-        })
+        let root = self.root(resolver.clone());
+        self.report_under(
+            &[root],
+            &resolver,
+            explain,
+            |context, assumptions, pruning| {
+                parse::parse_tracking_nodes(self.document, context, &resolver, assumptions, pruning)
+            },
+        )
     }
 
     /// What is reported of the subschemas under `roots`, as `parse` reads them.
@@ -703,10 +807,15 @@ impl PreparedDocument<'_> {
         roots: &[SchemaRoot<'v>],
         resolver: &Resolver<'v>,
         explain: Explain,
-        parse: impl Fn(&CanonicalizationContext) -> Result<Option<ParseOutput>, E>,
+        parse: impl Fn(
+            &CanonicalizationContext,
+            &Assumptions,
+            Pruning,
+        ) -> Result<Option<ParseOutput>, E>,
     ) -> Result<Report, E> {
+        let nothing = Assumptions::default();
         let mut context = self.context();
-        let Some(mut parsed) = parse(&context)? else {
+        let Some(mut parsed) = parse(&context, &nothing, Pruning::Prune)? else {
             return Ok(Report::default());
         };
         // A Draft 4 resource may accept `1.0` alone, which the document's own rule reads as
@@ -715,11 +824,42 @@ impl PreparedDocument<'_> {
             context = self
                 .context()
                 .reading_integers(IntegerRule::WrittenWithoutFraction);
-            let Some(reread) = parse(&context)? else {
+            let Some(reread) = parse(&context, &nothing, Pruning::Prune)? else {
                 return Ok(Report::default());
             };
             parsed = reread;
         }
+        // A recursive definition may accept nothing only because of the references back to it.
+        let simplified = {
+            let context = context.fresh();
+            emptiness::resolve_definitions(&parsed, |assumptions, pruning| {
+                parse(&context, assumptions, pruning)
+            })?
+        };
+        let mut report = Self::report_of(parsed, roots, resolver, explain, &context);
+        if let Some(simplified) = simplified {
+            report.add(Self::report_of(
+                simplified,
+                roots,
+                resolver,
+                explain,
+                &context.fresh(),
+            ));
+        }
+        if report.may_name_accepting() {
+            report.leave_out(&self.always_valid_under(roots));
+        }
+        Ok(report)
+    }
+
+    /// What `parsed` says of the subschemas under `roots`.
+    fn report_of<'v>(
+        mut parsed: ParseOutput,
+        roots: &[SchemaRoot<'v>],
+        resolver: &Resolver<'v>,
+        explain: Explain,
+        context: &CanonicalizationContext,
+    ) -> Report {
         let schemas: Vec<&Value> = roots.iter().map(|root| root.schema).collect();
         if explain == Explain::Branches {
             let mut parsed_nodes = std::mem::take(&mut parsed.parsed_nodes);
@@ -727,7 +867,7 @@ impl PreparedDocument<'_> {
                 roots: &schemas,
                 accepted: &parsed.union_branches,
                 kept: parsed.kept(),
-                ctx: &context,
+                ctx: context,
                 resolved: None,
             }
             .explain(
@@ -756,7 +896,7 @@ impl PreparedDocument<'_> {
                 parse::set_in_scope(schemas, reading.scope, schema);
             }
             let whole = (!parsed.is_isolated)
-                .then(|| ref_merge::MergedDocument::of(&parsed, &context))
+                .then(|| ref_merge::MergedDocument::of(&parsed, context))
                 .flatten();
             // The first pass gives up on a document with a recursive body, and lacks the bodies only
             // a node simplified away names. The second resolves every subschema that reaches no
@@ -764,7 +904,7 @@ impl PreparedDocument<'_> {
             let is_partial =
                 whole.is_none() || parsed.definitions.len() < parsed.read_definitions.len();
             let partial = is_partial
-                .then(|| ref_merge::MergedDocument::of_mergeable(&parsed, &context, roots.len()));
+                .then(|| ref_merge::MergedDocument::of_mergeable(&parsed, context, roots.len()));
             for resolved in whole.iter().chain(&partial) {
                 for (key, body) in resolved.definitions() {
                     if matches!(body.kind(), SchemaKind::False) {
@@ -845,7 +985,7 @@ impl PreparedDocument<'_> {
             }
             report.reasons.insert(node.pointer, reason);
         }
-        Ok(report)
+        report
     }
 
     /// The definition bodies earlier reads of this document parsed. A poisoned cache reads as
@@ -1512,7 +1652,9 @@ fn resolve_cause(
 
 #[cfg(test)]
 mod tests {
-    use super::{options, parse, schema_objects, CanonicalizationContext, PreparedDocument};
+    use super::{
+        options, parse, schema_objects, Assumptions, CanonicalizationContext, PreparedDocument,
+    };
     use serde_json::{json, Map, Value};
     use test_case::test_case;
 
@@ -1574,8 +1716,14 @@ mod tests {
         let resolver = prepared.resolver();
         let roots = prepared.schema_roots(&resolver);
         let context = prepared.document.context();
-        schema_objects::parse_schemas(document, &roots, &context, &resolver)
-            .expect("reads a known draft");
+        schema_objects::parse_schemas(
+            document,
+            &roots,
+            &context,
+            &resolver,
+            &Assumptions::default(),
+        )
+        .expect("reads a known draft");
         context.intersections_taken()
     }
 

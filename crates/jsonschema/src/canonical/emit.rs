@@ -14,7 +14,7 @@ use crate::{
             Distinctness, Divisors, ExcludedDivisors, IntegerLeaf, NumberLeaf, ObjectLeaf,
             ObjectViolation, Schema, SchemaKind, StringFormat, StringLeaf,
         },
-        DefinitionMap, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
+        keywords, DefinitionMap, CANONICAL_REFERENCE_PREFIX, ROOT_DEFINITION_KEY,
     },
     JsonTypeSet,
 };
@@ -866,7 +866,7 @@ fn emit_number(leaf: &NumberLeaf, draft: Draft) -> Map<String, Value> {
 fn emit_array(leaf: &ArrayLeaf, draft: Draft, subschemas: &mut Subschemas<'_, '_>) -> Value {
     let mut map = Map::new();
     map.insert("type".into(), Value::String("array".into()));
-    let tuple_draft = matches!(draft, Draft::Draft202012 | Draft::Unknown);
+    let tuple_draft = keywords::tuple_is_prefix_items(draft);
     if !leaf.prefix.is_empty() {
         let prefix: Vec<Value> = leaf
             .prefix

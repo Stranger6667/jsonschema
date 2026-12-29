@@ -2069,6 +2069,32 @@
     ]
   },
   {
+    "description": "a document root that a definition leads back to accepts nothing",
+    "schema": {
+      "type": "array",
+      "minItems": 1,
+      "items": {"$ref": "#/$defs/item"},
+      "allOf": [{"$ref": "#"}],
+      "$defs": {
+        "item": {
+          "anyOf": [
+            {"$ref": "#"},
+            {"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#/$defs/item"}}}
+          ]
+        }
+      }
+    },
+    "kind": "false",
+    "satisfiable": false,
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "tests": [
+      {"data": {}, "valid": false},
+      {"data": [], "valid": false},
+      {"data": [[]], "valid": false},
+      {"data": [{"a": 1}], "valid": false}
+    ]
+  },
+  {
     "description": "an unsatisfiable subresource definition beside a proven cycle accepts nothing",
     "schema": {
       "type": "object",

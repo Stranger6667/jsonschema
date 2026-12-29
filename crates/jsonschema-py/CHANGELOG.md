@@ -24,10 +24,29 @@
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
+- `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
+- `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
+
+#### `canonicalize()` keeping a document `Raw`
+
+- For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
+- For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
+
+#### `canonical.find_unsatisfiable`
+
+- Leaving out subschemas that accept no value because a recursive definition requires itself.
+- Leaving out a `$ref` beside a `$dynamicRef` or `$recursiveRef` when no value satisfies both.
+- Leaving out a `not` directly under another `not`.
+- Leaving out subschemas of a schema that has no canonical form and changes nothing where it is.
+- Listing `contentSchema` beside a `$ref`, `unevaluatedProperties` or `unevaluatedItems`, and `additionalItems` there without an array in `items`.
+- Naming keywords and subschemas in the reasons that accept every value, such as `uniqueItems: false`.
+- Naming keywords in the reasons, and in those of `canonical.find_unsatisfiable_branches`, for a type that another keyword rules out, such as `maxItems` beside `type: object`.
+- Naming keywords in the reasons because of an `unevaluatedProperties` or `unevaluatedItems` that the draft ignores.
+- Leaving `type` out of the reasons for number keywords beside `type: integer`.
 
 #### `CanonicalSchema.covers()` answering `UNKNOWN` instead of `NO`
 
