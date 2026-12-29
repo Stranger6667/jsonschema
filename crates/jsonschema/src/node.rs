@@ -991,6 +991,11 @@ impl<F: Json> SchemaNode<F> {
         Arc::as_ptr(&self.inner) as usize
     }
 
+    /// Whether the schema has a cycle that stays on one instance and can lead through this node.
+    pub(crate) fn is_on_cycle(&self) -> bool {
+        self.inner.is_on_cycle()
+    }
+
     /// Keep this node's results in each validation run as `kept` says.
     pub(crate) fn keep_results(&self, kept: KeptResults) {
         self.inner.kept_results.store(kept as u8, Ordering::Relaxed);
