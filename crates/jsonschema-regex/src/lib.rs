@@ -1,3 +1,4 @@
+mod hash;
 mod lengths;
 mod repetition;
 mod sequence;
