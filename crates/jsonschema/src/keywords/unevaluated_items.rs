@@ -37,6 +37,9 @@ struct EvaluatedIndexes {
     indexes: Vec<bool>,
     /// `$ref` targets already marked into this set: marking one again adds nothing.
     marked: AHashSet<usize>,
+    /// Whether `unevaluatedItems` rejected an item after assuming that the instance, reached again
+    /// inside itself, is valid. Without the assumption it can accept the item.
+    assumed_validity: bool,
 }
 
 impl EvaluatedIndexes {
@@ -44,6 +47,7 @@ impl EvaluatedIndexes {
         EvaluatedIndexes {
             indexes: vec![false; items],
             marked: AHashSet::default(),
+            assumed_validity: false,
         }
     }
 
@@ -225,6 +229,7 @@ impl<F: Json> ItemsValidators<F> {
         }
 
         if let Some(array) = instance.as_array() {
+            let mut assumed_validity = false;
             for (item, is_evaluated) in array.elements().zip(indexes.iter_mut()) {
                 if *is_evaluated {
                     continue;
@@ -241,10 +246,13 @@ impl<F: Json> ItemsValidators<F> {
                     if let Some(validator) = &self.unevaluated {
                         if validator.is_valid(&item, ctx) {
                             *is_evaluated = true;
+                        } else {
+                            assumed_validity |= !F::ACYCLIC && ctx.assumed_validity();
                         }
                     }
                 }
             }
+            indexes.assumed_validity |= assumed_validity;
         }
 
         if let Some(conditional) = &self.conditional {
@@ -847,6 +855,16 @@ impl UnevaluatedItemsValidator {
     }
 }
 
+impl<F: Json> UnevaluatedItemsValidator<F> {
+    /// Whether the keyword's own subschema accepts `item`.
+    fn accepts(&self, item: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
+        self.validators
+            .unevaluated
+            .as_ref()
+            .is_none_or(|validator| validator.is_valid(item, ctx))
+    }
+}
+
 impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         if let Some(array) = instance.as_array() {
@@ -864,15 +882,12 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
                 Marking::Verdict,
             );
 
-            for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
-                if !is_evaluated {
-                    if let Some(validator) = &self.validators.unevaluated {
-                        if !validator.is_valid(&item, ctx) {
-                            return false;
-                        }
-                    }
-                }
-            }
+            return indexes.is_complete()
+                || (indexes.assumed_validity
+                    && array
+                        .elements()
+                        .zip(indexes.iter())
+                        .all(|(item, is_evaluated)| *is_evaluated || self.accepts(&item, ctx)));
         }
         true
     }
@@ -895,14 +910,13 @@ impl<F: Json> Validate<F> for UnevaluatedItemsValidator<F> {
             );
             let mut unevaluated = vec![];
 
+            let assumed_validity = indexes.assumed_validity;
             for (item, is_evaluated) in array.elements().zip(indexes.indexes) {
-                if !is_evaluated {
-                    if let Some(validator) = &self.validators.unevaluated {
-                        if !validator.is_valid(&item, ctx) {
-                            unevaluated.push(item.to_value().to_string());
-                        }
-                    }
+                // The keyword's own subschema marked what it accepts
+                if is_evaluated || (assumed_validity && self.accepts(&item, ctx)) {
+                    continue;
                 }
+                unevaluated.push(item.to_value().to_string());
             }
 
             if !unevaluated.is_empty() {
@@ -1523,6 +1537,21 @@ mod tests {
                 evaluation_expected
             )
         );
+    }
+
+    #[test_case(&json!(1), true; "accepted")]
+    #[test_case(&json!("x"), false; "rejected")]
+    fn nested_in_itself(instance: &Value, expected: bool) {
+        let schema = (0..45).fold(
+            json!({"type": "integer"}),
+            |inner, _| json!({"unevaluatedItems": inner}),
+        );
+        let instance = (0..45).fold(instance.clone(), |inner, _| json!([inner]));
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
     }
 
     #[test]

@@ -20,12 +20,9 @@ pub(crate) fn unevaluated_items<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     schema: &Map<String, Value>,
 ) -> proc_macro2::TokenStream {
-    // The keyword's own subschema evaluates items for a parent schema only.
-    let mut others = schema.clone();
-    others.remove("unevaluatedItems");
     let mut report = ReportGuards::default();
     let mut hoist = GuardHoist::hoisting();
-    let reported = compile_index_evaluated_expr(ctx, &others, &mut hoist, Some(&mut report));
+    let reported = compile_index_evaluated_expr(ctx, schema, false, &mut hoist, Some(&mut report));
     let (bindings, cells) = (hoist.bindings(), report.cells());
     let iter = E::array_iter(format_ident!("arr"));
     E::if_array(
@@ -58,8 +55,12 @@ pub(crate) fn compile<E: ValueEmitter>(
     let node = E::node_param(None);
     let array = E::array_param();
 
+    let uses_recursive_stack = ctx.uses_recursive_ref
+        && ctx.draft.supports_recursive_ref_keyword()
+        && schema.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true);
     let mut hoist = GuardHoist::hoisting();
-    let evaluated_expr = compile_index_evaluated_expr(ctx, schema, &mut hoist, None);
+    let evaluated_expr =
+        compile_index_evaluated_expr(ctx, schema, uses_recursive_stack, &mut hoist, None);
     let guard_bindings = hoist.bindings();
     // Errors count a subschema the schema applies in place only where it validates, which needs
     // its own expression when the schema has one.
@@ -75,7 +76,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     ]
     .iter()
     .any(|keyword| schema.contains_key(*keyword))
-    .then(|| compile_index_evaluated_expr(ctx, schema, &mut report_hoist, Some(&mut report)));
+    .then(|| {
+        compile_index_evaluated_expr(ctx, schema, false, &mut report_hoist, Some(&mut report))
+    });
     let (reported_expr, reported_bindings) = match &reported {
         Some(expr) if !report.is_empty() => (expr, report_hoist.bindings()),
         _ => (&evaluated_expr, guard_bindings),
@@ -91,10 +94,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     let schema_path = ctx.schema_path_for_keyword("unevaluatedItems");
     let iter_expr = E::array_iter(format_ident!("arr"));
     let unexpected_item = E::node_to_json_string(format_ident!("item"));
-    if ctx.uses_recursive_ref
-        && ctx.draft.supports_recursive_ref_keyword()
-        && schema.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
-    {
+    if uses_recursive_stack {
         let root_item_eval_ident =
             proc_macro2::Ident::new("__root_item_eval", proc_macro2::Span::call_site());
         let root_item_eval = ctx.fn_pointer_body(&quote! { #(#guard_bindings)* #evaluated_expr });
