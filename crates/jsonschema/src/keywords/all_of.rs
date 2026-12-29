@@ -1,4 +1,5 @@
 use crate::{evaluation::InstancePosition, LazyInstance};
+use ahash::AHashMap;
 use std::{borrow::Cow, sync::OnceLock};
 
 use crate::{
@@ -57,6 +58,7 @@ struct Merged<F: Json> {
 impl<F: Json> ObjectBranches<F> {
     fn new(schemas: &[SchemaNode<F>]) -> Option<Self> {
         let mut names: Vec<(PropertyName, Merged<F>)> = Vec::new();
+        let mut positions = AHashMap::new();
         let mut required = 0u64;
         let mut object_only = false;
         let mut merged = 0;
@@ -74,10 +76,17 @@ impl<F: Json> ObjectBranches<F> {
             merged += 1;
             object_only |= part.object_only;
             for (name, node) in part.properties {
-                entry(&mut names, name).nodes.push(node.clone());
+                let nodes = &mut entry(&mut names, &mut positions, name).nodes;
+                // Branches with the same `$ref` repeat its subschemas.
+                if !nodes
+                    .last()
+                    .is_some_and(|last| last.has_same_validators(node))
+                {
+                    nodes.push(node.clone());
+                }
             }
             for name in part.required {
-                let entry = entry(&mut names, name);
+                let entry = entry(&mut names, &mut positions, name);
                 if entry.required == 0 {
                     entry.required = 1u64.checked_shl(required.count_ones())?;
                     required |= entry.required;
@@ -144,23 +153,22 @@ impl<F: Json> ObjectBranches<F> {
     }
 }
 
-fn entry<'n, F: Json>(
+/// The entry of `name`, added when missing. `positions` holds where each name is in `names`.
+fn entry<'n, 's, F: Json>(
     names: &'n mut Vec<(PropertyName, Merged<F>)>,
-    name: &str,
+    positions: &mut AHashMap<&'s str, usize>,
+    name: &'s str,
 ) -> &'n mut Merged<F> {
-    let position = names
-        .iter()
-        .position(|(merged, _)| merged.as_str() == name)
-        .unwrap_or_else(|| {
-            names.push((
-                PropertyName::new(name),
-                Merged {
-                    nodes: Vec::new(),
-                    required: 0,
-                },
-            ));
-            names.len() - 1
-        });
+    let position = *positions.entry(name).or_insert_with(|| {
+        names.push((
+            PropertyName::new(name),
+            Merged {
+                nodes: Vec::new(),
+                required: 0,
+            },
+        ));
+        names.len() - 1
+    });
     &mut names[position].1
 }
 

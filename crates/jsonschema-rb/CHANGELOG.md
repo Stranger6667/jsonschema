@@ -8,6 +8,7 @@
 - Building a validator up to 2% faster for schemas with `enum`.
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
+- First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
 - Building a validator up to 8% faster for small schemas.
 - Building a `Registry` of many documents about 17% faster.
 - `JsonTextValidator` up to 18x faster on objects checked against `required` with more than 16 names.
