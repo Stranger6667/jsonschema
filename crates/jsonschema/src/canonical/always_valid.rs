@@ -1006,8 +1006,9 @@ impl<'a, 'c> Graph<'a, 'c> {
         if parsed.reads_draft4_under_a_later_draft {
             return Ok(false);
         }
-        let parsed = emptiness::simplify_definitions(parsed, &negation, &context, &scope.resolver)?;
-        let parsed = ref_merge::through_targets(parsed, &context);
+        let (parsed, order) =
+            emptiness::simplify_definitions(parsed, &negation, &context, &scope.resolver)?;
+        let parsed = ref_merge::through_targets(parsed, order, &context);
         Ok(matches!(parsed.root.kind(), SchemaKind::False))
     }
 

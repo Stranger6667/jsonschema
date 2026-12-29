@@ -3,7 +3,7 @@
 //! `$ref` stays symbolic, so what sits behind one is invisible to leaf normalization. Deciding a
 //! target lets `parse` substitute `False` or `True` and the existing pipeline simplify the rest.
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{collections::BTreeSet, iter, sync::Arc};
 
 use ahash::{AHashMap, AHashSet};
 
@@ -243,27 +243,52 @@ pub(crate) fn cyclic_definition_keys(
         .collect()
 }
 
-/// Every definition key, ordered so a body comes after every body it reads. `None` where the map
-/// holds a cycle, which allows no such order.
-pub(crate) fn dependency_order(definitions: &DefinitionMap) -> Option<Vec<Arc<str>>> {
-    // `#` is not a key of the map, so nothing resolves through it: the graph covers the definitions
-    // alone, against a root that references nothing.
-    let edges = reference_edges(&Schema::truthy(), definitions);
-    let mut order = Vec::with_capacity(definitions.len());
+/// The definition keys in an order that puts a body after every body it reads, except among the
+/// bodies of one cycle.
+#[derive(PartialEq)]
+pub(crate) struct DependencyOrder {
+    pub(crate) keys: Vec<Arc<str>>,
+    /// The keys on a reference cycle, the cycles through `#` included.
+    pub(crate) cyclic: BTreeSet<Arc<str>>,
+    /// Whether the root or a definition is on a reference cycle.
+    pub(crate) has_cycles: bool,
+}
+
+pub(crate) fn dependency_order(root: &Schema, definitions: &DefinitionMap) -> DependencyOrder {
+    let edges = reference_edges(root, definitions);
+    order_of(strongly_connected(&edges), &edges, definitions)
+}
+
+/// [`dependency_order`] from the components [`strongly_connected`] found in `edges`.
+fn order_of(
+    components: Vec<Vec<Arc<str>>>,
+    edges: &ReferenceEdges,
+    definitions: &DefinitionMap,
+) -> DependencyOrder {
+    let mut keys = Vec::with_capacity(definitions.len());
+    let mut cyclic = BTreeSet::new();
+    let mut has_cycles = false;
     // Tarjan hands a component back once everything it reaches is out, so targets come first.
-    for component in strongly_connected(&edges) {
-        if is_cyclic(&component, &edges) {
-            return None;
-        }
+    for component in components {
+        let is_on_cycle = is_cyclic(&component, edges);
+        has_cycles |= is_on_cycle;
         // Tarjan walks targets too, so a component can name one the map does not hold - and `#`,
         // which is the root rather than an entry.
-        order.extend(
-            component
-                .into_iter()
-                .filter(|key| definitions.contains_key(key)),
-        );
+        for key in component {
+            if !definitions.contains_key(&key) {
+                continue;
+            }
+            if is_on_cycle {
+                cyclic.insert(Arc::clone(&key));
+            }
+            keys.push(key);
+        }
     }
-    Some(order)
+    DependencyOrder {
+        keys,
+        cyclic,
+        has_cycles,
+    }
 }
 
 /// Every definition key, ordered so a body comes after every body it reads. Only the bodies on one
@@ -529,21 +554,30 @@ fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
     components
 }
 
-/// `value`'s canonical form with every resolved target replaced by `false` or `true`.
+/// `value`'s canonical form with every resolved target replaced by `false` or `true`, and the
+/// order of its bodies where it holds a reference.
 pub(crate) fn simplify_definitions<'a>(
     parsed: ParseOutput,
     value: &'a Value,
     ctx: &CanonicalizationContext,
     resolver: &Resolver<'a>,
-) -> Result<ParseOutput, CanonicalizationError> {
-    let simplified = resolve_definitions(&parsed, |assumptions, pruning| {
+) -> Result<(ParseOutput, Option<DependencyOrder>), CanonicalizationError> {
+    let resolved = resolve_definitions(&parsed, |assumptions, pruning| {
         parse::parse_with(value, ctx, resolver, assumptions, pruning)
     })?;
-    Ok(simplified.unwrap_or(parsed))
+    Ok((resolved.simplified.unwrap_or(parsed), resolved.order))
+}
+
+/// What [`resolve_definitions`] settles on.
+pub(crate) struct Resolved {
+    /// The re-parsed form, or `None` where nothing is resolved.
+    pub(crate) simplified: Option<ParseOutput>,
+    /// The order of the bodies of the form settled on, where the proofs read its reference graph.
+    pub(crate) order: Option<DependencyOrder>,
 }
 
 /// What `parse` makes of the document behind `first`, its form without assumptions, once every
-/// resolved target is replaced by `false` or `true`. `None` where nothing is resolved.
+/// resolved target is replaced by `false` or `true`.
 ///
 /// Applying a proof simplifies definitions it did not name, which can expose a cycle the previous
 /// round missed, so this repeats until nothing new is resolved and re-canonicalizing the result
@@ -551,7 +585,7 @@ pub(crate) fn simplify_definitions<'a>(
 pub(crate) fn resolve_definitions<E>(
     first: &ParseOutput,
     parse: impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
-) -> Result<Option<ParseOutput>, E> {
+) -> Result<Resolved, E> {
     // Terminates because both sets only grow, into the document's finite set of keys.
     let mut assumptions = Assumptions::default();
     let mut simplified: Option<ParseOutput> = None;
@@ -583,14 +617,38 @@ pub(crate) fn resolve_definitions<E>(
             grew |= assumptions.empty.insert(uri);
         }
         if !grew {
-            return Ok(simplified);
+            let order = parsed
+                .has_references
+                .then(|| order_of(components, &edges, &parsed.definitions));
+            return Ok(Resolved { simplified, order });
         }
         // Degrading to `Raw` leaves the proofs unapplied, which reports less but is safe.
         let Some(reparsed) = parse(&assumptions, Pruning::Prune)? else {
-            return Ok(simplified);
+            return Ok(Resolved {
+                simplified,
+                order: None,
+            });
         };
         simplified = Some(reparsed);
     }
+}
+
+/// Whether a proof could still resolve a body of `parsed` on a reference cycle to `true` or `false`.
+///
+/// `cyclic` holds every definition on a cycle.
+pub(crate) fn may_resolve_a_cycle(parsed: &ParseOutput, cyclic: &BTreeSet<Arc<str>>) -> bool {
+    let edges = reference_edges(&parsed.root, &parsed.definitions);
+    let keys: AHashSet<Arc<str>> = edges.keys().cloned().collect();
+    // Bodies that accept every value through a cycle name nothing but references, and the cycle
+    // passes through at least one of them.
+    let may_accept_all = cyclic
+        .iter()
+        .map(AsRef::as_ref)
+        .chain(iter::once(ROOT_DEFINITION_KEY))
+        .any(|key| body_of(parsed, key).is_some_and(|body| names_only(body, &keys)));
+    let components = strongly_connected(&edges);
+    (may_accept_all && !unconstrained_members(parsed, &edges, &components).is_empty())
+        || !plausible_assumptions(parsed, guarded_members_of(&edges, &components)).is_empty()
 }
 
 /// Keys whose body names nothing but other such keys.

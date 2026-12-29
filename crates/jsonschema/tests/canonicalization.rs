@@ -6173,7 +6173,8 @@ fn unsupported_reference_target_keeps_the_whole_document_raw() {
 
 #[test]
 fn symbolic_reference_operations_have_distinct_views() {
-    // A cycle keeps the `allOf` symbolic: such a document is not merged through its targets.
+    // Both targets are on cycles, which keeps the `allOf` symbolic: a merge never reads through
+    // such a body.
     let intersection = canonicalize(&json!({
         "allOf": [
             {"$ref": "#/$defs/left"},
@@ -6181,7 +6182,7 @@ fn symbolic_reference_operations_have_distinct_views() {
         ],
         "$defs": {
             "left": {"type": "object", "properties": {"next": {"$ref": "#/$defs/left"}}},
-            "right": {"minProperties": 1}
+            "right": {"minProperties": 1, "properties": {"next": {"$ref": "#/$defs/right"}}}
         }
     }))
     .expect("canonicalizes");
@@ -9047,7 +9048,8 @@ fn a_result_keeps_exactly_the_targets_it_still_names() {
     validator_for(&emitted).expect("the result resolves its own pointers");
 }
 
-// The cycle keeps the document's own merge from reading `#/$defs/r`; the intersection reads it,
+// A `$ref` under `propertyNames` keeps the document's own merge from reading `#/$defs/r`; the
+// intersection reads it,
 // proves the `null` alternative covered by the first branch, and rebuilding the narrowed branch
 // distributes over the union `r` holds.
 #[test]
@@ -9059,10 +9061,11 @@ fn intersect_flattens_a_narrowed_branch_that_distributes_over_a_reference() {
                 {"type": "object", "properties": {"a": {"anyOf": [{"type": "integer"}, {"$ref": "#/$defs/null"}]}}},
                 {"$ref": "#/$defs/r"}
             ]},
-            {"$ref": "#/$defs/loop"}
+            {"$ref": "#/$defs/names"}
         ],
         "$defs": {
-            "loop": {"type": "array", "items": {"$ref": "#/$defs/loop"}},
+            "names": {"type": "array", "items": {"propertyNames": {"$ref": "#/$defs/short"}}},
+            "short": {"maxLength": 1},
             "null": {"type": "null"},
             "r": {"anyOf": [{"type": "object", "required": ["p"]}, {"type": "object", "required": ["q"]}]}
         }
@@ -9073,12 +9076,10 @@ fn intersect_flattens_a_narrowed_branch_that_distributes_over_a_reference() {
         left.intersect(&right).expect("intersects").to_json_schema(),
         json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$defs": {"loop": {"type": "array", "items": {"$ref": "#/$defs/loop"}}},
             "anyOf": [
                 {"type": "object", "properties": {"a": {"type": "null"}}},
                 {"type": "object", "properties": {"a": {"type": ["null", "integer"]}}, "required": ["p"]},
-                {"type": "object", "properties": {"a": {"type": ["null", "integer"]}}, "required": ["q"]},
-                {"allOf": [{"type": "object"}, {"$ref": "#/$defs/loop"}]}
+                {"type": "object", "properties": {"a": {"type": ["null", "integer"]}}, "required": ["q"]}
             ]
         })
     );
@@ -13245,6 +13246,46 @@ fn covers_decides_a_target_holding_itself_under_many_keys(
     let receiver = canonicalize(&node(receiver_leaf)).expect("canonicalizes");
     let argument = canonicalize(&node(argument_leaf)).expect("canonicalizes");
     assert_eq!(receiver.covers(&argument).expect("compares"), expected);
+}
+#[test_case(
+    &json!({"$ref": "#/$defs/0", "$defs": {"0": {"properties": {"0": {"type": "string"}}}}}),
+    &json!({"$ref": "#/$defs/0", "$defs": {"0": {"$ref": "#/$defs/a", "properties": {"": {"$ref": "#/$defs/0"}}}, "a": {"required": ["a"]}}});
+    "a reference beside the recursion"
+)]
+#[test_case(
+    &json!({"properties": {"0": {"type": "string"}}}),
+    &json!({"$ref": "#/$defs/0", "$defs": {"0": {"allOf": [{"$ref": "#/$defs/a"}, {"properties": {"x": {"$ref": "#/$defs/0"}}}]}, "a": {"required": ["a"]}}});
+    "a reference in allOf beside the recursion"
+)]
+#[test_case(
+    &json!({"$ref": "#/$defs/T", "$defs": {"T": {"allOf": [
+        {"$ref": "#/$defs/Named"},
+        {"type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#/$defs/T"}}, "badge": {"type": "string"}}}
+    ]}, "Named": {"type": "object", "required": ["name"]}}}),
+    &json!({"$ref": "#/$defs/T", "$defs": {"T": {"allOf": [
+        {"$ref": "#/$defs/Named"},
+        {"type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#/$defs/T"}}}}
+    ]}, "Named": {"type": "object", "required": ["name"]}}});
+    "a property removed beside the recursion"
+)]
+#[test_case(
+    &json!({"allOf": [
+        {"$ref": "#/$defs/Named"},
+        {"type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#"}}, "badge": {"type": "string"}}}
+    ], "$defs": {"Named": {"type": "object", "required": ["name"]}}}),
+    &json!({"allOf": [
+        {"$ref": "#/$defs/Named"},
+        {"type": "object", "properties": {"related": {"type": "array", "items": {"$ref": "#"}}}}
+    ], "$defs": {"Named": {"type": "object", "required": ["name"]}}});
+    "a property removed beside the recursion through the root"
+)]
+fn covers_refutes_through_a_reference_beside_a_recursive_one(covering: &Value, covered: &Value) {
+    let covering = canonicalize(covering).expect("canonicalizes");
+    let covered = canonicalize(covered).expect("canonicalizes");
+    assert_eq!(
+        covering.covers(&covered).expect("compares"),
+        Containment::No
+    );
 }
 
 // Every target may hold any of the others, so the union of pointers compares every pair of targets
