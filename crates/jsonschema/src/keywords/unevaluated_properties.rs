@@ -179,6 +179,13 @@ impl<F: Json> Condition<F> {
         }
     }
 
+    fn is_on_cycle(&self) -> bool {
+        match self {
+            Condition::Present(_) => false,
+            Condition::Valid(node) | Condition::Invalid(node) => node.is_on_cycle(),
+        }
+    }
+
     /// Whether `self` holds exactly where `other` does.
     fn is_same(&self, other: &Condition<F>) -> bool {
         match (self, other) {
@@ -1571,6 +1578,16 @@ impl<F: Json> UnevaluatedPropertiesValidator<F> {
         {
             return None;
         }
+        // A condition on a cycle can come back to this keyword on the same instance. Only marking
+        // stops there.
+        if collected
+            .parts
+            .iter()
+            .flat_map(|part| &part.conditions)
+            .any(Condition::is_on_cycle)
+        {
+            return None;
+        }
         let parts: Vec<_> = collected
             .parts
             .into_iter()
@@ -2278,6 +2295,27 @@ mod tests {
 
         assert!(validator.is_valid(&json!({"b": {}})));
         assert!(!validator.is_valid(&json!({"a": 1, "b": {}})));
+    }
+
+    // Checking `if` leads back to the schema on the same instance
+    #[test_case(&json!({}); "if_")]
+    #[test_case(&json!({"then": true}); "then")]
+    #[test_case(&json!({"else": true}); "else_")]
+    fn negated_self_reference_in_if(branches: &Value) {
+        let mut schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "if": {
+                "additionalProperties": true,
+                "not": {"$ref": "#", "unevaluatedProperties": false}
+            }
+        });
+        schema
+            .as_object_mut()
+            .expect("object schema")
+            .extend(branches.as_object().expect("object branches").clone());
+
+        tests_util::is_valid(&schema, &json!({}));
+        tests_util::is_valid(&schema, &json!({"a": 1}));
     }
 
     #[test]

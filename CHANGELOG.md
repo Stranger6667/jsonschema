@@ -28,6 +28,7 @@
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
 - `#[validator]` validators accepting invalid values for Draft 2019-09 schemas with `$recursiveAnchor` in a subschema beside `unevaluatedProperties` or `unevaluatedItems`.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Stack overflow in `Pyo3` and `Magnus` validators with `unevaluatedProperties` or `unevaluatedItems` on an instance that contains itself.
 - Memory use growing with the square of the depth when building a validator for nested `not`.

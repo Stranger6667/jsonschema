@@ -22,6 +22,7 @@
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
+- Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
