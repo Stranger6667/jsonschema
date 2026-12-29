@@ -133,15 +133,17 @@ pub(crate) fn compile<E: ValueEmitter>(
                 #(#reported_bindings)*
                 #(#report_cells)*
                 let mut __unexpected: Vec<String> = Vec::new();
+                let mut __indices = Vec::new();
                 for (idx, item) in #iter_expr.enumerate() {
                     if !(#reported_expr) && !(#unevaluated_check) {
+                        __indices.push(idx);
                         __unexpected.push(#unexpected_item);
                     }
                 }
                 #recursive_pop
                 if !__unexpected.is_empty() {
                     break '__first_error Some(__err::unevaluated_items(
-                        #schema_path, __path.into(), #err_instance, __unexpected,
+                        #schema_path, __path.into(), #err_instance, __unexpected, __indices,
                     ));
                 }
             },
@@ -168,14 +170,16 @@ pub(crate) fn compile<E: ValueEmitter>(
                 #(#reported_bindings)*
                 #(#report_cells)*
                 let mut __unexpected: Vec<String> = Vec::new();
+                let mut __indices = Vec::new();
                 for (idx, item) in #iter_expr.enumerate() {
                     if !(#reported_expr) && !(#unevaluated_check) {
+                        __indices.push(idx);
                         __unexpected.push(#unexpected_item);
                     }
                 }
                 if !__unexpected.is_empty() {
                     break '__first_error Some(__err::unevaluated_items(
-                        #schema_path, __path.into(), #err_instance, __unexpected,
+                        #schema_path, __path.into(), #err_instance, __unexpected, __indices,
                     ));
                 }
             },

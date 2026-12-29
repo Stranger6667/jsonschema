@@ -1,6 +1,5 @@
 ---
 source: crates/jsonschema-macros-core/src/tests.rs
-assertion_line: 856
 description: "{\"contains\":{\"type\":\"string\"},\"prefixItems\":[{\"type\":\"integer\"}],\"type\":\"array\",\"unevaluatedItems\":false}"
 expression: errors_body(schema)
 ---
@@ -46,11 +45,13 @@ match instance {
                 if let Some(__e) = '__first_error: {
                     if let __Value::Array(arr) = instance {
                         let mut __unexpected: Vec<String> = Vec::new();
+                        let mut __indices = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !((idx < 1usize
                                 || (|instance: &__Value| instance.is_string())(item)))
                                 && !(false)
                             {
+                                __indices.push(idx);
                                 __unexpected.push(item.to_string());
                             }
                         }
@@ -61,6 +62,7 @@ match instance {
                                     __path.into(),
                                     instance,
                                     __unexpected,
+                                    __indices,
                                 ),
                             );
                         }

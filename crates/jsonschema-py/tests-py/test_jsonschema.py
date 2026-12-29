@@ -1184,7 +1184,12 @@ def test_validation_error_returns_whole_float_past_2_53(value):
         ({"maxItems": 1}, [1, 2], ValidationErrorKind.MaxItems, {"limit": 1}),
         ({"const": "test"}, "wrong", ValidationErrorKind.Constant, {"expected_value": "test"}),
         ({"contains": {"type": "string"}}, [1, 2, 3], ValidationErrorKind.Contains, {}),
-        ({"contains": {"const": 1}, "minContains": 2}, [1], ValidationErrorKind.MinContains, {"limit": 2}),
+        (
+            {"contains": {"const": 1}, "minContains": 2},
+            [1],
+            ValidationErrorKind.MinContains,
+            {"limit": 2, "matched_count": 1},
+        ),
         ({"contains": {"const": 1}, "maxContains": 1}, [1, 1], ValidationErrorKind.MaxContains, {"limit": 1}),
         ({"enum": [1, 2, 3]}, 4, ValidationErrorKind.Enum, {"options": [1, 2, 3]}),
         ({"exclusiveMaximum": 5}, 5, ValidationErrorKind.ExclusiveMaximum, {"limit": 5}),
@@ -1492,6 +1497,30 @@ def test_kind_value_none(schema, instance):
 def test_kind_as_dict(schema, instance, expected_dict):
     errors = list(iter_errors(schema, instance, validate_formats=True))
     assert errors[0].kind.as_dict() == expected_dict
+
+
+def test_array_error_details():
+    [error] = iter_errors({"contains": True, "minContains": 1}, [])
+    assert error.kind.value == 1
+    assert error.kind.as_dict() == {"limit": 1, "matched_count": 0}
+
+    schema = {"prefixItems": [True], "unevaluatedItems": {"type": "string"}}
+    [error] = iter_errors(schema, [7, 7, "ok", 7])
+    assert error.kind.unexpected_indices == [1, 3]
+    assert error.kind.value == ["7", "7"]
+    assert error.kind.as_dict() == {"unexpected": ["7", "7"], "unexpected_indices": [1, 3]}
+
+
+def test_array_error_indices_from_json_text():
+    validator = JsonTextValidator({"prefixItems": [True], "unevaluatedItems": False})
+    with pytest.raises(ValidationError) as exc:
+        validator.validate("[7, 7, 7]")
+    assert exc.value.kind.unexpected_indices == [1, 2]
+
+
+def test_array_error_constructors_without_details():
+    assert ValidationErrorKind.MinContains(2).as_dict() == {"limit": 2}
+    assert ValidationErrorKind.UnevaluatedItems(["7"]).as_dict() == {"unexpected": ["7"]}
 
 
 def test_kind_pattern_matching():

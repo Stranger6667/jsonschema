@@ -75,10 +75,12 @@ match instance {
                     if let __Value::Array(arr) = instance {
                         let __one_of_matches_0 = (true as usize);
                         let mut __unexpected: Vec<String> = Vec::new();
+                        let mut __indices = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !(__one_of_matches_0 == 1 && ((true && (idx < 1usize))))
                                 && !(false)
                             {
+                                __indices.push(idx);
                                 __unexpected.push(item.to_string());
                             }
                         }
@@ -89,6 +91,7 @@ match instance {
                                     __path.into(),
                                     instance,
                                     __unexpected,
+                                    __indices,
                                 ),
                             );
                         }

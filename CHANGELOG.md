@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `ValidationError::matched_count` for `minContains` and `ValidationError::unexpected_indices` for `unevaluatedItems`.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.

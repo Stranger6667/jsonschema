@@ -5723,6 +5723,7 @@ pub mod __private {
             instance_path: Location,
             instance: impl Into<LazyInstance<'i>>,
             limit: u64,
+            matched_count: u64,
         ) -> ValidationError<'i> {
             ValidationError::min_contains(
                 super::schema_location(schema_path),
@@ -5731,6 +5732,7 @@ pub mod __private {
                 instance.into(),
                 limit,
             )
+            .with_matched_count(matched_count)
         }
 
         /// `maxContains` keyword violation: more than `limit` items match `contains`.
@@ -5972,6 +5974,7 @@ pub mod __private {
             instance_path: Location,
             instance: impl Into<LazyInstance<'i>>,
             unexpected: Vec<String>,
+            indices: Vec<usize>,
         ) -> ValidationError<'i> {
             ValidationError::unevaluated_items(
                 super::schema_location(schema_path),
@@ -5980,6 +5983,7 @@ pub mod __private {
                 instance.into(),
                 unexpected,
             )
+            .with_unexpected_indices(indices)
         }
     }
 }

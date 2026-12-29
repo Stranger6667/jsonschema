@@ -1836,8 +1836,10 @@ mod __validator_impl {
                                         if let Some(__e) = '__first_error: {
                                             if let Some(arr) = __NodeExt::as_array(&instance) {
                                                 let mut __unexpected: Vec<String> = Vec::new();
+                                                let mut __indices = Vec::new();
                                                 for (idx, item) in __ArrayExt::elements(&arr).enumerate() {
                                                     if !(false) && !(false) {
+                                                        __indices.push(idx);
                                                         __unexpected.push(__NodeExt::to_value(&item).to_string());
                                                     }
                                                 }
@@ -1848,6 +1850,7 @@ mod __validator_impl {
                                                             __path.into(),
                                                             __NodeExt::lazy_value(&instance),
                                                             __unexpected,
+                                                            __indices,
                                                         ),
                                                     );
                                                 }

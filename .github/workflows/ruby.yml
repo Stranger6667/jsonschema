@@ -208,21 +208,21 @@ jobs:
         with:
           submodules: true
 
-      # ECR Public rate-limits anonymous pulls per source IP, and shared
-      # GitHub-runner IPs intermittently hit `toomanyrequests`. Retry the pull
-      # with backoff so the run step below works from the local cache.
+      # Shared runner IPs can exhaust ECR Public's anonymous pull quota.
+      # Docker Hub serves the same official Ruby image.
       - name: Pull Ruby Alpine image
         run: |
-          image=public.ecr.aws/docker/library/ruby:3.4-alpine3.21
-          for attempt in 1 2 3 4 5; do
-            if docker pull "$image"; then
-              exit 0
-            fi
-            delay=$((attempt * 15))
-            echo "::warning::docker pull failed (attempt $attempt/5), retrying in ${delay}s"
+          for delay in 0 15 30 45 60; do
             sleep "$delay"
+            for registry in public.ecr.aws/docker/library docker.io/library; do
+              image="$registry/ruby:3.4-alpine3.21"
+              if docker pull "$image"; then
+                echo "RUBY_IMAGE=$image" >> "$GITHUB_ENV"
+                exit 0
+              fi
+            done
           done
-          echo "::error::docker pull failed after 5 attempts"
+          echo "::error::Could not pull the Ruby Alpine image from either registry after 5 attempts"
           exit 1
 
       - name: Test gem install on Alpine/musl
@@ -230,7 +230,7 @@ jobs:
           docker run --rm \
             -v ${{ github.workspace }}:/workspace \
             -w /workspace \
-            public.ecr.aws/docker/library/ruby:3.4-alpine3.21 \
+            "$RUBY_IMAGE" \
             sh -c '
               set -e
               apk add --no-cache alpine-sdk curl gcompat clang clang-dev llvm-dev

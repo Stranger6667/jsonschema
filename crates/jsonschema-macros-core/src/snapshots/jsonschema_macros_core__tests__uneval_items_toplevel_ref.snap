@@ -10,6 +10,7 @@ __ref_memo::clear_evaluated();
                     if let __Value::Array(arr) = instance {
                         let mut __report_guard_0: Option<bool> = None;
                         let mut __unexpected: Vec<String> = Vec::new();
+                        let mut __indices = Vec::new();
                         for (idx, item) in arr.iter().enumerate() {
                             if !(((idx < 1usize
                                 && __ref_memo::item_evaluated::<
@@ -32,6 +33,7 @@ __ref_memo::clear_evaluated();
                                     }
                                 }) && !(false)
                             {
+                                __indices.push(idx);
                                 __unexpected.push(item.to_string());
                             }
                         }
@@ -42,6 +44,7 @@ __ref_memo::clear_evaluated();
                                     __path.into(),
                                     instance,
                                     __unexpected,
+                                    __indices,
                                 ),
                             );
                         }
