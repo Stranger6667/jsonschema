@@ -35,6 +35,7 @@
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
+- Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - `Pyo3` and `Magnus` validators failing to compile for Draft 2019-09 schemas with `$recursiveAnchor` and `unevaluatedProperties` or `unevaluatedItems`.

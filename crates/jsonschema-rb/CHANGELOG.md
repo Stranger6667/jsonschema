@@ -22,6 +22,7 @@
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
+- Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.

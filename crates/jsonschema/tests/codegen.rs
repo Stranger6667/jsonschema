@@ -8529,6 +8529,10 @@ struct ExcludedTypeUnevaluated;
 struct DependentKeywords;
 #[jsonschema::validator(schema = r#"{"dependencies": {"a": ["s"]}, "properties": {"a": {"type": "string"}}}"#, draft = referencing::Draft::Draft7)]
 struct DependenciesLast;
+#[jsonschema::validator(
+    schema = r##"{"$ref": "#/x/target", "x": {"target": {"dependencies": {"a": ["b", "c", "b"]}}}}"##
+)]
+struct DependenciesRepeatedName;
 #[jsonschema::validator(schema = r#"{"minLength": 5, "maxLength": 1}"#)]
 struct LengthBoundsBothFail;
 
@@ -8546,6 +8550,7 @@ struct LengthBoundsBothFail;
 #[test_case(ExcludedTypeUnevaluated::is_valid, ExcludedTypeUnevaluated::validate, ExcludedTypeUnevaluated::iter_errors, jsonschema::options(), serde_json::json!({"type": "string", "allOf": [{"required": ["q"]}], "unevaluatedProperties": false}), serde_json::json!([{"b": 1}]) ; "excluded_type_unevaluated")]
 #[test_case(DependentKeywords::is_valid, DependentKeywords::validate, DependentKeywords::iter_errors, jsonschema::options(), serde_json::json!({"dependentSchemas": {"a": {"required": ["q"]}}, "properties": {"a": {"type": "string"}}, "required": ["r"], "dependentRequired": {"a": ["s"]}}), serde_json::json!([{"a": 1}]) ; "dependent_keywords")]
 #[test_case(DependenciesLast::is_valid, DependenciesLast::validate, DependenciesLast::iter_errors, jsonschema::options().with_draft(referencing::Draft::Draft7), serde_json::json!({"dependencies": {"a": ["s"]}, "properties": {"a": {"type": "string"}}}), serde_json::json!([{"a": 1}]) ; "dependencies_last")]
+#[test_case(DependenciesRepeatedName::is_valid, DependenciesRepeatedName::validate, DependenciesRepeatedName::iter_errors, jsonschema::options(), serde_json::json!({"$ref": "#/x/target", "x": {"target": {"dependencies": {"a": ["b", "c", "b"]}}}}), serde_json::json!([{"a": 1}, {"a": 1, "b": 2, "c": 3}]) ; "dependencies_repeated_name")]
 #[test_case(LengthBoundsBothFail::is_valid, LengthBoundsBothFail::validate, LengthBoundsBothFail::iter_errors, jsonschema::options(), serde_json::json!({"minLength": 5, "maxLength": 1}), serde_json::json!(["abc"]) ; "length_bounds_both_fail")]
 fn test_errors_follow_keyword_priority(
     is_valid: IsValidFn,
