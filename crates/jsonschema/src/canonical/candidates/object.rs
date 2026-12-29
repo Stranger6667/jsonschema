@@ -1,6 +1,7 @@
 //! Candidates for an object leaf.
-use std::ops::ControlFlow;
+use std::{iter, ops::ControlFlow, sync::Arc};
 
+use jsonschema_regex::StringSearch;
 use serde_json::{Map, Value};
 
 use super::{holds, keep_accepted, required_length, shortest_instance, Keys, Visit, Walk};
@@ -208,7 +209,7 @@ fn candidate_keys<'a>(leaf: &'a ObjectLeaf, size: usize, walk: &Walk<'a, '_>) ->
                 .keys()
                 .map(|pattern| literal_prefix(pattern)),
         )
-        .chain(std::iter::once(FILLER_KEY.to_string()));
+        .chain(iter::once(FILLER_KEY.to_string()));
     for seed in seeds {
         for index in 0..CANDIDATE_KEYS_PER_SEED {
             if keys.len() >= wanted {
@@ -251,9 +252,10 @@ fn violating_entry<'a>(
             }
         })
     };
-    // A string the violated pattern matches and names built on its literal head, then the filler
-    // sequence, then names `propertyNames` accepts - built only once every name before them is
-    // turned down. A finite `propertyNames` accepts its members alone, so no name is built for it.
+    // A string the violated pattern matches, a shortest name the rule reaches that no other
+    // pattern of the leaf matches, names built on the violated pattern's literal head, then the
+    // filler sequence, then names `propertyNames` accepts. A finite `propertyNames` accepts its
+    // members alone, so no name is built for it.
     let builds_names = leaf
         .property_names
         .as_ref()
@@ -264,6 +266,32 @@ fn violating_entry<'a>(
     }
     .filter(|_| builds_names);
     let example = pattern.and_then(|pattern| jsonschema_regex::pattern_example(pattern));
+    // A key under a pattern of the leaf takes that pattern's schema, which may take no value the
+    // rule turns down.
+    let outside_other_patterns = iter::once_with(|| {
+        let (matching, mut failing): (Vec<&Arc<str>>, Vec<&Arc<str>>) = match violation {
+            ObjectViolation::PatternValueFails { pattern, .. } => (vec![pattern], Vec::new()),
+            ObjectViolation::UndeclaredValueFails { patterns, .. } => {
+                (Vec::new(), patterns.iter().collect())
+            }
+            ObjectViolation::NameFails(_) => return None,
+        };
+        failing.extend(
+            leaf.pattern_properties
+                .keys()
+                .filter(|other| !matching.contains(other)),
+        );
+        failing.sort();
+        failing.dedup();
+        if !builds_names || failing.is_empty() {
+            return None;
+        }
+        match ctx.pattern_string(&matching, &failing) {
+            StringSearch::Found(name) => Some(name),
+            StringSearch::NoString | StringSearch::Undecided => None,
+        }
+    })
+    .flatten();
     let seeded = pattern.into_iter().flat_map(|pattern| {
         let prefix = literal_prefix(pattern);
         (0..VIOLATION_KEYS).map(move |index| format!("{prefix}{index}"))
@@ -290,7 +318,7 @@ fn violating_entry<'a>(
     let rejected = || match violation {
         ObjectViolation::NameFails(names) => {
             let mut found = None;
-            let within = std::iter::once(algebra::string_leaf(StringLeaf::default(), ctx))
+            let within = iter::once(algebra::string_leaf(StringLeaf::default(), ctx))
                 .chain(leaf.property_names.clone());
             let _ = each_outside(
                 names,
@@ -311,27 +339,35 @@ fn violating_entry<'a>(
         ObjectViolation::UndeclaredValueFails { .. }
         | ObjectViolation::PatternValueFails { .. } => None,
     };
-    let key = example
-        .into_iter()
-        .chain(seeded)
-        .chain(fillers)
-        .find(usable)
-        .or_else(|| named.into_iter().next())
-        .or_else(rejected)?;
-    let key_schema = first_schema_for_key(leaf, &key, ctx);
-    let value = match violation {
-        // The name breaks the rule, so the value only has to be one the leaf takes.
-        ObjectViolation::NameFails(_) => {
-            key_schema.map_or(Some(Value::Null), |schema| walk.first(schema))?
-        }
-        ObjectViolation::UndeclaredValueFails { additional, .. } => {
-            failing_value(key_schema, additional, walk)?
-        }
-        ObjectViolation::PatternValueFails { schema, .. } => {
-            failing_value(key_schema, schema, walk)?
+    let value_for = |key: &String| {
+        let key_schema = first_schema_for_key(leaf, key, ctx);
+        match violation {
+            // The name breaks the rule, so the value only has to be one the leaf takes.
+            ObjectViolation::NameFails(_) => {
+                key_schema.map_or(Some(Value::Null), |schema| walk.first(schema))
+            }
+            ObjectViolation::UndeclaredValueFails { additional, .. } => {
+                failing_value(key_schema, additional, walk)
+            }
+            ObjectViolation::PatternValueFails { schema, .. } => {
+                failing_value(key_schema, schema, walk)
+            }
         }
     };
-    Some((key, value))
+    // The schema under a name decides whether some value breaks the rule, so a name without one
+    // gives way to the next.
+    example
+        .into_iter()
+        .chain(outside_other_patterns)
+        .chain(seeded)
+        .chain(fillers)
+        .filter(usable)
+        .find_map(|key| value_for(&key).map(|value| (key, value)))
+        .or_else(|| {
+            let key = named.into_iter().next().or_else(rejected)?;
+            let value = value_for(&key)?;
+            Some((key, value))
+        })
 }
 
 /// A value `key_schema` takes and `rule` turns down: a candidate of the one that the other rejects,

@@ -161,6 +161,47 @@
     "relation": "narrow"
   },
   {
+    "description": "patternProperties pattern widened to every key",
+    "old": {
+      "type": "object",
+      "patternProperties": {
+        "a": {
+          "type": "string"
+        }
+      }
+    },
+    "new": {
+      "type": "object",
+      "patternProperties": {
+        "": {
+          "type": "string"
+        }
+      }
+    },
+    "relation": "narrow",
+    "pending": ["new-old"]
+  },
+  {
+    "description": "patternProperties pattern moved from the start of a key to its end",
+    "old": {
+      "type": "object",
+      "patternProperties": {
+        "^a": {
+          "type": "string"
+        }
+      }
+    },
+    "new": {
+      "type": "object",
+      "patternProperties": {
+        "a$": {
+          "type": "string"
+        }
+      }
+    },
+    "relation": "incomparable"
+  },
+  {
     "description": "propertyNames added",
     "old": {
       "type": "object"
