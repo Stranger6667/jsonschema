@@ -284,6 +284,35 @@ mod bench {
             .collect()
     }
 
+    /// One object schema holding itself, or a string, under each of `keys` properties, and a string
+    /// limited to `leaf`.
+    fn self_referencing_document(keys: usize, leaf: &Value) -> Value {
+        let mut properties: Map<String, Value> = (0..keys)
+            .map(|index| {
+                (
+                    format!("a{index:02}"),
+                    json!({"anyOf": [{"type": "string"}, {"$ref": "#/$defs/node"}]}),
+                )
+            })
+            .collect();
+        properties.insert("z".into(), json!({"type": "string", "enum": leaf}));
+        json!({"$ref": "#/$defs/node", "$defs": {"node": {"type": "object", "properties": properties}}})
+    }
+
+    /// A string `enum` of `count` values, the first of them replaced by another one when `replaced`.
+    fn enum_document(count: usize, replaced: bool) -> Value {
+        let values: Vec<Value> = (0..count)
+            .map(|index| {
+                if replaced && index == 0 {
+                    json!("value-new")
+                } else {
+                    json!(format!("value-{index:07}"))
+                }
+            })
+            .collect();
+        json!({"type": "string", "enum": values})
+    }
+
     fn recursive_leaf(narrow: bool) -> Value {
         if narrow {
             json!({"type": "integer", "minimum": 0})
@@ -371,7 +400,20 @@ mod bench {
         });
     }
 
-    criterion_group!(benches, bench_difference);
+    pub(crate) fn bench_covers(c: &mut Criterion) {
+        let narrower = canonical(&self_referencing_document(16, &json!(["x"])));
+        let wider = canonical(&self_referencing_document(16, &json!(["x", "y"])));
+        c.bench_function("covers/recursive/self_references_k16", |b| {
+            b.iter(|| narrower.covers(&wider).expect("compares"));
+        });
+        let old = canonical(&enum_document(2000, false));
+        let new = canonical(&enum_document(2000, true));
+        c.bench_function("covers/enum/one_of_2000_replaced", |b| {
+            b.iter(|| old.covers(&new).expect("compares"));
+        });
+    }
+
+    criterion_group!(benches, bench_difference, bench_covers);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
