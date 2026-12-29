@@ -30,6 +30,7 @@
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
+- Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 

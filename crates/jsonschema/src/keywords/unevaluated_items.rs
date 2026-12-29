@@ -230,7 +230,7 @@ impl<F: Json> ItemsValidators<F> {
                     continue;
                 }
                 if let Some(validator) = &self.contains {
-                    if validator.is_valid(&item, ctx) {
+                    if validator.is_valid_while_marking(&item, ctx) {
                         *is_evaluated = true;
                         continue;
                     }
@@ -1902,6 +1902,33 @@ mod tests {
             json!({"prefixItems": [{"type": "integer"}]}),
             |inner, depth| level(depth, &inner),
         );
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
+    fn nested_in_contains(inner: &Value) -> Value {
+        json!({"contains": inner, "unevaluatedItems": false})
+    }
+
+    fn nested_in_items_of_a_branch(inner: &Value) -> Value {
+        json!({"anyOf": [{"items": inner}], "unevaluatedItems": false})
+    }
+
+    fn nested_in_items_of_a_condition(inner: &Value) -> Value {
+        json!({"if": {"prefixItems": [inner]}, "else": false, "unevaluatedItems": false})
+    }
+
+    // The same, where each level validates an item of the level above
+    #[test_matrix(
+        [nested_in_contains, nested_in_items_of_a_branch, nested_in_items_of_a_condition],
+        [(json!(1), true), (json!("x"), false)]
+    )]
+    fn nested_in_items(level: fn(&Value) -> Value, (instance, expected): (Value, bool)) {
+        let schema = (0..45).fold(json!({"type": "integer"}), |inner, _| level(&inner));
+        let instance = (0..45).fold(instance, |inner, _| json!([inner]));
         let validator = crate::validator_for(&schema).expect("schema compiles");
         assert_eq!(validator.is_valid(&instance), expected);
         assert_eq!(validator.validate(&instance).is_ok(), expected);

@@ -12174,9 +12174,35 @@ struct NestedUnevaluatedItems;
 )]
 struct NestedUnevaluatedPropertiesThroughReferences;
 
-#[test_case(NestedUnevaluatedProperties::is_valid, NestedUnevaluatedProperties::validate, NestedUnevaluatedProperties::iter_errors, NestedUnevaluatedProperties::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}) ; "properties")]
-#[test_case(NestedUnevaluatedItems::is_valid, NestedUnevaluatedItems::validate, NestedUnevaluatedItems::iter_errors, NestedUnevaluatedItems::evaluate, serde_json::json!([1]), serde_json::json!(["x"]) ; "items")]
-#[test_case(NestedUnevaluatedPropertiesThroughReferences::is_valid, NestedUnevaluatedPropertiesThroughReferences::validate, NestedUnevaluatedPropertiesThroughReferences::iter_errors, NestedUnevaluatedPropertiesThroughReferences::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}) ; "properties_through_references")]
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"anyOf":[{"properties":{"a":{"type":"integer"}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}}}],"unevaluatedProperties":false}"##
+)]
+struct NestedUnevaluatedPropertiesInProperties;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"contains":{"type":"integer"},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false},"unevaluatedItems":false}"##
+)]
+struct NestedUnevaluatedItemsInContains;
+
+#[jsonschema::validator(
+    schema = r##"{"$schema":"https://json-schema.org/draft/2020-12/schema","$defs":{"d0":{"contains":{"$ref":"#/$defs/d1"},"unevaluatedItems":false},"d1":{"contains":{"$ref":"#/$defs/d2"},"unevaluatedItems":false},"d2":{"contains":{"$ref":"#/$defs/d3"},"unevaluatedItems":false},"d3":{"contains":{"$ref":"#/$defs/d4"},"unevaluatedItems":false},"d4":{"contains":{"$ref":"#/$defs/d5"},"unevaluatedItems":false},"d5":{"contains":{"$ref":"#/$defs/d6"},"unevaluatedItems":false},"d6":{"contains":{"$ref":"#/$defs/d7"},"unevaluatedItems":false},"d7":{"contains":{"$ref":"#/$defs/d8"},"unevaluatedItems":false},"d8":{"contains":{"$ref":"#/$defs/d9"},"unevaluatedItems":false},"d9":{"contains":{"$ref":"#/$defs/d10"},"unevaluatedItems":false},"d10":{"contains":{"$ref":"#/$defs/d11"},"unevaluatedItems":false},"d11":{"contains":{"$ref":"#/$defs/d12"},"unevaluatedItems":false},"d12":{"contains":{"$ref":"#/$defs/d13"},"unevaluatedItems":false},"d13":{"contains":{"$ref":"#/$defs/d14"},"unevaluatedItems":false},"d14":{"contains":{"$ref":"#/$defs/d15"},"unevaluatedItems":false},"d15":{"contains":{"$ref":"#/$defs/d16"},"unevaluatedItems":false},"d16":{"contains":{"$ref":"#/$defs/d17"},"unevaluatedItems":false},"d17":{"contains":{"$ref":"#/$defs/d18"},"unevaluatedItems":false},"d18":{"contains":{"$ref":"#/$defs/d19"},"unevaluatedItems":false},"d19":{"contains":{"$ref":"#/$defs/d20"},"unevaluatedItems":false},"d20":{"contains":{"$ref":"#/$defs/d21"},"unevaluatedItems":false},"d21":{"contains":{"$ref":"#/$defs/d22"},"unevaluatedItems":false},"d22":{"contains":{"$ref":"#/$defs/d23"},"unevaluatedItems":false},"d23":{"contains":{"$ref":"#/$defs/d24"},"unevaluatedItems":false},"d24":{"contains":{"$ref":"#/$defs/d25"},"unevaluatedItems":false},"d25":{"contains":{"$ref":"#/$defs/d26"},"unevaluatedItems":false},"d26":{"contains":{"$ref":"#/$defs/d27"},"unevaluatedItems":false},"d27":{"contains":{"$ref":"#/$defs/d28"},"unevaluatedItems":false},"d28":{"contains":{"$ref":"#/$defs/d29"},"unevaluatedItems":false},"d29":{"contains":{"$ref":"#/$defs/d30"},"unevaluatedItems":false},"d30":{"type":"integer"}},"$ref":"#/$defs/d0"}"##
+)]
+struct NestedUnevaluatedItemsInContainsThroughReferences;
+
+fn in_properties(value: serde_json::Value) -> serde_json::Value {
+    (0..30).fold(value, |inner, _| serde_json::json!({"a": inner}))
+}
+
+fn in_items(value: serde_json::Value) -> serde_json::Value {
+    (0..30).fold(value, |inner, _| serde_json::json!([inner]))
+}
+
+#[test_case(NestedUnevaluatedProperties::is_valid, NestedUnevaluatedProperties::validate, NestedUnevaluatedProperties::iter_errors, NestedUnevaluatedProperties::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}), 1 ; "properties")]
+#[test_case(NestedUnevaluatedItems::is_valid, NestedUnevaluatedItems::validate, NestedUnevaluatedItems::iter_errors, NestedUnevaluatedItems::evaluate, serde_json::json!([1]), serde_json::json!(["x"]), 1 ; "items")]
+#[test_case(NestedUnevaluatedPropertiesThroughReferences::is_valid, NestedUnevaluatedPropertiesThroughReferences::validate, NestedUnevaluatedPropertiesThroughReferences::iter_errors, NestedUnevaluatedPropertiesThroughReferences::evaluate, serde_json::json!({"a": 1}), serde_json::json!({"a": "x"}), 1 ; "properties_through_references")]
+#[test_case(NestedUnevaluatedPropertiesInProperties::is_valid, NestedUnevaluatedPropertiesInProperties::validate, NestedUnevaluatedPropertiesInProperties::iter_errors, NestedUnevaluatedPropertiesInProperties::evaluate, in_properties(serde_json::json!(1)), in_properties(serde_json::json!("x")), 2 ; "in_properties")]
+#[test_case(NestedUnevaluatedItemsInContains::is_valid, NestedUnevaluatedItemsInContains::validate, NestedUnevaluatedItemsInContains::iter_errors, NestedUnevaluatedItemsInContains::evaluate, in_items(serde_json::json!(1)), in_items(serde_json::json!("x")), 2 ; "in_contains")]
+#[test_case(NestedUnevaluatedItemsInContainsThroughReferences::is_valid, NestedUnevaluatedItemsInContainsThroughReferences::validate, NestedUnevaluatedItemsInContainsThroughReferences::iter_errors, NestedUnevaluatedItemsInContainsThroughReferences::evaluate, in_items(serde_json::json!(1)), in_items(serde_json::json!("x")), 2 ; "in_contains_through_references")]
 fn test_nested_unevaluated(
     is_valid: IsValidFn,
     validate: ValidateFn,
@@ -12184,6 +12210,7 @@ fn test_nested_unevaluated(
     evaluate: EvaluateFn,
     accepted: serde_json::Value,
     rejected: serde_json::Value,
+    errors: usize,
 ) {
     // Both values take turns at one address, so a result left from the previous call is a wrong one
     let mut instance = rejected.clone();
@@ -12191,7 +12218,7 @@ fn test_nested_unevaluated(
     instance.clone_from(&accepted);
     assert!(validate(&instance).is_ok());
     instance.clone_from(&rejected);
-    assert_eq!(iter_errors(&instance).count(), 1);
+    assert_eq!(iter_errors(&instance).count(), errors);
     instance.clone_from(&accepted);
     assert!(evaluate(&instance).flag().valid);
     instance.clone_from(&rejected);

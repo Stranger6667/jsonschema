@@ -107,8 +107,7 @@ impl SchemaGraph<'_> {
             .collect()
     }
 
-    /// The nodes on a path that leads from one of `ends` to another on one instance. See
-    /// [`nodes_between`].
+    /// The nodes on a path that leads from one of `ends` to another. See [`nodes_between`].
     #[must_use]
     pub fn nodes_between(&self, ends: impl IntoIterator<Item = NodeId>) -> Vec<NodeId> {
         let ends: Vec<MemoNode> = ends.into_iter().map(|node| MemoNode(node.0)).collect();
@@ -214,8 +213,9 @@ pub fn memo_points(merged_edges: &MergedEdges, nodes: &mut impl MemoNodes) -> Ve
         .collect()
 }
 
-/// The nodes, out of `node_count`, on a path of `edges` that leads from one of `ends` to another
-/// while the instance stays the same. The first end is not on it, unless another path leads there.
+/// The nodes, out of `node_count`, on a path of `edges` that leads from one of `ends` to another,
+/// on one instance or down to the values in it. The first end is not on it, unless another path
+/// leads there.
 #[must_use]
 pub fn nodes_between(node_count: usize, edges: &[AppliedEdge], ends: &[MemoNode]) -> Vec<MemoNode> {
     if ends.len() < 2 {
@@ -235,8 +235,8 @@ pub fn nodes_between(node_count: usize, edges: &[AppliedEdge], ends: &[MemoNode]
         .collect()
 }
 
-/// Whether `edges` that keep the instance lead from one of `starts` to each node, taken in the
-/// direction `ends_of` gives them.
+/// Whether `edges` lead from one of `starts` to each node, taken in the direction `ends_of` gives
+/// them. A member name is a new instance on every run, so those to its subschemas do not count.
 fn led_to(
     node_count: usize,
     edges: &[AppliedEdge],
@@ -248,7 +248,7 @@ fn led_to(
     let mut first = vec![LAST; node_count];
     let mut following = vec![LAST; edges.len()];
     for (index, edge) in edges.iter().enumerate() {
-        if step(edge.kind.bits) == SAME {
+        if step(edge.kind.bits) != 0 {
             following[index] = std::mem::replace(&mut first[ends_of(edge).0.index()], index);
         }
     }

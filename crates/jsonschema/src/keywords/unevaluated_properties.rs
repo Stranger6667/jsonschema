@@ -3001,6 +3001,29 @@ mod tests {
         assert_eq!(validator.evaluate(&instance).flag().valid, expected);
     }
 
+    fn nested_in_properties_of_a_branch(inner: &Value) -> Value {
+        json!({"anyOf": [{"properties": {"a": inner}}], "unevaluatedProperties": false})
+    }
+
+    fn nested_in_properties_of_a_condition(inner: &Value) -> Value {
+        json!({"if": {"patternProperties": {"^a": inner}}, "else": false, "unevaluatedProperties": false})
+    }
+
+    // The same, where each level validates a property of the level above
+    #[test_matrix(
+        [nested_in_properties_of_a_branch, nested_in_properties_of_a_condition],
+        [(json!(1), true), (json!("x"), false)]
+    )]
+    fn nested_in_properties(level: fn(&Value) -> Value, (instance, expected): (Value, bool)) {
+        let schema = (0..45).fold(json!({"type": "integer"}), |inner, _| level(&inner));
+        let instance = (0..45).fold(instance, |inner, _| json!({"a": inner}));
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+        assert_eq!(validator.is_valid(&instance), expected);
+        assert_eq!(validator.validate(&instance).is_ok(), expected);
+        assert_eq!(validator.iter_errors(&instance).next().is_none(), expected);
+        assert_eq!(validator.evaluate(&instance).flag().valid, expected);
+    }
+
     // The `$ref` comes back to the schema around the keyword, which evaluates nothing of its own
     #[test]
     fn nested_beside_a_reference_to_the_root() {
