@@ -37,6 +37,10 @@ enum AnnotationsValue {
     },
 }
 
+/// Unused room that names are kept with, as releasing it costs a reallocation. Many annotations can
+/// be of the same large object, so the room must not grow with its size.
+const MAX_SPARE_NAMES: usize = 16;
+
 fn names_value<N: AsRef<str>>(names: &[N]) -> serde_json::Value {
     serde_json::Value::Array(
         names
@@ -78,7 +82,10 @@ impl Annotations {
 
     /// An array of the declared property `names`.
     #[must_use]
-    pub(crate) fn declared(names: Vec<Arc<str>>) -> Self {
+    pub(crate) fn declared(mut names: Vec<Arc<str>>) -> Self {
+        if names.capacity() - names.len() > MAX_SPARE_NAMES {
+            names.shrink_to_fit();
+        }
         Annotations(Arc::new(AnnotationsValue::Declared {
             names,
             value: OnceLock::new(),

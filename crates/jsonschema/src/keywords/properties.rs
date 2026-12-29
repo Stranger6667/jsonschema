@@ -279,7 +279,7 @@ impl<F: Json> Validate<F> for SmallPropertiesValidator<F> {
         let Some(object) = instance.as_object() else {
             return EvaluationResult::valid_empty();
         };
-        let mut matched_props = Vec::with_capacity(object.len());
+        let mut matched_props = Vec::with_capacity(object.len().min(self.properties.len()));
         let mut children = ChildList::default();
         if scan_members::<F>(object.len(), self.properties.len()) {
             for (name, value) in object.members() {
@@ -560,7 +560,7 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
             ctx,
         );
         children.push(ctx.arena(), node);
-        let mut matched_props = Vec::with_capacity(object.len());
+        let mut matched_props = Vec::with_capacity(object.len().min(self.properties.len()));
         let mut members = ChildList::default();
         if scan_members::<F>(object.len(), self.properties.len()) {
             for (name, value) in object.members() {
@@ -671,7 +671,8 @@ impl<F: Json> Validate<F> for BigPropertiesValidator<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         if let Some(object) = instance.as_object() {
-            let mut matched_props = Vec::with_capacity(object.len());
+            let mut matched_props =
+                Vec::with_capacity(object.len().min(self.properties.entries.len()));
             let mut children = ChildList::default();
             for (name, prop) in object.members() {
                 if let Some((prop_name, node)) = self.properties.find(name.as_ref()) {
