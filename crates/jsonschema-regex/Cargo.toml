@@ -9,6 +9,7 @@ repository.workspace = true
 license.workspace = true
 
 [dependencies]
+ahash.workspace = true
 regex-syntax = "0.8.9"
 
 [dev-dependencies]

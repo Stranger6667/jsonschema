@@ -1,10 +1,12 @@
 //! A string some patterns find a match in and others do not.
 use std::{
-    collections::{hash_map::Entry, BTreeSet, HashMap, VecDeque},
+    collections::{hash_map::Entry, BTreeSet, VecDeque},
     mem, str,
 };
 
 use regex_syntax::hir::{Class, ClassUnicode, Hir, HirKind, Look};
+
+use crate::hash::AHashMap;
 
 /// The most automaton states one pattern compiles to. Bounded repetitions are written out, so a
 /// large count costs a state per repeated part.
@@ -57,7 +59,7 @@ pub fn string_matching(matching: &[&str], failing: &[&str]) -> StringSearch {
     Search {
         matching,
         failing,
-        visited: HashMap::new(),
+        visited: AHashMap::default(),
         visits: Vec::new(),
         steps: SEARCH_STEPS,
     }
@@ -188,7 +190,7 @@ impl Automaton {
         let mut builder = Builder {
             states: vec![State::Match],
             classes: Vec::new(),
-            class_indices: HashMap::new(),
+            class_indices: AHashMap::default(),
             word_classes: BTreeSet::new(),
         };
         let start = compile_into(hir, 0, &mut builder)?;
@@ -556,7 +558,7 @@ struct Builder {
     states: Vec<State>,
     classes: Vec<Vec<(u32, u32)>>,
     /// Where each class is, so a class written several times is held once.
-    class_indices: HashMap<Vec<(u32, u32)>, usize>,
+    class_indices: AHashMap<Vec<(u32, u32)>, usize>,
     word_classes: BTreeSet<usize>,
 }
 
@@ -617,7 +619,7 @@ struct Visit {
 struct Search {
     matching: Vec<Automaton>,
     failing: Vec<Automaton>,
-    visited: HashMap<Combined, usize>,
+    visited: AHashMap<Combined, usize>,
     visits: Vec<Visit>,
     steps: usize,
 }
@@ -731,7 +733,7 @@ impl Search {
         }
         let bounds: Vec<u32> = bounds.into_iter().collect();
         // Characters taken by the same states lead to the same combination, so one of them is read.
-        let mut classes: HashMap<Vec<bool>, char> = HashMap::new();
+        let mut classes: AHashMap<Vec<bool>, char> = AHashMap::default();
         for window in bounds.windows(2) {
             let Some(character) = representative(window[0], window[1] - 1) else {
                 continue;
