@@ -17,6 +17,7 @@
 
 - `validate!` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
+- Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
 - Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.

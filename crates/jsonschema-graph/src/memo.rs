@@ -841,7 +841,6 @@ fn reached_twice_on_one_instance(
     found: &mut TwiceReached,
 ) {
     let mut positions = Positions::default();
-    let mut pairs = Vec::new();
     let mut types_at = Vec::new();
     // Each edge's reach by first steps, by position
     let mut rows: Vec<Row> = Vec::new();
@@ -961,12 +960,13 @@ fn reached_twice_on_one_instance(
         if reaching < 2 {
             continue;
         }
-        pairs.clear();
-        positions.overlapping_pairs(&mut pairs);
         let own = components.of[node];
         // Components recorded for the node; recording one again changes nothing
         let mut recorded = 0u64;
-        for &(first, second) in &pairs {
+        for (first, second) in positions.overlapping_pairs() {
+            if recorded == suspect {
+                break;
+            }
             if reach_at[first] & reach_at[second] & !recorded == 0 {
                 continue;
             }
@@ -1350,43 +1350,30 @@ impl Positions {
         }
     }
 
-    /// Pairs of positions whose slots overlap, `then` with `else` included.
-    fn overlapping_pairs(&self, pairs: &mut Vec<(usize, usize)>) {
-        let ordered = |first: usize, second: usize| (first.min(second), first.max(second));
-        within(&self.same, pairs);
-        for &same in &self.same {
-            for others in [
-                &self.property,
-                &self.pattern,
-                &self.contains,
-                &self.items,
-                &self.others,
-            ] {
-                pairs.extend(others.iter().map(|&other| ordered(same, other)));
-            }
-        }
-        for &pattern in &self.pattern {
-            pairs.extend(
-                self.property
+    /// Pairs of positions whose slots overlap, the lower first, `then` with `else` included.
+    fn overlapping_pairs(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
+        [
+            (&self.same, &self.same),
+            (&self.same, &self.property),
+            (&self.same, &self.pattern),
+            (&self.same, &self.contains),
+            (&self.same, &self.items),
+            (&self.same, &self.others),
+            (&self.pattern, &self.property),
+            (&self.pattern, &self.pattern),
+            (&self.contains, &self.contains),
+            (&self.contains, &self.items),
+        ]
+        .into_iter()
+        .flat_map(|(firsts, seconds)| {
+            let same_list = std::ptr::eq(firsts, seconds);
+            firsts.iter().enumerate().flat_map(move |(index, &first)| {
+                let start = if same_list { index + 1 } else { 0 };
+                seconds[start..]
                     .iter()
-                    .map(|&property| ordered(pattern, property)),
-            );
-        }
-        within(&self.pattern, pairs);
-        within(&self.contains, pairs);
-        for &contains in &self.contains {
-            pairs.extend(self.items.iter().map(|&item| ordered(contains, item)));
-        }
-    }
-}
-
-fn within(positions: &[usize], pairs: &mut Vec<(usize, usize)>) {
-    for (offset, &first) in positions.iter().enumerate() {
-        pairs.extend(
-            positions[offset + 1..]
-                .iter()
-                .map(|&second| (first, second)),
-        );
+                    .map(move |&second| (first.min(second), first.max(second)))
+            })
+        })
     }
 }
 
