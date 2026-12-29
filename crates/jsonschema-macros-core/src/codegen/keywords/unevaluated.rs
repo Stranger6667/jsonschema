@@ -162,6 +162,8 @@ fn compile_guard_validity<E: ValueEmitter>(
     }
     // The base URI includes it, and `rest` is another value than the schema that was entered
     rest.remove(ctx.draft.id_keyword());
+    // With it, `rest` would compile as the whole resource its base URI names
+    rest.remove("$recursiveAnchor");
 
     let mut result = if rest.is_empty() {
         CompiledExpr::always_true()
