@@ -522,7 +522,7 @@ pub(crate) fn compile<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{tests_util, Registry};
+    use crate::{tests_util, Keyword, Registry, ValidationError, Validator};
     use serde_json::{json, Value};
     use test_case::test_case;
 
@@ -553,9 +553,74 @@ mod tests {
         ] ; "else fails"
     )]
     #[test_case(
+        &json!({"if": {"type": "integer"}, "then": {"minimum": 2}, "else": {"type": "string"}}),
+        &json!(3),
+        &[
+            " @ ok",
+            "  /if @ ok",
+            "    /if @ ok",
+            "      /if/type @ ok",
+            "  /then @ ok",
+            "    /then @ ok",
+            "      /then/minimum @ ok",
+        ] ; "then passes"
+    )]
+    #[test_case(
+        &json!({"if": {"type": "integer"}, "then": {"minimum": 2}}),
+        &json!("x"),
+        &[" @ ok", "  /if @ ok"] ; "no else"
+    )]
+    #[test_case(
+        &json!({"if": {"type": "integer"}, "else": {"type": "string"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok", "      /if/type @ ok"] ; "no then"
+    )]
+    #[test_case(
+        &json!({"if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone, passes"
+    )]
+    #[test_case(
+        &json!({"if": {"title": "T", "type": "string"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok"] ; "alone, fails"
+    )]
+    #[test_case(&json!({"if": true}), &json!(1), &[" @ ok", "  /if @ ok", "    /if @ ok"] ; "alone, true")]
+    #[test_case(&json!({"if": false}), &json!(1), &[" @ ok", "  /if @ ok"] ; "alone, false")]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone in draft 7"
+    )]
+    #[test_case(
+        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "if": {"title": "T"}}),
+        &json!(1),
+        &[" @ ok", "  /if @ ok", "    /if @ ok ann={\"title\":\"T\"}"] ; "alone in draft 2019-09"
+    )]
+    #[test_case(
         &json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": {"title": "T"}}),
         &json!(1),
         &[" @ ok ann={\"if\":{\"title\":\"T\"}}"] ; "unknown in draft 6"
+    )]
+    #[test_case(
+        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$ref": "#/definitions/a", "if": {"title": "T"}, "definitions": {"a": {}}}),
+        &json!(1),
+        &[" @ ok", "  /$ref @ ok"] ; "alone beside a draft 7 reference"
+    )]
+    #[test_case(
+        &json!({"then": {"title": "T"}, "else": {"title": "E"}}),
+        &json!(1),
+        &[" @ ok"] ; "branches without if"
+    )]
+    #[test_case(
+        &json!({"type": "string", "if": {"title": "T"}}),
+        &json!(1),
+        &[
+            " @ FAIL",
+            "  /type @ FAIL err=type",
+            "  /if @ ok",
+            "    /if @ ok ann={\"title\":\"T\"}",
+        ] ; "alone in a failing schema"
     )]
     #[test_case(
         &json!({"type": "array", "items": {"type": "integer"}, "minItems": 1, "not": {"maxItems": 1}, "if": {"title": "T"}, "unevaluatedItems": false, "$ref": "#/$defs/a", "$defs": {"a": {}}}),
@@ -576,26 +641,55 @@ mod tests {
             "  /$ref @ ok",
         ] ; "alone among other keywords"
     )]
+    #[test_case(
+        &json!({"title": "R", "if": {"$ref": "#"}}),
+        &json!(1),
+        &[
+            " @ ok ann={\"title\":\"R\"}",
+            "  /if @ ok",
+            "    /if @ ok",
+            "      /if/$ref @ ok ann={\"title\":\"R\"}",
+            "        /if/$ref/if @ ok",
+            "          /if/$ref/if @ ok",
+            "            /if/$ref/if/$ref @ ok",
+        ] ; "alone, referring to its own schema"
+    )]
     fn evaluate_units(schema: &Value, instance: &Value, expected: &[&str]) {
         assert_eq!(tests_util::evaluation_outline(schema, instance), expected);
     }
 
+    #[test_case(&json!({"if": {"minimum": 0}, "else": {"multipleOf": 2}}), &json!(-1), "/else/multipleOf")]
+    #[test_case(&json!({"if": {"minimum": 0}, "then": {"multipleOf": 2}}), &json!(3), "/then/multipleOf")]
+    #[test_case(&json!({"if": {"minimum": 0}, "then": {"multipleOf": 2}, "else": {"multipleOf": 2}}), &json!(-1), "/else/multipleOf")]
+    #[test_case(&json!({"if": {"minimum": 0}, "then": {"multipleOf": 2}, "else": {"multipleOf": 2}}), &json!(3), "/then/multipleOf")]
+    fn location(schema: &Value, instance: &Value, expected: &str) {
+        tests_util::assert_schema_location(schema, instance, expected);
+    }
+
     #[test_case(&json!({"if": 5, "then": {}}), "5 is not of types \"boolean\", \"object\"", "/if" ; "not a schema")]
     #[test_case(&json!({"if": 5}), "5 is not of types \"boolean\", \"object\"", "/if" ; "alone, not a schema")]
+    #[test_case(&json!({"if": {"pattern": "["}}), "\"[\" is not a \"regex\"", "/if/pattern" ; "alone, invalid pattern")]
     fn malformed(schema: &Value, message: &str, location: &str) {
         tests_util::assert_compile_error(schema, message, location);
     }
 
-    // Without the applicator vocabulary `if` reports nothing, so only the root has a unit.
-    #[test]
-    fn alone_without_applicator_vocabulary() {
+    #[test_case(&json!({"if": {"$ref": "#/$defs/missing"}}) ; "alone")]
+    #[test_case(&json!({"if": {"$ref": "#/$defs/missing"}, "then": {}}) ; "beside then")]
+    fn unresolvable_reference(schema: &Value) {
+        let error = crate::validator_for(schema).expect_err("Should fail to compile");
+        assert_eq!(error.to_string(), "Pointer '/$defs/missing' does not exist");
+    }
+
+    #[test_case("applicator", &["/if", "/if"] ; "read")]
+    #[test_case("validation", &[] ; "switched off")]
+    fn alone_under_vocabulary(vocabulary: &str, expected: &[&str]) {
         let meta_uri = "json-schema:///meta/one-vocabulary";
         let meta = json!({
             "$id": meta_uri,
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$vocabulary": {
                 "https://json-schema.org/draft/2020-12/vocab/core": true,
-                "https://json-schema.org/draft/2020-12/vocab/validation": true
+                format!("https://json-schema.org/draft/2020-12/vocab/{vocabulary}"): true
             }
         });
         let registry = Registry::new()
@@ -607,12 +701,41 @@ mod tests {
             .with_registry(&registry)
             .build(&json!({"$schema": meta_uri, "if": {"title": "T"}}))
             .expect("valid schema");
-        let evaluation = validator.evaluate(&json!(1));
-        assert_eq!(
-            serde_json::to_value(evaluation.list()).expect("list output"),
-            json!({"valid": true, "details": [
-                {"valid": true, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""}
-            ]})
-        );
+        assert_eq!(evaluation_paths(&validator, &json!(1)), expected);
+    }
+
+    #[test]
+    fn alone_replaced_by_a_custom_keyword() {
+        let validator = crate::options()
+            .with_keyword("if", |_, _, _| Ok(Box::new(RejectsAll)))
+            .build(&json!({"if": {"$ref": "#/$defs/missing"}}))
+            .expect("valid schema");
+        assert!(!validator.is_valid(&json!(1)));
+        assert_eq!(evaluation_paths(&validator, &json!(1)), ["/if"]);
+    }
+
+    struct RejectsAll;
+
+    impl<'i> Keyword<'i> for RejectsAll {
+        fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+            Err(ValidationError::custom("rejected"))
+        }
+
+        fn is_valid(&self, _: &'i Value) -> bool {
+            false
+        }
+    }
+
+    // The evaluation path of every unit below the root.
+    fn evaluation_paths(validator: &Validator, instance: &Value) -> Vec<String> {
+        let evaluation = validator.evaluate(instance);
+        let list = serde_json::to_value(evaluation.list()).expect("list output");
+        list["details"]
+            .as_array()
+            .expect("units")
+            .iter()
+            .skip(1)
+            .map(|unit| unit["evaluationPath"].as_str().expect("path").to_string())
+            .collect()
     }
 }
