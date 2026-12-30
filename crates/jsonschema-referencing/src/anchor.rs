@@ -437,54 +437,6 @@ mod tests {
         assert_eq!(bound_to.contents(), bound);
     }
 
-    // Each scope is the one after entering the resources in order: all of them but the last.
-    #[test_case(&["root", "leaf"], &["root"], true; "added resource without dynamic anchors")]
-    #[test_case(&["tree", "leaf"], &["tree"], false; "added resource with a dynamic anchor")]
-    #[test_case(&["tree", "root", "tree", "leaf"], &["tree", "root"], true; "resource added again")]
-    #[test_case(&["root", "leaf"], &["tree", "leaf"], false; "scope that is not an extension")]
-    #[test_case(&["root", "list", "leaf"], &["root", "leaf"], false; "added resource with a recursive anchor")]
-    #[test_case(&["list", "root", "set", "leaf"], &["list", "root", "leaf"], true; "added resource below one with a recursive anchor")]
-    #[test_case(&["root", "list", "leaf", "list"], &["root", "list"], true; "resource with a recursive anchor entered again")]
-    fn scopes_binding_dynamic_anchors_alike(entered: &[&str], outer: &[&str], expected: bool) {
-        let registry = Registry::new()
-            .extend([
-                ("https://example.com/root", json!({"type": "object"})),
-                (
-                    "https://example.com/tree",
-                    json!({"$dynamicAnchor": "node"}),
-                ),
-                ("https://example.com/leaf", json!({"type": "string"})),
-                (
-                    "https://example.com/list",
-                    json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true}),
-                ),
-                (
-                    "https://example.com/set",
-                    json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true}),
-                ),
-            ])
-            .expect("Invalid resources")
-            .prepare()
-            .expect("Invalid resources");
-        let enter = |names: &[&str]| {
-            let base = crate::uri::from_str("https://example.com/").expect("Invalid base URI");
-            let first = crate::uri::resolve_against(&base.borrow(), names[0]).expect("Invalid URI");
-            names[1..]
-                .iter()
-                .fold(registry.resolver(first), |resolver, name| {
-                    resolver
-                        .lookup(name)
-                        .expect("Lookup failed")
-                        .resolver()
-                        .clone()
-                })
-        };
-        assert_eq!(
-            enter(entered).binds_dynamic_anchors_like(&enter(outer).dynamic_scope()),
-            expected
-        );
-    }
-
     #[test]
     fn test_multiple_lookup_dynamic_ref_to_nondynamic_ref() {
         let one = Draft::Draft202012.create_resource(json!({"$anchor": "fooAnchor"}));

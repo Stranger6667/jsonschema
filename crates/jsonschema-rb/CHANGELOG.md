@@ -21,6 +21,7 @@
 
 - `validate!` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
+- Exponential time when building a validator for schemas with many `$id` documents that refer to each other.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
@@ -44,6 +45,7 @@
 #### `JSONSchema.canonicalize` keeping a document `Raw`
 
 - For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
+- For a `$ref` and a `$dynamicRef` that name one `$dynamicAnchor` but lead to different schemas.
 - For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
 
 #### `JSONSchema::Canonical.find_unsatisfiable`

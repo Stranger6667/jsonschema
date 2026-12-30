@@ -4,6 +4,7 @@
 mod anchor;
 mod cache;
 mod draft;
+mod dynamic_scope;
 mod error;
 mod hash;
 mod list;
@@ -22,6 +23,8 @@ mod vocabularies;
 
 pub(crate) use anchor::Anchor;
 pub use draft::Draft;
+#[doc(hidden)]
+pub use dynamic_scope::{DynamicBindings, DynamicScopes};
 pub use error::{Error, UriError};
 pub use fluent_uri::{Iri, IriRef, Uri, UriRef};
 pub use list::List;

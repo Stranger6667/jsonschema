@@ -35,6 +35,7 @@
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Stack overflow in `Pyo3` and `Magnus` validators with `unevaluatedProperties` or `unevaluatedItems` on an instance that contains itself.
+- Exponential time when building a validator for schemas with many `$id` documents that refer to each other.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Wrong results and exponential validation time in `Pyo3` and `Magnus` validators for recursive schemas on an instance that contains itself.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
@@ -55,6 +56,7 @@
 #### `canonicalize` keeping a document `Raw`
 
 - For `$recursiveRef`, `$recursiveAnchor`, `$dynamicRef` and `$dynamicAnchor` in drafts that ignore them.
+- For a `$ref` and a `$dynamicRef` that name one `$dynamicAnchor` but lead to different schemas.
 - For `unevaluatedProperties` and `unevaluatedItems` with a schema without keywords, such as `{}`, beside `dependencies`, `$dynamicRef` or `$recursiveRef`.
 
 #### `PreparedDocument::unsatisfiable`

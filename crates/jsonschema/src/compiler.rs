@@ -23,8 +23,8 @@ use crate::{
 };
 use jsonschema_graph::{Keyword as EdgeKeyword, MemoNode};
 use referencing::{
-    uri, write_escaped_str, Draft, List, OpenApi, Registry, RegistryBuilder, Resolved, Resolver,
-    ResourceRef, Target, Uri, Vocabulary, VocabularySet,
+    uri, write_escaped_str, Draft, DynamicBindings, DynamicScopes, OpenApi, Registry,
+    RegistryBuilder, Resolved, Resolver, ResourceRef, Target, Uri, Vocabulary, VocabularySet,
 };
 use serde_json::{Map, Value};
 use std::{
@@ -146,7 +146,7 @@ impl<R, F: Json> CompilationOptions<F> for ValidationOptions<'_, R, F> {
 pub(crate) struct LocationCacheKey {
     pub(crate) base_uri: Arc<Uri<String>>,
     location: Arc<str>,
-    dynamic_scope: List<Uri<String>>,
+    bindings: DynamicBindings,
 }
 
 /// Named anchors can share a base URI and output location without naming the same schema.
@@ -158,15 +158,15 @@ pub(crate) struct NodeCacheKey {
     schema_ptr: usize,
 }
 
-/// Hashes everything equality compares. One subschema compiles at every location and in every
-/// dynamic scope that reaches it, and keys hashed by its address alone would share one bucket,
+/// Hashes everything equality compares. One subschema compiles at every location and under all
+/// dynamic bindings that reach it, and keys hashed by its address alone would share one bucket,
 /// making each lookup linear in those compilations.
 impl std::hash::Hash for NodeCacheKey {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.schema_ptr.hash(state);
         self.location.base_uri.hash(state);
         self.location.location.hash(state);
-        self.location.dynamic_scope.hash(state);
+        self.location.bindings.hash(state);
     }
 }
 
@@ -199,21 +199,11 @@ impl ItemsValidatorsPendingKey {
 /// A `$ref` target or subschema compiled for `unevaluatedProperties` or `unevaluatedItems`. Its
 /// validators depend only on the schema and how references inside it resolve, so everything that
 /// applies it shares them.
-#[derive(PartialEq, Eq, Clone)]
+#[derive(Hash, PartialEq, Eq, Clone)]
 struct EvaluatedTargetKey {
     schema_ptr: usize,
     base_uri: BaseUriKey,
-    dynamic_scope: List<Uri<String>>,
-}
-
-/// Hashes everything equality compares: one target is compiled again in every dynamic scope that
-/// reaches it.
-impl std::hash::Hash for EvaluatedTargetKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.schema_ptr.hash(state);
-        self.base_uri.hash(state);
-        self.dynamic_scope.hash(state);
-    }
+    bindings: DynamicBindings,
 }
 
 /// Validators compiled for an [`EvaluatedTargetKey`].
@@ -250,19 +240,10 @@ impl std::hash::Hash for TargetIdentity {
     }
 }
 
-#[derive(PartialEq, Eq, Clone, Debug)]
+#[derive(Hash, PartialEq, Eq, Clone, Debug)]
 pub(crate) struct TargetCacheKey {
     identity: TargetIdentity,
-    dynamic_scope: List<Uri<String>>,
-}
-
-/// Hashes the dynamic scope too: one target is compiled again in every dynamic scope that reaches
-/// it, and keys hashed by the target alone would share one bucket.
-impl std::hash::Hash for TargetCacheKey {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.identity.hash(state);
-        self.dynamic_scope.hash(state);
-    }
+    bindings: DynamicBindings,
 }
 
 /// A `$ref`'s resolved URI and the location its target starts at.
@@ -353,8 +334,7 @@ struct DeferredTarget<'a, F: Json> {
 /// The placeholder of a `$ref` target being compiled; `shadowed` holds the same target compiling
 /// further out, where `$dynamicRef` binds differently.
 struct InProgressTarget<F: Json> {
-    /// The dynamic scope the target compiles in.
-    dynamic_scope: List<Uri<String>>,
+    bindings: DynamicBindings,
     placeholder: PendingSchemaNode<F>,
     recorded: MemoNode,
     shadowed: Option<Box<InProgressTarget<F>>>,
@@ -363,7 +343,7 @@ struct InProgressTarget<F: Json> {
 impl<F: Json> Clone for InProgressTarget<F> {
     fn clone(&self) -> Self {
         InProgressTarget {
-            dynamic_scope: self.dynamic_scope.clone(),
+            bindings: self.bindings,
             placeholder: self.placeholder.clone(),
             recorded: self.recorded,
             shadowed: self.shadowed.clone(),
@@ -420,21 +400,14 @@ impl<F: Json> TargetNode<F> {
     }
 }
 
-/// Keyed by dynamic scope, since `$dynamicRef` resolves per scope.
-fn deferred_key(resolved: &Resolved<'_>, identity: &TargetIdentity) -> TargetCacheKey {
-    TargetCacheKey {
-        identity: identity.clone(),
-        dynamic_scope: resolved.resolver().dynamic_scope(),
-    }
-}
-
 /// Shared caches reused across every `Context` derived from a schema root.
 struct SharedContextState<'a, F: Json = SerdeJson> {
+    dynamic_scopes: DynamicScopes<'a>,
     seen: SharedSet<TargetIdentity>,
     location_nodes: SharedCache<NodeCacheKey, CachedNode<F>>,
     target_nodes: SharedCache<TargetCacheKey, CachedNode<F>>,
     target_placeholders: SharedCache<TargetIdentity, InProgressTarget<F>>,
-    /// Deferred targets whose round has not started, one per dynamic scope.
+    /// Deferred targets whose round has not started.
     deferred_placeholders: SharedCache<TargetCacheKey, (PendingSchemaNode<F>, MemoNode)>,
     pending_property_validators_by_schema:
         SharedCache<PropertyValidatorsPendingKey, PendingPropertyValidators<F>>,
@@ -517,6 +490,7 @@ impl<F: Json> SharedContextState<'_, F> {
     /// `capacity` pre-sizes the per-location node cache to avoid rehashing during a build.
     fn new(capacity: usize) -> Self {
         Self {
+            dynamic_scopes: DynamicScopes::new(),
             seen: RefCell::new(AHashSet::default()),
             location_nodes: RefCell::new(AHashMap::with_capacity_and_hasher(
                 capacity,
@@ -765,15 +739,20 @@ impl<'a, F: Json> Context<'a, F> {
         LocationCacheKey {
             base_uri: self.resolver.base_uri(),
             location: self.location.as_arc(),
-            dynamic_scope: self.resolver.dynamic_scope(),
+            bindings: self.bindings(),
         }
     }
 
     fn target_cache_key(&self, identity: TargetIdentity) -> TargetCacheKey {
         TargetCacheKey {
             identity,
-            dynamic_scope: self.resolver.dynamic_scope(),
+            bindings: self.bindings(),
         }
+    }
+
+    /// The part of the dynamic scope that a compiled subschema depends on.
+    fn bindings(&self) -> DynamicBindings {
+        self.shared.dynamic_scopes.bindings(&self.resolver)
     }
 
     #[inline]
@@ -1276,7 +1255,7 @@ impl<'a, F: Json> Context<'a, F> {
         EvaluatedTargetKey {
             schema_ptr: std::ptr::from_ref(schema) as usize,
             base_uri: BaseUriKey(self.resolver.base_uri()),
-            dynamic_scope: self.resolver.dynamic_scope(),
+            bindings: self.bindings(),
         }
     }
 
@@ -1553,20 +1532,19 @@ impl<'a, F: Json> Context<'a, F> {
         pending
     }
 
-    /// The placeholder of `identity` compiling under a dynamic scope where `$dynamicRef` resolves as
-    /// under `target`'s.
+    /// The placeholder of `identity` compiling under `bindings`.
     ///
-    /// A target compiled under a scope that binds `$dynamicRef` differently is another node, so
-    /// such a `$ref` cycle closes only once the bindings repeat.
+    /// A target compiled under other bindings is another node, so such a `$ref` cycle closes only
+    /// once the bindings repeat.
     fn in_progress_placeholder(
         &self,
         identity: &TargetIdentity,
-        target: &Resolver<'_>,
+        bindings: DynamicBindings,
     ) -> Option<(PendingSchemaNode<F>, MemoNode)> {
         let placeholders = self.shared.target_placeholders.borrow();
         let mut in_progress = placeholders.get(identity);
         while let Some(compiling) = in_progress {
-            if target.binds_dynamic_anchors_like(&compiling.dynamic_scope) {
+            if compiling.bindings == bindings {
                 return Some((compiling.placeholder.clone(), compiling.recorded));
             }
             in_progress = compiling.shadowed.as_deref();
@@ -1574,7 +1552,7 @@ impl<'a, F: Json> Context<'a, F> {
         None
     }
 
-    /// Register `placeholder` for `identity` compiling under this context's dynamic scope.
+    /// Register `placeholder` for `identity` compiling under this context's dynamic bindings.
     fn set_target_placeholder(
         &self,
         identity: &TargetIdentity,
@@ -1582,7 +1560,7 @@ impl<'a, F: Json> Context<'a, F> {
         recorded: MemoNode,
     ) {
         let compiling = InProgressTarget {
-            dynamic_scope: self.resolver.dynamic_scope(),
+            bindings: self.bindings(),
             placeholder,
             recorded,
             shadowed: None,
@@ -1616,7 +1594,7 @@ impl<'a, F: Json> Context<'a, F> {
         self.shared.target_placeholders.borrow_mut().insert(
             identity.clone(),
             InProgressTarget {
-                dynamic_scope: self.resolver.dynamic_scope(),
+                bindings: self.bindings(),
                 placeholder,
                 recorded,
                 shadowed: None,
@@ -1638,10 +1616,7 @@ impl<'a, F: Json> Context<'a, F> {
             .borrow_mut()
             .remove(&identity);
         self.cache_target_node(
-            TargetCacheKey {
-                identity,
-                dynamic_scope: self.resolver.dynamic_scope(),
-            },
+            self.target_cache_key(identity),
             CachedNode {
                 node: node.clone(),
                 round: self.shared.round.get(),
@@ -1821,19 +1796,20 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn lookup_cached_target(
         &self,
         identity: &TargetIdentity,
-        target: &Resolver<'_>,
+        target: &Resolver<'a>,
     ) -> Option<(CachedTarget<F>, MemoNode)> {
         if self.shared.seen.borrow().contains(identity) {
+            let bindings = self.shared.dynamic_scopes.bindings(target);
             let key = TargetCacheKey {
                 identity: identity.clone(),
-                dynamic_scope: target.dynamic_scope(),
+                bindings,
             };
             if let Some(node) = self.cached_target_node(&key) {
                 self.shared.revisits.set(true);
                 let recorded = node.recorded;
                 return Some((CachedTarget::Node(self.reuse(node)), recorded));
             }
-            if let Some((node, recorded)) = self.in_progress_placeholder(identity, target) {
+            if let Some((node, recorded)) = self.in_progress_placeholder(identity, bindings) {
                 self.shared.revisits.set(true);
                 self.record_reaches_uncompiled();
                 return Some((CachedTarget::Placeholder(node), recorded));
@@ -1853,7 +1829,14 @@ impl<'a, F: Json> Context<'a, F> {
             return true;
         }
         let deferred = self.shared.deferred_placeholders.borrow();
-        !deferred.is_empty() && deferred.contains_key(&deferred_key(resolved, identity))
+        !deferred.is_empty() && deferred.contains_key(&self.deferred_key(resolved, identity))
+    }
+
+    fn deferred_key(&self, resolved: &Resolved<'a>, identity: &TargetIdentity) -> TargetCacheKey {
+        TargetCacheKey {
+            identity: identity.clone(),
+            bindings: self.shared.dynamic_scopes.bindings(resolved.resolver()),
+        }
     }
 
     /// Run `compile` for a `$ref` target on the call stack.
@@ -1875,7 +1858,7 @@ impl<'a, F: Json> Context<'a, F> {
         keyword: EdgeKeyword,
     ) -> PendingSchemaNode<F> {
         self.record_reaches_uncompiled();
-        let key = deferred_key(&resolved, &identity);
+        let key = self.deferred_key(&resolved, &identity);
         let existing = self
             .shared
             .deferred_placeholders

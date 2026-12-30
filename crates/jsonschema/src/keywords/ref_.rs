@@ -3970,6 +3970,43 @@ mod tests {
         );
     }
 
+    // `strings` and `integers` both refer to `list`, whose items are what refers to it.
+    #[test_case(
+        &json!({"items": {"$dynamicRef": "#node"}});
+        "in the resource"
+    )]
+    #[test_case(
+        &json!({"items": {"$dynamicRef": "#node"}, "default": {"$id": "http://[invalid"}});
+        "beside an invalid $id in a value"
+    )]
+    #[test_case(
+        &json!({"$ref": "#/held/list", "held": {"list": {"$id": "held", "items": {"$dynamicRef": "list#node"}}}});
+        "below an $id outside of the keywords that hold schemas"
+    )]
+    fn dynamic_ref_of_a_shared_resource_follows_each_reference_to_it(list: &Value) {
+        let mut list = list.clone();
+        list["$id"] = json!("list");
+        list["$dynamicAnchor"] = json!("node");
+        let validator = crate::validator_for(&json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://example.com/root",
+            "properties": {"strings": {"$ref": "strings"}, "integers": {"$ref": "integers"}},
+            "$defs": {
+                "strings": {"$id": "strings", "$dynamicAnchor": "node", "$ref": "list", "type": ["array", "string"]},
+                "integers": {"$id": "integers", "$dynamicAnchor": "node", "$ref": "list", "type": ["array", "integer"]},
+                "list": list
+            }
+        }))
+        .expect("Valid schema");
+        for (instance, expected) in [
+            (json!({"strings": ["a"], "integers": [1]}), true),
+            (json!({"strings": [1]}), false),
+            (json!({"integers": ["a"]}), false),
+        ] {
+            assert_eq!(validator.is_valid(&instance), expected, "{instance}");
+        }
+    }
+
     #[test_case("$ref"; "ref")]
     #[test_case("$dynamicRef"; "dynamic ref")]
     fn malformed(keyword: &str) {
