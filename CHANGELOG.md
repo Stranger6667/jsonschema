@@ -42,6 +42,7 @@
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
+- `canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
 - Errors of nested `anyOf` and `oneOf` keeping a copy of the instance for every level.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.

@@ -3126,13 +3126,78 @@
     ]
   },
   {
-    "description": "a cycle that merging its members would break is left as written",
+    "description": "a cycle that merging its members breaks merges further",
     "schema": {"properties": {"p": {"$ref": "#/$defs/d"}}, "$defs": {"c": {"$ref": "#/$defs/f", "properties": {"": {"$ref": "#/$defs/d"}}}, "d": {"$ref": "#/$defs/c", "required": ["q"]}, "f": {"type": "string"}}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"p": {"$ref": "#/$defs/d"}}}], "$defs": {"c": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/f"}]}, {"allOf": [{"type": "object", "properties": {"": {"$ref": "#/$defs/d"}}}, {"$ref": "#/$defs/f"}]}]}, "d": {"anyOf": [{"allOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"$ref": "#/$defs/c"}]}, {"allOf": [{"type": "object", "required": ["q"]}, {"$ref": "#/$defs/c"}]}]}, "f": {"type": "string"}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"p": {"$ref": "#/$defs/d"}}}], "$defs": {"c": {"$ref": "#/$defs/f"}, "d": {"$ref": "#/$defs/c"}, "f": {"type": "string"}}},
     "tests": [
       {"data": {"p": "x"}, "valid": true},
       {"data": {"p": 1}, "valid": false},
       {"data": {"p": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a recursive definition that accepts nothing once merged leaves its cycle",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k"}}, "$defs": {"o": {"type": "object"}, "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "k": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "next": {"$ref": "#/$defs/k"}}}}},
+      {"type": "object", "required": ["r"], "properties": {"p": {"$ref": "#/$defs/k"}}, "$defs": {"o": {"type": "object"}, "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "k": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "next": {"$ref": "#/$defs/k"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["r"], "properties": {"p": false}},
+    "tests": [
+      {"data": {"r": 1}, "valid": true},
+      {"data": {"r": 1, "p": {}}, "valid": false},
+      {"data": {"r": 1, "p": {"q": 1}}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": "a", "valid": false}
+    ]
+  },
+  {
+    "description": "a cycle through the root that a merged definition would collapse is left as written",
+    "schema": {"$defs": {"d0": {"allOf": [{"$ref": "#/$defs/d1"}, {"type": "integer"}]}, "d1": {"properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"], "type": "object"}, "d2": {"properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"], "type": "object"}, "d3": {"properties": {"x": {"$ref": "#/$defs/d0"}, "y": {"$ref": "#"}}, "required": ["x", "y"], "type": "object"}, "d4": {"type": "integer"}}, "oneOf": [{"$ref": "#/$defs/d3"}, {"$ref": "#"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "oneOf": [{"$ref": "#"}, {"$ref": "#/$defs/d3"}], "$defs": {"d0": {"allOf": [{"type": "integer"}, {"$ref": "#/$defs/d1"}]}, "d1": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d4"}}, "required": ["x"]}, "d3": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}, "y": {"$ref": "#"}}, "required": ["x", "y"]}, "d4": {"type": "integer"}}},
+    "tests": [{}, 1, {"x": 1, "y": {}}]
+  },
+  {
+    "description": "a recursive definition whose merge takes another definition off their cycle merges further",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/b"}}, "$defs": {"o": {"type": "object"}, "e": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "a": {"type": "object", "properties": {"self": {"$ref": "#/$defs/a"}, "b": {"allOf": [{"$ref": "#/$defs/b"}, {"$ref": "#/$defs/e"}]}}}, "b": {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}}}},
+      {"type": "object", "required": ["r"], "properties": {"p": {"$ref": "#/$defs/b"}}, "$defs": {"o": {"type": "object"}, "e": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "a": {"type": "object", "properties": {"self": {"$ref": "#/$defs/a"}, "b": {"allOf": [{"$ref": "#/$defs/b"}, {"$ref": "#/$defs/e"}]}}}, "b": {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["r"], "properties": {"p": {"$ref": "#/$defs/b"}}, "$defs": {"a": {"type": "object", "properties": {"b": false, "self": {"$ref": "#/$defs/a"}}}, "b": {"type": "object", "properties": {"a": {"$ref": "#/$defs/a"}}}}},
+    "tests": [
+      {"data": {"r": 1}, "valid": true},
+      {"data": {"r": 1, "p": {"a": {"self": {}}}}, "valid": true},
+      {"data": {"r": 1, "p": {"a": {"b": {}}}}, "valid": false},
+      {"data": {}, "valid": false}
+    ]
+  },
+  {
+    "description": "a recursive definition reading the root that accepts nothing once merged leaves its cycle",
+    "schema": {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k"}}, "$defs": {"o": {"type": "object"}, "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "k": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "back": {"$ref": "#"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["r"], "properties": {"p": false}},
+    "tests": [
+      {"data": {"r": 1}, "valid": true},
+      {"data": {"r": 1, "p": {}}, "valid": false},
+      {"data": "a", "valid": false}
+    ]
+  },
+  {
+    "description": "a chain of recursive definitions that each require the one before accepts nothing once merged",
+    "schema": {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k2"}}, "$defs": {"o": {"type": "object"}, "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "k0": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "next": {"$ref": "#/$defs/k0"}}}, "k1": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/k0"}, "next": {"$ref": "#/$defs/k1"}}}, "k2": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/k1"}, "next": {"$ref": "#/$defs/k2"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["r"], "properties": {"p": false}},
+    "tests": [
+      {"data": {"r": 1}, "valid": true},
+      {"data": {"r": 1, "p": {}}, "valid": false},
+      {"data": "a", "valid": false}
+    ]
+  },
+  {
+    "description": "a recursive definition reading one that accepts nothing once merged, through a plain definition, accepts nothing",
+    "schema": {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k1"}}, "$defs": {"o": {"type": "object"}, "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]}, "k0": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "next": {"$ref": "#/$defs/k0"}}}, "w": {"type": "object", "required": ["v"], "properties": {"v": {"$ref": "#/$defs/k0"}}}, "k1": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/w"}, "next": {"$ref": "#/$defs/k1"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object", "required": ["r"], "properties": {"p": false}},
+    "tests": [
+      {"data": {"r": 1}, "valid": true},
+      {"data": {"r": 1, "p": {}}, "valid": false},
+      {"data": "a", "valid": false}
     ]
   },
   {
