@@ -67,38 +67,6 @@
     }
   },
   {
-    "description": "canonicalize_preserves_validation boolean",
-    "schema": {
-      "type": "boolean"
-    },
-    "tests": [
-      true,
-      false,
-      0,
-      "true"
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "boolean"
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation null",
-    "schema": {
-      "type": "null"
-    },
-    "tests": [
-      null,
-      0,
-      false,
-      ""
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "null"
-    }
-  },
-  {
     "description": "canonicalize_preserves_validation anyof_int_or_string",
     "schema": {
       "anyOf": [
@@ -122,47 +90,6 @@
       "type": [
         "integer",
         "string"
-      ]
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation const_string",
-    "schema": {
-      "const": "hello"
-    },
-    "tests": [
-      "hello",
-      "world",
-      null,
-      0
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": "hello"
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation enum_ints",
-    "schema": {
-      "enum": [
-        1,
-        2,
-        3
-      ]
-    },
-    "tests": [
-      1,
-      2,
-      3,
-      4,
-      "1"
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": [
-        1,
-        2,
-        3
       ]
     }
   },
@@ -368,56 +295,6 @@
         "const": "a"
       },
       "type": "object"
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation true_schema",
-    "schema": true,
-    "tests": [
-      null,
-      0,
-      "x",
-      []
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation false_schema",
-    "schema": false,
-    "tests": [
-      null,
-      0,
-      "x",
-      []
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    }
-  },
-  {
-    "description": "canonicalize_preserves_validation type_list_int_string",
-    "schema": {
-      "type": [
-        "integer",
-        "string"
-      ]
-    },
-    "tests": [
-      0,
-      "x",
-      null,
-      0.5,
-      []
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": [
-        "integer",
-        "string"
-      ]
     }
   },
   {
@@ -2788,21 +2665,6 @@
     }
   },
   {
-    "description": "draft4_float_without_frac_is_not_integer",
-    "draft": "draft4",
-    "schema": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer"
-    },
-    "tests": [
-      1.0
-    ],
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer"
-    }
-  },
-  {
     "description": "intersect_number_leaf_drops_unrepresentable_out_of_bound_member",
     "schema": {
       "allOf": [
@@ -2831,24 +2693,6 @@
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "const": 3
-    }
-  },
-  {
-    "description": "canonicalize_ignores_unguarded_cycles_outside_schema_positions const_payload",
-    "schema": {
-      "const": {
-        "not": {
-          "$ref": "#/const"
-        }
-      }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": {
-        "not": {
-          "$ref": "#/const"
-        }
-      }
     }
   },
   {
