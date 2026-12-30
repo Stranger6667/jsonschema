@@ -11,6 +11,8 @@ benchmarks:
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb fhir valid 50000
   - name: "ruby-recursive"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb recursive valid 700
+  - name: "ruby-circular-instance"
+    exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb circular_instance valid 2000
   - name: "ruby-validate-openapi"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb openapi validate 20
   - name: "ruby-validate-swagger"
@@ -23,6 +25,8 @@ benchmarks:
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb fhir validate 50000
   - name: "ruby-validate-recursive"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb recursive validate 700
+  - name: "ruby-validate-circular-instance"
+    exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb circular_instance validate 100
   - name: "ruby-evaluate-openapi"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb openapi evaluate 1
   - name: "ruby-evaluate-fhir"

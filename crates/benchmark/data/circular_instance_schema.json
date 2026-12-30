@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$ref": "#/$defs/0",
+  "$defs": {
+    "0": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/1"
+        },
+        "b": {
+          "$ref": "#/$defs/2"
+        }
+      }
+    },
+    "1": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/2"
+        },
+        "b": {
+          "$ref": "#/$defs/3"
+        }
+      }
+    },
+    "2": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/3"
+        },
+        "b": {
+          "$ref": "#/$defs/4"
+        }
+      }
+    },
+    "3": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/4"
+        },
+        "b": {
+          "$ref": "#/$defs/5"
+        }
+      }
+    },
+    "4": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/5"
+        },
+        "b": {
+          "$ref": "#/$defs/6"
+        }
+      }
+    },
+    "5": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/6"
+        },
+        "b": {
+          "$ref": "#/$defs/7"
+        }
+      }
+    },
+    "6": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/7"
+        },
+        "b": {
+          "$ref": "#/$defs/0"
+        }
+      }
+    },
+    "7": {
+      "properties": {
+        "a": {
+          "$ref": "#/$defs/0"
+        },
+        "b": {
+          "$ref": "#/$defs/1"
+        }
+      }
+    }
+  }
+}

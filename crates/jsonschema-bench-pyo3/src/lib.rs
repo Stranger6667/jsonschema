@@ -63,6 +63,12 @@ bench_validator!(
     Recursive,
     "../benchmark/data/recursive_schema.json"
 );
+bench_validator!(
+    circular_instance_is_valid,
+    circular_instance_validate,
+    CircularInstance,
+    "../benchmark/data/circular_instance_schema.json"
+);
 
 #[pymodule]
 fn jsonschema_bench_pyo3(module: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -80,5 +86,7 @@ fn jsonschema_bench_pyo3(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(fhir_validate, module)?)?;
     module.add_function(wrap_pyfunction!(recursive_is_valid, module)?)?;
     module.add_function(wrap_pyfunction!(recursive_validate, module)?)?;
+    module.add_function(wrap_pyfunction!(circular_instance_is_valid, module)?)?;
+    module.add_function(wrap_pyfunction!(circular_instance_validate, module)?)?;
     Ok(())
 }
