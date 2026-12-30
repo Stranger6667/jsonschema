@@ -30,6 +30,22 @@ mod bench {
         );
     }
 
+    // The first validation finishes work that the build leaves out.
+    pub(crate) fn bench_build_and_is_valid(
+        c: &mut Criterion,
+        name: &str,
+        schema: &Value,
+        instance: &Value,
+    ) {
+        c.bench_function(&format!("build_and_is_valid/{name}"), |b| {
+            b.iter_with_large_drop(|| {
+                let validator = jsonschema::validator_for(schema).expect("Valid schema");
+                black_box(validator.is_valid(instance));
+                validator
+            });
+        });
+    }
+
     pub(crate) fn bench_validate(c: &mut Criterion, name: &str, schema: &Value, instance: &Value) {
         let validator = jsonschema::validator_for(schema).expect("Valid schema");
         c.bench_with_input(
@@ -275,7 +291,6 @@ mod bench {
         let name = format!("Definition in {REFERENCES} branches");
         bench_build(c, &name, &schema);
 
-        // The first validation finishes work that the build leaves out.
         let properties: Value = (0..DEFINITION_PROPERTIES)
             .map(|index| (format!("field{index}"), json!({"type": "integer"})))
             .collect();
@@ -285,13 +300,7 @@ mod bench {
         });
         let instance = json!({"field0": 1});
         let name = format!("Definition of {DEFINITION_PROPERTIES} properties in two branches");
-        c.bench_function(&format!("build_and_is_valid/{name}"), |b| {
-            b.iter_with_large_drop(|| {
-                let validator = jsonschema::validator_for(&schema).expect("Valid schema");
-                black_box(validator.is_valid(&instance));
-                validator
-            });
-        });
+        bench_build_and_is_valid(c, &name, &schema, &instance);
     }
 
     // Levels where `unevaluatedProperties` or `unevaluatedItems` checks what the keywords beside it
@@ -351,6 +360,64 @@ mod bench {
         bench_is_valid(c, &name, &schema, &json!([1]));
     }
 
+    // Definitions that apply the next one more than once.
+    pub(crate) fn run_repeated_definition_benchmarks(c: &mut Criterion) {
+        let schema = definitions(
+            VALUE_DEPTH,
+            json!({"properties": {"child": true}}),
+            |_, next| {
+                let mut level = json!({"properties": {"child": {"allOf": [next, next]}}});
+                level["$ref"] = next["$ref"].clone();
+                level
+            },
+        );
+        let name = format!("Definition used for an object and its member/Depth {VALUE_DEPTH}");
+        let instance = nested(json!(1), |inner| json!({"child": inner}));
+        bench_is_valid(c, &name, &schema, &instance);
+
+        let mut schema = definitions(
+            DEFINITION_DEPTH,
+            json!({"patternProperties": {"^id": true}}),
+            |_, next| json!({"patternProperties": {"^x-": true}, "allOf": [next, next]}),
+        );
+        schema["unevaluatedProperties"] = json!(false);
+        let name = format!("patternProperties in definitions used twice/Depth {DEFINITION_DEPTH}");
+        bench_build_and_is_valid(c, &name, &schema, &json!({"id": 1}));
+
+        // Each level also refers back to itself through a definition that refers to itself.
+        let mut schema = definitions(
+            DEFINITION_DEPTH,
+            json!(true),
+            |index, next| json!({"allOf": [next, {"$ref": format!("#/$defs/Back{index}")}]}),
+        );
+        let itself = json!({"$ref": "#/$defs/Itself"});
+        for index in 0..DEFINITION_DEPTH {
+            let level = json!({"$ref": format!("#/$defs/Level{index}")});
+            schema["$defs"][format!("Back{index}")] = json!({"allOf": [itself], "oneOf": [level]});
+        }
+        schema["$defs"]["Itself"] = json!({"allOf": [itself]});
+        let name = format!("Ref cycle beside a self-reference/Depth {DEFINITION_DEPTH}");
+        bench_is_valid(c, &name, &schema, &json!({"id": 1}));
+
+        // Both documents of each level refer to both of the next one.
+        let uri = |side: &str, level: usize| format!("https://example.com/{side}{level}");
+        let mut documents = json!({});
+        for level in 0..=DOCUMENT_DEPTH {
+            let next = if level == DOCUMENT_DEPTH {
+                json!([{"properties": {"child": {"$dynamicRef": "#node"}}}])
+            } else {
+                json!([{"$ref": uri("left", level + 1)}, {"$ref": uri("right", level + 1)}])
+            };
+            for side in ["left", "right"] {
+                documents[format!("{side}{level}")] =
+                    json!({"$id": uri(side, level), "$dynamicAnchor": "node", "allOf": next});
+            }
+        }
+        let schema = json!({"$defs": documents, "$ref": uri("left", 0)});
+        let name = format!("$dynamicAnchor in documents used twice/Depth {DOCUMENT_DEPTH}");
+        bench_build(c, &name, &schema);
+    }
+
     fn nested(innermost: Value, level: impl Fn(Value) -> Value) -> Value {
         (0..VALUE_DEPTH).fold(innermost, |inner, _| level(inner))
     }
@@ -371,6 +438,8 @@ mod bench {
     const CONDITION_DEPTH: usize = 24;
     const CYCLE_DEPTH: usize = 64;
     const SELF_REFERENCE_DEPTH: usize = 4;
+    const DEFINITION_DEPTH: usize = 12;
+    const DOCUMENT_DEPTH: usize = 6;
 
     const OBJECT_BRANCHES: usize = 128;
     const CONTAINS_BRANCHES: usize = 64;
@@ -387,7 +456,8 @@ mod bench {
         run_shared_registry_benchmarks,
         run_small_instance_benchmarks,
         run_repeated_keyword_benchmarks,
-        run_nested_unevaluated_benchmarks
+        run_nested_unevaluated_benchmarks,
+        run_repeated_definition_benchmarks
     );
 }
 
