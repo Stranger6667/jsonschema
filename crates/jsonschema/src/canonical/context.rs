@@ -1015,14 +1015,18 @@ impl Drop for Held<'_> {
 /// taken to name every target in place, which leaves out any target reaching `#` in place.
 fn guarded_targets(definitions: &DefinitionMap) -> AHashSet<Arc<str>> {
     let mut edges = emptiness::reference_edges(&Schema::truthy(), definitions);
-    edges
+    let root = edges
         .get_mut(ROOT_DEFINITION_KEY)
-        .expect("the graph holds the root")
-        .extend(
+        .expect("the graph holds the root");
+    *root = root
+        .iter()
+        .cloned()
+        .chain(
             definitions
                 .keys()
                 .map(|uri| (Arc::clone(uri), Position::InPlace)),
-        );
+        )
+        .collect();
     let mut guarded = emptiness::guarded_members(&edges);
     guarded.remove(ROOT_DEFINITION_KEY);
     guarded

@@ -128,6 +128,8 @@ pub(crate) fn reachable_definition_keys(
 ) -> AHashSet<Arc<str>> {
     let mut pending = Vec::new();
     collect_definition_references(node, &mut pending);
+    // Bodies name the same targets over and over, so a key is looked up in the map once.
+    let mut seen: AHashSet<&str> = AHashSet::new();
     let mut reachable = AHashSet::new();
     let mut followed_document = false;
     while let Some(uri) = pending.pop() {
@@ -140,12 +142,14 @@ pub(crate) fn reachable_definition_keys(
             }
             continue;
         }
+        if !seen.insert(uri) {
+            continue;
+        }
         let Some((uri, schema)) = definitions.get_key_value(uri) else {
             continue;
         };
-        if reachable.insert(Arc::clone(uri)) {
-            collect_definition_references(schema, &mut pending);
-        }
+        reachable.insert(Arc::clone(uri));
+        collect_definition_references(schema, &mut pending);
     }
     reachable
 }
@@ -161,7 +165,10 @@ fn collect_definition_references<'a>(schema: &'a Schema, references: &mut Vec<&'
 }
 
 /// The reference graph: each definition key mapped to the targets it reaches and how.
-pub(crate) type ReferenceEdges = AHashMap<Arc<str>, Vec<(Arc<str>, Position)>>;
+pub(crate) type ReferenceEdges = AHashMap<Arc<str>, Targets>;
+
+/// The targets one body reaches and how, shared between the graphs that hold the body.
+pub(crate) type Targets = Arc<[(Arc<str>, Position)]>;
 
 /// Build the reference graph over the root and every definition.
 ///
@@ -176,9 +183,15 @@ pub(crate) fn reference_edges(root: &Schema, definitions: &DefinitionMap) -> Ref
 }
 
 /// [`reference_edges`] restricted to the root and the definitions it reaches.
-fn reachable_reference_edges(root: &Schema, definitions: &DefinitionMap) -> ReferenceEdges {
+///
+/// `known` holds the targets of bodies walked before.
+pub(crate) fn reachable_reference_edges(
+    root: &Schema,
+    definitions: &DefinitionMap,
+    known: &KnownTargets,
+) -> ReferenceEdges {
     let mut edges = ReferenceEdges::default();
-    let root_targets = targets_of(root);
+    let root_targets = known.get_or_walk(root);
     let mut pending: Vec<Arc<str>> = root_targets
         .iter()
         .map(|(uri, _)| Arc::clone(uri))
@@ -191,15 +204,75 @@ fn reachable_reference_edges(root: &Schema, definitions: &DefinitionMap) -> Refe
         let Some(body) = definitions.get(&uri) else {
             continue;
         };
-        let targets = targets_of(body);
+        let targets = known.get_or_walk(body);
         pending.extend(targets.iter().map(|(target, _)| Arc::clone(target)));
         edges.insert(uri, targets);
     }
     edges
 }
 
+/// [`reference_edges`] over `parsed`, reading the targets its parse already walked.
+pub(crate) fn reference_edges_of(parsed: &ParseOutput) -> ReferenceEdges {
+    let known = &parsed.known_targets;
+    let mut edges = ReferenceEdges::default();
+    edges.insert(
+        Arc::from(ROOT_DEFINITION_KEY),
+        known.get_or_walk(&parsed.root),
+    );
+    for (uri, body) in &parsed.definitions {
+        edges.insert(Arc::clone(uri), known.get_or_walk(body));
+    }
+    edges
+}
+
+/// The targets of bodies already walked, by the body itself, so a body several reads share is
+/// walked once.
+#[derive(Clone, Default)]
+pub(crate) struct KnownTargets(AHashMap<usize, KnownBody>);
+
+#[derive(Clone)]
+struct KnownBody {
+    /// Held only so that no other body can take the address it is keyed by.
+    _pinned: Schema,
+    targets: Targets,
+}
+
+impl KnownTargets {
+    /// The targets `body` references, walking it when it is not known.
+    fn get_or_walk(&self, body: &Schema) -> Targets {
+        match self.0.get(&body.address()) {
+            Some(known) => {
+                debug_assert!(
+                    known.targets == targets_of(body),
+                    "a known body references the targets kept for it"
+                );
+                Arc::clone(&known.targets)
+            }
+            None => targets_of(body),
+        }
+    }
+
+    pub(crate) fn remove(&mut self, body: &Schema) {
+        self.0.remove(&body.address());
+    }
+
+    pub(crate) fn extend(&mut self, other: KnownTargets) {
+        self.0.extend(other.0);
+    }
+
+    pub(crate) fn insert(&mut self, body: &Schema, targets: Targets) {
+        self.0.insert(
+            body.address(),
+            KnownBody {
+                _pinned: body.clone(),
+                targets,
+            },
+        );
+    }
+}
+
 /// The targets `body` references and how.
-fn targets_of(body: &Schema) -> Vec<(Arc<str>, Position)> {
+pub(crate) fn targets_of(body: &Schema) -> Targets {
     let mut found = Vec::new();
     collect_classified_references(body, Position::InPlace, &mut found);
     // Over the whole pair: a body reaching one target both in place and under a consuming
@@ -272,12 +345,15 @@ fn order_of(
     for component in components {
         let is_on_cycle = is_cyclic(&component, edges);
         has_cycles |= is_on_cycle;
-        // Tarjan walks targets too, so a component can name one the map does not hold - and `#`,
-        // which is the root rather than an entry.
+        // The graph holds the root and every definition, and nothing else.
         for key in component {
-            if !definitions.contains_key(&key) {
+            if key.as_ref() == ROOT_DEFINITION_KEY {
                 continue;
             }
+            debug_assert!(
+                definitions.contains_key(&key),
+                "a component holds only nodes of the graph"
+            );
             if is_on_cycle {
                 cyclic.insert(Arc::clone(&key));
             }
@@ -316,15 +392,14 @@ fn guarded_members_of(edges: &ReferenceEdges, components: &[Vec<Arc<str>>]) -> A
         .iter()
         .filter(|component| is_cyclic(component, edges))
         .filter_map(|component| {
-            let internal = restrict(component, edges, Edges::All);
-            let unguarded = in_place_cycle_members(component, &internal);
+            let unguarded = in_place_cycle_members(component, edges);
             let guarded: Vec<Arc<str>> = component
                 .iter()
                 .filter(|key| !unguarded.contains(*key))
                 .cloned()
                 .collect();
             // Filtering can leave nothing to prove, which ordinary simplification already handles.
-            let remaining = restrict(&guarded, &internal, Edges::All);
+            let remaining = restrict(&guarded, edges, Edges::All);
             strongly_connected(&remaining)
                 .iter()
                 .any(|inner| is_cyclic(inner, &remaining))
@@ -338,8 +413,8 @@ fn guarded_members_of(edges: &ReferenceEdges, components: &[Vec<Arc<str>>]) -> A
 ///
 /// Excluding just these keeps a well-founded member provable when an ill-founded one shares its
 /// component; dropping them can only destroy cycles among the rest.
-fn in_place_cycle_members(component: &[Arc<str>], internal: &ReferenceEdges) -> AHashSet<Arc<str>> {
-    let restricted = restrict(component, internal, Edges::InPlaceOnly);
+fn in_place_cycle_members(component: &[Arc<str>], edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
+    let restricted = restrict(component, edges, Edges::InPlaceOnly);
     strongly_connected(&restricted)
         .into_iter()
         .filter(|inner| is_cyclic(inner, &restricted))
@@ -353,14 +428,11 @@ pub(crate) fn in_place_cycle_keys(
     definitions: &DefinitionMap,
 ) -> AHashSet<Arc<str>> {
     // A cycle through a key the root reaches holds only keys the root reaches.
-    let edges = reachable_reference_edges(root, definitions);
+    let edges = reachable_reference_edges(root, definitions, &KnownTargets::default());
     strongly_connected(&edges)
         .into_iter()
         .filter(|component| is_cyclic(component, &edges))
-        .flat_map(|component| {
-            let internal = restrict(&component, &edges, Edges::All);
-            in_place_cycle_members(&component, &internal)
-        })
+        .flat_map(|component| in_place_cycle_members(&component, &edges))
         .collect()
 }
 
@@ -592,7 +664,7 @@ pub(crate) fn resolve_definitions<E>(
     loop {
         let parsed = simplified.as_ref().unwrap_or(first);
         let mut grew = false;
-        let edges = reference_edges(&parsed.root, &parsed.definitions);
+        let edges = reference_edges_of(parsed);
         // Without a reference there is no cycle to find.
         let components = if parsed.has_references {
             strongly_connected(&edges)
@@ -637,7 +709,7 @@ pub(crate) fn resolve_definitions<E>(
 ///
 /// `cyclic` holds every definition on a cycle.
 pub(crate) fn may_resolve_a_cycle(parsed: &ParseOutput, cyclic: &BTreeSet<Arc<str>>) -> bool {
-    let edges = reference_edges(&parsed.root, &parsed.definitions);
+    let edges = reference_edges_of(parsed);
     let keys: AHashSet<Arc<str>> = edges.keys().cloned().collect();
     // Bodies that accept every value through a cycle name nothing but references, and the cycle
     // passes through at least one of them.
@@ -677,7 +749,7 @@ fn unconstrained_members(
     // re-testing every member - a plain alias chain drops one key per sweep otherwise.
     let mut named_by: AHashMap<Arc<str>, Vec<Arc<str>>> = AHashMap::default();
     for (key, targets) in edges {
-        for (target, _) in targets {
+        for (target, _) in targets.iter() {
             named_by
                 .entry(Arc::clone(target))
                 .or_default()

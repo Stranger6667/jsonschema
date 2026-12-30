@@ -7,8 +7,8 @@ use serde_json::Value;
 
 use super::{
     address, definition_origins, is_written_in, parse_rounds, Assumptions, DocumentParse,
-    DynamicScope, KeepParts, Notes, ParseOutput, ParseState, Recording, Schema, Scope,
-    UnnotedNodes,
+    DynamicScope, KeepParts, KnownTargets, Notes, ParseOutput, ParseState, Recording, Schema,
+    Scope, UnnotedNodes,
 };
 use crate::canonical::context::{Allowance, CanonicalizationContext};
 
@@ -96,6 +96,7 @@ fn parse_schemas_once<'a>(
             read_definitions: state.definitions.clone(),
             definitions: state.definitions,
             is_isolated: true,
+            known_targets: KnownTargets::default(),
             has_references: state.facts.has_references,
             reads_draft4_under_a_later_draft: state.facts.reads_draft4_under_a_later_draft,
             pending_choices: state.facts.pending_choices,

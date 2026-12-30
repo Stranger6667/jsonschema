@@ -10,7 +10,8 @@ use crate::{
     canonical::{
         algebra,
         context::{CanonicalizationContext, CheckedValues, Dialect},
-        draft4, emit, emptiness,
+        draft4, emit,
+        emptiness::{self, KnownTargets},
         ir::{
             canonicalize_value_set, type_set_schema, typed_group, ArrayLeaf, AtLeastTwo,
             BoundCardinality, BoundNumber, BoundRational, CanonicalJson, ContainsConstraint,
@@ -56,6 +57,8 @@ pub(crate) struct ParseOutput {
     pub(crate) parsed_nodes: AHashMap<usize, Vec<InScope<ParsedNode>>>,
     /// The same for each definition body, kept whether or not the final IR still reads it.
     pub(crate) parsed_definitions: AHashMap<Arc<str>, ParsedBody>,
+    /// The targets of the bodies pruning walked.
+    pub(crate) known_targets: KnownTargets,
     /// The sides of the nodes `drill` may look into, `base` first. Filled only when recording.
     pub(crate) kept_parts: AHashMap<NodeReading, Vec<(PartKind, Schema)>>,
     /// The target each definition key was generated for. Filled only when recording.
@@ -92,6 +95,8 @@ pub(crate) struct Seed {
     /// Each key mapped to the bodies pointing at it, so a read finds what reaches its own root
     /// without walking every body.
     referrers: Referrers,
+    /// The targets of every body in `definitions`.
+    known_targets: KnownTargets,
     /// Addresses, never read through: a source is only ever compared for identity, and keeping
     /// them as references would tie the seed to the borrow that produced it.
     sources: AHashMap<Arc<str>, usize>,
@@ -134,14 +139,24 @@ impl Seed {
             }
         }
         let mut referrers = Referrers::default();
-        for (key, reached) in emptiness::reference_edges(&Schema::truthy(), &added) {
-            for (target, _) in reached {
-                referrers.entry(target).or_default().push(Arc::clone(&key));
+        let mut known_targets = KnownTargets::default();
+        for (key, body) in &added {
+            let reached = emptiness::targets_of(body);
+            for (target, _) in reached.iter() {
+                referrers
+                    .entry(Arc::clone(target))
+                    .or_default()
+                    .push(Arc::clone(key));
             }
+            known_targets.insert(body, reached);
         }
         if root_key.is_none() {
             let tied = with_all_referrers(&referrers, [Arc::from(ROOT_DEFINITION_KEY)].into());
-            added.retain(|key, _| !tied.contains(key));
+            for key in &tied {
+                if let Some(body) = added.remove(key) {
+                    known_targets.remove(&body);
+                }
+            }
             for keys in referrers.values_mut() {
                 keys.retain(|key| !tied.contains(key));
             }
@@ -150,6 +165,7 @@ impl Seed {
             return Some(Seed {
                 definitions: added,
                 referrers,
+                known_targets,
                 sources,
                 reads_draft4_under_a_later_draft,
             });
@@ -164,9 +180,12 @@ impl Seed {
         for (target, keys) in referrers {
             merged_referrers.entry(target).or_default().extend(keys);
         }
+        let mut merged_known_targets = seed.known_targets.clone();
+        merged_known_targets.extend(known_targets);
         Some(Seed {
             definitions: merged,
             referrers: merged_referrers,
+            known_targets: merged_known_targets,
             sources,
             reads_draft4_under_a_later_draft: reads_draft4_under_a_later_draft
                 || seed.reads_draft4_under_a_later_draft,
@@ -827,9 +846,13 @@ fn parse_once<'a>(
     } else {
         DefinitionMap::new()
     };
-    if pruning == Pruning::Prune {
-        prune_unreachable_definitions(&root, &mut state.definitions);
-    }
+    let known_targets = if pruning == Pruning::Prune {
+        let none = KnownTargets::default();
+        let known = seed.map_or(&none, |seed| &seed.known_targets);
+        prune_reading_known_targets(&root, &mut state.definitions, known)
+    } else {
+        KnownTargets::default()
+    };
     let definition_origins = definition_origins(&state);
     let sources = if recording == Recording::Record {
         state.sources.clone()
@@ -847,6 +870,7 @@ fn parse_once<'a>(
             pending_choices: state.facts.pending_choices,
             parsed_nodes: state.notes.parsed_nodes,
             parsed_definitions: state.parsed_definitions,
+            known_targets,
             kept_parts: state.kept_parts,
             sources,
             definition_scopes: state.definition_scopes,
@@ -6165,45 +6189,82 @@ fn finish_definition(
 /// symbolic references survive canonical rewriting, so this is a linear liveness walk over already-resolved definition keys.
 pub(crate) fn prune_unreachable_definitions(root: &Schema, definitions: &mut DefinitionMap) {
     let reachable = emptiness::reachable_definition_keys(root, None, definitions);
-    if reachable.len() < definitions.len() / 2 {
+    retain_reachable(definitions, reachable.len(), reachable.iter(), |uri| {
+        reachable.contains(uri)
+    });
+    debug_assert_references_kept(root, definitions);
+}
+
+/// [`prune_unreachable_definitions`] taking the targets of a body `known` holds instead of walking
+/// it, and returning the targets of the root and of every body kept.
+fn prune_reading_known_targets(
+    root: &Schema,
+    definitions: &mut DefinitionMap,
+    known: &KnownTargets,
+) -> KnownTargets {
+    let edges = emptiness::reachable_reference_edges(root, definitions, known);
+    // The graph holds the root besides the definitions it reaches.
+    retain_reachable(definitions, edges.len() - 1, edges.keys(), |uri| {
+        edges.contains_key(uri)
+    });
+    debug_assert_references_kept(root, definitions);
+    let mut kept = KnownTargets::default();
+    for (uri, targets) in edges {
+        let body = if uri.as_ref() == ROOT_DEFINITION_KEY {
+            root
+        } else {
+            &definitions[&uri]
+        };
+        kept.insert(body, targets);
+    }
+    kept
+}
+
+/// Keep the definitions `is_reachable` accepts, which are the ones `reachable` lists; `count` is
+/// how many those are.
+fn retain_reachable<'k>(
+    definitions: &mut DefinitionMap,
+    count: usize,
+    reachable: impl Iterator<Item = &'k Arc<str>>,
+    is_reachable: impl Fn(&Arc<str>) -> bool,
+) {
+    if count < definitions.len() / 2 {
         // A read seeded with every body of its document keeps few of them: taking those out
         // visits fewer entries than removing the rest.
         *definitions = reachable
-            .iter()
             .filter_map(|uri| definitions.remove_entry(uri))
             .collect();
     } else {
-        definitions.retain(|uri, _| reachable.contains(uri));
+        definitions.retain(|uri, _| is_reachable(uri));
     }
-    #[cfg(debug_assertions)]
-    {
-        // Emit turns every surviving `Reference` into a `$ref` into the definition map, so a
-        // dropped key leaves the emitted document pointing at nothing. The root is never keyed.
-        // Walked through `collect_classified_references` rather than the collector the liveness
-        // pass uses: a check sharing that collector cannot see it miss a field.
-        let mut surviving = Vec::new();
+}
+
+/// Emit turns every surviving `Reference` into a `$ref` into the definition map, so a dropped key
+/// leaves the emitted document pointing at nothing. The root is never keyed.
+fn debug_assert_references_kept(root: &Schema, definitions: &DefinitionMap) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
+    // Walked through `collect_classified_references` rather than the collector the liveness
+    // pass uses: a check sharing that collector cannot see it miss a field.
+    let mut surviving = Vec::new();
+    emptiness::collect_classified_references(root, emptiness::Position::InPlace, &mut surviving);
+    for schema in definitions.values() {
         emptiness::collect_classified_references(
-            root,
+            schema,
             emptiness::Position::InPlace,
             &mut surviving,
         );
-        for schema in definitions.values() {
-            emptiness::collect_classified_references(
-                schema,
-                emptiness::Position::InPlace,
-                &mut surviving,
-            );
+    }
+    for (uri, _) in surviving {
+        // The root has no definition entry of its own.
+        if uri.as_ref() == ROOT_DEFINITION_KEY {
+            continue;
         }
-        for (uri, _) in surviving {
-            // The root has no definition entry of its own.
-            if uri.as_ref() == ROOT_DEFINITION_KEY {
-                continue;
-            }
-            debug_assert!(
-                definitions.contains_key(uri),
-                "a reference surviving the prune names a retained definition, got `{uri}`"
-            );
-        }
+        debug_assert!(
+            definitions.contains_key(uri),
+            "a reference surviving the prune names a retained definition, got `{uri}`"
+        );
     }
 }
 
