@@ -327,7 +327,7 @@ RSpec.describe "JSONSchema.canonicalize" do
   it "view returns AllOfView with a symbolic reference" do
     # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
     schema = {
-      "allOf" => [{ "$ref" => "#/$defs/value" }, { "type" => "string" }],
+      "allOf" => [{ "$ref" => "#/$defs/value" }, { "type" => %w[object string] }],
       "$defs" => { "value" => { "type" => "object", "properties" => { "self" => { "$ref" => "#/$defs/value" } } } }
     }
     case JSONSchema.canonicalize(schema).view
@@ -399,7 +399,7 @@ RSpec.describe "JSONSchema.canonicalize" do
       "oneOf" => [{ "$ref" => "#/$defs/plain" }, { "$ref" => "#/$defs/tight" }],
       "$defs" => { "plain" => { "type" => "string" }, "tight" => { "type" => "string", "minLength" => 3 } }
     },
-    "AllOfView" => { "allOf" => [{ "$ref" => "#/$defs/node" }, { "type" => "string" }], "$defs" => RECURSIVE_DEFS }
+    "AllOfView" => { "allOf" => [{ "$ref" => "#/$defs/node" }, { "type" => %w[object string] }], "$defs" => RECURSIVE_DEFS }
   }.each do |name, schema|
     it "inspect summarises #{name} branches by kind" do
       view = JSONSchema.canonicalize(schema).view

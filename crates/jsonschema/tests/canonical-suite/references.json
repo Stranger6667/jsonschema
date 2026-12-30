@@ -1779,6 +1779,109 @@
     ]
   },
   {
+    "description": "a reference to a recursive definition beside a type it does not accept matches nothing",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/n"}, {"type": "string"}], "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}},
+      {"$ref": "#/$defs/n", "type": "string", "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
+    "tests": [
+      {"data": "a", "valid": false},
+      {"data": {}, "valid": false},
+      {"data": {"next": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a reference to a recursive definition drops the branches of types it does not accept",
+    "schemas": [
+      {"allOf": [{"$ref": "#/$defs/n"}, {"required": ["x"]}], "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}},
+      {"$ref": "#/$defs/n", "required": ["x"], "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}}
+    ],
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "allOf": [{"type": "object", "required": ["x"]}, {"$ref": "#/$defs/n"}], "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}},
+    "satisfiable": true,
+    "tests": [
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1, "next": {}}, "valid": true},
+      {"data": {"x": 1, "next": 1}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": "a", "valid": false}
+    ]
+  },
+  {
+    "description": "references to two recursive definitions of different types match nothing",
+    "schema": {"allOf": [{"$ref": "#/$defs/n"}, {"$ref": "#/$defs/s"}], "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}, "s": {"type": "array", "items": {"$ref": "#/$defs/s"}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
+    "tests": [
+      {"data": {}, "valid": false},
+      {"data": [], "valid": false}
+    ]
+  },
+  {
+    "description": "a reference to a recursive definition that is one reference beside a type it does not accept matches nothing",
+    "schema": {"allOf": [{"$ref": "#/$defs/a"}, {"type": "string"}], "$defs": {"a": {"$ref": "#/$defs/b"}, "b": {"type": "object", "properties": {"x": {"$ref": "#/$defs/a"}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
+    "satisfiable": false,
+    "tests": [
+      {"data": "a", "valid": false},
+      {"data": {"x": {}}, "valid": false}
+    ]
+  },
+  {
+    "description": "a draft 4 reference to a recursive integer definition keeps a number written as a float beside it",
+    "schema": {"allOf": [{"$ref": "#/definitions/i"}, {"enum": [1.0, "a"]}], "definitions": {"i": {"anyOf": [{"type": "integer"}, {"type": "array", "items": {"$ref": "#/definitions/i"}}]}}},
+    "draft": "draft4",
+    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "allOf": [{"enum": [1, "a"]}, {"$ref": "#/definitions/i"}], "definitions": {"i": {"anyOf": [{"type": "integer"}, {"type": "array", "items": {"$ref": "#/definitions/i"}}]}}},
+    "satisfiable": true,
+    "tests": [1, 1.0, "a", [1]]
+  },
+  {
+    "description": "a recursive definition whose own reference meets a type it does not accept forbids that property",
+    "schema": {"$ref": "#/$defs/n", "$defs": {"n": {"type": "object", "properties": {"next": {"allOf": [{"$ref": "#/$defs/n"}, {"type": "string"}]}}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/n", "$defs": {"n": {"type": "object", "properties": {"next": false}}}},
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"next": {}}, "valid": false},
+      {"data": {"next": "a"}, "valid": false}
+    ]
+  },
+  {
+    "description": "a negated reference to a recursive definition whose own reference meets a type it does not accept",
+    "schema": {"not": {"$ref": "#/$defs/n"}, "$defs": {"n": {"type": "array", "items": {"allOf": [{"type": "null"}, {"$ref": "#/$defs/n"}]}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"type": "array", "minItems": 1}]},
+    "satisfiable": true,
+    "tests": [
+      {"data": [], "valid": false},
+      {"data": [null], "valid": true},
+      {"data": [[]], "valid": true},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
+    "description": "a negated reference to a recursive definition whose own reference meets two definitions of different types",
+    "schema": {"not": {"$ref": "#/$defs/n"}, "$defs": {"i": {"type": "integer"}, "s": {"type": "string"}, "n": {"type": "array", "items": {"allOf": [{"$ref": "#/$defs/i"}, {"$ref": "#/$defs/s"}, {"$ref": "#/$defs/n"}]}}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"type": "array", "minItems": 1}]},
+    "satisfiable": true,
+    "tests": [
+      {"data": [], "valid": false},
+      {"data": [1], "valid": true},
+      {"data": "a", "valid": true}
+    ]
+  },
+  {
+    "description": "a reference beside a type that a recursive definition stops accepting once its other branch matches nothing",
+    "schema": {"properties": {"p": {"$ref": "#/$defs/a"}}, "$defs": {"b": {"type": "object", "properties": {"p": {"$ref": "#"}}}, "c": {"oneOf": [{"$ref": "#/$defs/b"}, {"$ref": "#/$defs/z"}]}, "z": {"allOf": [{"$ref": "#/$defs/b"}, {"type": "integer"}]}, "a": {"allOf": [{"$ref": "#/$defs/c"}, {"type": "integer"}]}}},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "properties": {"p": false}}]},
+    "satisfiable": true,
+    "tests": [
+      {"data": {}, "valid": true},
+      {"data": {"p": 1}, "valid": false},
+      {"data": {"p": {}}, "valid": false},
+      {"data": 1, "valid": true}
+    ]
+  },
+  {
     "description": "a recursive reference under not stays satisfiable",
     "schema": {
       "$ref": "#/$defs/a",

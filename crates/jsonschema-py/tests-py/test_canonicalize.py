@@ -519,7 +519,7 @@ def test_view_integer_past_the_digit_limit(schema):
         # A cycle keeps the `allOf` symbolic: such a document is not simplified through its targets.
         (
             {
-                "allOf": [{"$ref": "#/$defs/value"}, {"type": "string"}],
+                "allOf": [{"$ref": "#/$defs/value"}, {"type": ["object", "string"]}],
                 "$defs": {"value": {"type": "object", "properties": {"self": {"$ref": "#/$defs/value"}}}},
             },
             canonical.AllOfView,

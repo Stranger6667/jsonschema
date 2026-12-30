@@ -2702,6 +2702,14 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     ];
     "a reference to a root that accepts nothing beside its negation"
 )]
+#[test_case(
+    &json!({
+        "properties": {"p": {"allOf": [{"$ref": "#/$defs/n"}, {"type": "string"}]}},
+        "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}
+    }),
+    &[("/properties/p", UnsatisfiableReason::Conflict(vec![cause("/$defs/n", &["type"]), cause("/properties/p/allOf/1", &["type"])]))];
+    "a reference to a recursive definition beside a type it does not accept"
+)]
 fn unsatisfiable_names_its_reason(document: &Value, expected: &[(&str, UnsatisfiableReason)]) {
     let prepared = options().prepare(document).expect("prepares");
     let expected: BTreeMap<String, UnsatisfiableReason> = expected
@@ -11059,6 +11067,70 @@ fn a_document_and_an_operation_over_its_parts_reach_the_same_form() {
     }))
     .expect("canonicalizes");
     assert_eq!(contradiction.satisfiability(), Satisfiability::No);
+}
+
+#[test_case(&json!({"type": "string"}), &json!({"not": {}}); "a type the target does not accept")]
+#[test_case(
+    &json!({"required": ["x"]}),
+    &json!({
+        "allOf": [{"type": "object", "required": ["x"]}, {"$ref": "#/$defs/n"}],
+        "$defs": {"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}}
+    });
+    "a keyword that also accepts the types the target does not"
+)]
+fn a_document_and_an_intersection_over_a_recursive_target_reach_the_same_form(
+    other: &Value,
+    expected: &Value,
+) {
+    let definitions =
+        json!({"n": {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}});
+    let document =
+        canonicalize(&json!({"allOf": [{"$ref": "#/$defs/n"}, other], "$defs": definitions}))
+            .expect("canonicalizes");
+    let reference =
+        canonicalize(&json!({"$ref": "#/$defs/n", "$defs": definitions})).expect("canonicalizes");
+    let other = canonicalize(other).expect("canonicalizes");
+    let expected = latest(expected.as_object().expect("object").clone());
+    assert_eq!(document.to_json_schema(), expected);
+    assert_eq!(
+        reference
+            .intersect(&other)
+            .expect("intersects")
+            .to_json_schema(),
+        expected
+    );
+    assert_eq!(
+        other
+            .intersect(&reference)
+            .expect("intersects")
+            .to_json_schema(),
+        expected
+    );
+}
+
+// The subtracted root reads itself where its own type is not accepted, so it accepts only `[]`.
+// Its body leaves the reference cycle only once that is known, and the negation reading it must
+// then read through it, as reading the difference back does.
+#[test]
+fn a_difference_from_a_root_that_leaves_its_reference_cycle_reads_back_as_itself() {
+    let everything = canonicalize(&json!({})).expect("canonicalizes");
+    let subtracted = canonicalize(&json!({
+        "allOf": [{"type": "array", "items": {"type": "null"}}, {"items": {"$ref": "#"}}]
+    }))
+    .expect("canonicalizes");
+    let difference = everything.subtract(&subtracted).expect("subtracts");
+    let read_back = canonicalize(&difference.to_json_schema())
+        .expect("re-canonicalizes")
+        .to_json_schema();
+    assert_eq!(
+        read_back,
+        latest(
+            json!({"anyOf": [{"type": ["null", "boolean", "number", "string", "object"]}, {"type": "array", "minItems": 1}]})
+                .as_object()
+                .expect("object")
+                .clone()
+        )
+    );
 }
 
 fn latest(mut schema: Map<String, Value>) -> Value {

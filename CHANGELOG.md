@@ -42,6 +42,7 @@
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
+- `CanonicalSchema::satisfiability` answering `Unknown` instead of `No` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.

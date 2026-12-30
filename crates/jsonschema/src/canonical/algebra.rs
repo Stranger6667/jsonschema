@@ -658,6 +658,9 @@ fn opaque_intersection(left: Schema, right: Schema, ctx: &CanonicalizationContex
             }
         }
     }
+    if !shares_a_type(&structural, &symbolic, ctx) {
+        return Schema::falsy();
+    }
     // `symbolic` may be empty: a containment proof reading pointers through their targets keeps
     // an `allOf` of plain branches it could not combine exactly, and those merge into `structural`.
     // A `oneOf` whose every branch shares no value with the structural side accepts nothing beside
@@ -705,6 +708,29 @@ fn opaque_intersection(left: Schema, right: Schema, ctx: &CanonicalizationContex
             opaque_all_of(symbolic)
         }
     }
+}
+
+/// Whether some JSON type is accepted by `structural` and by the target of every pointer among
+/// `symbolic`. A target on a reference cycle is read too: the types it accepts at the top do not
+/// depend on the recursion.
+// e.g.  allOf [{"type": "string"}, {"$ref": "#/$defs/n"}]
+//       with `n` = {"type": "object", "properties": {"next": {"$ref": "#/$defs/n"}}}
+//       =>  {"not": {}}
+fn shares_a_type(structural: &Schema, symbolic: &[Schema], ctx: &CanonicalizationContext) -> bool {
+    let Some(definitions) = ctx.definitions() else {
+        return true;
+    };
+    let finished = DefinitionMap::new();
+    let mut shared = accepted_types(structural);
+    for schema in symbolic
+        .iter()
+        .filter(|schema| matches!(schema.kind(), SchemaKind::Reference(_)))
+    {
+        if let Some(target) = pointer_target(schema, definitions, &finished, &mut false) {
+            shared = shared.intersect(accepted_types(target));
+        }
+    }
+    !shared.is_empty()
 }
 
 /// Whether `schema` is a `oneOf` none of whose branches shares a value with `other`.
