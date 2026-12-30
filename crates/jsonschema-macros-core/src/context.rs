@@ -11,9 +11,7 @@ use referencing::{
     parse_index, write_escaped_str, write_index, Draft, Registry, Uri, VocabularySet,
 };
 
-use crate::codegen::{
-    counting_nesting, emit::ValueEmitter, reads_exact, reads_level, CompiledExpr, EvaluatedBound,
-};
+use crate::codegen::{emit::ValueEmitter, reads_level, CompiledExpr, EvaluatedBound};
 
 /// `Deref`/`DerefMut` to `CompileContext` for a scope guard holding `ctx: &mut CompileContext`.
 macro_rules! impl_scope_guard {
@@ -317,10 +315,6 @@ pub(crate) struct CompileContext<'cfg, E: ValueEmitter> {
     pub(crate) same_instance_ref_targets: HashSet<String>,
     /// `$ref` targets in cycles that some value never ends.
     pub(crate) endless_ref_targets: HashSet<String>,
-    /// Inside code that counts the nesting once for all `$ref`s in it: whether one relies on it.
-    nesting_scope: Option<bool>,
-    /// `is_valid` functions of `$ref` targets that take the nesting level.
-    pub(crate) nested_fns: HashSet<String>,
     /// The location of the `$ref` target the root's code is, when a cycle through the root comes
     /// back to the instance it holds.
     pub(crate) root_target: Option<String>,
@@ -405,7 +399,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
 
     /// Whether the generated code keeps any results for the run.
     pub(crate) fn uses_ref_memo(&self) -> bool {
-        self.keeps_ref_results() || self.kept_evaluation_calls > 0
+        self.keeps_ref_results() || self.kept_evaluation_calls > 0 || self.keeps_results_by_scope()
     }
 
     /// Whether the generated code keeps the results of subschemas for the run.
@@ -415,6 +409,14 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
                 !self.revisited_ref_targets.is_empty() || self.kept_guard_calls > 0
             }
             RefResultsKey::InstanceAndScope { calls } => calls > 0,
+        }
+    }
+
+    /// Whether the generated code keeps results by the dynamic scope they were computed in.
+    pub(crate) fn keeps_results_by_scope(&self) -> bool {
+        match self.ref_results_key {
+            RefResultsKey::Instance => false,
+            RefResultsKey::InstanceAndScope { calls } => calls > 0 || self.counts_nesting(),
         }
     }
 
@@ -462,8 +464,6 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             target_locations: HashMap::new(),
             same_instance_ref_targets: HashSet::new(),
             endless_ref_targets: HashSet::new(),
-            nesting_scope: None,
-            nested_fns: HashSet::new(),
             root_target: None,
             ref_results_key: RefResultsKey::Instance,
             looked_up_stacks: BTreeSet::new(),
@@ -691,7 +691,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             ctx: self,
             location: location.to_string(),
         };
-        scope.in_own_function(f)
+        f(&mut scope)
     }
 
     /// Runs `f` as if inside the code of each reference target in `locations`, entered on the same
@@ -717,12 +717,23 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
         self.same_instance_ref_targets.contains(location)
     }
 
-    /// Whether the generated code counts how deep `$ref` cycles nest. Those that come back to the
-    /// instance they hold are guarded without it.
+    /// Whether the generated code counts how deep `$ref` cycles nest: a value that contains itself
+    /// never ends them.
     pub(crate) fn counts_nesting(&self) -> bool {
-        !self
-            .endless_ref_targets
-            .is_subset(&self.same_instance_ref_targets)
+        E::SELF_CONTAINING && !self.endless_ref_targets.is_empty()
+    }
+
+    /// The names of the `is_valid` functions of `$ref` targets on cycles that the nesting is
+    /// counted for.
+    pub(crate) fn counted_targets(&self) -> HashSet<&str> {
+        if !self.counts_nesting() {
+            return HashSet::new();
+        }
+        self.endless_ref_targets
+            .iter()
+            .filter_map(|location| self.is_valid_fns.get_name(location))
+            .map(String::as_str)
+            .collect()
     }
 
     /// Whether `code` reads the nesting level.
@@ -733,84 +744,19 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
     /// `body` of a function without the nesting level among its parameters.
     pub(crate) fn with_level(&self, body: TokenStream) -> TokenStream {
         if self.reads_level(&body) {
-            quote! { __nesting::with(|__level| { #body }) }
+            quote! { __nesting::with(move |__level| { #body }) }
         } else {
             body
         }
     }
 
-    /// `body` of a closure stored as a `fn` pointer, which can't capture the nesting level.
-    pub(crate) fn fn_pointer_body(&self, body: &TokenStream) -> TokenStream {
-        if self.counts_nesting() && (reads_level(body) || reads_exact(body)) {
-            quote! {
-                __nesting::with(|__level| {
-                    let __exact = __level.is_exact();
-                    #body
-                })
-            }
-        } else {
-            body.clone()
-        }
-    }
-
-    /// Compiles a check applying a subschema to every item of an array, counting the nesting once
-    /// for all of them unless the code around it does.
-    pub(crate) fn counting_items_once(
-        &mut self,
-        f: impl FnOnce(&mut CompileContext<'cfg, E>) -> CompiledExpr,
-    ) -> CompiledExpr {
-        if self.nesting_scope.is_some() {
-            f(self)
-        } else {
-            self.counting_nesting_once(f)
-        }
-    }
-
-    /// Compiles a subschema that applies to one member of an object. The nesting is counted once
-    /// for the `$ref` cycles in it, however many values under the member they apply to.
-    pub(crate) fn counting_nesting_once(
-        &mut self,
-        f: impl FnOnce(&mut CompileContext<'cfg, E>) -> CompiledExpr,
-    ) -> CompiledExpr {
-        let outer = self.nesting_scope.replace(false);
-        let compiled = f(self);
-        if std::mem::replace(&mut self.nesting_scope, outer) == Some(true) {
-            compiled.counting_nesting()
-        } else {
-            compiled
-        }
-    }
-
-    /// Compiles code that moves to a function of its own, out of the count around it.
-    pub(crate) fn in_own_function<T>(
-        &mut self,
-        f: impl FnOnce(&mut CompileContext<'cfg, E>) -> T,
-    ) -> T {
-        let outer = self.nesting_scope.take();
-        let compiled = f(self);
-        self.nesting_scope = outer;
-        compiled
-    }
-
-    /// The call validating `instance` with `function`, the code of the `$ref` target at `location`.
-    pub(crate) fn is_valid_call(&mut self, function: &Ident, location: &str) -> TokenStream {
-        if self.counts_nesting() && self.endless_ref_targets.contains(location) {
-            self.nested_fns.insert(function.to_string());
+    /// The call validating `instance` with `function`, the code of a `$ref` target.
+    pub(crate) fn is_valid_call(&self, function: &Ident) -> TokenStream {
+        if self.counts_nesting() {
             let nested = nested_fn(function);
             quote! { #nested(instance, __level) }
         } else {
             quote! { #function(instance) }
-        }
-    }
-
-    /// `is_valid`, which reads `__exact`, with the nesting counted around it unless the code
-    /// holding it counts already.
-    pub(crate) fn count_nesting(&mut self, is_valid: TokenStream) -> TokenStream {
-        if let Some(used) = &mut self.nesting_scope {
-            *used = true;
-            is_valid
-        } else {
-            counting_nesting(&is_valid)
         }
     }
 
@@ -824,7 +770,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             ctx: self,
             location: location.to_string(),
         };
-        scope.in_own_function(f)
+        f(&mut scope)
     }
 
     pub(crate) fn with_item_eval_scope<T>(
@@ -837,7 +783,7 @@ impl<'cfg, E: ValueEmitter> CompileContext<'cfg, E> {
             ctx: self,
             location: location.to_string(),
         };
-        scope.in_own_function(f)
+        f(&mut scope)
     }
 
     pub(crate) fn with_dynamic_anchor_bindings_scope<T>(

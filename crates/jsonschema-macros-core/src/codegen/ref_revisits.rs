@@ -72,9 +72,10 @@ pub(crate) fn ref_cycles<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>) -> Re
     } else {
         same_instance.clone()
     };
-    if endless.is_empty() {
+    if same_instance.is_empty() {
         // `unevaluatedProperties` and `unevaluatedItems` validate the subschemas beside them again
-        // to see what those evaluate. On an endless cycle that depends on where it was entered.
+        // to see what those evaluate. On a cycle that stays on the instance, that depends on where
+        // it was entered.
         revisited.extend(graph.nodes_between(graph.nodes().filter(|&node| {
             graph.edges(node).iter().any(|edge| {
                 matches!(

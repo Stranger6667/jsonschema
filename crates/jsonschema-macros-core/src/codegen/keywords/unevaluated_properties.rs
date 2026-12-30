@@ -77,7 +77,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     if uses_recursive_stack {
         let root_key_eval_ident =
             proc_macro2::Ident::new("__root_key_eval", proc_macro2::Span::call_site());
-        let root_key_eval = ctx.fn_pointer_body(&evaluated_expr);
+        let root_key_eval = ctx.with_level(evaluated_expr.clone());
         let recursive_push = push_recursive_key_eval(&root_key_eval_ident, true);
         let recursive_pop = pop_recursive_key_eval();
         let is_valid = quote! {

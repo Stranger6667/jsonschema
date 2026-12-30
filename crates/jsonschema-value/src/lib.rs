@@ -130,8 +130,11 @@ pub trait Json: Sized + Send + Sync + 'static {
     const SORTED_MEMBERS: bool = false;
 
     /// No node is ever its own descendant, so a `$ref` cycle can only revisit the instance being
-    /// validated.
+    /// validated. Without it, [`Node::push_containers`] tells which nodes are.
     const ACYCLIC: bool = false;
+
+    /// Drops the errors recorded while reading nodes, as validation starts over.
+    fn forget_errors() {}
 
     /// Scratch storage for [`Json::with_string_node`], reusable across calls.
     type StringBuffer: Default;
@@ -271,6 +274,11 @@ pub trait Node<'a, F: Json>: Clone {
             None
         }
     }
+
+    /// Adds the objects and arrays directly in this one to `containers`, without reporting
+    /// members that are no JSON values. A node that can not tell what is in it adds itself, and
+    /// counts as one that contains itself. Representations that are [`Json::ACYCLIC`] never need it.
+    fn push_containers(&self, _containers: &mut Vec<Self>) {}
 }
 
 pub trait Object<'a, F: Json> {

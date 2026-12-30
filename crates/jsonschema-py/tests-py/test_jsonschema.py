@@ -392,16 +392,6 @@ def list_in_its_own_item():
     (
         (
             {
-                "if": {"$ref": "#/$defs/a"},
-                "else": {"oneOf": [{"oneOf": [{"$ref": "#"}], "unevaluatedItems": False}], "unevaluatedItems": False},
-                "unevaluatedItems": {"$ref": "#"},
-                "$defs": {"a": {"unevaluatedItems": False}},
-            },
-            list_in_its_own_item,
-            False,
-        ),
-        (
-            {
                 "allOf": [{"not": {"prefixItems": [{"$ref": "#/$defs/a"}]}, "unevaluatedItems": {"$ref": "#"}}],
                 "$defs": {
                     "a": {
@@ -463,7 +453,6 @@ def list_in_its_own_item():
         ({"unevaluatedItems": {"not": {"$ref": "#"}}}, cyclic_list, True),
     ),
     ids=(
-        "cycle_on_one_instance",
         "cycle_through_items",
         "nested_conditions",
         "condition_on_every_item",
@@ -523,22 +512,276 @@ def test_unevaluated_properties_below_an_assumed_result(schema, build):
     assert not is_valid(schema, build())
 
 
-# Validation leaves the loop of `A` and `C` through the member and comes back to it on the same value
-def test_loop_of_references_reached_again_from_a_member():
-    schema = {
-        "$ref": "#/$defs/C",
-        "$defs": {
-            "A": {"allOf": [{"$ref": "#/$defs/C"}], "properties": {"b": {"$ref": "#/$defs/B"}}},
-            "B": {
-                "if": {},
-                "then": {"properties": {"b": {"$ref": "#/$defs/B"}}},
-                "not": {"$ref": "#"},
-                "allOf": [{"$ref": "#/$defs/C"}],
+def dict_containing_itself_twice():
+    instance = {}
+    instance.update(a=instance, b=instance)
+    return instance
+
+
+def enum_member_in_its_own_value():
+    class Payload(E.Enum):
+        MEMBER = {}
+
+    Payload.MEMBER.value.update(a=Payload.MEMBER, b=Payload.MEMBER)
+    return Payload.MEMBER
+
+
+def enum_member_in_its_own_computed_value():
+    members = {}
+
+    class Computed(E.Enum):
+        MEMBER = 1
+
+        @property
+        def value(self):
+            return members
+
+    members.update(a=Computed.MEMBER, b=Computed.MEMBER)
+    return Computed.MEMBER
+
+
+def dicts_containing_each_other_twice():
+    instance, member = {}, {}
+    member["a"] = instance
+    instance.update(a=member, b=member)
+    return instance
+
+
+def dict_in_a_member_of_its_member():
+    instance = {}
+    instance["a"] = {"b": instance}
+    return instance
+
+
+def list_in_its_own_member():
+    instance = []
+    instance.append({"a": instance})
+    return instance
+
+
+# Validation comes back to a value it is inside of and assumes that it is valid there
+@pytest.mark.parametrize(
+    ("schema", "build", "expected"),
+    (
+        (
+            {
+                "$ref": "#/$defs/root",
+                "$defs": {
+                    "root": {"properties": {"a": {"properties": {"a": {"$ref": "#/$defs/branches"}}}}},
+                    "branches": {
+                        "properties": {
+                            "a": {"anyOf": [{"$ref": "#/$defs/requires"}, {"$ref": "#/$defs/members"}]},
+                            "b": {"$ref": "#"},
+                        }
+                    },
+                    "members": {"properties": {"a": {"$ref": "#/$defs/root"}, "b": {"$ref": "#/$defs/both"}}},
+                    "requires": {
+                        "properties": {"a": {"$ref": "#"}},
+                        "allOf": [{"properties": {"a": {"required": ["b"]}}}, {"$ref": "#/$defs/both"}],
+                    },
+                    "both": {"properties": {"a": {"allOf": [{"$ref": "#/$defs/requires"}, {"$ref": "#/$defs/root"}]}}},
+                },
             },
-            "C": {"$ref": "#/$defs/A"},
+            dicts_containing_each_other_twice,
+            False,
+        ),
+        (
+            {
+                "$ref": "#/$defs/root",
+                "$defs": {
+                    "root": {"oneOf": [{"items": {"$ref": "#/$defs/nothing"}}, {"$ref": "#/$defs/anything"}]},
+                    "anything": {"not": {"$ref": "#/$defs/nothing"}},
+                    "nothing": {
+                        "not": {},
+                        "oneOf": [{"$ref": "#/$defs/anything", "additionalProperties": {"$ref": "#/$defs/nothing"}}],
+                    },
+                },
+            },
+            list_in_its_own_member,
+            True,
+        ),
+        (
+            {"not": {"$ref": "#", "additionalProperties": {"$ref": "#"}}},
+            dict_in_a_member_of_its_member,
+            True,
+        ),
+    ),
+    ids=("accepting", "rejecting", "negation"),
+)
+def test_result_that_relies_on_an_assumed_one(backend, schema, build, expected):
+    assert backend.is_valid(schema, build()) is expected
+
+
+# What the root evaluates while it is assumed to be valid differs from what it evaluates otherwise
+def test_evaluated_items_that_rely_on_an_assumed_result():
+    schema = {
+        "if": {"$ref": "#/$defs/a"},
+        "else": {"oneOf": [{"oneOf": [{"$ref": "#"}], "unevaluatedItems": False}], "unevaluatedItems": False},
+        "unevaluatedItems": {"$ref": "#"},
+        "$defs": {"a": {"unevaluatedItems": False}},
+    }
+    assert is_valid(schema, list_in_its_own_item())
+
+
+# `y` rejects the instance, and an error that holds such an instance cannot be built
+def test_branch_rejecting_an_instance_that_contains_itself(backend):
+    schema = {
+        "properties": {"a": {"oneOf": [{"$ref": "#/$defs/x"}, {"$ref": "#/$defs/y"}]}},
+        "$defs": {
+            "x": {"properties": {"a": {"$ref": "#/$defs/x"}}},
+            "y": {"allOf": [{"$ref": "#/$defs/x"}], "required": ["b"]},
         },
     }
-    assert is_valid(schema, dict_beside_a_number())
+    instance = {}
+    instance["a"] = instance
+    assert backend.validate(schema, instance) is None
+    assert list(backend.iter_errors(schema, instance)) == []
+    assert validator_for(schema).evaluate(instance).valid
+
+
+# `E` accepts the instance only while `D` is assumed to accept it
+def test_errors_that_rely_on_an_assumed_result(backend):
+    schema = {
+        "allOf": [{"$ref": "#/$defs/D"}, {"not": {"$ref": "#/$defs/E"}}],
+        "$defs": {
+            "D": {
+                "properties": {
+                    "a": {"allOf": [{"$ref": "#/$defs/D"}, {"anyOf": [{"$ref": "#/$defs/E"}, {"type": "object"}]}]},
+                    "b": {"type": "string"},
+                }
+            },
+            "E": {"properties": {"a": {"$ref": "#/$defs/D"}}},
+        },
+    }
+    instance = {"b": 1}
+    instance["a"] = instance
+    messages = [error.message for error in backend.iter_errors(schema, instance)]
+    assert messages == ['1 is not of type "string"', '1 is not of type "string"']
+
+
+# `tree` rejects the instance in the dynamic scope of `strict` and accepts it in the one of `loose`
+@pytest.mark.parametrize(
+    ("strict", "loose", "tree", "siblings"),
+    (
+        ({"type": "string"}, {}, {"properties": {"a": {"$ref": "#"}, "b": {"$dynamicRef": "#item"}}}, {}),
+        (
+            {},
+            {"properties": {"b": True}},
+            {"properties": {"a": {"$ref": "#"}}, "$dynamicRef": "#item"},
+            {"unevaluatedProperties": False},
+        ),
+    ),
+    ids=("validity", "evaluated"),
+)
+def test_two_dynamic_scopes_on_a_dict_containing_itself(backend, strict, loose, tree, siblings):
+    schema = {
+        "$id": "https://example.com/root",
+        "anyOf": [{"$ref": "strict"}, {"$ref": "loose"}],
+        "$defs": {
+            "strict": {
+                "$id": "strict",
+                "$ref": "tree",
+                **siblings,
+                "$defs": {"item": {"$dynamicAnchor": "item", **strict}},
+            },
+            "loose": {
+                "$id": "loose",
+                "$ref": "tree",
+                **siblings,
+                "$defs": {"item": {"$dynamicAnchor": "item", **loose}},
+            },
+            "tree": {"$id": "tree", **tree, "$defs": {"item": {"$dynamicAnchor": "item"}}},
+        },
+    }
+    instance = {"b": 1}
+    instance["a"] = instance
+    assert backend.is_valid(schema, instance)
+
+
+# Under the first `unevaluatedProperties`, `y` runs inside `x`, so its `$dynamicRef` back to `x` adds
+# nothing. Under the second, `x` evaluates `q` for it. The chain is long enough to keep results.
+def test_target_evaluating_first_inside_a_cycle(backend):
+    count = 21
+    chain = {
+        str(index): {"patternProperties": {"^z": {}}, **({"$ref": f"#/$defs/{index + 1}"} if index < count - 1 else {})}
+        for index in range(count)
+    }
+    schema = {
+        "allOf": [
+            {"$dynamicRef": "#x", "unevaluatedProperties": False},
+            {"$dynamicRef": "#y", "unevaluatedProperties": False},
+        ],
+        "$defs": {
+            "x": {"$dynamicAnchor": "x", "allOf": [{"$dynamicRef": "#y"}], "$ref": "#/$defs/member"},
+            "member": {"properties": {"q": {}}},
+            "y": {"$dynamicAnchor": "y", "$ref": "#/$defs/0", "$dynamicRef": "#x"},
+            **chain,
+        },
+    }
+    assert backend.is_valid(schema, {"q": 1})
+    assert not backend.is_valid(schema, {"r": 1})
+
+
+# Without kept results, each definition doubles the time
+@pytest.mark.parametrize(
+    "build", (dict_containing_itself_twice, enum_member_in_its_own_value, enum_member_in_its_own_computed_value)
+)
+def test_many_definitions_on_a_value_containing_itself(backend, build):
+    count = 64
+    definitions = {
+        str(index): {
+            "properties": {
+                "a": {"$ref": f"#/$defs/{(index + 1) % count}"},
+                "b": {"$ref": f"#/$defs/{(index + 2) % count}"},
+            }
+        }
+        for index in range(count)
+    }
+    schema = {"$ref": "#/$defs/0", "$defs": definitions}
+    instance = build()
+    assert backend.is_valid(schema, instance)
+    assert backend.validate(schema, instance) is None
+    assert list(backend.iter_errors(schema, instance)) == []
+
+
+# Validation comes back to the instance and reports nothing there again: each error comes up once per
+# reference to the instance before that
+@pytest.mark.parametrize(
+    ("schema", "expected"),
+    (
+        (
+            {
+                "$ref": "#/$defs/node",
+                "$defs": {
+                    "node": {
+                        "properties": {
+                            "c": {"type": "string"},
+                            "a": {"$ref": "#/$defs/node"},
+                            "b": {"$ref": "#/$defs/node"},
+                        }
+                    }
+                },
+            },
+            ['1 is not of type "string"'] * 3,
+        ),
+        (
+            {
+                "$ref": "#/$defs/node",
+                "$defs": {
+                    "node": {"type": "object", "allOf": [{"$ref": "#/$defs/members"}]},
+                    "members": {"additionalProperties": {"$ref": "#/$defs/node"}, "$ref": "#/$defs/node"},
+                },
+            },
+            ['1 is not of type "object"'] * 4,
+        ),
+    ),
+    ids=("members", "instance"),
+)
+def test_errors_in_a_dict_containing_itself(backend, schema, expected):
+    instance = dict_containing_itself_twice()
+    instance["c"] = 1
+    assert not backend.is_valid(schema, instance)
+    assert [error.message for error in backend.iter_errors(schema, instance)] == expected
 
 
 # Validating each nested schema again to see what it evaluates never finishes

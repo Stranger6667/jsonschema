@@ -42,6 +42,7 @@ pub fn assert_conformance<F: Json>(root: &F::Node<'_>) {
     assert_scalars::<F>(&member);
     assert_numbers::<F>(&member);
     assert_containers::<F>(&member);
+    assert_pushed_containers::<F>(root, &member);
     assert_equality::<F>(&member);
     assert_identity::<F>(root, &member);
     assert_string_nodes::<F>();
@@ -178,6 +179,48 @@ fn assert_containers<'a, F: Json>(member: &impl Fn(&str) -> F::Node<'a>) {
         .collect();
     assert_eq!(names, ["nested"], "member names");
     assert!(!object.is_empty(), "is_empty agrees with len");
+}
+
+// The objects and arrays directly in a node, or none from a representation that leaves
+// `push_containers` out
+fn assert_pushed_containers<'a, F: Json>(
+    root: &F::Node<'a>,
+    member: &impl Fn(&str) -> F::Node<'a>,
+) {
+    let pushed = |node: &F::Node<'a>| {
+        let mut containers = Vec::new();
+        node.push_containers(&mut containers);
+        let mut values: Vec<String> = containers
+            .iter()
+            .map(|container| container.to_value().to_string())
+            .collect();
+        values.sort_unstable();
+        values
+    };
+    let in_object = pushed(root);
+    let in_array = pushed(&member("duplicates"));
+    if !in_object.is_empty() || !in_array.is_empty() {
+        assert_eq!(
+            in_object,
+            [
+                r#"[1,{"a":1},{"a":1}]"#,
+                "[10,20,30]",
+                r#"{"nested":"value"}"#
+            ],
+            "push_containers of an object"
+        );
+        assert_eq!(
+            in_array,
+            [r#"{"a":1}"#, r#"{"a":1}"#],
+            "push_containers of an array"
+        );
+    }
+    for name in ["string", "integer", "null", "array", "object"] {
+        assert!(
+            pushed(&member(name)).is_empty(),
+            "push_containers of {name}"
+        );
+    }
 }
 
 fn assert_equality<'a, F: Json>(member: &impl Fn(&str) -> F::Node<'a>) {

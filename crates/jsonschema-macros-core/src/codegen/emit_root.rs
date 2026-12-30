@@ -61,10 +61,11 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     let nesting_import = ctx
         .counts_nesting()
         .then(|| quote! { use jsonschema::__private::nesting as __nesting; });
-    // A run that nests too deep starts over with exact guards
+    let json = E::json_representation();
+    // A run that comes back to a value that contains itself starts over
     let run = |body: TokenStream| {
         if ctx.counts_nesting() {
-            quote! { __nesting::run(|| { #body }) }
+            quote! { __nesting::run::<#json, _>(|| { #body }) }
         } else {
             body
         }
@@ -243,8 +244,17 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
     if ctx.kept_evaluation_calls > 0 {
         run_clears.push(quote! { __ref_memo::clear_evaluated(); });
     }
+    if ctx.counts_nesting() {
+        run_clears.push(quote! { __nesting::clear(); });
+    }
+    let scope = if ctx.keeps_results_by_scope() {
+        quote! { __dynamic_scope }
+    } else {
+        quote! { || 0 }
+    };
     let run_clears = quote! { #(#run_clears)* };
 
+    let counted_targets = ctx.counted_targets();
     let is_valid_fns: Vec<TokenStream> = ctx
         .is_valid_fns
         .iter_bodies()
@@ -255,7 +265,21 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                 .is_valid_fns
                 .get_errors_body(fname)
                 .expect("every is_valid fn stores an errors body");
-            let entry = &errors.entry;
+            // Only a value that contains itself nests without an end, and every way into it goes
+            // through these functions
+            let is_counted = counted_targets.contains(fname);
+            let mut entry = errors.entry.clone();
+            if is_counted {
+                // Without a closure around the call, which would take a stack frame at each level
+                entry = quote! {
+                    if !__nesting::enter() {
+                        return false;
+                    }
+                    let __reported = { #entry };
+                    __nesting::leave();
+                    __reported
+                };
+            }
             let errors_body = ctx.with_level(errors.body.clone());
             let body_ident = format_ident!("{}_errors_body", fname);
             let errors_fn = emit_errors.then(|| {
@@ -284,13 +308,37 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
                     }
                 }
             });
-            if ctx.nested_fns.contains(fname) {
+            if ctx.counts_nesting() {
                 let nested_ident = nested_fn(&func_ident);
+                let tree_ident = format_ident!("{}_on_tree", fname);
+                let mut on_tree = quote! { #tree_ident(instance, __level) };
+                if is_counted {
+                    on_tree = quote! {
+                        if __level.enter() {
+                            let __accepts = #on_tree;
+                            __level.leave();
+                            __accepts
+                        } else {
+                            true
+                        }
+                    };
+                }
                 return quote! {
                     fn #func_ident(instance: #node) -> bool {
                         __nesting::with(|__level| #nested_ident(instance, __level))
                     }
+                    #[inline]
                     fn #nested_ident(instance: #node, __level: &__nesting::Level) -> bool {
+                        if __level.is_on_tree() {
+                            #on_tree
+                        } else {
+                            match __nesting::start_target::<#json>(#func_ident, &instance, #scope) {
+                                Some(__accepts) => __accepts,
+                                None => __nesting::end_check(#tree_ident(instance, __level)),
+                            }
+                        }
+                    }
+                    fn #tree_ident(instance: #node, __level: &__nesting::Level) -> bool {
                         #function_prelude
                         #body
                     }
@@ -464,12 +512,7 @@ pub(super) fn emit_root_module<E: ValueEmitter>(
         }
     });
     // The anchors any resource puts on the dynamic stacks, which are all a lookup can find there.
-    let dynamic_scope = (evaluation_in_scope
-        || matches!(
-            ctx.ref_results_key,
-            RefResultsKey::InstanceAndScope { calls } if calls > 0
-        ))
-    .then(|| {
+    let dynamic_scope = (evaluation_in_scope || ctx.keeps_results_by_scope()).then(|| {
         let names: BTreeSet<&str> = ctx
             .dynamic_anchor_bindings_cache
             .values()

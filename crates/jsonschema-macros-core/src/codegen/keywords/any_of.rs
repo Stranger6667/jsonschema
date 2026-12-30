@@ -22,11 +22,7 @@ pub(crate) fn compile<E: ValueEmitter>(
         schemas
             .iter()
             .enumerate()
-            .map(|(idx, schema)| {
-                ctx.with_schema_path_index(idx, |ctx| {
-                    ctx.in_own_function(|ctx| compile_schema(ctx, schema))
-                })
-            })
+            .map(|(idx, schema)| ctx.with_schema_path_index(idx, |ctx| compile_schema(ctx, schema)))
             .collect()
     });
     if compiled.iter().any(CompiledExpr::is_trivially_true) {

@@ -3,7 +3,7 @@
 //! The cycle guard accepts a target entered again on its instance, so what a target on such a
 //! cycle gives depends on the targets the guard holds for the instance. Only targets on its own
 //! cycle make a difference: validation cannot come back from it to any other.
-use std::sync::Arc;
+use std::{collections::hash_map::Entry, hash::Hash, sync::Arc};
 
 use crate::hash::AHashMap;
 
@@ -134,19 +134,39 @@ impl EnteredCycle {
 /// Results of targets on cycles where accepting more in one subschema never makes another accept
 /// less.
 ///
-/// They hold under the guard entries `is_valid` started with. There a target that rejects while
-/// targets on the guard count as accepting rejects anywhere. One that accepts does so only if the
-/// guarded targets it came back to accept too, so its result is dropped when one of them rejects.
+/// They hold under the guard entries `is_valid` started with.
 #[derive(Default)]
 struct PositiveResults {
     /// The number of each set of the cycle's targets on the guard when `is_valid` started.
     starts: AHashMap<Box<[usize]>, usize>,
-    /// By target and start. An accepting target has the lowest guard entry it came back to.
-    results: AHashMap<(usize, usize), Option<usize>>,
-    /// The keys of accepting results that a guard entry still running can change, oldest first.
-    provisional: Vec<(usize, usize)>,
+    /// By target and start.
+    assumed: AssumedResults<(usize, usize)>,
+}
+
+/// Results of targets that ran while the guard counted the targets on it as accepting.
+///
+/// Such a result holds if the guarded targets it came back to do accept, and is dropped when one
+/// of them rejects.
+pub(crate) struct AssumedResults<K> {
+    results: AHashMap<K, AssumedResult>,
+    /// The keys of results that a guard entry still running can change, oldest first.
+    provisional: Vec<K>,
     /// The lowest guard entry the target running came back to.
     lowest: usize,
+}
+
+#[derive(Clone, Copy)]
+struct AssumedResult {
+    accepts: bool,
+    /// The lowest guard entry the target came back to.
+    lowest: usize,
+}
+
+/// What [`AssumedResults`] held when a target started.
+#[derive(Clone, Copy)]
+pub(crate) struct AssumedRun {
+    provisional: usize,
+    outer_lowest: usize,
 }
 
 /// An `is_valid` running on a positive cycle.
@@ -157,7 +177,7 @@ struct PositiveRun {
     guard_len: usize,
 }
 
-/// The entry of an accepting target that came back to no guard entry.
+/// The entry of a target that came back to no guard entry.
 const NO_ENTRY: usize = usize::MAX;
 
 /// What a target runs for.
@@ -215,8 +235,7 @@ struct RunningTarget {
 enum TargetRun {
     Positive {
         run: PositiveRun,
-        provisional: usize,
-        outer_lowest: usize,
+        assumed: AssumedRun,
     },
     Inverting {
         outcome: Outcome,
@@ -283,20 +302,21 @@ impl CycleResults {
     pub(crate) fn keep(&mut self, accepts: bool, guard_len: usize) {
         let target = self.running.pop().expect("a target runs");
         match target.run {
-            TargetRun::Positive {
-                run,
-                provisional,
-                outer_lowest,
-            } => {
+            TargetRun::Positive { run, assumed } => {
                 let own = if target.guarded {
                     Some(guard_len - 1)
                 } else {
                     // Every guard entry since then has ended
                     target.outermost.then_some(run.guard_len)
                 };
+                if !accepts {
+                    // Where the targets it came back to reject too, it rejects all the same
+                    self.positive.assumed.depend_on_nothing();
+                }
                 let key = (target.node_id, run.start);
                 self.positive
-                    .keep(key, own, accepts, provisional, outer_lowest);
+                    .assumed
+                    .keep(Some(key), own, accepts, accepts, assumed);
             }
             TargetRun::Inverting {
                 outcome,
@@ -328,7 +348,7 @@ impl CycleResults {
                 continue;
             }
             match entered.positive {
-                Some(run) if entry >= run.guard_len => self.positive.depend_on(entry),
+                Some(run) if entry >= run.guard_len => self.positive.assumed.depend_on(entry),
                 Some(_) => {}
                 None => self.inverting.cut.push(node_id),
             }
@@ -378,58 +398,79 @@ impl PositiveResults {
     }
 
     fn get(&mut self, node_id: usize, run: PositiveRun) -> Result<bool, TargetRun> {
-        if let Some(&accepting) = self.results.get(&(node_id, run.start)) {
-            if let Some(lowest) = accepting {
-                self.depend_on(lowest);
-            }
-            return Ok(accepting.is_some());
+        match self.assumed.get((node_id, run.start)) {
+            Some(accepts) => Ok(accepts),
+            None => Err(TargetRun::Positive {
+                run,
+                assumed: self.assumed.start(),
+            }),
         }
-        Err(TargetRun::Positive {
-            run,
+    }
+}
+
+impl<K> Default for AssumedResults<K> {
+    fn default() -> Self {
+        AssumedResults {
+            results: AHashMap::default(),
+            provisional: Vec::new(),
+            lowest: NO_ENTRY,
+        }
+    }
+}
+
+impl<K: Copy + Eq + Hash> AssumedResults<K> {
+    pub(crate) fn get(&mut self, key: K) -> Option<bool> {
+        let AssumedResult { accepts, lowest } = *self.results.get(&key)?;
+        self.depend_on(lowest);
+        Some(accepts)
+    }
+
+    /// Starts a target without a kept result, which goes to [`Self::keep`].
+    pub(crate) fn start(&mut self) -> AssumedRun {
+        AssumedRun {
             provisional: self.provisional.len(),
             outer_lowest: std::mem::replace(&mut self.lowest, NO_ENTRY),
-        })
+        }
     }
 
     /// The target running depends on what a target with this lowest entry depends on.
-    fn depend_on(&mut self, entry: usize) {
+    pub(crate) fn depend_on(&mut self, entry: usize) {
         self.lowest = self.lowest.min(entry);
     }
 
-    /// Guard entries from `own` on have ended, or are the target's own. `provisional` and
-    /// `outer_lowest` are from when it started.
-    fn keep(
+    /// The target running gives its result whatever the guarded targets do.
+    fn depend_on_nothing(&mut self) {
+        self.lowest = NO_ENTRY;
+    }
+
+    /// Ends `run`. Guard entries from `own` on have ended, or are the target's own. Without a
+    /// `key` the result itself is not kept. `holds` tells whether the target gives what was
+    /// assumed where validation came back to it.
+    pub(crate) fn keep(
         &mut self,
-        key: (usize, usize),
+        key: Option<K>,
         own: Option<usize>,
         accepts: bool,
-        provisional: usize,
-        outer_lowest: usize,
+        holds: bool,
+        run: AssumedRun,
     ) {
-        if !accepts {
-            if own.is_some() {
-                for inner in self.provisional.drain(provisional..) {
-                    self.results.remove(&inner);
-                }
-            }
-            self.results.insert(key, None);
-            self.lowest = outer_lowest;
-            return;
-        }
         let lowest = match own {
             Some(own) if self.lowest >= own => NO_ENTRY,
             _ => self.lowest,
         };
         if let Some(own) = own {
             // What came back to this target now depends on what the target itself does
-            let mut kept = provisional;
-            for index in provisional..self.provisional.len() {
+            let mut kept = run.provisional;
+            for index in run.provisional..self.provisional.len() {
                 let inner = self.provisional[index];
-                let entry = self
-                    .results
-                    .get_mut(&inner)
-                    .and_then(Option::as_mut)
-                    .expect("a provisional result accepts");
+                let Entry::Occupied(mut result) = self.results.entry(inner) else {
+                    continue;
+                };
+                let entry = &mut result.get_mut().lowest;
+                if !holds {
+                    result.remove();
+                    continue;
+                }
                 *entry = if *entry >= own {
                     lowest
                 } else {
@@ -442,11 +483,13 @@ impl PositiveResults {
             }
             self.provisional.truncate(kept);
         }
-        if lowest != NO_ENTRY {
-            self.provisional.push(key);
+        if let Some(key) = key {
+            if lowest != NO_ENTRY {
+                self.provisional.push(key);
+            }
+            self.results.insert(key, AssumedResult { accepts, lowest });
         }
-        self.results.insert(key, Some(lowest));
-        self.lowest = outer_lowest.min(lowest);
+        self.lowest = run.outer_lowest.min(lowest);
     }
 }
 
@@ -563,31 +606,24 @@ fn running_on(
 /// The targets of `cycle` that `guard` holds for `instance`, as validation gets to one of them.
 ///
 /// Validation only descends, so the entries for `instance` are the topmost. Among those, it left
-/// everything outside the cycle before it got to the cycle.
+/// everything outside the cycle before it got to the cycle. Where the instance contains itself,
+/// entries can be missing here: [`InstanceKind`](crate::validator::InstanceKind) has the results
+/// dropped once validation comes back to one.
 fn entries_on<'g>(
     cycle: Option<&'g Arc<Cycle>>,
     instance: NodeIdentity,
     guard: &'g Guard,
 ) -> impl Iterator<Item = usize> + 'g {
-    let on_instance = move || {
-        guard
-            .iter()
-            .rev()
-            .take_while(move |entry| entry.1 == instance)
-    };
-    debug_assert!(
-        on_instance()
-            .skip_while(|entry| is_on(cycle, entry.0))
-            .all(|entry| !is_on(cycle, entry.0)),
-        "validation came back to a cycle it left"
-    );
-    on_instance()
+    guard
+        .iter()
+        .rev()
+        .take_while(move |entry| entry.1 == instance)
         .map(|entry| entry.0)
         .take_while(move |&target| is_on(cycle, target))
 }
 
 /// Whether the target `node_id` can make a difference to results on `cycle`.
-fn is_on(cycle: Option<&Arc<Cycle>>, node_id: usize) -> bool {
+pub(crate) fn is_on(cycle: Option<&Arc<Cycle>>, node_id: usize) -> bool {
     cycle.is_none_or(|cycle| cycle.0.binary_search(&node_id).is_ok())
 }
 

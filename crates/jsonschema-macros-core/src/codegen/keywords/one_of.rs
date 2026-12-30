@@ -107,17 +107,15 @@ pub(crate) fn compile<E: ValueEmitter>(
         };
         let compiled = ctx.with_schema_path_segment("oneOf", |ctx| {
             ctx.with_schema_path_index(idx, |ctx| {
-                ctx.in_own_function(|ctx| {
-                    if let (Some(plan), Some(reduced_property)) =
-                        (&discriminator_plan, reduced_property)
-                    {
-                        ctx.with_discriminator_assumption(&plan.key, reduced_property, |ctx| {
-                            compile_schema(ctx, schema)
-                        })
-                    } else {
+                if let (Some(plan), Some(reduced_property)) =
+                    (&discriminator_plan, reduced_property)
+                {
+                    ctx.with_discriminator_assumption(&plan.key, reduced_property, |ctx| {
                         compile_schema(ctx, schema)
-                    }
-                })
+                    })
+                } else {
+                    compile_schema(ctx, schema)
+                }
             })
         });
         let BranchHelper {

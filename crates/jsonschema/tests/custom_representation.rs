@@ -1,12 +1,12 @@
 // `tokio::test` needs a runtime unavailable on wasm targets.
 #![cfg(all(feature = "resolve-async", not(target_arch = "wasm32")))]
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use jsonschema::{
     json::{Array, Json, JsonNumber, Node, NodeIdentity, Object},
     AsyncRetrieve, JsonType, Keyword, Uri, ValidationError,
 };
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use test_case::test_case;
 
 #[derive(Default)]
@@ -18,9 +18,18 @@ enum ToyValue {
     String(String),
     Array(Vec<ToyValue>),
     Object(Vec<(String, ToyValue)>),
+    /// Stands for the value in the cell, which can hold it.
+    Shared(&'static OnceLock<ToyValue>),
 }
 
 impl ToyValue {
+    fn resolved(&self) -> &ToyValue {
+        match self {
+            ToyValue::Shared(cell) => cell.get().expect("a shared value is set"),
+            _ => self,
+        }
+    }
+
     fn from_value(value: &Value) -> Self {
         match value {
             Value::Null => ToyValue::Null,
@@ -90,50 +99,51 @@ impl<'a> Node<'a, ToyJson> for &'a ToyValue {
     type Number = ToyNumber;
 
     fn as_object(&self) -> Option<&'a [(String, ToyValue)]> {
-        match self {
+        match self.resolved() {
             ToyValue::Object(members) => Some(members),
             _ => None,
         }
     }
     fn as_array(&self) -> Option<&'a [ToyValue]> {
-        match self {
+        match self.resolved() {
             ToyValue::Array(items) => Some(items),
             _ => None,
         }
     }
     fn as_string(&self) -> Option<Cow<'a, str>> {
-        match self {
+        match self.resolved() {
             ToyValue::String(string) => Some(Cow::Borrowed(string)),
             _ => None,
         }
     }
     fn as_number(&self) -> Option<ToyNumber> {
-        match self {
+        match self.resolved() {
             ToyValue::Number(number) => Some(ToyNumber(*number)),
             _ => None,
         }
     }
     fn as_boolean(&self) -> Option<bool> {
-        match self {
+        match self.resolved() {
             ToyValue::Boolean(boolean) => Some(*boolean),
             _ => None,
         }
     }
     fn is_null(&self) -> bool {
-        matches!(self, ToyValue::Null)
+        matches!(self.resolved(), ToyValue::Null)
     }
     fn json_type(&self) -> JsonType {
-        match self {
+        match self.resolved() {
             ToyValue::Null => JsonType::Null,
             ToyValue::Boolean(_) => JsonType::Boolean,
             ToyValue::Number(_) => JsonType::Number,
             ToyValue::String(_) => JsonType::String,
             ToyValue::Array(_) => JsonType::Array,
             ToyValue::Object(_) => JsonType::Object,
+            ToyValue::Shared(_) => unreachable!("resolved"),
         }
     }
     fn to_value(&self) -> Cow<'a, Value> {
-        Cow::Owned(match self {
+        Cow::Owned(match self.resolved() {
             ToyValue::Null => Value::Null,
             ToyValue::Boolean(boolean) => Value::Bool(*boolean),
             ToyValue::Number(number) => serde_json::Number::from_f64(*number)
@@ -152,11 +162,24 @@ impl<'a> Node<'a, ToyJson> for &'a ToyValue {
                     .map(|(name, value)| (name.clone(), value.to_value().into_owned()))
                     .collect(),
             ),
+            ToyValue::Shared(_) => unreachable!("resolved"),
         })
     }
-    // Opts out of cycle detection and of keeping results per node.
+    // Only shared values come up again: the others opt out of cycle detection and of keeping
+    // results per node.
     fn identity(&self) -> Option<NodeIdentity> {
-        None
+        match self {
+            ToyValue::Shared(cell) => Some(NodeIdentity::new(std::ptr::from_ref(*cell) as usize)),
+            _ => None,
+        }
+    }
+    fn push_containers(&self, containers: &mut Vec<Self>) {
+        let members = self.as_object().into_iter().flatten();
+        containers.extend(
+            members
+                .map(|(_, value)| value)
+                .filter(|value| matches!(value, ToyValue::Shared(_))),
+        );
     }
 }
 
@@ -267,6 +290,35 @@ fn definitions_in_a_loop_validate_values_without_identity(instance: &Value, expe
     assert_eq!(errors, expected);
     assert_eq!(validator.is_valid(&instance), expected.is_empty());
     assert_eq!(validator.validate(&instance).is_ok(), expected.is_empty());
+}
+
+// Without kept results, each definition doubles the time
+#[test_case("string", true; "accepted")]
+#[test_case("null", false; "rejected")]
+fn many_definitions_validate_an_object_containing_itself(member_type: &str, expected: bool) {
+    static OBJECT: OnceLock<ToyValue> = OnceLock::new();
+    let count = 64;
+    let reference = |index: usize| json!({"$ref": format!("#/$defs/{}", index % count)});
+    let mut definitions: Map<String, Value> = (0..count)
+        .map(|index| {
+            let properties = json!({"a": reference(index + 1), "b": reference(index + 2)});
+            (index.to_string(), json!({"properties": properties}))
+        })
+        .collect();
+    definitions["0"]["properties"]["c"] = json!({"type": member_type});
+    let validator = jsonschema::options_for::<ToyJson>()
+        .build(&json!({"$ref": "#/$defs/0", "$defs": definitions}))
+        .expect("valid schema");
+    OBJECT.get_or_init(|| {
+        ToyValue::Object(vec![
+            ("a".into(), ToyValue::Shared(&OBJECT)),
+            ("b".into(), ToyValue::Shared(&OBJECT)),
+            ("c".into(), ToyValue::String("text".into())),
+        ])
+    });
+    let instance = ToyValue::Shared(&OBJECT);
+    assert_eq!(validator.is_valid(&instance), expected);
+    assert_eq!(validator.validate(&instance).is_ok(), expected);
 }
 
 struct NonEmptyObject;

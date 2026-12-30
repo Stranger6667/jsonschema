@@ -844,6 +844,22 @@ RSpec.describe JSONSchema::ValidationError do
     end
   end
 
+  # Without kept results, each definition doubles the time.
+  {
+    "a hash" => [->(refs) { { "properties" => { "a" => refs[0], "b" => refs[1] } } },
+                 {}.tap { |hash| hash.merge!("a" => hash, "b" => hash) }],
+    "an array" => [->(refs) { { "prefixItems" => refs } }, [].tap { |array| array.push(array, array) }]
+  }.each do |label, (definition, instance)|
+    it "validates #{label} that contains itself against many definitions" do
+      count = 64
+      definitions = (0...count).to_h do |index|
+        [index.to_s, definition.call([1, 2].map { |step| { "$ref" => "#/$defs/#{(index + step) % count}" } })]
+      end
+      schema = { "$ref" => "#/$defs/0", "$defs" => definitions }
+      expect(JSONSchema.valid?(schema, instance)).to be(true)
+    end
+  end
+
   describe "#==" do
     it "returns true for errors with same message, schema_path, and instance_path" do
       schema = { "type" => "string" }

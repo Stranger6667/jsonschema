@@ -12,13 +12,11 @@ pub(crate) fn compile<E: ValueEmitter>(
     value: &Value,
     prefix_len: Option<usize>,
 ) -> CompiledExpr {
-    ctx.counting_items_once(|ctx| {
-        if let Some(prefix_len) = prefix_len {
-            compile_with_prefix(ctx, value, prefix_len)
-        } else {
-            compile_plain(ctx, value)
-        }
-    })
+    if let Some(prefix_len) = prefix_len {
+        compile_with_prefix(ctx, value, prefix_len)
+    } else {
+        compile_plain(ctx, value)
+    }
 }
 
 fn compile_plain<E: ValueEmitter>(ctx: &mut CompileContext<'_, E>, value: &Value) -> CompiledExpr {

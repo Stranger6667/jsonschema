@@ -68,6 +68,10 @@ impl Json for Magnus {
         f(string_node(string))
     }
 
+    fn forget_errors() {
+        drop(take_pending_error());
+    }
+
     fn prepare_key(key: &str) -> PreparedKey {
         let mut cache = PREPARED_KEYS.lock().unwrap_or_else(PoisonError::into_inner);
         let cache = cache.get_or_insert_with(AHashMap::new);
@@ -999,6 +1003,28 @@ impl<'a> Node<'a, Magnus> for RbNode<'a> {
 
     fn identity(&self) -> Option<NodeIdentity> {
         Some(NodeIdentity::new(self.value as usize))
+    }
+
+    fn push_containers(&self, containers: &mut Vec<Self>) {
+        let is_container =
+            |member: &RbNode<'a>| matches!(value_kind(member.value), Kind::Hash | Kind::Array);
+        match value_kind(self.value) {
+            Kind::Hash => {
+                let members = raw_members(self.value);
+                let values = members.iter().map(|(_, value)| RbNode::new(value));
+                containers.extend(values.filter(is_container));
+            }
+            Kind::Array => {
+                let elements = RbArray {
+                    value: self.value,
+                    len: unsafe { rb_sys::RARRAY_LEN(self.value) }.max(0) as usize,
+                    marker: PhantomData,
+                }
+                .elements();
+                containers.extend(elements.filter(is_container));
+            }
+            _ => {}
+        }
     }
 }
 

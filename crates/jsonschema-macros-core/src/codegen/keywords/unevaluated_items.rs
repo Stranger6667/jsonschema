@@ -97,7 +97,7 @@ pub(crate) fn compile<E: ValueEmitter>(
     if uses_recursive_stack {
         let root_item_eval_ident =
             proc_macro2::Ident::new("__root_item_eval", proc_macro2::Span::call_site());
-        let root_item_eval = ctx.fn_pointer_body(&quote! { #(#guard_bindings)* #evaluated_expr });
+        let root_item_eval = ctx.with_level(quote! { #(#guard_bindings)* #evaluated_expr });
         let recursive_push = push_recursive_item_eval(&root_item_eval_ident, true);
         let recursive_pop = pop_recursive_item_eval();
         let is_valid = quote! {

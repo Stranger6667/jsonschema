@@ -36,6 +36,7 @@
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Stack overflow in `Pyo3` and `Magnus` validators with `unevaluatedProperties` or `unevaluatedItems` on an instance that contains itself.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
+- Wrong results and exponential validation time in `Pyo3` and `Magnus` validators for recursive schemas on an instance that contains itself.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.

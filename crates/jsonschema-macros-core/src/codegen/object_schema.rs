@@ -171,7 +171,7 @@ fn compile_in_dialect<E: ValueEmitter>(
                 };
                 let func_ident = format_ident!("{}", func_name);
                 let errors_ident = format_ident!("{}_errors", func_name);
-                let call = ctx.is_valid_call(&func_ident, &location);
+                let call = ctx.is_valid_call(&func_ident);
                 let site = ctx.current_schema_path();
                 // The error function runs `is_valid` first and reports every error of the
                 // subschema.
