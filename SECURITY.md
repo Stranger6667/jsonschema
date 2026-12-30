@@ -6,10 +6,10 @@ Only the latest minor release receives security fixes.
 
 | Version  | Supported          |
 | -------- | ------------------ |
-| 0.58.x   | :white_check_mark: |
-| < 0.58   | :x:                |
+| 0.68.x   | :white_check_mark: |
+| < 0.68   | :x:                |
 
-This applies to the Rust crate (`jsonschema`), the Python package (`jsonschema-rs`) and the Ruby gem (`jsonschema`), which share version numbers.
+This applies to the Rust crate (`jsonschema`), the Python package (`jsonschema-rs`) and the Ruby gem (`jsonschema_rs`), which share version numbers.
 
 ## Reporting a Vulnerability
 
