@@ -202,16 +202,15 @@ fn reachable_reference_edges(root: &Schema, definitions: &DefinitionMap) -> Refe
 fn targets_of(body: &Schema) -> Vec<(Arc<str>, Position)> {
     let mut found = Vec::new();
     collect_classified_references(body, Position::InPlace, &mut found);
-    // `Arc::clone`, not `Arc::from`: the IR already holds each target as an `Arc<str>`.
-    let mut targets: Vec<(Arc<str>, Position)> = found
-        .into_iter()
-        .map(|(uri, position)| (Arc::clone(uri), position))
-        .collect();
     // Over the whole pair: a body reaching one target both in place and under a consuming
     // keyword must keep both edges, or `guarded_members` qualifies an ill-founded cycle.
-    targets.sort();
-    targets.dedup();
-    targets
+    found.sort_unstable();
+    found.dedup();
+    // `Arc::clone`, not `Arc::from`: the IR already holds each target as an `Arc<str>`.
+    found
+        .into_iter()
+        .map(|(uri, position)| (Arc::clone(uri), position))
+        .collect()
 }
 
 /// Every definition key on a reference cycle. Following one leads back to where it started and
@@ -283,15 +282,21 @@ pub(crate) fn targets_first(definitions: &DefinitionMap) -> Vec<Arc<str>> {
 /// Flat, not grouped: one hypothesis covers every member at once, so the grouping the SCC pass
 /// produces has no consumer.
 pub(crate) fn guarded_members(edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
-    strongly_connected(edges)
-        .into_iter()
+    guarded_members_of(edges, &strongly_connected(edges))
+}
+
+/// [`guarded_members`] over the components [`strongly_connected`] found in `edges`.
+fn guarded_members_of(edges: &ReferenceEdges, components: &[Vec<Arc<str>>]) -> AHashSet<Arc<str>> {
+    components
+        .iter()
         .filter(|component| is_cyclic(component, edges))
         .filter_map(|component| {
-            let internal = restrict(&component, edges, Edges::All);
-            let unguarded = in_place_cycle_members(&component, &internal);
+            let internal = restrict(component, edges, Edges::All);
+            let unguarded = in_place_cycle_members(component, &internal);
             let guarded: Vec<Arc<str>> = component
-                .into_iter()
-                .filter(|key| !unguarded.contains(key))
+                .iter()
+                .filter(|key| !unguarded.contains(*key))
+                .cloned()
                 .collect();
             // Filtering can leave nothing to prove, which ordinary simplification already handles.
             let remaining = restrict(&guarded, &internal, Edges::All);
@@ -445,71 +450,79 @@ fn is_cyclic(component: &[Arc<str>], edges: &ReferenceEdges) -> bool {
 ///
 /// Components come out in reverse topological order of the condensation.
 fn strongly_connected(edges: &ReferenceEdges) -> Vec<Vec<Arc<str>>> {
-    let mut index_of: AHashMap<Arc<str>, usize> = AHashMap::default();
-    let mut low_of: AHashMap<Arc<str>, usize> = AHashMap::default();
-    let mut on_stack: AHashSet<Arc<str>> = AHashSet::default();
-    let mut stack: Vec<Arc<str>> = Vec::new();
+    // Walked over positions in the sorted key list, so each edge is hashed once.
+    let mut nodes: Vec<_> = edges.iter().collect();
+    nodes.sort_unstable_by_key(|(key, _)| *key);
+    let mut position: AHashMap<&str, usize> = AHashMap::with_capacity(nodes.len());
+    for (index, (key, _)) in nodes.iter().enumerate() {
+        position.insert(key.as_ref(), index);
+    }
+    // The targets of node `n` are `targets[first_target[n]..first_target[n + 1]]`.
+    let mut first_target: Vec<usize> = Vec::with_capacity(nodes.len() + 1);
+    let mut targets: Vec<usize> = Vec::new();
+    for (_, out) in &nodes {
+        first_target.push(targets.len());
+        targets.extend(
+            out.iter()
+                .filter_map(|(target, _)| position.get(target.as_ref()).copied()),
+        );
+    }
+    first_target.push(targets.len());
+    let keys: Vec<&Arc<str>> = nodes.into_iter().map(|(key, _)| key).collect();
+
+    let mut index_of: Vec<Option<usize>> = vec![None; keys.len()];
+    let mut low_of: Vec<usize> = vec![0; keys.len()];
+    let mut on_stack: Vec<bool> = vec![false; keys.len()];
+    let mut stack: Vec<usize> = Vec::new();
     let mut components = Vec::new();
     let mut next_index = 0;
 
-    let mut roots: Vec<&Arc<str>> = edges.keys().collect();
-    roots.sort();
-
-    for root in roots {
-        if index_of.contains_key(root) {
+    for root in 0..keys.len() {
+        if index_of[root].is_some() {
             continue;
         }
         // Each frame is a node plus how many of its targets have been visited.
-        let mut frames: Vec<(Arc<str>, usize)> = vec![(Arc::clone(root), 0)];
-        index_of.insert(Arc::clone(root), next_index);
-        low_of.insert(Arc::clone(root), next_index);
+        let mut frames: Vec<(usize, usize)> = vec![(root, 0)];
+        index_of[root] = Some(next_index);
+        low_of[root] = next_index;
         next_index += 1;
-        stack.push(Arc::clone(root));
-        on_stack.insert(Arc::clone(root));
+        stack.push(root);
+        on_stack[root] = true;
 
         while let Some((node, cursor)) = frames.pop() {
-            let targets: &[(Arc<str>, Position)] =
-                edges.get(&node).map_or(&[], |targets| targets.as_slice());
-            let next = targets
-                .iter()
-                .enumerate()
-                .skip(cursor)
-                .find(|(_, (target, _))| edges.contains_key(target));
-            if let Some((offset, (target, _))) = next {
-                frames.push((Arc::clone(&node), offset + 1));
-                if let Some(target_index) = index_of.get(target).copied() {
-                    if on_stack.contains(target) {
-                        let low = low_of[&node].min(target_index);
-                        low_of.insert(Arc::clone(&node), low);
+            let next = first_target[node] + cursor;
+            if next < first_target[node + 1] {
+                let target = targets[next];
+                frames.push((node, cursor + 1));
+                if let Some(target_index) = index_of[target] {
+                    if on_stack[target] {
+                        low_of[node] = low_of[node].min(target_index);
                     }
                 } else {
-                    index_of.insert(Arc::clone(target), next_index);
-                    low_of.insert(Arc::clone(target), next_index);
+                    index_of[target] = Some(next_index);
+                    low_of[target] = next_index;
                     next_index += 1;
-                    stack.push(Arc::clone(target));
-                    on_stack.insert(Arc::clone(target));
-                    frames.push((Arc::clone(target), 0));
+                    stack.push(target);
+                    on_stack[target] = true;
+                    frames.push((target, 0));
                 }
                 continue;
             }
 
             // Every target visited: close the node and propagate its low-link to the caller.
-            if low_of[&node] == index_of[&node] {
+            if Some(low_of[node]) == index_of[node] {
                 let mut component = Vec::new();
                 while let Some(member) = stack.pop() {
-                    on_stack.remove(&member);
-                    let done = member == node;
-                    component.push(member);
-                    if done {
+                    on_stack[member] = false;
+                    component.push(Arc::clone(keys[member]));
+                    if member == node {
                         break;
                     }
                 }
                 components.push(component);
             }
-            if let Some((parent, _)) = frames.last() {
-                let low = low_of[parent].min(low_of[&node]);
-                let parent = Arc::clone(parent);
-                low_of.insert(parent, low);
+            if let Some(&(parent, _)) = frames.last() {
+                low_of[parent] = low_of[parent].min(low_of[node]);
             }
         }
     }
@@ -546,6 +559,12 @@ pub(crate) fn resolve_definitions<E>(
         let parsed = simplified.as_ref().unwrap_or(first);
         let mut grew = false;
         let edges = reference_edges(&parsed.root, &parsed.definitions);
+        // Without a reference there is no cycle to find.
+        let components = if parsed.has_references {
+            strongly_connected(&edges)
+        } else {
+            Vec::new()
+        };
         // Proving a target empty can leave a cycle with nothing on it, and removing one can
         // leave a target provably empty, so neither order is enough - only running both to a fixed
         // point is.
@@ -554,13 +573,13 @@ pub(crate) fn resolve_definitions<E>(
         // under `allOf` or `anyOf` - the only operators a qualifying body is built from - puts an
         // inversion anywhere.
         debug_assert!(
-            !inverts_on_a_cycle(parsed, &edges) || assumptions.accepts_all.is_empty(),
+            !inverts_on_a_cycle(parsed, &edges, &components) || assumptions.accepts_all.is_empty(),
             "resolving a target as `true` never puts an inversion over a later round"
         );
-        for uri in unconstrained_members(parsed, &edges) {
+        for uri in unconstrained_members(parsed, &edges, &components) {
             grew |= assumptions.accepts_all.insert(uri);
         }
-        for uri in resolve_empty_definitions(parsed, &edges, &parse, &assumptions)? {
+        for uri in resolve_empty_definitions(parsed, &edges, &components, &parse, &assumptions)? {
             grew |= assumptions.empty.insert(uri);
         }
         if !grew {
@@ -578,7 +597,13 @@ pub(crate) fn resolve_definitions<E>(
 ///
 /// Closed under the reference edges and free of assertions, so every walk out of a member stays
 /// inside the set forever without reaching one.
-fn unconstrained_members(parsed: &ParseOutput, edges: &ReferenceEdges) -> AHashSet<Arc<str>> {
+///
+/// `components` are the ones [`strongly_connected`] found in `edges`.
+fn unconstrained_members(
+    parsed: &ParseOutput,
+    edges: &ReferenceEdges,
+    components: &[Vec<Arc<str>>],
+) -> AHashSet<Arc<str>> {
     // `reference_to_definition` is the only producer of `Reference`, so without one no body
     // qualifies. A member accepts every value wherever it is named, `not` and `oneOf` included. A
     // cycle through `not` or `oneOf` is another matter: it has no fixed point, so what it accepts
@@ -586,7 +611,7 @@ fn unconstrained_members(parsed: &ParseOutput, edges: &ReferenceEdges) -> AHashS
     // Both gates read the current IR, so a later round still resolves what an earlier one declined.
     //
     // e.g.  {"$defs": {"a": {"$ref": "#/$defs/a"}}, "not": {"$ref": "#/$defs/a"}}  =>  false
-    if !parsed.has_references || inverts_on_a_cycle(parsed, edges) {
+    if !parsed.has_references || inverts_on_a_cycle(parsed, edges, components) {
         return AHashSet::default();
     }
     let mut members: AHashSet<Arc<str>> = edges.keys().cloned().collect();
@@ -620,8 +645,12 @@ fn unconstrained_members(parsed: &ParseOutput, edges: &ReferenceEdges) -> AHashS
 }
 
 /// Whether a body on a reference cycle inverts its operand.
-fn inverts_on_a_cycle(parsed: &ParseOutput, edges: &ReferenceEdges) -> bool {
-    strongly_connected(edges)
+fn inverts_on_a_cycle(
+    parsed: &ParseOutput,
+    edges: &ReferenceEdges,
+    components: &[Vec<Arc<str>>],
+) -> bool {
+    components
         .iter()
         .filter(|component| is_cyclic(component, edges))
         .flatten()
@@ -707,6 +736,7 @@ fn names_only(schema: &Schema, members: &AHashSet<Arc<str>>) -> bool {
 fn resolve_empty_definitions<E>(
     parsed: &ParseOutput,
     edges: &ReferenceEdges,
+    components: &[Vec<Arc<str>>],
     parse: &impl Fn(&Assumptions, Pruning) -> Result<Option<ParseOutput>, E>,
     proven: &Assumptions,
 ) -> Result<AHashSet<Arc<str>>, E> {
@@ -715,7 +745,7 @@ fn resolve_empty_definitions<E>(
     if !parsed.has_references {
         return Ok(AHashSet::default());
     }
-    let mut assumed = guarded_members(edges);
+    let mut assumed = guarded_members_of(edges, components);
     // A target resolved as `true` cannot also be resolved as `false`: `reference_to_definition`
     // reads one set before the other, so an overlap would silently pick a winner.
     assumed.retain(|key| !proven.accepts_all.contains(key));
