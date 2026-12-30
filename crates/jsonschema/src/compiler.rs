@@ -15,7 +15,7 @@ use crate::{
     },
     memo::{Incoming, LocationBelowNode, Recording, RecordingMark},
     node::{PendingSchemaNode, SchemaNode},
-    options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
+    options::{PatternCache, PatternEngineOptions, PatternSyntax, TypeChecks, ValidationOptions},
     paths::{KeywordLocation, Location, LocationSegment},
     regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
     types::{JsonType, JsonTypeSet},
@@ -87,6 +87,7 @@ pub(crate) trait CompilationOptions<F: Json> {
         content_encoding: &str,
     ) -> Option<ContentEncodingConverterType>;
     fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>>;
+    fn type_checks(&self) -> Option<&TypeChecks<F>>;
     fn get_format(&self, format: &str) -> Option<(&String, &CustomFormat)>;
     fn pattern_options(&self) -> PatternEngineOptions;
     fn pattern_cache(&self) -> Option<&PatternCache>;
@@ -123,6 +124,10 @@ impl<R, F: Json> CompilationOptions<F> for ValidationOptions<'_, R, F> {
 
     fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>> {
         ValidationOptions::get_keyword_factory(self, name)
+    }
+
+    fn type_checks(&self) -> Option<&TypeChecks<F>> {
+        self.type_checks.as_deref()
     }
 
     fn get_format(&self, format: &str) -> Option<(&String, &CustomFormat)> {
@@ -901,6 +906,9 @@ impl<'a, F: Json> Context<'a, F> {
     }
     pub(crate) fn get_keyword_factory(&self, name: &str) -> Option<&Arc<dyn KeywordFactory<F>>> {
         self.config.get_keyword_factory(name)
+    }
+    pub(crate) fn type_checks(&self) -> Option<&TypeChecks<F>> {
+        self.config.type_checks()
     }
     /// Whether a custom keyword takes over this keyword.
     pub(crate) fn is_keyword_overridden(&self, name: &str) -> bool {

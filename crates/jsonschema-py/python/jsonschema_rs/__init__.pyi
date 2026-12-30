@@ -239,6 +239,8 @@ def is_valid(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> bool:
     """Return whether `instance` is valid under `schema`. Stops at the first error.
 
@@ -266,6 +268,8 @@ def validate(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> None:
     """Raise `ValidationError` for the first error of `instance` under `schema`.
 
@@ -294,6 +298,8 @@ def iter_errors(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> Iterator[ValidationError]:
     """Iterate over every `ValidationError` of `instance` under `schema`.
 
@@ -321,6 +327,8 @@ def evaluate(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> Evaluation:
     """Evaluate `instance` against `schema` and return an `Evaluation` holding the output formats.
 
@@ -582,6 +590,8 @@ class Validator:
         keywords: dict[str, type[KeywordValidator]] | None = None,
         vocabularies: Sequence[str] | None = None,
         offline: bool | None = None,
+        *,
+        type_checks: dict[str, Callable[[Any], bool]] | None = None,
     ) -> Self: ...
     def is_valid(self, instance: Any) -> bool:
         """Return whether `instance` is valid. Stops at the first error.
@@ -711,6 +721,8 @@ class JsonTextValidator:
         keywords: dict[str, type[KeywordValidator]] | None = None,
         vocabularies: Sequence[str] | None = None,
         offline: bool | None = None,
+        *,
+        type_checks: dict[str, Callable[[Any], bool]] | None = None,
     ) -> Self: ...
     def is_valid(self, instance: str | bytes) -> bool:
         """Return whether the JSON text `instance` holds a valid document. Stops at the first error.
@@ -762,6 +774,8 @@ def validator_for(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> Validator:
     """Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft 2020-12 without one).
 
@@ -788,6 +802,7 @@ def validator_at(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> Validator:
     """Create a validator for the schema at the JSON Pointer ``pointer`` of the resource at ``uri``.
 
@@ -840,6 +855,8 @@ def validator_map_for(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    type_checks: dict[str, Callable[[Any], bool]] | None = None,
 ) -> ValidatorMap:
     """Compile all subschemas in ``schema`` into a map keyed by URI-fragment JSON pointer.
 

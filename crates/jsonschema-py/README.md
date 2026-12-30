@@ -164,6 +164,26 @@ value, as with `json.loads`. Unlike `json.loads`, it also raises for `NaN` and `
 are not JSON, and for documents nested 128 levels deep or more. Custom keywords receive the
 instance as Python objects.
 
+### Type checks
+
+Draft 2020-12 accepts `1.0` as an integer. Use `type_checks` to require a Python
+`int` for the `integer` alternative.
+
+```python
+import jsonschema_rs
+
+validator = jsonschema_rs.validator_for(
+    {"type": ["integer", "null"]},
+    type_checks={"integer": lambda value: type(value) is int},
+)
+assert validator.is_valid(1)
+assert validator.is_valid(None)
+assert not validator.is_valid(1.0)
+```
+
+Each predicate runs only when its type matches. Other alternatives can still pass.
+A custom keyword for `type` replaces all these checks.
+
 ### Custom Keywords
 
 A custom keyword is a class. The validator builds one instance per occurrence of the keyword, passing the parent schema, the keyword value and its schema path.

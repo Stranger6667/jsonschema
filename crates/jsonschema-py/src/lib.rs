@@ -1301,7 +1301,7 @@ fn number_format(check: &Bound<'_, PyAny>) -> PyResult<NumberFormat> {
 fn known_formats(draft: u8, formats: Option<&Bound<'_, PyDict>>) -> PyResult<Vec<String>> {
     let draft = get_draft(draft)?;
     let options = make_options::<Pyo3>(
-        None, formats, None, None, None, None, None, None, None, None, None, None, None,
+        None, formats, None, None, None, None, None, None, None, None, None, None, None, None,
     )?;
     Ok(options
         .known_formats(draft)
@@ -1325,7 +1325,27 @@ fn format_outcome(check: impl FnOnce(Python<'_>) -> PyResult<bool>) -> bool {
     }
 }
 
-fn make_options<'a, F: Json>(
+trait TypeCheck: Json {
+    fn check(callback: &Py<PyAny>, instance: &Self::Node<'_>) -> bool;
+}
+
+impl TypeCheck for Pyo3 {
+    fn check(callback: &Py<PyAny>, instance: &Self::Node<'_>) -> bool {
+        format_outcome(|py| callback.call1(py, (*instance,))?.is_truthy(py))
+    }
+}
+
+impl TypeCheck for JsonText {
+    fn check(callback: &Py<PyAny>, instance: &Self::Node<'_>) -> bool {
+        format_outcome(|py| {
+            callback
+                .call1(py, (text_node_to_python(py, instance)?,))?
+                .is_truthy(py)
+        })
+    }
+}
+
+fn make_options<'a, F: TypeCheck>(
     draft: Option<u8>,
     formats: Option<&Bound<'a, PyDict>>,
     validate_formats: Option<bool>,
@@ -1339,6 +1359,7 @@ fn make_options<'a, F: Json>(
     keywords: Option<&Bound<'a, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ValidationOptions<'a, Arc<dyn Retrieve>, F>>
 where
     CustomKeyword: for<'i> jsonschema::Keyword<'i, F>,
@@ -1479,6 +1500,21 @@ where
     if offline {
         options = options.offline();
     }
+    if let Some(checks) = type_checks {
+        for (name, check) in checks.iter() {
+            let ty = name
+                .extract::<String>()?
+                .parse()
+                .map_err(|()| PyValueError::new_err(format!("Unknown JSON type '{name}'")))?;
+            if !check.is_callable() {
+                return Err(PyValueError::new_err(format!(
+                    "Type check for '{name}' must be a callable"
+                )));
+            }
+            let check = check.unbind();
+            options = options.with_type_check(ty, move |instance| F::check(&check, instance));
+        }
+    }
     if let Some(keywords) = keywords {
         for (name, callback) in keywords.iter() {
             let name_str = name.to_string();
@@ -1552,11 +1588,16 @@ fn surface_pending_errors<T>(
     inspect(instance.as_borrowed(), holding, run)?
 }
 
-// Custom formats and keywords run Python code mid-validation, which may drop parts of the instance
+// Custom checks run Python code mid-validation, which may drop parts of the instance
 // the validator still reads.
-fn runs_python(formats: Option<&Bound<'_, PyDict>>, keywords: Option<&Bound<'_, PyDict>>) -> bool {
+fn runs_python(
+    formats: Option<&Bound<'_, PyDict>>,
+    keywords: Option<&Bound<'_, PyDict>>,
+    type_checks: Option<&Bound<'_, PyDict>>,
+) -> bool {
     formats.is_some_and(|formats| !formats.is_empty())
         || keywords.is_some_and(|keywords| !keywords.is_empty())
+        || type_checks.is_some_and(|checks| !checks.is_empty())
 }
 
 fn iter_on_error(
@@ -1678,7 +1719,7 @@ impl Write for StringWriter<'_> {
     }
 }
 
-/// is_valid(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// is_valid(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Return whether `instance` is valid under `schema`. Stops at the first error.
 ///
@@ -1687,7 +1728,7 @@ impl Write for StringWriter<'_> {
 ///
 /// To validate many instances against one schema, use `validator_for(schema).is_valid`.
 #[pyfunction]
-#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 #[allow(clippy::needless_pass_by_value)]
 fn is_valid(
     py: Python<'_>,
@@ -1707,6 +1748,7 @@ fn is_valid(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<bool> {
     let options = make_options::<Pyo3>(
         draft,
@@ -1722,20 +1764,25 @@ fn is_valid(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     let schema = ser::to_value(schema)?;
     match options.build(&schema) {
-        Ok(validator) => surface_pending_errors(instance, runs_python(formats, keywords), || {
-            panic::catch_unwind(AssertUnwindSafe(|| {
-                Ok(validator.is_valid(instance.as_borrowed()))
-            }))
-            .map_err(handle_format_checked_panic)?
-        }),
+        Ok(validator) => surface_pending_errors(
+            instance,
+            runs_python(formats, keywords, type_checks),
+            || {
+                panic::catch_unwind(AssertUnwindSafe(|| {
+                    Ok(validator.is_valid(instance.as_borrowed()))
+                }))
+                .map_err(handle_format_checked_panic)?
+            },
+        ),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
 
-/// validate(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validate(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Raise `ValidationError` for the first error of `instance` under `schema`.
 ///
@@ -1745,7 +1792,7 @@ fn is_valid(
 ///
 /// To validate many instances against one schema, use `validator_for(schema).validate`.
 #[pyfunction]
-#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 #[allow(clippy::needless_pass_by_value)]
 fn validate(
     py: Python<'_>,
@@ -1765,6 +1812,7 @@ fn validate(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<()> {
     let options = make_options::<Pyo3>(
         draft,
@@ -1780,6 +1828,7 @@ fn validate(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     let schema = ser::to_value(schema)?;
     match options.build(&schema) {
@@ -1788,13 +1837,13 @@ fn validate(
             &validator,
             instance,
             mask.as_deref(),
-            runs_python(formats, keywords),
+            runs_python(formats, keywords, type_checks),
         ),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
 
-/// iter_errors(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// iter_errors(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Iterate over every `ValidationError` of `instance` under `schema`.
 ///
@@ -1803,7 +1852,7 @@ fn validate(
 ///
 /// To validate many instances against one schema, use `validator_for(schema).iter_errors`.
 #[pyfunction]
-#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 #[allow(clippy::needless_pass_by_value)]
 fn iter_errors(
     py: Python<'_>,
@@ -1823,6 +1872,7 @@ fn iter_errors(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ValidationErrorIter> {
     let options = make_options::<Pyo3>(
         draft,
@@ -1838,6 +1888,7 @@ fn iter_errors(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     let schema = ser::to_value(schema)?;
     match options.build(&schema) {
@@ -1846,13 +1897,13 @@ fn iter_errors(
             &validator,
             instance,
             mask.as_deref(),
-            runs_python(formats, keywords),
+            runs_python(formats, keywords, type_checks),
         ),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
 
-/// evaluate(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// evaluate(schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Evaluate `instance` against `schema` and return an `Evaluation` holding the output formats.
 ///
@@ -1862,7 +1913,7 @@ fn iter_errors(
 ///     >>> print(evaluation.errors()[0]["error"])
 ///     "oops" is not of type "integer"
 #[pyfunction]
-#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, instance, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 #[allow(clippy::needless_pass_by_value)]
 fn evaluate(
     py: Python<'_>,
@@ -1882,6 +1933,7 @@ fn evaluate(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<PyEvaluation> {
     let options = make_options::<Pyo3>(
         draft,
@@ -1897,18 +1949,23 @@ fn evaluate(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     let schema = ser::to_value(schema)?;
     let validator = match options.build(&schema) {
         Ok(validator) => validator,
         Err(error) => return Err(into_py_err(py, error, mask.as_deref(), None)?),
     };
-    let evaluation = surface_pending_errors(instance, runs_python(formats, keywords), || {
-        panic::catch_unwind(AssertUnwindSafe(|| {
-            validator.evaluate(instance.as_borrowed())
-        }))
-        .map_err(handle_format_checked_panic)
-    })?;
+    let evaluation = surface_pending_errors(
+        instance,
+        runs_python(formats, keywords, type_checks),
+        || {
+            panic::catch_unwind(AssertUnwindSafe(|| {
+                validator.evaluate(instance.as_borrowed())
+            }))
+            .map_err(handle_format_checked_panic)
+        },
+    )?;
     Ok(PyEvaluation::new(evaluation, mask))
 }
 
@@ -1924,7 +1981,7 @@ fn handle_format_checked_panic(err: Box<dyn Any + Send>) -> PyErr {
     })
 }
 
-/// JsonTextValidator(schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// JsonTextValidator(schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// A validator for instances given as JSON text, without building Python objects for them. The
 /// draft comes from `draft`, or from the schema's `$schema` (Draft 2020-12 without one).
@@ -1975,7 +2032,7 @@ fn parse_json_text(text: &[u8]) -> PyResult<JsonTextDocument<'_>> {
 #[pymethods]
 impl JsonTextValidator {
     #[new]
-    #[pyo3(signature = (schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+    #[pyo3(signature = (schema, draft=None, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
     fn new(
         py: Python<'_>,
         schema: &Bound<'_, PyAny>,
@@ -1993,6 +2050,7 @@ impl JsonTextValidator {
         keywords: Option<&Bound<'_, PyDict>>,
         vocabularies: Option<Vec<String>>,
         offline: Option<bool>,
+        type_checks: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Self> {
         let schema = parse_schema_str(schema)?;
         let options = make_options::<JsonText>(
@@ -2009,6 +2067,7 @@ impl JsonTextValidator {
             keywords,
             vocabularies,
             offline,
+            type_checks,
         )?;
         match options.build(&schema) {
             Ok(validator) => Ok(Self { validator, mask }),
@@ -2177,7 +2236,7 @@ impl ValidatorMap {
     }
 }
 
-/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft
 /// 2020-12 without one).
@@ -2187,7 +2246,7 @@ impl ValidatorMap {
 ///     False
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 fn validator_for<'py>(
     py: Python<'py>,
     schema: &Bound<'_, PyAny>,
@@ -2204,6 +2263,7 @@ fn validator_for<'py>(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, Validator>> {
     validator_for_impl(
         py,
@@ -2222,11 +2282,12 @@ fn validator_for<'py>(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?
     .into_draft_instance(py)
 }
 
-/// validator_at(uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_at(uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, type_checks=None)
 ///
 /// Create a validator for the schema at the JSON Pointer ``pointer`` of the resource at ``uri``,
 /// such as a Schema Object of an Open API document. The resource comes from ``registry``, or from
@@ -2239,7 +2300,7 @@ fn validator_for<'py>(
 ///     True
 ///
 #[pyfunction]
-#[pyo3(signature = (uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (uri, pointer, *, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, type_checks=None))]
 fn validator_at<'py>(
     py: Python<'py>,
     uri: &str,
@@ -2257,6 +2318,7 @@ fn validator_at<'py>(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Bound<'py, Validator>> {
     let options = make_options::<Pyo3>(
         None,
@@ -2272,19 +2334,20 @@ fn validator_at<'py>(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     match options.build_at(uri, pointer) {
         Ok(validator) => Validator {
             validator,
             mask,
-            holding: runs_python(formats, keywords),
+            holding: runs_python(formats, keywords, type_checks),
         }
         .into_draft_instance(py),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
 }
 
-/// validator_map_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_map_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)
 ///
 /// Compile all subschemas in ``schema`` into a map keyed by URI-fragment JSON pointer. The root
 /// schema is under ``"#"``.
@@ -2296,7 +2359,7 @@ fn validator_at<'py>(
 ///     True
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
 fn validator_map_for(
     py: Python<'_>,
     schema: &Bound<'_, PyAny>,
@@ -2313,6 +2376,7 @@ fn validator_map_for(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<ValidatorMap> {
     let schema = parse_schema_str(schema)?;
     let options = make_options::<Pyo3>(
@@ -2329,12 +2393,13 @@ fn validator_map_for(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     match options.build_map(&schema) {
         Ok(inner) => Ok(ValidatorMap {
             inner,
             mask,
-            holding: runs_python(formats, keywords),
+            holding: runs_python(formats, keywords, type_checks),
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
@@ -2371,7 +2436,7 @@ fn bundle(
     let schema_value = ser::to_value(schema)?;
     let options = make_options::<Pyo3>(
         draft, None, None, None, retriever, registry, base_uri, None, None, None, None, None,
-        offline,
+        offline, None,
     )?;
     match options.bundle(&schema_value) {
         Ok(bundled) => value_to_python(py, &bundled),
@@ -2413,7 +2478,7 @@ fn dereference(
     let schema_value = ser::to_value(schema)?;
     let options = make_options::<Pyo3>(
         draft, None, None, None, retriever, registry, base_uri, None, None, None, None, None,
-        offline,
+        offline, None,
     )?;
     match options.dereference(&schema_value) {
         Ok(result) => value_to_python(py, &result),
@@ -2511,6 +2576,7 @@ fn validator_for_impl(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    type_checks: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<Validator> {
     let schema = parse_schema_str(schema)?;
     let options = make_options::<Pyo3>(
@@ -2527,12 +2593,13 @@ fn validator_for_impl(
         keywords,
         vocabularies,
         offline,
+        type_checks,
     )?;
     match options.build(&schema) {
         Ok(validator) => Ok(Validator {
             validator,
             mask,
-            holding: runs_python(formats, keywords),
+            holding: runs_python(formats, keywords, type_checks),
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
@@ -2566,7 +2633,7 @@ impl Validator {
 #[pymethods]
 impl Validator {
     #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
     fn new<'py>(
         py: Python<'py>,
         schema: &Bound<'_, PyAny>,
@@ -2583,6 +2650,7 @@ impl Validator {
         keywords: Option<&Bound<'_, PyDict>>,
         vocabularies: Option<Vec<String>>,
         offline: Option<bool>,
+        type_checks: Option<&Bound<'_, PyDict>>,
     ) -> PyResult<Bound<'py, Self>> {
         validator_for(
             py,
@@ -2600,6 +2668,7 @@ impl Validator {
             keywords,
             vocabularies,
             offline,
+            type_checks,
         )
     }
     /// is_valid(instance)
@@ -2686,7 +2755,7 @@ impl Validator {
 /// A validator class for one draft, called `$title` in its docstring.
 macro_rules! draft_validator {
     ($class:ident, $draft:expr, $title:literal) => {
-        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)")]
+        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None)")]
         ///
         #[doc = concat!("A JSON Schema ", $title, " validator.")]
         ///
@@ -2700,7 +2769,7 @@ macro_rules! draft_validator {
         #[pymethods]
         impl $class {
             #[new]
-            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, type_checks=None))]
             fn new(
                 py: Python<'_>,
                 schema: &Bound<'_, PyAny>,
@@ -2717,6 +2786,7 @@ macro_rules! draft_validator {
                 keywords: Option<&Bound<'_, PyDict>>,
                 vocabularies: Option<Vec<String>>,
                 offline: Option<bool>,
+                type_checks: Option<&Bound<'_, PyDict>>,
             ) -> PyResult<PyClassInitializer<Self>> {
                 Ok(PyClassInitializer::from(validator_for_impl(
                     py,
@@ -2735,6 +2805,7 @@ macro_rules! draft_validator {
                     keywords,
                     vocabularies,
                     offline,
+                    type_checks,
                 )?)
                 .add_subclass($class {}))
             }

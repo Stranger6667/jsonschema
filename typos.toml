@@ -3,10 +3,14 @@
 extend-exclude = [
     "crates/benchmark/data/",
     "crates/jsonschema-testsuite/",
-    "tests/suite/",
+    "crates/*/tests/suite/",
     "*.json",
     "*.pem",
 ]
+
+[default]
+# The codegen benchmark rejects a deliberately misspelled "email" property.
+extend-ignore-re = ['"emial": "user@example\.com"']
 
 [default.extend-words]
 numer = "numer"
