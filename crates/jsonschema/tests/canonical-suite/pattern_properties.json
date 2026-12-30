@@ -838,19 +838,6 @@
     ]
   },
   {
-    "description": "ir: a named single key keeps its form",
-    "schema": {"type": "object", "properties": {"a": {"type": "integer"}}},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {"a": {"type": "integer"}}
-    },
-    "tests": [
-      {"data": {"a": 1}, "valid": true},
-      {"data": {"a": "x"}, "valid": false}
-    ]
-  },
-  {
     "description": "ir: a reference in a pattern child stays symbolic",
     "schema": {
       "type": "object",

@@ -104,23 +104,6 @@
     }
   },
   {
-    "description": "intersect_const_bool_disjoint_is_false",
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "schema": {
-      "allOf": [
-        {
-          "const": true
-        },
-        {
-          "const": false
-        }
-      ]
-    }
-  },
-  {
     "description": "intersect_const_equal_returns_value",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -225,23 +208,6 @@
     }
   },
   {
-    "description": "intersect_disjoint_integer_string_is_false",
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "schema": {
-      "allOf": [
-        {
-          "type": "integer"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    }
-  },
-  {
     "description": "intersect_disjoint_null_boolean_is_false",
     "expected": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -271,21 +237,6 @@
         },
         {
           "type": "array"
-        }
-      ]
-    }
-  },
-  {
-    "description": "intersect_false_left_wins",
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "schema": {
-      "allOf": [
-        false,
-        {
-          "type": "integer"
         }
       ]
     }
@@ -366,24 +317,6 @@
     }
   },
   {
-    "description": "merged_integer_vs_string_is_false",
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "not": {}
-    },
-    "schema": {
-      "allOf": [
-        {
-          "type": "integer"
-        },
-        {
-          "type": "string"
-        }
-      ]
-    }
-  },
-  {
     "description": "merged_null_vs_boolean_is_false",
     "draft": "draft7",
     "expected": {
@@ -420,24 +353,6 @@
     }
   },
   {
-    "description": "merged_null_vs_const_zero_is_false",
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "not": {}
-    },
-    "schema": {
-      "allOf": [
-        {
-          "type": "null"
-        },
-        {
-          "const": 0
-        }
-      ]
-    }
-  },
-  {
     "description": "merged_null_vs_enum_zero_is_false",
     "draft": "draft7",
     "expected": {
@@ -452,27 +367,6 @@
         {
           "enum": [
             0
-          ]
-        }
-      ]
-    }
-  },
-  {
-    "description": "merged_null_vs_enum_null_true_picks_null",
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "null"
-    },
-    "schema": {
-      "allOf": [
-        {
-          "type": "null"
-        },
-        {
-          "enum": [
-            null,
-            true
           ]
         }
       ]

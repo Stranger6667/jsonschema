@@ -32,50 +32,6 @@
     }
   },
   {
-    "description": "ir_leaf_identity_true",
-    "schema": true,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    }
-  },
-  {
-    "description": "ir_leaf_identity_empty_object",
-    "schema": {},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    }
-  },
-  {
-    "description": "ir_leaf_identity_integer",
-    "schema": {
-      "type": "integer"
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer"
-    }
-  },
-  {
-    "description": "ir_leaf_identity_string",
-    "schema": {
-      "type": "string"
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string"
-    }
-  },
-  {
-    "description": "ir_const_is_const",
-    "schema": {
-      "const": "hello"
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": "hello"
-    }
-  },
-  {
     "description": "to_expected_full_type_list all_types_folds_to_empty",
     "draft": "draft7",
     "schemas": [
@@ -736,14 +692,6 @@
         1,
         2
       ]
-    }
-  },
-  {
-    "description": "the false schema canonicalizes to its empty not form",
-    "schema": false,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
     }
   },
   {

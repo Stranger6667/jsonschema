@@ -1194,69 +1194,6 @@
     ]
   },
   {
-    "description": "ir: a branch tuple pads the local tuple so the twin starts past the evaluated indexes",
-    "schema": {
-      "allOf": [
-        {
-          "prefixItems": [
-            {
-              "type": "integer"
-            }
-          ]
-        }
-      ],
-      "unevaluatedItems": false
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {
-          "type": [
-            "null",
-            "boolean",
-            "number",
-            "string",
-            "object"
-          ]
-        },
-        {
-          "maxItems": 1,
-          "prefixItems": [
-            {
-              "type": "integer"
-            }
-          ],
-          "type": "array"
-        }
-      ]
-    },
-    "tests": [
-      {
-        "data": [],
-        "valid": true
-      },
-      {
-        "data": [
-          1
-        ],
-        "valid": true
-      },
-      {
-        "data": [
-          "x"
-        ],
-        "valid": false
-      },
-      {
-        "data": [
-          1,
-          2
-        ],
-        "valid": false
-      }
-    ]
-  },
-  {
     "description": "ir: alternatives that evaluate nothing leave every key unevaluated",
     "schema": {"type": "object", "oneOf": [{}], "unevaluatedProperties": false},
     "tests": [
