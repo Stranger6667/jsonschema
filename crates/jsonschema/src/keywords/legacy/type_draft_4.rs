@@ -226,4 +226,22 @@ mod tests {
             "/type",
         );
     }
+
+    #[cfg(feature = "arbitrary-precision")]
+    mod arbitrary_precision {
+        use crate::tests_util::{self, parse_json};
+        use test_case::test_case;
+
+        // Integers past `i64`/`u64`, parsed from text so the literal survives
+        #[test_case(r#"{"type": "integer"}"#, "18446744073709551616", true; "u64_max_plus_1_plain")]
+        fn huge_number_integer_validation_draft4(
+            schema_json: &str,
+            instance_json: &str,
+            expected: bool,
+        ) {
+            let schema = parse_json(schema_json);
+            let instance = parse_json(instance_json);
+            tests_util::assert_validity_with_draft4(&schema, &instance, expected);
+        }
+    }
 }

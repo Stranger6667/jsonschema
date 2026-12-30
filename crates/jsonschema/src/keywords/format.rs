@@ -2182,6 +2182,7 @@ mod tests {
     #[test_case("http://example.com{+path}{?query*}"; "complex template")]
     // Percent-encoded in literals
     #[test_case("hello%20world"; "percent-encoded space")]
+    #[test_case("a'b"; "apostrophe in literal")]
     fn test_valid_uri_template(template: &str) {
         assert!(is_valid_uri_template(template));
     }

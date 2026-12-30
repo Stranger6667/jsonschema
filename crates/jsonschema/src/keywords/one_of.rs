@@ -332,6 +332,29 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
+    // `evaluate` reports the error `validate` reports.
+    #[test]
+    fn evaluate_more_than_one_valid() {
+        let schema = json!({"oneOf": [{"type": "integer"}, {"minimum": 0}]});
+        let output = serde_json::to_value(
+            crate::validator_for(&schema)
+                .expect("valid schema")
+                .evaluate(&json!(1))
+                .list(),
+        )
+        .expect("list output");
+        let unit = output["details"]
+            .as_array()
+            .expect("units")
+            .iter()
+            .find(|unit| unit["evaluationPath"] == "/oneOf")
+            .expect("the oneOf unit");
+        assert_eq!(
+            unit["errors"],
+            json!({"oneOf": "1 is valid under more than one of the schemas listed in the 'oneOf' keyword"})
+        );
+    }
+
     // Two of the branches list the same `kind`; only those two are reported.
     #[test]
     fn evaluate_reports_each_accepting_branch() {

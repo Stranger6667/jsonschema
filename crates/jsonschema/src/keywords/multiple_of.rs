@@ -442,9 +442,15 @@ mod tests {
         tests_util::is_valid(schema, instance);
     }
 
+    #[test_case(&json!({"multipleOf": 1.3}), &json!(1.3e-16))]
+    fn multiple_of_is_not_valid(schema: &Value, instance: &Value) {
+        tests_util::is_not_valid(schema, instance);
+    }
+
     // Integers above 2^53 must use exact integer arithmetic; as_f64() rounds them and gives
     // wrong verdicts in both directions even on the default (non arbitrary-precision) build.
     #[test_case(&json!({"multipleOf": 4}), &json!(9_223_372_036_854_775_806_u64), false; "2^63-2 not multiple of 4")]
+    #[test_case(&json!({"multipleOf": 4}), &json!(18_446_744_073_709_551_615_u64), false; "u64 max not multiple of 4")]
     #[test_case(&json!({"multipleOf": 3}), &json!(9_223_372_036_854_775_806_u64), true; "2^63-2 is multiple of 3")]
     fn multiple_of_large_integers(schema: &Value, instance: &Value, expected: bool) {
         tests_util::assert_validity(schema, instance, expected);
@@ -520,6 +526,7 @@ mod tests {
         #[test_case(r#"{"minimum": -1000, "maximum": 1000}"#, HUGE_NEGATIVE, false ; "huge_negative_outside_range")]
         // Integers past `u64` divide exactly, so a divisor `f64` holds must not decide them by
         // rounding the instance first.
+        #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551617", false ; "past_u64_odd_not_multiple_of_2")]
         #[test_case(r#"{"multipleOf": 2}"#, "18446744073709551618", true ; "past_u64_even_multiple_of_2")]
         #[test_case(r#"{"multipleOf": 18446744073709551616}"#, "1e-1000001", false; "bigint divisor past digit budget 1e-1000001")]
         // Test non-number instances with BigInt/BigFrac validators (via JSON parsing)

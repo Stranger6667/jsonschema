@@ -1094,6 +1094,22 @@ mod tests {
         assert_eq!(errors(schema, instance), expected);
     }
 
+    #[test]
+    fn dynamic_ref_cycle_does_not_overflow() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://example.com/root",
+            "$dynamicAnchor": "node",
+            "type": "array",
+            "$dynamicRef": "#node",
+            "unevaluatedItems": false
+        });
+
+        let validator = crate::options().build(&schema).expect("schema compiles");
+
+        assert!(validator.is_valid(&json!([])));
+    }
+
     // A `$ref` cycle back to the node evaluates exactly what the node evaluates
     #[test_case(&json!({"if": {"$ref": "#"}}); "self through if")]
     fn ref_cycle_evaluates_what_the_node_evaluates(applicator: &Value) {
@@ -1111,6 +1127,32 @@ mod tests {
 
         assert!(validator.is_valid(&json!([1])));
         assert!(!validator.is_valid(&json!([1, 2])));
+    }
+
+    // Checking what `extended` evaluates leads back to `extended` on the same instance
+    #[test_case(&json!({"allOf": [{"$ref": "#/$defs/base"}]}); "all_of")]
+    fn mutual_references_evaluate_what_both_schemas_evaluate(applicator: &Value) {
+        let mut extended = applicator.clone();
+        extended["unevaluatedItems"] = json!(false);
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/base",
+            "$defs": {
+                "base": {"prefixItems": [true], "allOf": [{"$ref": "#/$defs/extended"}]},
+                "extended": extended
+            }
+        });
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        let valid = json!([1]);
+        assert!(validator.is_valid(&valid));
+        assert!(validator.validate(&valid).is_ok());
+        assert!(validator.evaluate(&valid).flag().valid);
+        let invalid = json!([1, 2]);
+        assert!(!validator.is_valid(&invalid));
+        assert!(validator.validate(&invalid).is_err());
+        assert!(!validator.evaluate(&invalid).flag().valid);
     }
 
     #[test]

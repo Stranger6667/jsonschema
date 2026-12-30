@@ -238,6 +238,7 @@ mod tests {
     // can reject. The keyword constrains array elements, so it must never touch a non-array.
     // Every draft takes the same catch-all arm for a non-array `items`.
     #[test_case(Draft::Draft4, &json!({"additionalItems": false, "items": true}), &json!(null); "draft4 items true")]
+    #[test_case(Draft::Draft7, &json!({"additionalItems": false, "items": false}), &json!([]); "draft7 empty array")]
     fn boolean_items_makes_additional_items_inert(draft: Draft, schema: &Value, instance: &Value) {
         let validator = validator_with(draft, schema);
         tests_util::is_valid_with(&validator, instance);
