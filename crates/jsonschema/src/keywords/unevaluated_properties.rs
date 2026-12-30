@@ -2015,6 +2015,22 @@ mod tests {
         assert_eq!(units, locations);
     }
 
+    #[test]
+    fn dynamic_ref_cycle_does_not_overflow() {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$id": "https://example.com/root",
+            "$dynamicAnchor": "node",
+            "type": "object",
+            "$dynamicRef": "#node",
+            "unevaluatedProperties": false
+        });
+
+        let validator = crate::options().build(&schema).expect("schema compiles");
+
+        assert!(validator.is_valid(&json!({})));
+    }
+
     // A `$ref` cycle back to the node evaluates exactly what the node evaluates
     #[test_case(&json!({"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}); "self recursive definition")]
     fn ref_cycle_evaluates_what_the_node_evaluates(applicator: &Value) {
@@ -2032,6 +2048,32 @@ mod tests {
 
         assert!(validator.is_valid(&json!({"a": 1})));
         assert!(!validator.is_valid(&json!({"b": 1})));
+    }
+
+    // Checking what `extended` evaluates leads back to `extended` on the same instance
+    #[test_case(&json!({"allOf": [{"$ref": "#/$defs/base"}]}); "all_of")]
+    fn mutual_references_evaluate_what_both_schemas_evaluate(applicator: &Value) {
+        let mut extended = applicator.clone();
+        extended["unevaluatedProperties"] = json!(false);
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "$ref": "#/$defs/base",
+            "$defs": {
+                "base": {"properties": {"a": true}, "allOf": [{"$ref": "#/$defs/extended"}]},
+                "extended": extended
+            }
+        });
+
+        let validator = crate::validator_for(&schema).expect("schema compiles");
+
+        let valid = json!({"a": 1});
+        assert!(validator.is_valid(&valid));
+        assert!(validator.validate(&valid).is_ok());
+        assert!(validator.evaluate(&valid).flag().valid);
+        let invalid = json!({"a": 1, "b": 1});
+        assert!(!validator.is_valid(&invalid));
+        assert!(validator.validate(&invalid).is_err());
+        assert!(!validator.evaluate(&invalid).flag().valid);
     }
 
     // `closed` rejects the instance, so no result that assumed otherwise is kept for `open`

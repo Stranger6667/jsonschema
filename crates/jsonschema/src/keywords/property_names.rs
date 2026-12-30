@@ -166,6 +166,10 @@ mod tests {
 
     // A name's error is reported along the path that reached it, `$ref`s included.
     #[test_case(
+        &json!({"$defs": {"s": {"pattern": "^a"}}, "propertyNames": {"$ref": "#/$defs/s"}}),
+        "/propertyNames/$ref/pattern" ; "ref below propertyNames"
+    )]
+    #[test_case(
         &json!({"propertyNames": {"pattern": "^a"}}),
         "/propertyNames/pattern" ; "no ref"
     )]

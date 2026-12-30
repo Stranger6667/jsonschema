@@ -529,6 +529,30 @@ mod tests {
     // `if` reports its own unit, holding its subschema only when it passes; `then` and `else`
     // report units of their own beside it.
     #[test_case(
+        &json!({"if": {"type": "integer"}, "then": {"minimum": 2}, "else": {"type": "string"}}),
+        &json!(1),
+        &[
+            " @ FAIL",
+            "  /if @ ok",
+            "    /if @ ok",
+            "      /if/type @ ok",
+            "  /then @ FAIL",
+            "    /then @ FAIL",
+            "      /then/minimum @ FAIL err=minimum",
+        ] ; "then fails"
+    )]
+    #[test_case(
+        &json!({"if": {"type": "integer"}, "then": {"minimum": 2}, "else": {"type": "string"}}),
+        &json!(true),
+        &[
+            " @ FAIL",
+            "  /if @ ok",
+            "  /else @ FAIL",
+            "    /else @ FAIL",
+            "      /else/type @ FAIL err=type",
+        ] ; "else fails"
+    )]
+    #[test_case(
         &json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": {"title": "T"}}),
         &json!(1),
         &[" @ ok ann={\"if\":{\"title\":\"T\"}}"] ; "unknown in draft 6"

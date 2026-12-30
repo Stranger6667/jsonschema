@@ -918,6 +918,13 @@ mod tests {
     // Annotations collected at a reference node carry the target's location.
     #[test_case(
         &json!({
+            "properties": {"a": {"$ref": "https://example.com/leaf"}},
+            "$defs": {"leaf": {"$id": "https://example.com/leaf", "x-note": 1}}
+        }),
+        ("https://example.com/leaf#", Some("https://example.com/leaf#"))
+    ; "another resource from a root without $id")]
+    #[test_case(
+        &json!({
             "properties": {"a": {"$ref": "#/$defs/leaf"}},
             "$defs": {"leaf": {"x-note": 1}}
         }),
@@ -1003,6 +1010,23 @@ mod tests {
         &json!({"$ref": "/doc#/definitions/foo"}),
         json!({"json-schema:///doc": {"$id": "/doc", "definitions": {"foo": {"type": "integer"}}}});
         "basic fragment"
+    )]
+    #[test_case(
+        &json!({"$ref": "/doc#/defs/foo"}),
+        json!({"json-schema:///doc": {
+            "$id": "/doc",
+            "defs": {"foo": {"$id": "#/defs/foo", "$ref": "#/defs/bar"}, "bar": {"type": "integer"}}
+        }});
+        "identifier and fragment"
+    )]
+    #[test_case(
+        &json!({
+            "$id": "foo://schema_1.json",
+            "$ref": "#/$defs/a/b",
+            "$defs": {"a": {"b": {"$ref": "foo://schema_2.json"}}}
+        }),
+        json!({"foo://schema_2.json": {"$id": "foo://schema_2.json", "type": "integer"}});
+        "custom scheme below an unknown keyword"
     )]
     #[test_case(
         &json!({"$id": "file:///tmp/schemas/root.json", "$ref": "one.json#/$defs/obj"}),
@@ -1140,9 +1164,24 @@ mod tests {
         assert!(!validator.is_valid(&json!("string")));
     }
 
-    // The target accepts a value that is not an object
-    #[test]
-    fn cross_document_dynamic_ref_uses_target_base() {
+    #[test_case(
+        &json!({"child": {"v": "x"}}),
+        Some((
+            "\"x\" is not of type \"integer\"",
+            "/$defs/leaf/properties/v/type",
+            "https://example.com/root.json#/$defs/leaf/properties/v/type",
+        ));
+        "target relative ref rejects string"
+    )]
+    #[test_case(
+        &json!({"child": "str"}),
+        None;
+        "target permits non-object"
+    )]
+    fn cross_document_dynamic_ref_uses_target_base(
+        instance: &Value,
+        expected_error: Option<(&str, &str, &str)>,
+    ) {
         let tree = json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "https://example.com/tree.json",
@@ -1170,9 +1209,23 @@ mod tests {
             .build(&root)
             .expect("Invalid schema");
 
-        let instance = json!({"child": "str"});
-        assert!(validator.is_valid(&instance));
-        assert!(validator.validate(&instance).is_ok());
+        assert_eq!(validator.is_valid(instance), expected_error.is_none());
+        let result = validator.validate(instance);
+        match expected_error {
+            Some((message, schema_path, absolute_keyword_location)) => {
+                let error = result.expect_err("Should fail");
+                assert_eq!(error.to_string(), message);
+                assert_eq!(error.schema_path().as_str(), schema_path);
+                assert_eq!(
+                    error
+                        .absolute_keyword_location()
+                        .expect("Absolute keyword location")
+                        .as_str(),
+                    absolute_keyword_location
+                );
+            }
+            None => assert!(result.is_ok()),
+        }
     }
 
     // A registered resource's `$id` is the base for its references, however the resource is reached
