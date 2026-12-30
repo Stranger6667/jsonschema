@@ -26,6 +26,7 @@
 - Exponential time when building a validator for schemas with many `$id` documents that refer to each other.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- `CanonicalSchema#satisfiability` answering `:example_not_found` instead of `:no` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `JSONSchema.canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `JSONSchema::Canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.

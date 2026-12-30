@@ -143,7 +143,7 @@ impl MergedDocument {
                 readers.get_or_insert_with(|| Readers::of(&parsed.root, &parsed.definitions));
             let definitions = pass.resolving.into_targets();
             let rereading: DefinitionMap = readers
-                .through(&left, &cyclic)
+                .through(&left)
                 .into_iter()
                 .map(|uri| {
                     let body = definitions[&uri].clone();
@@ -388,13 +388,14 @@ impl Readers {
     }
 
     /// The bodies whose merge can change once `left` are read through: their readers, and the
-    /// readers of every reader off `cyclic`, since only those are read through in turn.
-    fn through(&self, left: &[Arc<str>], cyclic: &BTreeSet<Arc<str>>) -> AHashSet<Arc<str>> {
+    /// readers of every reader. A reader on a cycle counts: an intersection reads the types it
+    /// accepts.
+    fn through(&self, left: &[Arc<str>]) -> AHashSet<Arc<str>> {
         let mut found = AHashSet::new();
         let mut pending: Vec<&Arc<str>> = left.iter().collect();
         while let Some(uri) = pending.pop() {
             for reader in self.0.get(uri).into_iter().flatten() {
-                if found.insert(Arc::clone(reader)) && !cyclic.contains(reader) {
+                if found.insert(Arc::clone(reader)) {
                     pending.push(reader);
                 }
             }
@@ -580,7 +581,12 @@ fn merge_nested_all_of(
             )?
         }
         SchemaKind::Not(inner) => {
-            let body = merge_nested_all_of(inner, definitions, ctx, plain, empty_bodies)?;
+            let body = match merge_nested_all_of(inner, definitions, ctx, plain, empty_bodies) {
+                Some(body) => body,
+                // A body the parse could not read through, being on a cycle, may have left it.
+                None if !algebra::contains_reference(inner) => return None,
+                None => inner.clone(),
+            };
             // The merged body may have a direct negation, or accept nothing: wrapping it as is
             // would leave a `not` the parse never builds, such as `not: false`. Where negation
             // still declines, the node stays as it is.
@@ -751,10 +757,11 @@ fn merge_entries(
     merged.map(PropertyMap::from_sorted)
 }
 
-/// Whether this branch is a reference the run can resolve, or a `oneOf` over one.
+/// Whether this branch is a reference to a body of the document, or a `oneOf` over one. A body on
+/// a reference cycle counts: the intersection reads the types it accepts.
 fn names_a_body(schema: &Schema, ctx: &CanonicalizationContext) -> bool {
     if let SchemaKind::OneOf(branches) = schema.kind() {
         return branches.iter().any(|branch| names_a_body(branch, ctx));
     }
-    matches!(schema.kind(), SchemaKind::Reference(uri) if ctx.definition(uri).is_some())
+    matches!(schema.kind(), SchemaKind::Reference(uri) if ctx.targets().contains_key(uri))
 }

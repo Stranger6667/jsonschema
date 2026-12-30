@@ -37,6 +37,7 @@
 - `canonicalize()` and `CanonicalSchema.intersect()` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
+- `CanonicalSchema.satisfiability()` answering `EXAMPLE_NOT_FOUND` instead of `NO` for a `$ref` to a recursive definition beside a `type` that the definition does not accept.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - `canonicalize()` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
