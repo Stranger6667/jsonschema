@@ -212,6 +212,8 @@ pub(crate) struct CanonicalizationContext {
     declined_at: Cell<Option<usize>>,
     /// Whether a search for candidate instances is running.
     searching_candidates: Cell<bool>,
+    /// This run's settings reading no targets, built on first use.
+    written: OnceCell<Box<CanonicalizationContext>>,
 }
 
 /// Intersections one run may take before giving up and leaving the document `Raw`; a row of
@@ -291,6 +293,7 @@ impl CanonicalizationContext {
             opened: RefCell::new(Vec::new()),
             proof_outgrew: Cell::new(false),
             unreadable_targets: RefCell::new(AHashMap::new()),
+            written: OnceCell::new(),
         }
     }
 
@@ -310,6 +313,7 @@ impl CanonicalizationContext {
         self.definitions = Some(definitions);
         self.cyclic = cyclic;
         self.generation = next_generation();
+        self.written = OnceCell::new();
         self
     }
 
@@ -590,6 +594,7 @@ impl CanonicalizationContext {
     pub(crate) fn reading_integers(mut self, integers: IntegerRule) -> Self {
         self.integers = integers;
         self.generation = next_generation();
+        self.written = OnceCell::new();
         self
     }
 
@@ -616,6 +621,21 @@ impl CanonicalizationContext {
         Some(found)
     }
 
+    /// This run's settings reading no targets: what it proves, the parse of the written form
+    /// proves too.
+    pub(crate) fn reading_no_targets(&self) -> &Self {
+        if self.definitions.is_none() {
+            return self;
+        }
+        self.written.get_or_init(|| {
+            let written = self.fresh();
+            Box::new(match &self.shared_regexes {
+                Some(regexes) => written.sharing_regexes(Arc::clone(regexes)),
+                None => written,
+            })
+        })
+    }
+
     /// A run with the same settings and nothing remembered.
     pub(crate) fn fresh(&self) -> Self {
         Self::new(self.draft, self.pattern_options, self.validate_formats)
@@ -629,6 +649,7 @@ impl CanonicalizationContext {
     pub(crate) fn reading_formats(mut self, formats: FormatSettings) -> Self {
         self.formats = formats;
         self.generation = next_generation();
+        self.written = OnceCell::new();
         self
     }
 
@@ -649,6 +670,7 @@ impl CanonicalizationContext {
     #[must_use]
     pub(crate) fn asserting_formats_as_told(mut self, format_assertion: Option<bool>) -> Self {
         self.format_assertion = format_assertion;
+        self.written = OnceCell::new();
         self
     }
 

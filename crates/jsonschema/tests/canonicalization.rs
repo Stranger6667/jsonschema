@@ -11019,6 +11019,39 @@ fn a_document_and_an_operation_over_its_parts_reach_the_same_form() {
     );
     assert_eq!(union.definitions().count(), 1);
 
+    // A union the intersection distributes into is written as its re-read writes it, even where
+    // one entry names a body covering the other.
+    let definitions = json!({
+        "d0": {"type": "integer"},
+        "d1": {"anyOf": [
+            {"$ref": "#/$defs/d4"},
+            {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]}
+        ]},
+        "d2": {"type": "number"},
+        "d3": {"type": "number"},
+        "d4": {
+            "type": "object",
+            "properties": {"x": {"$ref": "#/$defs/d3"}, "y": {"$ref": "#/$defs/d0"}},
+            "required": ["x", "y"]
+        }
+    });
+    let distributed = canonicalize(&json!({"$defs": definitions, "$ref": "#/$defs/d1"}))
+        .expect("canonicalizes")
+        .intersect(
+            &canonicalize(&json!({
+                "$defs": definitions,
+                "type": "object",
+                "properties": {"x": {"$ref": "#/$defs/d2"}},
+                "required": ["x"]
+            }))
+            .expect("canonicalizes"),
+        )
+        .expect("intersects");
+    assert_eq!(
+        canonicalize(&distributed.to_json_schema()).expect("re-canonicalizes"),
+        distributed
+    );
+
     // An `allOf` whose bodies contradict is empty, rather than an opaque `allOf`.
     let contradiction = canonicalize(&json!({
         "$defs": {"left": {"type": "integer"}, "right": {"type": "string"}},

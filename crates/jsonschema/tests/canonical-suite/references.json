@@ -3232,5 +3232,66 @@
       {"data": {"x": {}}, "valid": false},
       {"data": 1, "valid": false}
     ]
+  },
+  {
+    "description": "a union of objects an intersection distributes into is widened as its re-read widens it where one entry names a body covering the other",
+    "schema": {"$defs": {"d0": {"type": "integer"}, "d1": {"anyOf": [{"$ref": "#/$defs/d4"}, {"properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"], "type": "object"}]}, "d2": {"type": "number"}, "d3": {"type": "number"}, "d4": {"properties": {"x": {"$ref": "#/$defs/d3"}, "y": {"$ref": "#/$defs/d0"}}, "required": ["x", "y"], "type": "object"}}, "allOf": [{"$ref": "#/$defs/d1"}, {"properties": {"x": {"$ref": "#/$defs/d2"}}, "required": ["x"], "type": "object"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"d0": {"type": "integer"}, "d2": {"type": "number"}}, "anyOf": [{"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]}, {"type": "object", "properties": {"x": {"anyOf": [{"$ref": "#/$defs/d0"}, {"$ref": "#/$defs/d2"}]}, "y": {"$ref": "#/$defs/d0"}}, "required": ["x", "y"]}]},
+    "tests": [
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1.5, "y": 1}, "valid": true},
+      {"data": {"x": 1.5}, "valid": false},
+      {"data": {"x": 1.5, "y": 1.5}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a branch whose entry names a body reading as the sibling's target dissolves into the sibling",
+    "schema": {"$defs": {"d0": {"type": "integer"}, "d1": {"anyOf": [{"$ref": "#/$defs/d4"}, {"properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"], "type": "object"}]}, "d2": {"allOf": [{"$ref": "#/$defs/d0"}, {"type": "integer"}]}, "d3": {"allOf": [{"$ref": "#/$defs/d0"}, {"type": "integer"}]}, "d4": {"properties": {"x": {"$ref": "#/$defs/d3"}, "y": {"$ref": "#/$defs/d0"}}, "required": ["x", "y"], "type": "object"}}, "allOf": [{"$ref": "#/$defs/d1"}, {"properties": {"x": {"$ref": "#/$defs/d2"}}, "required": ["x"], "type": "object"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"d0": {"type": "integer"}}, "type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]},
+    "tests": [
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1, "y": 2}, "valid": true},
+      {"data": {"x": 1.5}, "valid": false},
+      {"data": {}, "valid": false},
+      {"data": "x", "valid": false}
+    ]
+  },
+  {
+    "description": "an entry naming a body that accepts everything is widened as its re-read widens it",
+    "schema": {"$defs": {"t": {}, "r": {"required": [""]}, "a": {"anyOf": [{"$ref": "#/$defs/r"}, {"properties": {"0": {"$ref": "#/$defs/r"}}}]}}, "allOf": [{"$ref": "#/$defs/a"}, {"properties": {"0": {"$ref": "#/$defs/t"}}, "type": "object"}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"r": {"anyOf": [{"type": ["null", "boolean", "number", "string", "array"]}, {"type": "object", "required": [""]}]}, "t": true}, "anyOf": [{"type": "object", "properties": {"0": {"$ref": "#/$defs/r"}}}, {"type": "object", "properties": {"0": {"anyOf": [{"$ref": "#/$defs/r"}, {"$ref": "#/$defs/t"}]}}, "required": [""]}]},
+    "tests": [
+      {"data": {"": 1}, "valid": true},
+      {"data": {}, "valid": true},
+      {"data": {"0": {}}, "valid": false},
+      {"data": {"0": {"": 1}}, "valid": true},
+      {"data": {"0": 5}, "valid": true},
+      {"data": 5, "valid": false}
+    ]
+  },
+  {
+    "description": "an entry written inline beside a sibling's pointer to a narrower body is widened as its re-read widens it",
+    "schema": {"$defs": {"d0": {"type": "integer"}, "d4": {"type": "object", "properties": {"x": {"type": "number"}}, "required": ["x", "y"]}, "d1": {"anyOf": [{"$ref": "#/$defs/d4"}, {"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}}, "required": ["x"]}]}}, "allOf": [{"$ref": "#/$defs/d1"}, {"type": "object", "properties": {"z": {"type": "integer"}}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"d0": {"type": "integer"}}, "anyOf": [{"type": "object", "properties": {"x": {"$ref": "#/$defs/d0"}, "z": {"type": "integer"}}, "required": ["x"]}, {"type": "object", "properties": {"x": {"anyOf": [{"type": "number"}, {"$ref": "#/$defs/d0"}]}, "z": {"type": "integer"}}, "required": ["x", "y"]}]},
+    "tests": [
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1.5, "y": 0}, "valid": true},
+      {"data": {"x": 1.5}, "valid": false},
+      {"data": {"x": 1, "z": 1.5}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
+  },
+  {
+    "description": "a pointer to a wider body beside a sibling's entry written inline is widened as its re-read widens it",
+    "schema": {"$defs": {"d3": {"type": "number"}, "d4": {"type": "object", "properties": {"x": {"$ref": "#/$defs/d3"}}, "required": ["x", "y"]}, "d1": {"anyOf": [{"$ref": "#/$defs/d4"}, {"type": "object", "properties": {"x": {"type": "integer"}}, "required": ["x"]}]}}, "allOf": [{"$ref": "#/$defs/d1"}, {"type": "object", "properties": {"z": {"type": "integer"}}}]},
+    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "$defs": {"d3": {"type": "number"}}, "anyOf": [{"type": "object", "properties": {"x": {"type": "integer"}, "z": {"type": "integer"}}, "required": ["x"]}, {"type": "object", "properties": {"x": {"anyOf": [{"type": "integer"}, {"$ref": "#/$defs/d3"}]}, "z": {"type": "integer"}}, "required": ["x", "y"]}]},
+    "tests": [
+      {"data": {"x": 1}, "valid": true},
+      {"data": {"x": 1.5, "y": 0}, "valid": true},
+      {"data": {"x": 1.5}, "valid": false},
+      {"data": {"x": 1, "z": 1.5}, "valid": false},
+      {"data": 1, "valid": false}
+    ]
   }
 ]

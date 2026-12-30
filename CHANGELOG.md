@@ -40,6 +40,7 @@
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
+- `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - `canonicalize` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `PreparedDocument::always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.

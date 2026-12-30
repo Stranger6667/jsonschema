@@ -3171,6 +3171,9 @@ fn widen_entry_covered_by_sibling(
     leaves: &mut [ObjectLeaf],
     ctx: &CanonicalizationContext,
 ) -> bool {
+    // Decided on the written form alone: a verdict read through `$ref` targets would differ from
+    // the one the parse of the written form reaches, and the form would change when read again.
+    let written = ctx.reading_no_targets();
     let mut any_widened = false;
     for index in 0..leaves.len() {
         if leaves[index].additional.is_some() {
@@ -3217,12 +3220,10 @@ fn widen_entry_covered_by_sibling(
                 if sibling_entry == Some(entry) {
                     continue;
                 }
-                // An entry accepting every value the sibling's does gains nothing from the union,
-                // though a pointer beside a copy of part of its target writes the union as a wider
-                // `anyOf` that each later pass would compare again.
+                // An entry accepting every value the sibling's does gains nothing from the union.
                 let entry_covers_sibling = sibling_entry.is_some_and(|other| {
-                    holds_exactly(ctx, || {
-                        containment::covers(entry, other, ctx) == Verdict::Accepts
+                    holds_exactly(written, || {
+                        containment::covers(entry, other, written) == Verdict::Accepts
                     })
                 });
                 if entry_covers_sibling {
@@ -3243,13 +3244,13 @@ fn widen_entry_covered_by_sibling(
                 if let Err(position) = gained.required.binary_search(&key) {
                     gained.required = with_key(&gained.required, position, &key);
                 }
-                let gained = object_leaf(gained, ctx);
-                let covered = holds_exactly(ctx, || {
+                let gained = object_leaf(gained, written);
+                let covered = holds_exactly(written, || {
                     matches!(gained.kind(), SchemaKind::False)
                         || intersect(
                             gained.clone(),
-                            object_leaf(leaves[sibling].clone(), ctx),
-                            ctx,
+                            object_leaf(leaves[sibling].clone(), written),
+                            written,
                         ) == gained
                 });
                 if !covered {
