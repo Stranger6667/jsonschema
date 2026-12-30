@@ -27,11 +27,17 @@ impl<T: std::fmt::Debug> std::fmt::Debug for List<T> {
 
 impl<T: PartialEq> PartialEq for List<T> {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.head, &other.head) {
-            (Some(left), Some(right)) if Arc::ptr_eq(left, right) => return true,
-            _ => {}
+        let (mut left, mut right) = (self.head.as_ref(), other.head.as_ref());
+        while let (Some(one), Some(another)) = (left, right) {
+            if Arc::ptr_eq(one, another) {
+                return true;
+            }
+            if one.hash != another.hash || one.value != another.value {
+                return false;
+            }
+            (left, right) = (one.next.as_ref(), another.next.as_ref());
         }
-        self.iter().eq(other.iter())
+        left.is_none() && right.is_none()
     }
 }
 
@@ -65,6 +71,15 @@ impl<T> List<T> {
     pub fn is_empty(&self) -> bool {
         self.head.is_none()
     }
+    /// Whether the list is empty or holds only `value`.
+    pub(crate) fn holds_only(&self, value: &T) -> bool
+    where
+        T: PartialEq,
+    {
+        self.head
+            .as_ref()
+            .is_none_or(|node| node.next.is_none() && *node.value == *value)
+    }
     /// Returns an iterator over references to the list elements.
     #[must_use]
     pub fn iter(&self) -> Iter<'_, T> {
@@ -76,32 +91,14 @@ impl<T> List<T> {
     pub(crate) fn iter_shared(&self) -> impl Iterator<Item = &Arc<T>> {
         std::iter::successors(self.head.as_ref(), |node| node.next.as_ref()).map(|node| &node.value)
     }
-    /// The elements in front of `tail`, when this list continues with the elements of `tail`.
-    pub(crate) fn prefix_before(&self, tail: &List<T>) -> Option<std::iter::Take<Iter<'_, T>>>
-    where
-        T: PartialEq,
-    {
-        // Lists sharing their nodes with `tail` meet at its first node.
-        let mut length = 0;
-        let mut current = self.head.as_ref();
-        loop {
-            match (current, tail.head.as_ref()) {
-                (Some(node), Some(end)) if Arc::ptr_eq(node, end) => {
-                    return Some(self.iter().take(length))
-                }
-                (None, None) => return Some(self.iter().take(length)),
-                (None, Some(_)) => break,
-                (Some(node), _) => {
-                    length += 1;
-                    current = node.next.as_ref();
-                }
-            }
-        }
-        let length = length.checked_sub(tail.iter().count())?;
-        self.iter()
-            .skip(length)
-            .eq(tail.iter())
-            .then(|| self.iter().take(length))
+    /// The first element and the list of those after it.
+    pub(crate) fn split_first(&self) -> Option<(&Arc<T>, List<T>)> {
+        self.head.as_ref().map(|node| {
+            let rest = List {
+                head: node.next.clone(),
+            };
+            (&node.value, rest)
+        })
     }
 }
 

@@ -191,14 +191,14 @@
     ],
     "expected": {
       "$defs": {
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Ftypical-dynamic-resolution%2Flist%23items%7Cdyn%3Ditems%40https%3A%2F%2Ftest.json-schema.org%2Ftypical-dynamic-resolution%2Froot": {
-          "type": "string"
-        },
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Ftypical-dynamic-resolution%2Flist%7Cdyn%3Ditems%40https%3A%2F%2Ftest.json-schema.org%2Ftypical-dynamic-resolution%2Froot": {
           "items": {
-            "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Ftypical-dynamic-resolution%252Flist%2523items%257Cdyn%253Ditems%2540https%253A%252F%252Ftest.json-schema.org%252Ftypical-dynamic-resolution%252Froot"
+            "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Ftypical-dynamic-resolution%252Froot%2523items"
           },
           "type": "array"
+        },
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Ftypical-dynamic-resolution%2Froot%23items": {
+          "type": "string"
         }
       },
       "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Ftypical-dynamic-resolution%252Flist%257Cdyn%253Ditems%2540https%253A%252F%252Ftest.json-schema.org%252Ftypical-dynamic-resolution%252Froot",
@@ -305,10 +305,10 @@
     ],
     "expected": {
       "$defs": {
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FgenericList%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FnumberList": {
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FnumberList%23itemType": {
           "type": "number"
         },
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FgenericList%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FstringList": {
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-with-multiple-paths%2FstringList%23itemType": {
           "type": "string"
         }
       },
@@ -359,7 +359,7 @@
                 },
                 {
                   "items": {
-                    "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FgenericList%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FstringList"
+                    "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FstringList%2523itemType"
                   },
                   "type": "array"
                 }
@@ -386,7 +386,7 @@
                 },
                 {
                   "items": {
-                    "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FgenericList%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FnumberList"
+                    "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-with-multiple-paths%252FnumberList%2523itemType"
                   },
                   "type": "array"
                 }
@@ -490,12 +490,6 @@
     ],
     "expected": {
       "$defs": {
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FgenericList%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FnumberList": {
-          "type": "number"
-        },
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FgenericList%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FstringList": {
-          "type": "string"
-        },
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FgenericList%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FnumberList": {
           "anyOf": [
             {
@@ -522,7 +516,7 @@
                     },
                     {
                       "items": {
-                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FgenericList%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FnumberList"
+                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FnumberList%2523itemType"
                       },
                       "type": "array"
                     }
@@ -559,7 +553,7 @@
                     },
                     {
                       "items": {
-                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FgenericList%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FstringList"
+                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FstringList%2523itemType"
                       },
                       "type": "array"
                     }
@@ -573,8 +567,14 @@
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FnumberList": {
           "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FgenericList%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FnumberList"
         },
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FnumberList%23itemType": {
+          "type": "number"
+        },
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FstringList": {
           "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FgenericList%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-multiple-paths-anyof%252FstringList"
+        },
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-multiple-paths-anyof%2FstringList%23itemType": {
+          "type": "string"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -641,17 +641,17 @@
     ],
     "expected": {
       "$defs": {
-        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller%23a%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot%7Cdyn%3Db%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller": {
-          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fleaf%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot%257Cdyn%253Db%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller"
-        },
-        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot": {
-          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller%2523a%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot%257Cdyn%253Db%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller"
-        },
-        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fleaf%23b%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot%7Cdyn%3Db%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller%23b%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot": {
           "type": "string"
         },
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot": {
+          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot%2523a%257Cdyn%253Db%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller"
+        },
         "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Fleaf%7Cdyn%3Da%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot%7Cdyn%3Db%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller": {
-          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fleaf%2523b%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot%257Cdyn%253Db%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller"
+          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller%2523b%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot"
+        },
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Fcaller-scope%2Froot%23a%7Cdyn%3Db%40https%3A%2F%2Fexample.com%2Fcaller-scope%2Fcaller": {
+          "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fleaf%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot%257Cdyn%253Db%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller"
         }
       },
       "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Fcaller-scope%252Fcaller%257Cdyn%253Da%2540https%253A%252F%252Fexample.com%252Fcaller-scope%252Froot",
@@ -1009,12 +1009,6 @@
     ],
     "expected": {
       "$defs": {
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2Fgeneric%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FnumberList": {
-          "type": "number"
-        },
-        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2Fgeneric%23itemType%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FstringList": {
-          "type": "string"
-        },
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2Fgeneric%7Cdyn%3DitemType%40https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FnumberList": {
           "anyOf": [
             {
@@ -1041,7 +1035,7 @@
                     },
                     {
                       "items": {
-                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252Fgeneric%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FnumberList"
+                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FnumberList%2523itemType"
                       },
                       "type": "array"
                     }
@@ -1078,7 +1072,7 @@
                     },
                     {
                       "items": {
-                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252Fgeneric%2523itemType%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FstringList"
+                        "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FstringList%2523itemType"
                       },
                       "type": "array"
                     }
@@ -1098,8 +1092,14 @@
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FnumberList": {
           "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252Fmiddle%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FnumberList"
         },
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FnumberList%23itemType": {
+          "type": "number"
+        },
         "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FstringList": {
           "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252Fmiddle%257Cdyn%253DitemType%2540https%253A%252F%252Ftest.json-schema.org%252Fdynamic-ref-through-intermediary%252FstringList"
+        },
+        "urn:jsonschema:canonical:https%3A%2F%2Ftest.json-schema.org%2Fdynamic-ref-through-intermediary%2FstringList%23itemType": {
+          "type": "string"
         }
       },
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1823,7 +1823,7 @@
     ]
   },
   {
-    "description": "$ref and $dynamicRef naming one $dynamicAnchor but reaching different schemas stay raw",
+    "description": "$ref and $dynamicRef naming one $dynamicAnchor but reaching different schemas keep a definition each",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "$id": "https://example.com/root",
@@ -1848,45 +1848,58 @@
       }
     },
     "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "$id": "https://example.com/root",
-      "properties": {
-        "static": {
-          "$ref": "inner#item"
+      "$defs": {
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Finner%23item": {
+          "type": "string"
         },
-        "dynamic": {
-          "$dynamicRef": "inner#item"
+        "urn:jsonschema:canonical:https%3A%2F%2Fexample.com%2Froot%23item": {
+          "type": "null"
         }
       },
-      "$defs": {
-        "outer": {
-          "$dynamicAnchor": "item",
-          "type": "null"
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "anyOf": [
+        {
+          "type": [
+            "null",
+            "boolean",
+            "number",
+            "string",
+            "array"
+          ]
         },
-        "inner": {
-          "$id": "inner",
-          "$dynamicAnchor": "item",
-          "type": "string"
+        {
+          "properties": {
+            "dynamic": {
+              "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Froot%2523item"
+            },
+            "static": {
+              "$ref": "#/$defs/urn:jsonschema:canonical:https%253A%252F%252Fexample.com%252Finner%2523item"
+            }
+          },
+          "type": "object"
         }
-      }
+      ]
     },
-    "kind": "raw",
+    "kind": "any_of",
     "tests": [
       {
         "data": {
           "static": "a",
           "dynamic": null
-        }
+        },
+        "valid": true
       },
       {
         "data": {
           "static": null
-        }
+        },
+        "valid": false
       },
       {
         "data": {
           "dynamic": "a"
-        }
+        },
+        "valid": false
       }
     ]
   }

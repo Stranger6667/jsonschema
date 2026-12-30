@@ -670,6 +670,27 @@ impl<'a> Registry<'a> {
         }
     }
 
+    /// The URIs of the resources in this registry, without those only in one below it.
+    pub(crate) fn local_uris(&self) -> impl Iterator<Item = &Arc<Uri<String>>> {
+        self.index.resources.keys()
+    }
+
+    /// Whether `contents`, the root of a resource in `draft`, has `$recursiveAnchor: true`. An Open
+    /// API document is not a schema, so it has none.
+    pub(crate) fn has_recursive_anchor(&self, draft: Draft, contents: &Value) -> bool {
+        // A custom meta-schema may build on Draft 2019-09, the only one with the keyword
+        matches!(draft, Draft::Draft201909 | Draft::Unknown)
+            && contents.get("$recursiveAnchor").and_then(Value::as_bool) == Some(true)
+            && !self.is_openapi_document(contents)
+    }
+
+    /// Whether the root of the resource at `uri` has `$recursiveAnchor: true`.
+    pub(crate) fn declares_recursive_anchor(&self, uri: &Uri<String>) -> bool {
+        self.resource_by_uri(uri).is_some_and(|resource| {
+            self.has_recursive_anchor(resource.draft(), resource.contents())
+        })
+    }
+
     /// Whether a resource has a `$dynamicAnchor` or `$recursiveAnchor: true`, so that where a
     /// reference leads can depend on the dynamic scope.
     #[doc(hidden)]

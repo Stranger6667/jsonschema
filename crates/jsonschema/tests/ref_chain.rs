@@ -927,6 +927,67 @@ fn chain_compiled_again_beside_an_unresolvable_map_entry_stays_polynomial() {
     assert!(entry.is_valid(&json!({"next": {}})));
 }
 
+// Both documents of each level refer to both of the next one, so a path to a document can go through
+// either of every level above it. The last level reads the anchors that `document` declares.
+fn documents_used_twice(document: &Value, innermost: &Value) -> Value {
+    let uri = |side: &str, level: usize| format!("https://example.com/{side}{level}");
+    let mut documents = Map::new();
+    for level in 0..TREE_DEPTH {
+        for side in ["left", "right"] {
+            let mut schema = document.clone();
+            schema["$id"] = json!(uri(side, level));
+            schema["counted"] = json!(true);
+            schema["allOf"] = if level + 1 == TREE_DEPTH {
+                json!([{"properties": {"child": innermost}}])
+            } else {
+                json!([{"$ref": uri("left", level + 1)}, {"$ref": uri("right", level + 1)}])
+            };
+            documents.insert(format!("{side}{level}"), schema);
+        }
+    }
+    json!({"$defs": documents, "$ref": uri("left", 0)})
+}
+
+#[test_case(&json!({"type": "object"}), &json!({"type": "object"}); "no anchors")]
+#[test_case(
+    &json!({"type": "object", "$dynamicAnchor": "node"}),
+    &json!({"type": "object"});
+    "dynamic anchor that no reference reads"
+)]
+#[test_case(
+    &json!({"type": "object", "$dynamicAnchor": "node"}),
+    &json!({"$dynamicRef": "#node"});
+    "dynamic reference"
+)]
+#[test_case(
+    &json!({
+        "$schema": "https://json-schema.org/draft/2019-09/schema",
+        "type": "object",
+        "$recursiveAnchor": true
+    }),
+    &json!({"$recursiveRef": "#"});
+    "recursive reference"
+)]
+fn documents_used_twice_compile_once(document: &Value, innermost: &Value) {
+    let compiled = Arc::new(AtomicUsize::new(0));
+    let validator = jsonschema::options()
+        .with_keyword("counted", move |_, _, _| {
+            let count = compiled.fetch_add(1, Ordering::Relaxed) + 1;
+            assert!(
+                count <= 2 * TREE_DEPTH,
+                "more documents compiled than there are"
+            );
+            Ok(Box::new(CountedWalks {
+                walks: Arc::default(),
+                budget: WALK_BUDGET,
+            }))
+        })
+        .build(&documents_used_twice(document, innermost))
+        .expect("the documents compile");
+    assert!(validator.is_valid(&json!({"child": {}})));
+    assert!(!validator.is_valid(&json!({"child": 1})));
+}
+
 // Definitions `D0` to `D{TREE_DEPTH - 1}` each count a walk, then apply the next one to the `child`
 // member from each of three `keyword` branches told apart by `kind`; the last accepts objects with
 // `p`. `child` comes before `kind`, so a branch walks it before `kind` rejects the object.

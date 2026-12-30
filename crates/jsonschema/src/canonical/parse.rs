@@ -3,7 +3,7 @@ use std::{borrow::Cow, cell::OnceCell, collections::BTreeSet, ops::Deref, sync::
 
 use ahash::{AHashMap, AHashSet};
 
-use referencing::{Draft, Resolver, Vocabulary};
+use referencing::{Draft, DynamicScopes, Resolver, Vocabulary};
 use serde_json::{json, Map, Number, Value};
 
 use crate::{
@@ -903,6 +903,7 @@ struct ParseState<'a, 'b> {
     /// Empty on every parse outside the rounds that resolve definitions.
     assumptions: &'b Assumptions,
     dynamic_scope: DynamicScope,
+    dynamic_scopes: DynamicScopes<'a>,
     /// The dynamic scopes definitions were read under, other than the one of the root, numbered
     /// from 1. Filled only when recording.
     environments: AHashMap<Environment, usize>,
@@ -1100,6 +1101,7 @@ impl<'a, 'b> ParseState<'a, 'b> {
             sources,
             assumptions,
             dynamic_scope: DynamicScope::Tracked,
+            dynamic_scopes: DynamicScopes::new(),
             environments: AHashMap::default(),
             definition_scopes: AHashMap::default(),
             definition_targets: Vec::new(),
@@ -1156,6 +1158,27 @@ impl<'a, 'b> ParseState<'a, 'b> {
     /// Whether `key` is being resolved as `true` for this parse.
     fn assumes_accepts_all(&self, key: &str) -> bool {
         self.assumptions.accepts_all.contains(key)
+    }
+
+    /// What a target `resolver` is at observes of its dynamic scope.
+    fn environment_of(&self, resolver: &Resolver<'a>) -> DynamicEnv {
+        let resources = self
+            .dynamic_scopes
+            .resources(self.dynamic_scopes.bindings(resolver));
+        if resources.is_empty() {
+            return empty_environment();
+        }
+        let mut environment: Vec<(Arc<str>, Arc<str>)> = resources
+            .into_iter()
+            .map(|(name, resource)| {
+                (
+                    Arc::from(name.unwrap_or(RECURSIVE_ANCHOR_NAME)),
+                    Arc::from(resource.as_str()),
+                )
+            })
+            .collect();
+        environment.sort_unstable();
+        Arc::from(environment)
     }
 
     /// The number of the dynamic scope a definition in the resource of `resolver` is read under.
@@ -1709,11 +1732,9 @@ pub(crate) struct Kept<'k> {
     pub(crate) definition_scopes: &'k AHashMap<Arc<str>, usize>,
 }
 
-/// The dynamic-scope facts a target's parse can observe, derived from its resolver: for each
-/// dynamic-anchor name, the outermost scope resource overriding its lexical resolution, and the
-/// outermost scope resource with `$recursiveAnchor: true`. The target may reach resources of any
-/// draft, so both kinds count whatever draft refers to it. Equal digests resolve every dynamic
-/// reference in the target identically, so the digest disambiguates definition keys.
+/// The dynamic-scope facts a target's parse can observe: each dynamic anchor its references look
+/// up, and the resource of the scope it leads to in place of the target's own. Under equal ones every
+/// dynamic reference in the target resolves identically, so they disambiguate definition keys.
 /// Sorted by name; the value set per name is finite, so recursion revisits a key and
 /// [`ParseState::in_progress`] closes the cycle.
 type DynamicEnv = Arc<[(Arc<str>, Arc<str>)]>;
@@ -1735,33 +1756,6 @@ const RECURSIVE_ANCHOR_NAME: &str = "$recursiveAnchor";
 fn empty_environment() -> DynamicEnv {
     static EMPTY: std::sync::OnceLock<DynamicEnv> = std::sync::OnceLock::new();
     Arc::clone(EMPTY.get_or_init(|| Arc::from([])))
-}
-
-fn dynamic_scope_digest(resolver: &Resolver<'_>) -> Result<DynamicEnv, CanonicalizationError> {
-    let mut bindings: Vec<(Arc<str>, Arc<str>)> = Vec::new();
-    let mut bind = |name: &str, resource: &Arc<str>| match bindings
-        .iter_mut()
-        .find(|(bound, _)| &**bound == name)
-    {
-        Some(binding) => binding.1 = Arc::clone(resource),
-        None => bindings.push((Arc::from(name), Arc::clone(resource))),
-    };
-    // Innermost to outermost, overwriting on every match, exactly like the resolver's walks:
-    // a dynamic anchor counts where the registry holds one, a recursive anchor wherever the
-    // root of a scope resource says `true`.
-    for uri in &resolver.dynamic_scope() {
-        let resource: Arc<str> = Arc::from(uri.as_str());
-        resolver.for_each_dynamic_anchor(uri, |name| bind(name, &resource));
-        let (contents, _, draft) = resolver.lookup(uri.as_str())?.into_inner();
-        if resolver.has_recursive_anchor(draft, contents) {
-            bind(RECURSIVE_ANCHOR_NAME, &resource);
-        }
-    }
-    if bindings.is_empty() {
-        return Ok(empty_environment());
-    }
-    bindings.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(Arc::from(bindings))
 }
 
 /// Whether this schema object has a reference whose resolver consults the dynamic scope.
@@ -5880,10 +5874,18 @@ fn resolve_dynamic_reference<'a>(
     scope: &Scope<'a>,
     state: &mut ParseState<'a, '_>,
 ) -> Result<ResolvedReference<'a>, CanonicalizationError> {
-    let base_uri = scope.base_uri();
-    let location = scope.resolve_uri(&base_uri.borrow(), reference)?;
     let resolved = scope.lookup_dynamic_ref(reference)?;
-    reference_to_definition(reference, location.as_str(), resolved, scope, state)
+    let fragment = reference
+        .rsplit_once('#')
+        .map_or("", |(_, fragment)| fragment);
+    if fragment.is_empty() || fragment.starts_with('/') {
+        let location = scope.resolve_uri(&scope.base_uri().borrow(), reference)?;
+        return reference_to_definition(reference, location.as_str(), resolved, scope, state);
+    }
+    // An anchor names a definition by the resource it is found in: one reference leads to an anchor
+    // of the same name in every resource the dynamic scope offers
+    let location = format!("{}#{fragment}", resolved.resolver().base_uri());
+    reference_to_definition(reference, &location, resolved, scope, state)
 }
 
 /// What a reference keyword comes to before the definition it names is parsed.
@@ -5900,8 +5902,7 @@ enum ResolvedReference<'a> {
 
 /// Turn a resolved target into a symbolic reference plus the definition it names.
 ///
-/// A dynamic reference's `location` is its lexical bookend, not where the scope walk landed, so
-/// `reached_dynamically` is what separates the paths.
+/// `location` is the URI of the target, without the dynamic scope it is entered in.
 fn reference_to_definition<'a>(
     reference: &str,
     location: &str,
@@ -5922,7 +5923,7 @@ fn reference_to_definition<'a>(
     }
     let target_resolver = &target_scope.resolver;
     let env = if state.dynamic_scope.is_tracked() {
-        dynamic_scope_digest(target_resolver)?
+        state.environment_of(target_resolver)
     } else {
         empty_environment()
     };
