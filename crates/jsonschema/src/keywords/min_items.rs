@@ -81,3 +81,14 @@ pub(crate) fn compile<'a, F: Json>(
     let location = ctx.keyword_location(BuiltinKeyword::MinItems);
     Some(MinItemsValidator::compile(ctx, schema, location))
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::tests_util;
+    use serde_json::json;
+
+    #[test]
+    fn location() {
+        tests_util::assert_schema_location(&json!({"minItems": 1}), &json!([]), "/minItems");
+    }
+}

@@ -343,6 +343,12 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
+    #[test_case(&json!({"allOf": [{"type": "string"}]}), &json!(1), "/allOf/0/type")]
+    #[test_case(&json!({"allOf": [{"type": "integer"}, {"maximum": 5}]}), &json!(6), "/allOf/1/maximum")]
+    fn location(schema: &Value, instance: &Value, expected: &str) {
+        tests_util::assert_schema_location(schema, instance, expected);
+    }
+
     // Seventeen merged names: past the threshold, `is_valid` finds them in buckets.
     fn many_names() -> Value {
         let properties: serde_json::Map<String, Value> = (0..16)
@@ -359,6 +365,26 @@ mod tests {
     #[test_case(&json!({"q": "x"}), false; "missing required name past the threshold")]
     fn merged_branches_past_the_threshold(instance: &Value, valid: bool) {
         tests_util::assert_validity(&many_names(), instance, valid);
+    }
+
+    // The branch holding `$recursiveRef` applies beside the two checking object members.
+    #[test_case(&json!({"children": [{"id": 1, "value": 2}]}), true; "every branch accepts")]
+    #[test_case(&json!({"children": [{"id": 1, "value": "x"}]}), false; "recursive branch rejects")]
+    #[test_case(&json!({"children": [{"id": "x", "value": 2}]}), false; "member branch rejects")]
+    #[test_case(&json!({"children": [{"value": 2}]}), false; "required name missing")]
+    fn recursive_reference_beside_member_branches(instance: &Value, valid: bool) {
+        let schema = json!({
+            "$schema": "https://json-schema.org/draft/2019-09/schema",
+            "properties": {
+                "value": {"type": "integer"},
+                "children": {"items": {"allOf": [
+                    {"$recursiveRef": "#"},
+                    {"properties": {"id": {"type": "integer"}}},
+                    {"required": ["id"]}
+                ]}}
+            }
+        });
+        tests_util::assert_validity(&schema, instance, valid);
     }
 
     #[test]

@@ -549,6 +549,38 @@ mod tests {
     use serde_json::{json, Value};
     use test_case::test_case;
 
+    #[test_case(&json!({"contentEncoding": "base64"}), &json!("asd"), "/contentEncoding")]
+    #[test_case(&json!({"contentMediaType": "application/json"}), &json!("asd"), "/contentMediaType")]
+    #[test_case(&json!({"contentMediaType": "application/json", "contentEncoding": "base64"}), &json!("ezp9Cg=="), "/contentMediaType")]
+    #[test_case(&json!({"contentMediaType": "application/json", "contentEncoding": "base64"}), &json!("{}"), "/contentEncoding")]
+    #[test_case(&json!({"contentMediaType": "text/x-unknown", "contentEncoding": "base64"}), &json!("not base64!"), "/contentEncoding")]
+    fn location(schema: &Value, instance: &Value, expected: &str) {
+        let validator = crate::options()
+            .with_draft(Draft::Draft7)
+            .build(schema)
+            .expect("Invalid schema");
+        let locations: Vec<String> = validator
+            .iter_errors(instance)
+            .map(|error| error.schema_path().as_str().to_owned())
+            .collect();
+        assert_eq!(locations, [expected]);
+    }
+
+    // One result for both keywords, at the one that fails
+    #[test_case(&json!("e30="), "contentMediaType", None; "valid")]
+    #[test_case(&json!("!!!"), "contentEncoding", Some("\"!!!\" is not compliant with \"base64\" content encoding"); "not base64")]
+    #[test_case(&json!("//4="), "contentEncoding", Some("invalid utf-8 sequence of 1 bytes from index 0"); "not UTF-8")]
+    #[test_case(&json!("ezp9Cg=="), "contentMediaType", Some("\"ezp9Cg==\" is not compliant with \"application/json\" media type"); "not JSON")]
+    #[test_case(&json!(1), "contentMediaType", None; "not a string")]
+    fn encoding_beside_media_type_outputs(instance: &Value, keyword: &str, error: Option<&str>) {
+        crate::tests_util::assert_keyword_outputs(
+            Draft::Draft7,
+            &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}),
+            instance,
+            &[(keyword, error)],
+        );
+    }
+
     #[test]
     fn invalid_utf8_after_base64_decode_has_content_encoding_location() {
         let schema = json!({
@@ -582,6 +614,10 @@ mod tests {
         );
     }
 
+    #[test_case(crate::options(), &json!({"contentEncoding": "rot13"}), &json!("x"); "unknown encoding")]
+    #[test_case(crate::options(), &json!({"contentEncoding": "rot13", "contentMediaType": "application/json"}), &json!("{"); "unknown encoding with media type")]
+    #[test_case(crate::options(), &json!({"contentMediaType": "text/x-unknown"}), &json!("{"); "unknown media type")]
+    #[test_case(crate::options().without_content_media_type_support("application/json"), &json!({"contentMediaType": "application/json"}), &json!("{"); "media type support removed")]
     #[test_case(crate::options().without_content_media_type_support("application/json"), &json!({"contentMediaType": "application/json", "contentEncoding": "base64"}), &json!("ew=="); "media type support removed with encoding")]
     #[test_case(crate::options().without_content_encoding_support("base64"), &json!({"contentEncoding": "base64"}), &json!("not base64!"); "encoding support removed")]
     #[test_case(crate::options().without_content_encoding_support("base64"), &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}), &json!("not base64!"); "encoding support removed with media type")]
@@ -594,6 +630,11 @@ mod tests {
     }
 
     // Draft 4 and 6 do not define the content keywords
+    #[test_case(Draft::Draft4, &json!({"contentEncoding": "base64"}), &json!("not base64!"))]
+    #[test_case(Draft::Draft4, &json!({"contentMediaType": "application/json"}), &json!("{"))]
+    #[test_case(Draft::Draft6, &json!({"contentEncoding": "base64"}), &json!("not base64!"))]
+    #[test_case(Draft::Draft6, &json!({"contentMediaType": "application/json"}), &json!("{"))]
+    #[test_case(Draft::Draft6, &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}), &json!("ezp9Cg=="))]
     #[test_case(Draft::Draft6, &json!({"contentEncoding": 5, "contentMediaType": 6}), &json!("{"))]
     fn undefined(draft: Draft, schema: &Value, instance: &Value) {
         let validator = crate::options()
@@ -603,9 +644,21 @@ mod tests {
         crate::tests_util::is_valid_with(&validator, instance);
     }
 
+    #[test_case(&json!({"contentEncoding": "base64"}), &json!("not base64!"))]
+    #[test_case(&json!({"contentMediaType": "application/json"}), &json!("{"))]
+    fn asserted_in_draft7(schema: &Value, instance: &Value) {
+        let validator = crate::options()
+            .with_draft(Draft::Draft7)
+            .build(schema)
+            .expect("Invalid schema");
+        crate::tests_util::is_not_valid_with(&validator, instance);
+    }
+
+    #[test_case(&json!({"contentMediaType": 5}), "/contentMediaType"; "media type")]
     #[test_case(&json!({"contentMediaType": 5, "contentEncoding": 6}), "/contentMediaType"; "media type with malformed encoding")]
     #[test_case(&json!({"contentMediaType": "application/json", "contentEncoding": 5}), "/contentEncoding"; "encoding with media type")]
     #[test_case(&json!({"contentMediaType": "text/x-unknown", "contentEncoding": 5}), "/contentEncoding"; "encoding with unknown media type")]
+    #[test_case(&json!({"contentEncoding": 5}), "/contentEncoding"; "encoding")]
     fn malformed(schema: &Value, location: &str) {
         crate::tests_util::assert_compile_error_with(
             &crate::options().with_draft(Draft::Draft7),
