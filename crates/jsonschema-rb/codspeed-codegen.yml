@@ -11,6 +11,8 @@ benchmarks:
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb fhir codegen-valid 25000
   - name: "ruby-codegen-valid-recursive"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb recursive codegen-valid 2000
+  - name: "ruby-codegen-valid-circular-instance"
+    exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb circular_instance codegen-valid 100
   - name: "ruby-codegen-validate-openapi"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb openapi codegen-validate 20
   - name: "ruby-codegen-validate-swagger"
@@ -23,3 +25,5 @@ benchmarks:
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb fhir codegen-validate 25000
   - name: "ruby-codegen-validate-recursive"
     exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb recursive codegen-validate 2000
+  - name: "ruby-codegen-validate-circular-instance"
+    exec: ruby --disable-gems -Ilib bench/codspeed_bench.rb circular_instance codegen-validate 100

@@ -43,6 +43,10 @@ FHIR_SCHEMA = load_from_benches("fhir.schema.json")
 FHIR_INSTANCE = load_from_benches("patient-example-d.json")
 RECURSIVE_SCHEMA = load_from_benches("recursive_schema.json")
 RECURSIVE_INSTANCE = load_from_benches("recursive_instance.json")
+# Each definition refers to the next two, and the instance is its own `a` and `b`.
+CIRCULAR_INSTANCE_SCHEMA = load_from_benches("circular_instance_schema.json")
+CIRCULAR_INSTANCE = {}
+CIRCULAR_INSTANCE.update(a=CIRCULAR_INSTANCE, b=CIRCULAR_INSTANCE)
 FAST_INSTANCE_VALID = [
     9,
     "hello",
@@ -187,6 +191,20 @@ if jsonschema_rs is not None:
             return list(validator.iter_errors(instance))
 
         assert len(benchmark(func)) == 15000
+
+    @pytest.mark.parametrize(
+        "func",
+        (
+            jsonschema_rs.validator_for(CIRCULAR_INSTANCE_SCHEMA).is_valid,
+            jsonschema_rs.validator_for(CIRCULAR_INSTANCE_SCHEMA).validate,
+            jsonschema_bench_pyo3.circular_instance_is_valid,
+            jsonschema_bench_pyo3.circular_instance_validate,
+        ),
+        ids=["jsonschema-rs-is-valid", "jsonschema-rs-validate", *CODEGEN_VARIANTS],
+    )
+    @pytest.mark.benchmark(group="circular-instance")
+    def test_circular_instance(benchmark, func):
+        benchmark(func, CIRCULAR_INSTANCE)
 
 
 # Small schemas

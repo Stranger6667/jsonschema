@@ -64,6 +64,12 @@ bench_validator!(
     Recursive,
     "../benchmark/data/recursive_schema.json"
 );
+bench_validator!(
+    circular_instance_is_valid,
+    circular_instance_validate,
+    CircularInstance,
+    "../benchmark/data/circular_instance_schema.json"
+);
 
 #[magnus::init(name = "jsonschema_bench_magnus")]
 fn init(ruby: &Ruby) -> Result<(), Error> {
@@ -82,5 +88,13 @@ fn init(ruby: &Ruby) -> Result<(), Error> {
     module.define_module_function("fhir_validate!", function!(fhir_validate, 1))?;
     module.define_module_function("recursive_valid?", function!(recursive_is_valid, 1))?;
     module.define_module_function("recursive_validate!", function!(recursive_validate, 1))?;
+    module.define_module_function(
+        "circular_instance_valid?",
+        function!(circular_instance_is_valid, 1),
+    )?;
+    module.define_module_function(
+        "circular_instance_validate!",
+        function!(circular_instance_validate, 1),
+    )?;
     Ok(())
 }

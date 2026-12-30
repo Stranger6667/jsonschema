@@ -11,7 +11,8 @@ CASES = {
   "geojson" => ["geojson.json", "canada.json"],
   "citm" => ["citm_catalog_schema.json", "citm_catalog.json"],
   "fhir" => ["fhir.schema.json", "patient-example-d.json"],
-  "recursive" => ["recursive_schema.json", "recursive_instance.json"]
+  "recursive" => ["recursive_schema.json", "recursive_instance.json"],
+  "circular_instance" => ["circular_instance_schema.json", nil]
 }.freeze
 
 name = ARGV.fetch(0)
@@ -20,7 +21,12 @@ schema_file, instance_file = CASES.fetch(name)
 
 schema = JSON.parse(File.read(File.join(DATA, schema_file)))
 iterations = Integer(ARGV.fetch(2) { ENV.fetch("CODSPEED_ITERS", "10") })
-instance = -> { JSON.parse(File.read(File.join(DATA, instance_file))) }
+instance = lambda do
+  return JSON.parse(File.read(File.join(DATA, instance_file))) if instance_file
+
+  # Each definition refers to the next two, and the instance is its own `a` and `b`.
+  {}.tap { |circular| circular.update("a" => circular, "b" => circular) }
+end
 
 case mode
 when "valid"
