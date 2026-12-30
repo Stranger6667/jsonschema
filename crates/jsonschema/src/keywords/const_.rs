@@ -1,7 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult},
+    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult},
     validator::{Validate, ValidationContext},
     Array, Json, Node,
 };
@@ -136,16 +136,17 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::Const);
-    Some(match schema {
+    match schema {
         Value::Array(_) => ConstValidator::<ConstArray>::compile(schema, location),
         Value::Bool(_) => ConstValidator::<ConstBoolean>::compile(schema, location),
         Value::Null => ConstValidator::<ConstNull>::compile(schema, location),
         Value::Number(_) => ConstValidator::<ConstNumber>::compile(schema, location),
         Value::Object(_) => ConstValidator::<ConstObject>::compile(schema, location),
         Value::String(_) => ConstValidator::<ConstString>::compile(schema, location),
-    })
+    }
+    .map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

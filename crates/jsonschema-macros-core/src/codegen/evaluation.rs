@@ -18,7 +18,7 @@ use super::{
     },
     keywords::{
         content::{checks_encoding, checks_media_type},
-        format::{format_emits_assertion, reads_numbers},
+        format::reads_numbers,
         one_of::{branch_discriminator, BranchDiscriminator, DiscriminatorLiteral},
         pattern_properties::name_match_expr,
         unevaluated_items::unevaluated_items,
@@ -65,16 +65,15 @@ const LEAF_KEYWORDS: [&str; 22] = [
 /// A keyword's unit that checks the instance alone.
 struct Unit {
     keyword: String,
-    /// The Draft 4 limit it makes exclusive, which its check reads.
-    limit: Option<&'static str>,
-    /// `contentEncoding` or `contentMediaType` beside the other: one check covers both, and only
-    /// the one that decides it is reported.
+    /// The keyword beside it that its check reads.
+    sibling: Option<&'static str>,
+    /// `contentEncoding` or `contentMediaType` beside the other: one check covers both.
     paired_content: bool,
     /// Its annotation of an instance of the type it reads.
     annotation: Option<Value>,
     /// The annotation goes to numbers rather than strings.
     annotates_numbers: bool,
-    /// A schema of its keyword and its `limit` alone, checked directly when `evaluate` skips the
+    /// A schema of its keyword and its `sibling` alone, checked directly when `evaluate` skips the
     /// errors run.
     check: Option<LeafCheck>,
     /// Index of its generated check, which reports its errors without the errors run.
@@ -106,7 +105,7 @@ impl Unit {
     fn new(keyword: &str) -> Self {
         Unit {
             keyword: keyword.to_string(),
-            limit: None,
+            sibling: None,
             paired_content: false,
             annotation: None,
             annotates_numbers: false,
@@ -115,8 +114,8 @@ impl Unit {
         }
     }
 
-    fn with_limit(mut self, limit: &'static str) -> Self {
-        self.limit = Some(limit);
+    fn with_sibling(mut self, sibling: &'static str) -> Self {
+        self.sibling = Some(sibling);
         self
     }
 
@@ -458,8 +457,8 @@ impl Tree {
         let mut units = Vec::new();
         let mut annotations = None;
         self.schemas[index].rejects = *schema == Value::Bool(false);
-        if let Value::Object(keywords) = schema {
-            let keywords = &active_keywords(ctx, keywords);
+        if let Value::Object(schema_keywords) = schema {
+            let keywords = &active_keywords(ctx, schema_keywords);
             let reference = keywords.get("$ref").and_then(Value::as_str);
             if let Some(reference) = reference.filter(|_| !ctx.draft.supports_adjacent_validation())
             {
@@ -475,7 +474,7 @@ impl Tree {
             for mut leaf in leaves {
                 if !leaf.paired_content {
                     let checked = std::iter::once(leaf.keyword.as_str())
-                        .chain(leaf.limit)
+                        .chain(leaf.sibling)
                         .map(|keyword| (keyword.to_string(), keywords[keyword].clone()));
                     leaf.check = Some(LeafCheck {
                         schema: Value::Object(checked.collect()),
@@ -740,11 +739,14 @@ impl Tree {
             if let Some(reference) = reference {
                 units.extend(self.reference(ctx, schema, "$ref", reference)?);
             }
-            for keyword in ["$recursiveRef", "$dynamicRef"] {
+            for (keyword, is_supported) in [
+                ("$recursiveRef", ctx.draft.supports_recursive_ref_keyword()),
+                ("$dynamicRef", ctx.draft.supports_dynamic_ref_keyword()),
+            ] {
                 if let Some(reference) = keywords
                     .get(keyword)
                     .and_then(Value::as_str)
-                    .filter(|_| ctx.draft.is_known_keyword(keyword))
+                    .filter(|_| is_supported)
                 {
                     units.extend(self.reference(ctx, schema, keyword, reference)?);
                 }
@@ -756,13 +758,9 @@ impl Tree {
                     .filter(|keyword| ctx.config.custom_keywords.contains_key(*keyword))
                     .map(|keyword| TreeUnit::Leaf(Unit::new(keyword))),
             );
-            // The draft's unknown keywords annotate the schema, as the runtime reports them.
-            let unknown: Map<_, _> = keywords
+            let unknown: Map<_, _> = schema_keywords
                 .iter()
-                .filter(|(keyword, _)| {
-                    !ctx.draft.is_known_keyword(keyword)
-                        && !ctx.config.custom_keywords.contains_key(*keyword)
-                })
+                .filter(|(keyword, _)| annotates_schema(ctx, schema_keywords, keyword))
                 .map(|(keyword, value)| (keyword.clone(), value.clone()))
                 .collect();
             if !unknown.is_empty() {
@@ -1000,8 +998,7 @@ impl Tree {
     }
 }
 
-/// `keywords` without those the active vocabularies leave without effect: the runtime gives them
-/// neither a unit nor an annotation.
+/// `keywords` without those of vocabularies that are not in use, which only annotate the schema.
 fn active_keywords<'k, E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     keywords: &'k Map<String, Value>,
@@ -1697,6 +1694,47 @@ impl Code<'_> {
         }
     }
 
+    /// The code adding the node of the leaf `unit` at `index`.
+    fn leaf<E: ValueEmitter>(&self, unit: &Unit, index: usize) -> TokenStream {
+        let annotated = match (&unit.annotation, unit.annotates_numbers) {
+            (Some(_), false) => E::instance_is_string(),
+            (Some(_), true) => E::instance_is_number(),
+            (None, _) => quote! { false },
+        };
+        if self.reporting {
+            return quote! {
+                __units = __e.reported_leaf::<__J>(
+                    __units,
+                    #index,
+                    &instance,
+                    __path,
+                    #annotated,
+                    __position,
+                );
+            };
+        }
+        let check = unit.direct.expect("every leaf unit checks itself");
+        if self.not_of_type[check] {
+            let check = format_ident!("__not_of_type_{check}");
+            quote! {
+                __units =
+                    __e.not_of_type::<__J>(__units, #index, #check, &instance, __position);
+            }
+        } else {
+            let check = format_ident!("__direct_{check}");
+            quote! {
+                __units = __e.checked_leaf::<__J>(
+                    __units,
+                    #index,
+                    #check,
+                    &instance,
+                    #annotated,
+                    __position,
+                );
+            }
+        }
+    }
+
     /// The errors the errors run reports at the unit at `index`.
     fn unit_errors(index: usize) -> TokenStream {
         quote! { __e.unit_errors::<__J>(#index, &instance, __path) }
@@ -1810,61 +1848,13 @@ impl Code<'_> {
             let __position = __e.position_below(__position, __path);
         };
         match &self.tree.units[index] {
-            // Reported with the `contentMediaType` unit, which follows it.
-            TreeUnit::Leaf(unit) if unit.paired_content && unit.keyword == "contentEncoding" => {
-                TokenStream::new()
+            // Content that does not decode has no unit for its media type.
+            TreeUnit::Leaf(unit) if unit.paired_content && unit.keyword == "contentMediaType" => {
+                let encoding_errors = Self::unit_errors(index - 1);
+                let leaf = self.leaf::<E>(unit, index);
+                quote! { if #encoding_errors.is_empty() { #leaf } }
             }
-            TreeUnit::Leaf(unit) if unit.paired_content => {
-                let encoding = index - 1;
-                quote! {
-                    __units = __e.reported_content::<__J>(
-                        __units,
-                        #encoding,
-                        &instance,
-                        __path,
-                        __position,
-                    );
-                }
-            }
-            TreeUnit::Leaf(unit) => {
-                let annotated = match (&unit.annotation, unit.annotates_numbers) {
-                    (Some(_), false) => E::instance_is_string(),
-                    (Some(_), true) => E::instance_is_number(),
-                    (None, _) => quote! { false },
-                };
-                if self.reporting {
-                    return quote! {
-                        __units = __e.reported_leaf::<__J>(
-                            __units,
-                            #index,
-                            &instance,
-                            __path,
-                            #annotated,
-                            __position,
-                        );
-                    };
-                }
-                let check = unit.direct.expect("every leaf unit checks itself");
-                if self.not_of_type[check] {
-                    let check = format_ident!("__not_of_type_{check}");
-                    quote! {
-                        __units =
-                            __e.not_of_type::<__J>(__units, #index, #check, &instance, __position);
-                    }
-                } else {
-                    let check = format_ident!("__direct_{check}");
-                    quote! {
-                        __units = __e.checked_leaf::<__J>(
-                            __units,
-                            #index,
-                            #check,
-                            &instance,
-                            #annotated,
-                            __position,
-                        );
-                    }
-                }
-            }
+            TreeUnit::Leaf(unit) => self.leaf::<E>(unit, index),
             TreeUnit::Properties {
                 declared: (first, count),
                 in_member_order,
@@ -2134,6 +2124,9 @@ impl Code<'_> {
                 ..
             } => {
                 let schemas = &self.tree.tuples[*first..first + count];
+                if schemas.is_empty() {
+                    return quote! { #empty; };
+                }
                 let items = E::array_iter(quote! { arr });
                 let len = E::array_len(quote! { arr });
                 // The last position takes the match's remaining arm.
@@ -2244,7 +2237,9 @@ impl Code<'_> {
                         __units,
                         #index,
                         Vec::new(),
-                        Some(__eval::boolean(#len > #skip)), __children, __position,
+                        (#len > #skip).then(|| __eval::boolean(true)),
+                        __children,
+                        __position,
                     );
                 };
                 E::sole_array_match(body, quote! {{ #empty; }})
@@ -2928,7 +2923,36 @@ fn references(schema: &Value) -> bool {
     }
 }
 
-/// A keyword's unit, or `None` when the runtime gives the keyword none.
+/// Whether the value of `keyword` is an annotation of the schema.
+fn annotates_schema<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    keywords: &Map<String, Value>,
+    keyword: &str,
+) -> bool {
+    if ctx.config.custom_keywords.contains_key(keyword) {
+        return false;
+    }
+    match keyword {
+        // The specification rules out collecting a comment.
+        "$comment" => ctx.draft < Draft::Draft7,
+        // Describes a meta-schema, not instances.
+        "$vocabulary" => ctx.draft < Draft::Draft201909,
+        _ if !ctx.draft.is_known_keyword(keyword) => true,
+        // Keywords of Draft 2019-09.
+        "$recursiveRef" | "$recursiveAnchor" => !ctx.draft.supports_recursive_ref_keyword(),
+        "additionalItems"
+            if ctx.draft >= Draft::Draft202012
+                && !keywords.get("items").is_some_and(Value::is_array) =>
+        {
+            true
+        }
+        // They belong to `if`.
+        "then" | "else" => !ctx.supports_applicator_vocabulary(),
+        _ => !ctx.keyword_in_vocabulary(keyword),
+    }
+}
+
+/// A keyword's unit, or `None` when it has none in this schema.
 fn unit<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
     keyword: &str,
@@ -2951,32 +2975,26 @@ fn unit<E: ValueEmitter>(
             } else {
                 "maximum"
             };
-            (is_true(keyword) && keywords.contains_key(limit)).then(|| unit.with_limit(limit))
+            (is_true(keyword) && keywords.contains_key(limit)).then(|| unit.with_sibling(limit))
         }
-        (_, "uniqueItems") if value == &Value::Bool(false) => None,
-        // With format validation on, the runtime gives an ignored unknown format no unit.
-        (_, "format") if ctx.validates_formats() && !format_emits_assertion(ctx, value) => None,
         (_, "format") => Some(unit.with_annotation(value, reads_numbers(ctx, value))),
-        // Draft 7 asserts content: the runtime skips an unsupported media type or encoding, and
-        // checks a supported media type on the decoded content.
-        (Draft::Draft7, "contentMediaType")
-            if !checks_media_type(ctx, value)
-                || keywords
-                    .get("contentEncoding")
-                    .is_some_and(|encoding| !checks_encoding(ctx, encoding)) =>
-        {
-            None
-        }
-        (Draft::Draft7, "contentEncoding") if !checks_encoding(ctx, value) => None,
-        (Draft::Draft7, "contentMediaType") if keywords.contains_key("contentEncoding") => {
-            Some(unit.with_paired_content())
-        }
-        (Draft::Draft7, "contentEncoding")
-            if keywords
-                .get("contentMediaType")
-                .is_some_and(|media_type| checks_media_type(ctx, media_type)) =>
-        {
-            Some(unit.with_paired_content())
+        // Draft 7 checks content: a supported media type on what the encoding decodes to.
+        (Draft::Draft7, "contentEncoding" | "contentMediaType") => {
+            let unit = unit.with_annotation(value, false);
+            let encoding = keywords.get("contentEncoding");
+            let media_type = keywords.get("contentMediaType");
+            Some(match (encoding, media_type) {
+                (Some(encoding), Some(media_type)) if checks_media_type(ctx, media_type) => {
+                    if checks_encoding(ctx, encoding) {
+                        unit.with_paired_content()
+                    } else if keyword == "contentMediaType" {
+                        unit.with_sibling("contentEncoding")
+                    } else {
+                        unit
+                    }
+                }
+                _ => unit,
+            })
         }
         (Draft::Draft7, _) => Some(unit),
         (_, "contentSchema") if !keywords.contains_key("contentMediaType") => None,

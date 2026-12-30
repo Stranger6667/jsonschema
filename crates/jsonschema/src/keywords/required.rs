@@ -6,9 +6,12 @@ use std::borrow::Cow;
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BoxedValidator, BuiltinKeyword, CompilationResult},
+    keywords::{
+        properties::required_pair, BoxedValidator, BuiltinKeyword, CompilationResult,
+        CompiledKeyword, KeywordResult, NoValidator,
+    },
     paths::{lazy_evaluation_path, KeywordLocation, LazyLocation, Location, RefTracker},
-    properties::{KeyHead, NameBuckets, PropertyName, HASHMAP_THRESHOLD},
+    properties::{KeyHead, NameBuckets, PropertyName},
     types::JsonType,
     unique,
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -125,33 +128,40 @@ impl<F: Json> Validate<F> for CheckedBySiblingValidator<F> {
     }
 }
 
-/// The `required` names that the walk of a closed object checks in its own pass: all declared, at
-/// least two and no more than bits in a word. `additionalProperties` and `required` both compile
-/// from this, so `required` skips a name only where `additionalProperties` checks it.
+/// The `required` names that the walk of a closed object checks in its own pass: a single one, or
+/// declared ones that are no more than bits in a word. `additionalProperties` and `required` both
+/// compile from this, so `required` skips a name only where `additionalProperties` checks it.
 pub(crate) fn checked_by_closed_object<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
 ) -> Option<&'a [Value]> {
+    if parent.get("additionalProperties") != Some(&Value::Bool(false)) {
+        return None;
+    }
     let Some(Value::Array(required)) = parent.get("required") else {
         return None;
     };
     let Some(Value::Object(properties)) = parent.get("properties") else {
         return None;
     };
-    (required.len() >= 2
-        && required.len() <= u64::BITS as usize
-        && matches!(parent.get("additionalProperties"), Some(Value::Bool(false)))
+    let checked = if let [name] = required.as_slice() {
+        name.is_string()
+    } else {
+        required.len() >= 2
+            && required.len() <= u64::BITS as usize
+            && required.iter().all(|item| {
+                item.as_str()
+                    .is_some_and(|name| properties.contains_key(name))
+            })
+            && !names_every_declared(required, properties)
+    };
+    (checked
         && !parent.contains_key("patternProperties")
         && ctx.has_vocabulary(&Vocabulary::Applicator)
         && ctx.has_vocabulary(&Vocabulary::Validation)
         && !ctx.is_keyword_overridden("additionalProperties")
         && !ctx.is_keyword_overridden("properties")
-        && !ctx.is_keyword_overridden("required")
-        && required.iter().all(|item| {
-            item.as_str()
-                .is_some_and(|name| properties.contains_key(name))
-        })
-        && !names_every_declared(required, properties))
+        && !ctx.is_keyword_overridden("required"))
     .then_some(required.as_slice())
 }
 
@@ -782,91 +792,53 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     // Fused validators compile under the applicator vocabulary only
     if let Some(items) = schema
         .as_array()
         .filter(|_| ctx.has_vocabulary(&Vocabulary::Applicator))
     {
-        let has_properties = parent.contains_key("properties");
-        let has_pattern_properties = parent.contains_key("patternProperties");
-        let additional_props_false =
-            matches!(parent.get("additionalProperties"), Some(Value::Bool(false)));
-
-        // Case 1: properties + additionalProperties: false + required: [1 item], no patternProperties.
-        // `AdditionalPropertiesNotEmptyFalseWithRequired1Validator` checks it for `is_valid`.
-        if items.len() == 1
-            && additional_props_false
-            && has_properties
-            && !has_pattern_properties
-            && !ctx.is_keyword_overridden("additionalProperties")
-        {
-            return Some(
-                compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?.map(
-                    |inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>,
-                ),
-            );
-        }
-
         if checked_by_closed_object(ctx, parent).is_some() {
-            return Some(
-                compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?.map(
-                    |inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>,
-                ),
-            );
+            return compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))
+                .map(|inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>)
+                .map(CompiledKeyword::Check);
         }
 
         if items.len() >= 2
-            && additional_props_false
-            && !has_pattern_properties
+            && parent.get("additionalProperties") == Some(&Value::Bool(false))
+            && !parent.contains_key("patternProperties")
             && !ctx.is_keyword_overridden("additionalProperties")
             && !ctx.is_keyword_overridden("properties")
         {
             if let Some(Value::Object(properties)) = parent.get("properties") {
                 if names_every_declared(items, properties) {
                     let declared = properties.len();
-                    return Some(
-                        compile_with_path(schema, ctx.keyword_location(BuiltinKeyword::Required))?
-                            .map(|inner| {
-                                Box::new(EveryDeclaredRequiredValidator { inner, declared })
-                                    as BoxedValidator<F>
-                            }),
-                    );
+                    return compile_with_path(
+                        schema,
+                        ctx.keyword_location(BuiltinKeyword::Required),
+                    )
+                    .map(|inner| {
+                        Box::new(EveryDeclaredRequiredValidator { inner, declared })
+                            as BoxedValidator<F>
+                    })
+                    .map(CompiledKeyword::Check);
                 }
             }
         }
 
-        // `SmallPropertiesWithRequired2Validator` checks these names; keep the conditions in step
-        // with `properties::extract_required2`.
-        let additional_props_is_schema =
-            matches!(parent.get("additionalProperties"), Some(Value::Object(_)));
-        let properties_below_threshold = parent
-            .get("properties")
-            .and_then(Value::as_object)
-            .is_some_and(|m| m.len() < HASHMAP_THRESHOLD);
-        if items.len() == 2
-            && items[0] != items[1]
-            && has_properties
-            && !ctx.is_keyword_overridden("properties")
-            && properties_below_threshold
-            && !additional_props_false
-            && !additional_props_is_schema
-            && !has_pattern_properties
-            && !super::properties::has_keyword_between_required_and_properties(parent)
-        {
-            return None;
+        if required_pair(ctx, parent).is_some() {
+            return Ok(NoValidator::CheckedBySibling.into());
         }
     }
     let location = ctx.keyword_location(BuiltinKeyword::Required);
-    compile_with_path(schema, location)
+    compile_with_path(schema, location).map(CompiledKeyword::Check)
 }
 
 #[inline]
 pub(crate) fn compile_with_path<F: Json>(
     schema: &Value,
     location: KeywordLocation,
-) -> Option<CompilationResult<'_, F>> {
-    // IMPORTANT: If this function will ever return `None`, adjust `dependencies.rs` accordingly
+) -> CompilationResult<'_, F> {
     match schema {
         // The validators below count names, so each is there once. Of the items that are not
         // strings, the first stays to be reported.
@@ -877,38 +849,37 @@ pub(crate) fn compile_with_path<F: Json>(
                 .filter(|item| seen.insert(item.as_str()))
                 .cloned()
                 .collect();
-            compile_with_path(&Value::Array(distinct), location)
-                .map(|validator| validator.map_err(ValidationError::to_owned))
+            compile_with_path(&Value::Array(distinct), location).map_err(ValidationError::to_owned)
         }
         Value::Array(items) => match items.len() {
             1 => {
                 let item = &items[0];
                 if let Value::String(item) = item {
-                    Some(SingleItemRequiredValidator::compile(item, location))
+                    SingleItemRequiredValidator::compile(item, location)
                 } else {
-                    Some(Err(ValidationError::single_type_error(
+                    Err(ValidationError::single_type_error(
                         location.clone(),
                         location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
-                    )))
+                    ))
                 }
             }
             2 => {
                 let (first, second) = (&items[0], &items[1]);
                 match (first, second) {
-                    (Value::String(first), Value::String(second)) => Some(
-                        Required2Validator::compile(first.clone(), second.clone(), location),
-                    ),
+                    (Value::String(first), Value::String(second)) => {
+                        Required2Validator::compile(first.clone(), second.clone(), location)
+                    }
                     (Value::String(_), other) | (other, _) => {
-                        Some(Err(ValidationError::single_type_error(
+                        Err(ValidationError::single_type_error(
                             location.clone(),
                             location.clone(),
                             Location::new(),
                             LazyInstance::Ready(Cow::Borrowed(other)),
                             JsonType::String,
-                        )))
+                        ))
                     }
                 }
             }
@@ -916,35 +887,34 @@ pub(crate) fn compile_with_path<F: Json>(
                 let (first, second, third) = (&items[0], &items[1], &items[2]);
                 match (first, second, third) {
                     (Value::String(first), Value::String(second), Value::String(third)) => {
-                        Some(Required3Validator::compile(first, second, third, location))
+                        Required3Validator::compile(first, second, third, location)
                     }
                     (Value::String(_), Value::String(_), other)
                     | (Value::String(_), other, _)
-                    | (other, _, _) => Some(Err(ValidationError::single_type_error(
+                    | (other, _, _) => Err(ValidationError::single_type_error(
                         location.clone(),
                         location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(other)),
                         JsonType::String,
-                    ))),
+                    )),
                 }
             }
-            _ => Some(RequiredValidator::compile(items, location)),
+            _ => RequiredValidator::compile(items, location),
         },
-        _ => Some(Err(ValidationError::single_type_error(
+        _ => Err(ValidationError::single_type_error(
             location.clone(),
             location.clone(),
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Array,
-        ))),
+        )),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::HASHMAP_THRESHOLD;
-    use crate::tests_util;
+    use crate::{properties::HASHMAP_THRESHOLD, tests_util};
     use serde_json::{json, Map, Value};
     use test_case::test_case;
 

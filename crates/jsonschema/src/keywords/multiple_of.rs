@@ -1,7 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult},
+    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NoValidator},
     numeric,
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -358,47 +358,46 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::Number(multiple_of) = schema {
         let location = ctx.keyword_location(BuiltinKeyword::MultipleOf);
 
         #[cfg(feature = "arbitrary-precision")]
         {
             if let Some(decimal) = numeric::bignum::past_digit_budget(multiple_of.as_str()) {
-                return Some(Ok(Box::new(MultipleOfDecimalValidator {
-                    multiple_of: decimal,
-                    original_value: multiple_of.clone(),
-                    location,
-                })));
+                return Ok(CompiledKeyword::Check(Box::new(
+                    MultipleOfDecimalValidator {
+                        multiple_of: decimal,
+                        original_value: multiple_of.clone(),
+                        location,
+                    },
+                )));
             }
             // Try BigInt first for large integers
             if let Some(bigint_multiple) = numeric::bignum::try_parse_bigint(multiple_of) {
-                return Some(MultipleOfBigIntValidator::compile(
-                    bigint_multiple,
-                    multiple_of,
-                    location,
-                ));
+                return MultipleOfBigIntValidator::compile(bigint_multiple, multiple_of, location)
+                    .map(CompiledKeyword::Check);
             }
             // Then try BigFraction for exact decimal precision
             if let Some(bigfrac_multiple) = numeric::bignum::try_parse_bigfraction(multiple_of) {
-                return Some(MultipleOfBigFracValidator::compile(
+                return MultipleOfBigFracValidator::compile(
                     bigfrac_multiple,
                     multiple_of,
                     location,
-                ));
+                )
+                .map(CompiledKeyword::Check);
             }
         }
 
-        // A number with no `f64` form that no exact validator took: the keyword is dropped.
-        let f64_value = multiple_of.as_f64()?;
+        // A number with no `f64` form that no exact validator took
+        let Some(f64_value) = multiple_of.as_f64() else {
+            return Ok(NoValidator::Ignored.into());
+        };
         #[cfg(feature = "arbitrary-precision")]
         {
             // The exact validators take every fraction, so the divisor is a whole number.
-            Some(MultipleOfIntegerValidator::compile(
-                f64_value,
-                multiple_of,
-                location,
-            ))
+            MultipleOfIntegerValidator::compile(f64_value, multiple_of, location)
+                .map(CompiledKeyword::Check)
         }
         #[cfg(not(feature = "arbitrary-precision"))]
         {
@@ -406,26 +405,26 @@ pub(crate) fn compile<'a, F: Json>(
                 .as_u64()
                 .filter(|value| *value > MAX_SAFE_INTEGER)
             {
-                Some(Ok(Box::new(MultipleOfWholeValidator {
+                Ok(CompiledKeyword::Check(Box::new(MultipleOfWholeValidator {
                     multiple_of,
                     reported: f64_value,
                     location,
                 })))
             } else if f64_value.fract() == 0. {
-                Some(MultipleOfIntegerValidator::compile(f64_value, location))
+                MultipleOfIntegerValidator::compile(f64_value, location).map(CompiledKeyword::Check)
             } else {
-                Some(MultipleOfFloatValidator::compile(f64_value, location))
+                MultipleOfFloatValidator::compile(f64_value, location).map(CompiledKeyword::Check)
             }
         }
     } else {
         let location = ctx.location().join("multipleOf");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Number,
-        )))
+        ))
     }
 }
 

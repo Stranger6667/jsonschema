@@ -6,8 +6,8 @@ use crate::{
     error::ValidationError,
     evaluation::{Annotations, ChildList, ErrorDescription, InstancePosition},
     keywords::{
-        helpers::{keyword_type_error, unit, SchemaSite},
-        BuiltinKeyword, CompilationResult,
+        helpers::{annotate, evaluate_annotated, keyword_type_error, unit_over, SchemaSite},
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NoValidator,
     },
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -20,6 +20,7 @@ use std::borrow::Cow;
 /// Validator for `contentMediaType` keyword.
 pub(crate) struct ContentMediaTypeValidator {
     media_type: String,
+    annotation: Annotations,
     func: ContentMediaTypeCheckType,
     location: KeywordLocation,
 }
@@ -33,6 +34,7 @@ impl ContentMediaTypeValidator {
     ) -> CompilationResult<'_, F> {
         Ok(Box::new(ContentMediaTypeValidator {
             media_type: media_type.to_string(),
+            annotation: Annotations::new(Value::from(media_type)),
             func,
             location,
         }))
@@ -72,11 +74,26 @@ impl<F: Json> Validate<F> for ContentMediaTypeValidator {
             Ok(())
         }
     }
+
+    fn evaluate(
+        &self,
+        instance: &F::Node<'_>,
+        _location: &LazyLocation,
+        _tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> EvaluationResult {
+        if instance.is_string() {
+            evaluate_annotated::<F>(self, instance, ctx, &self.annotation)
+        } else {
+            EvaluationResult::valid_empty()
+        }
+    }
 }
 
 /// Validator for `contentEncoding` keyword.
 pub(crate) struct ContentEncodingValidator {
     encoding: String,
+    annotation: Annotations,
     func: ContentEncodingCheckType,
     location: KeywordLocation,
 }
@@ -90,6 +107,7 @@ impl ContentEncodingValidator {
     ) -> CompilationResult<'_, F> {
         Ok(Box::new(ContentEncodingValidator {
             encoding: encoding.to_string(),
+            annotation: Annotations::new(Value::from(encoding)),
             func,
             location,
         }))
@@ -129,6 +147,20 @@ impl<F: Json> Validate<F> for ContentEncodingValidator {
             Ok(())
         }
     }
+
+    fn evaluate(
+        &self,
+        instance: &F::Node<'_>,
+        _location: &LazyLocation,
+        _tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> EvaluationResult {
+        if instance.is_string() {
+            evaluate_annotated::<F>(self, instance, ctx, &self.annotation)
+        } else {
+            EvaluationResult::valid_empty()
+        }
+    }
 }
 
 /// Combined validator for both `contentEncoding` and `contentMediaType` keywords.
@@ -138,7 +170,9 @@ pub(crate) struct ContentMediaTypeAndEncodingValidator {
     func: ContentMediaTypeCheckType,
     converter: ContentEncodingConverterType,
     encoding_site: SchemaSite,
+    encoding_annotation: Annotations,
     media_type_site: SchemaSite,
+    media_type_annotation: Annotations,
 }
 
 impl ContentMediaTypeAndEncodingValidator {
@@ -159,10 +193,12 @@ impl ContentMediaTypeAndEncodingValidator {
                 ctx,
                 ctx.keyword_location(BuiltinKeyword::ContentEncoding),
             ),
+            encoding_annotation: Annotations::new(Value::from(encoding)),
             media_type_site: SchemaSite::new(
                 ctx,
                 ctx.keyword_location(BuiltinKeyword::ContentMediaType),
             ),
+            media_type_annotation: Annotations::new(Value::from(media_type)),
         }))
     }
 }
@@ -231,10 +267,6 @@ impl<F: Json> Validate<F> for ContentMediaTypeAndEncodingValidator {
         }
     }
 
-    fn reports_units(&self) -> bool {
-        true
-    }
-
     fn evaluate_units(
         &self,
         instance: &F::Node<'_>,
@@ -245,16 +277,43 @@ impl<F: Json> Validate<F> for ContentMediaTypeAndEncodingValidator {
         children: &mut ChildList,
     ) -> bool {
         let error = Validate::<F>::validate(self, instance, location, tracker, ctx).err();
-        let site = match &error {
-            Some(error) if *error.schema_path() == *self.encoding_site.location => {
-                &self.encoding_site
-            }
-            _ => &self.media_type_site,
-        };
-        let description = error.as_ref().map(ErrorDescription::from_validation_error);
-        let node = unit(site, description, instance_location, tracker, ctx);
+        let decodes = error
+            .as_ref()
+            .is_none_or(|error| *error.schema_path() != *self.encoding_site.location);
+        let failed = error.is_some();
+        let mut errors: Vec<_> = error
+            .iter()
+            .map(ErrorDescription::from_validation_error)
+            .collect();
+        let is_string = instance.is_string();
+        let node = unit_over(
+            &self.encoding_site,
+            if decodes {
+                Vec::new()
+            } else {
+                std::mem::take(&mut errors)
+            },
+            is_string.then(|| self.encoding_annotation.clone()),
+            ChildList::default(),
+            instance_location,
+            tracker,
+            ctx,
+        );
         children.push(ctx.arena(), node);
-        error.is_some()
+        // The media type describes the decoded content.
+        if decodes {
+            let node = unit_over(
+                &self.media_type_site,
+                errors,
+                is_string.then(|| self.media_type_annotation.clone()),
+                ChildList::default(),
+                instance_location,
+                tracker,
+                ctx,
+            );
+            children.push(ctx.arena(), node);
+        }
+        failed
     }
 }
 
@@ -263,45 +322,51 @@ pub(crate) fn compile_media_type<'a, F: Json>(
     ctx: &compiler::Context<F>,
     schema: &'a Map<String, Value>,
     subschema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::String(media_type) = subschema {
-        let func = ctx.get_content_media_type_check(media_type.as_str())?;
+        let Some(func) = ctx.get_content_media_type_check(media_type.as_str()) else {
+            return Ok(annotate(JsonType::String, subschema));
+        };
         if let Some(content_encoding) = ctx.built_in_keyword(schema, "contentEncoding") {
             if let Value::String(content_encoding) = content_encoding {
-                let converter = ctx.get_content_encoding_convert(content_encoding)?;
-                Some(ContentMediaTypeAndEncodingValidator::compile(
+                let Some(converter) = ctx.get_content_encoding_convert(content_encoding) else {
+                    return Ok(annotate(JsonType::String, subschema));
+                };
+                ContentMediaTypeAndEncodingValidator::compile(
                     ctx,
                     media_type,
                     content_encoding,
                     func,
                     converter,
-                ))
+                )
+                .map(CompiledKeyword::Combined)
             } else {
                 let location = ctx.location().join("contentEncoding");
-                Some(Err(ValidationError::single_type_error(
+                Err(ValidationError::single_type_error(
                     location.clone(),
                     location,
                     Location::new(),
                     LazyInstance::Ready(Cow::Borrowed(content_encoding)),
                     JsonType::String,
-                )))
+                ))
             }
         } else {
-            Some(ContentMediaTypeValidator::compile(
+            ContentMediaTypeValidator::compile(
                 media_type,
                 func,
                 ctx.keyword_location(BuiltinKeyword::ContentMediaType),
-            ))
+            )
+            .map(CompiledKeyword::Check)
         }
     } else {
         let location = ctx.location().join("contentMediaType");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(subschema)),
             JsonType::String,
-        )))
+        ))
     }
 }
 
@@ -310,7 +375,7 @@ pub(crate) fn compile_content_encoding<'a, F: Json>(
     ctx: &compiler::Context<F>,
     schema: &'a Map<String, Value>,
     subschema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     // `compile_media_type` rejects a non-string `contentMediaType` and checks the encoding together
     // with a supported media type.
     if ctx
@@ -321,226 +386,83 @@ pub(crate) fn compile_content_encoding<'a, F: Json>(
                 .is_none_or(|media_type| ctx.get_content_media_type_check(media_type).is_some())
         })
     {
-        return None;
+        let is_unknown = subschema
+            .as_str()
+            .is_some_and(|encoding| ctx.get_content_encoding_check(encoding).is_none());
+        return Ok(if is_unknown {
+            annotate(JsonType::String, subschema)
+        } else {
+            NoValidator::CheckedBySibling.into()
+        });
     }
     if let Value::String(content_encoding) = subschema {
-        let func = ctx.get_content_encoding_check(content_encoding)?;
-        Some(ContentEncodingValidator::compile(
+        let Some(func) = ctx.get_content_encoding_check(content_encoding) else {
+            return Ok(annotate(JsonType::String, subschema));
+        };
+        ContentEncodingValidator::compile(
             content_encoding,
             func,
             ctx.keyword_location(BuiltinKeyword::ContentEncoding),
-        ))
+        )
+        .map(CompiledKeyword::Check)
     } else {
         let location = ctx.location().join("contentEncoding");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(subschema)),
             JsonType::String,
-        )))
+        ))
     }
 }
 
-/// Annotation-only validator for `contentMediaType` (Draft 2019-09 / 2020-12).
-///
-/// Per spec, annotations are only produced for string instances.
-pub(crate) struct ContentMediaTypeAnnotationValidator {
-    annotation: Annotations,
-}
-
-impl ContentMediaTypeAnnotationValidator {
-    pub(crate) fn compile<'a, F: Json>(
-        ctx: &compiler::Context<F>,
-        _schema: &'a Map<String, Value>,
-        subschema: &'a Value,
-    ) -> Option<CompilationResult<'a, F>> {
-        if let Value::String(_) = subschema {
-            Some(Ok(Box::new(ContentMediaTypeAnnotationValidator {
-                annotation: Annotations::new(subschema.clone()),
-            })))
-        } else {
-            Some(Err(keyword_type_error(
-                ctx,
-                "contentMediaType",
-                subschema,
-                JsonType::String,
-            )))
-        }
-    }
-}
-
-impl<F: Json> Validate<F> for ContentMediaTypeAnnotationValidator {
-    fn is_valid(&self, _instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        _instance: &F::Node<'i>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        Ok(())
-    }
-
-    fn evaluate(
-        &self,
-        instance: &F::Node<'_>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> EvaluationResult {
-        if instance.is_string() {
-            let mut result = EvaluationResult::valid_empty();
-            result.annotate(self.annotation.clone());
-            result
-        } else {
-            EvaluationResult::valid_empty()
-        }
+/// A content keyword that Draft 2019-09 and later only collect as an annotation.
+fn compile_annotation<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    keyword: BuiltinKeyword,
+    value: &'a Value,
+) -> KeywordResult<'a, F> {
+    if value.is_string() {
+        Ok(annotate(JsonType::String, value))
+    } else {
+        Err(keyword_type_error(
+            ctx,
+            keyword.as_str(),
+            value,
+            JsonType::String,
+        ))
     }
 }
 
 pub(crate) fn compile_media_type_annotation<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    schema: &'a Map<String, Value>,
-    subschema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    ContentMediaTypeAnnotationValidator::compile(ctx, schema, subschema)
-}
-
-/// Annotation-only validator for `contentEncoding` (Draft 2019-09 / 2020-12).
-///
-/// Per spec, annotations are only produced for string instances.
-pub(crate) struct ContentEncodingAnnotationValidator {
-    annotation: Annotations,
-}
-
-impl ContentEncodingAnnotationValidator {
-    pub(crate) fn compile<'a, F: Json>(
-        ctx: &compiler::Context<F>,
-        _schema: &'a Map<String, Value>,
-        subschema: &'a Value,
-    ) -> Option<CompilationResult<'a, F>> {
-        if let Value::String(_) = subschema {
-            Some(Ok(Box::new(ContentEncodingAnnotationValidator {
-                annotation: Annotations::new(subschema.clone()),
-            })))
-        } else {
-            Some(Err(keyword_type_error(
-                ctx,
-                "contentEncoding",
-                subschema,
-                JsonType::String,
-            )))
-        }
-    }
-}
-
-impl<F: Json> Validate<F> for ContentEncodingAnnotationValidator {
-    fn is_valid(&self, _instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        _instance: &F::Node<'i>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        Ok(())
-    }
-
-    fn evaluate(
-        &self,
-        instance: &F::Node<'_>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> EvaluationResult {
-        if instance.is_string() {
-            let mut result = EvaluationResult::valid_empty();
-            result.annotate(self.annotation.clone());
-            result
-        } else {
-            EvaluationResult::valid_empty()
-        }
-    }
+    _: &'a Map<String, Value>,
+    media_type: &'a Value,
+) -> KeywordResult<'a, F> {
+    compile_annotation(ctx, BuiltinKeyword::ContentMediaType, media_type)
 }
 
 pub(crate) fn compile_content_encoding_annotation<'a, F: Json>(
     ctx: &compiler::Context<F>,
-    schema: &'a Map<String, Value>,
-    subschema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    ContentEncodingAnnotationValidator::compile(ctx, schema, subschema)
+    _: &'a Map<String, Value>,
+    encoding: &'a Value,
+) -> KeywordResult<'a, F> {
+    compile_annotation(ctx, BuiltinKeyword::ContentEncoding, encoding)
 }
 
-/// Annotation-only validator for `contentSchema` (Draft 2019-09 / 2020-12).
-///
-/// Per spec, the annotation is only produced when the instance is a string AND
-/// `contentMediaType` is also present in the same schema object.
-pub(crate) struct ContentSchemaAnnotationValidator {
-    annotation: Annotations,
-}
-
-impl ContentSchemaAnnotationValidator {
-    pub(crate) fn compile<'a, F: Json>(
-        _ctx: &compiler::Context<F>,
-        schema: &'a Map<String, Value>,
-        subschema: &'a Value,
-    ) -> Option<CompilationResult<'a, F>> {
-        // contentSchema only annotates when contentMediaType is also present
-        if schema.contains_key("contentMediaType") {
-            Some(Ok(Box::new(ContentSchemaAnnotationValidator {
-                annotation: Annotations::new(subschema.clone()),
-            })))
-        } else {
-            None
-        }
-    }
-}
-
-impl<F: Json> Validate<F> for ContentSchemaAnnotationValidator {
-    fn is_valid(&self, _instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        _instance: &F::Node<'i>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        Ok(())
-    }
-
-    fn evaluate(
-        &self,
-        instance: &F::Node<'_>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> EvaluationResult {
-        if instance.is_string() {
-            let mut result = EvaluationResult::valid_empty();
-            result.annotate(self.annotation.clone());
-            result
-        } else {
-            EvaluationResult::valid_empty()
-        }
-    }
-}
-
+/// `contentSchema`, which describes content of the type in `contentMediaType` only.
+#[allow(clippy::unnecessary_wraps)]
 pub(crate) fn compile_content_schema_annotation<'a, F: Json>(
-    ctx: &compiler::Context<F>,
-    schema: &'a Map<String, Value>,
+    _: &compiler::Context<F>,
+    parent: &'a Map<String, Value>,
     subschema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    ContentSchemaAnnotationValidator::compile(ctx, schema, subschema)
+) -> KeywordResult<'a, F> {
+    Ok(if parent.contains_key("contentMediaType") {
+        annotate(JsonType::String, subschema)
+    } else {
+        NoValidator::Ignored.into()
+    })
 }
 
 #[cfg(test)]
@@ -566,19 +488,44 @@ mod tests {
         assert_eq!(locations, [expected]);
     }
 
-    // One result for both keywords, at the one that fails
-    #[test_case(&json!("e30="), "contentMediaType", None; "valid")]
-    #[test_case(&json!("!!!"), "contentEncoding", Some("\"!!!\" is not compliant with \"base64\" content encoding"); "not base64")]
-    #[test_case(&json!("//4="), "contentEncoding", Some("invalid utf-8 sequence of 1 bytes from index 0"); "not UTF-8")]
-    #[test_case(&json!("ezp9Cg=="), "contentMediaType", Some("\"ezp9Cg==\" is not compliant with \"application/json\" media type"); "not JSON")]
-    #[test_case(&json!(1), "contentMediaType", None; "not a string")]
-    fn encoding_beside_media_type_outputs(instance: &Value, keyword: &str, error: Option<&str>) {
-        crate::tests_util::assert_keyword_outputs(
-            Draft::Draft7,
-            &json!({"contentEncoding": "base64", "contentMediaType": "application/json"}),
-            instance,
-            &[(keyword, error)],
-        );
+    // Content that does not decode has no unit for its media type
+    #[test_case(&json!("e30="), &[("contentEncoding", None), ("contentMediaType", None)]; "valid")]
+    #[test_case(&json!("!!!"), &[("contentEncoding", Some("\"!!!\" is not compliant with \"base64\" content encoding"))]; "not base64")]
+    #[test_case(&json!("//4="), &[("contentEncoding", Some("invalid utf-8 sequence of 1 bytes from index 0"))]; "not UTF-8")]
+    #[test_case(&json!("ezp9Cg=="), &[("contentEncoding", None), ("contentMediaType", Some("\"ezp9Cg==\" is not compliant with \"application/json\" media type"))]; "not JSON")]
+    #[test_case(&json!(1), &[("contentEncoding", None), ("contentMediaType", None)]; "not a string")]
+    fn encoding_beside_media_type_outputs(instance: &Value, expected: &[(&str, Option<&str>)]) {
+        let schema = json!({"contentEncoding": "base64", "contentMediaType": "application/json"});
+        let validator = crate::options()
+            .with_draft(Draft::Draft7)
+            .build(&schema)
+            .expect("Invalid schema");
+        let units: Vec<Value> = expected
+            .iter()
+            .map(|(keyword, error)| {
+                let mut unit = json!({
+                    "valid": error.is_none(),
+                    "evaluationPath": format!("/{keyword}"),
+                    "schemaLocation": format!("/{keyword}"),
+                    "instanceLocation": "",
+                });
+                if let Some(error) = error {
+                    unit["errors"] = json!({ *keyword: error });
+                }
+                if instance.is_string() {
+                    let annotations = if error.is_none() {
+                        "annotations"
+                    } else {
+                        "droppedAnnotations"
+                    };
+                    unit[annotations] = schema[keyword].clone();
+                }
+                unit
+            })
+            .collect();
+        let output = serde_json::to_value(validator.evaluate(instance).hierarchical())
+            .expect("hierarchical output");
+        assert_eq!(output["details"], json!(units));
     }
 
     #[test]

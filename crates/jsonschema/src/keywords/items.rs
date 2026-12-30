@@ -6,7 +6,8 @@ use crate::{
     },
     keywords::{
         helpers::{unit, SchemaSite},
-        BoxedValidator, BuiltinKeyword, CompilationResult,
+        BoxedValidator, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+        NoValidator,
     },
     node::SchemaNode,
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
@@ -89,29 +90,15 @@ impl<F: Json> Validate<F> for ItemsArrayValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        let Some(array) = instance.as_array().filter(|array| array.len() != 0) else {
-            return EvaluationResult::valid_empty();
-        };
-        let mut children = ChildList::default();
-        for (idx, (item, node)) in array.elements().zip(self.items.iter()).enumerate() {
-            let child = node.evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
-            children.push(ctx.arena(), child);
-        }
-        // As `prefixItems`: every item, or the largest index applied.
-        let annotation = if children.len() == array.len() {
-            Value::Bool(true)
-        } else {
-            Value::from(children.len() - 1)
-        };
-        let mut result = EvaluationResult::from_children(children);
-        result.annotate(Annotations::new(annotation));
-        result
+        evaluate_tuple(&self.items, instance, location, tracker, ctx)
     }
 }
 
-/// Evaluates `node` against every array element, as schema-form `items` does.
-fn evaluate_each_item<F: Json>(
-    node: &SchemaNode<F>,
+/// Evaluates `nodes`, the array of subschemas of `items` or `prefixItems`, each against the item at
+/// its position. Its annotation is `true` when they apply to every item, or the last index they
+/// apply to.
+pub(crate) fn evaluate_tuple<F: Json>(
+    nodes: &[SchemaNode<F>],
     instance: &F::Node<'_>,
     location: &LazyLocation,
     tracker: Option<&RefTracker>,
@@ -121,12 +108,44 @@ fn evaluate_each_item<F: Json>(
         return EvaluationResult::valid_empty();
     };
     let mut children = ChildList::default();
-    for (idx, item) in array.elements().enumerate() {
+    for (idx, (item, node)) in array.elements().zip(nodes).enumerate() {
+        let child = node.evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
+        children.push(ctx.arena(), child);
+    }
+    let applied = children.len();
+    let mut result = EvaluationResult::from_children(children);
+    if applied != 0 {
+        result.annotate(if applied == array.len() {
+            Annotations::boolean(true)
+        } else {
+            Annotations::new(Value::from(applied - 1))
+        });
+    }
+    result
+}
+
+/// Evaluates `node`, the subschema of `items` or `additionalItems`, against each item past the
+/// first `skipped`. Its annotation is `true` when it applies to any item.
+pub(crate) fn evaluate_rest<F: Json>(
+    node: &SchemaNode<F>,
+    skipped: usize,
+    instance: &F::Node<'_>,
+    location: &LazyLocation,
+    tracker: Option<&RefTracker>,
+    ctx: &mut ValidationContext,
+) -> EvaluationResult {
+    let Some(array) = instance.as_array() else {
+        return EvaluationResult::valid_empty();
+    };
+    let mut children = ChildList::default();
+    for (idx, item) in array.elements().enumerate().skip(skipped) {
         let child = node.evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
         children.push(ctx.arena(), child);
     }
     let mut result = EvaluationResult::from_children(children);
-    result.annotate(Annotations::boolean(array.len() != 0));
+    if array.len() > skipped {
+        result.annotate(Annotations::boolean(true));
+    }
     result
 }
 
@@ -198,7 +217,7 @@ impl<F: Json> Validate<F> for ItemsObjectValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        evaluate_each_item(&self.node, instance, location, tracker, ctx)
+        evaluate_rest(&self.node, 0, instance, location, tracker, ctx)
     }
 }
 
@@ -282,21 +301,14 @@ impl<F: Json> Validate<F> for ItemsObjectSkipPrefixValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        if let Some(array) = instance.as_array() {
-            let mut children = ChildList::default();
-            for (idx, item) in array.elements().enumerate().skip(self.skip_prefix) {
-                let child =
-                    self.node
-                        .evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
-                children.push(ctx.arena(), child);
-            }
-            let schema_was_applied = array.len() > self.skip_prefix;
-            let mut result = EvaluationResult::from_children(children);
-            result.annotate(Annotations::boolean(schema_was_applied));
-            result
-        } else {
-            EvaluationResult::valid_empty()
-        }
+        evaluate_rest(
+            &self.node,
+            self.skip_prefix,
+            instance,
+            location,
+            tracker,
+            ctx,
+        )
     }
 }
 
@@ -526,7 +538,9 @@ impl<T: ItemType, F: Json> Validate<F> for ItemsTypeValidator<T, F> {
         }
         self.end_run(&mut run, &mut units, parent, &mut children, tracker, ctx);
         let mut result = EvaluationResult::from_children(children);
-        result.annotate(Annotations::boolean(array.len() != 0));
+        if array.len() != 0 {
+            result.annotate(Annotations::boolean(true));
+        }
         result
     }
 }
@@ -936,7 +950,7 @@ impl<F: Json> Validate<F> for ArrayShapeValidator<F> {
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
         match &self.items {
-            FusedItems::Generic(node) => evaluate_each_item(node, instance, location, tracker, ctx),
+            FusedItems::Generic(node) => evaluate_rest(node, 0, instance, location, tracker, ctx),
             FusedItems::Number(cold)
             | FusedItems::String(cold)
             | FusedItems::Boolean(cold)
@@ -1042,23 +1056,24 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
-        Value::Array(items) => Some(ItemsArrayValidator::compile(ctx, items)),
+        Value::Array(items) => ItemsArrayValidator::compile(ctx, items).map(CompiledKeyword::Check),
         Value::Object(_) | Value::Bool(_) => {
             // `prefixItems` arrived in 2020-12; an earlier draft reads it as an unknown keyword,
             // leaving no prefix for schema-form `items` to skip.
             if ctx.draft().is_known_keyword("prefixItems") {
                 if let Some(Value::Array(prefix_items)) = parent.get("prefixItems") {
-                    return Some(ItemsObjectSkipPrefixValidator::compile(
+                    return ItemsObjectSkipPrefixValidator::compile(
                         schema,
                         prefix_items.len(),
                         ctx,
-                    ));
+                    )
+                    .map(|validator| CompiledKeyword::with_subschema(schema, validator));
                 }
             }
             if let Some(item_type) = simple_item_type(ctx, schema) {
-                return Some(match item_type {
+                return match item_type {
                     SimpleItemType::Number => ItemsTypeValidator::<NumberItems>::compile(ctx),
                     SimpleItemType::String => ItemsTypeValidator::<StringItems>::compile(ctx),
                     SimpleItemType::Boolean => ItemsTypeValidator::<BooleanItems>::compile(ctx),
@@ -1066,11 +1081,13 @@ pub(crate) fn compile<'a, F: Json>(
                     SimpleItemType::IntegerDraft4 => {
                         ItemsTypeValidator::<IntegerItemsDraft4>::compile(ctx)
                     }
-                });
+                }
+                .map(CompiledKeyword::Check);
             }
-            Some(ItemsObjectValidator::compile(ctx, schema))
+            ItemsObjectValidator::compile(ctx, schema)
+                .map(|validator| CompiledKeyword::with_subschema(schema, validator))
         }
-        _ => None,
+        _ => Ok(NoValidator::Ignored.into()),
     }
 }
 

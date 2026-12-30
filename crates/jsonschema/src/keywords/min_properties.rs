@@ -3,7 +3,7 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        BuiltinKeyword, CompilationResult,
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -77,9 +77,9 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::MinProperties);
-    Some(MinPropertiesValidator::compile(ctx, schema, location))
+    MinPropertiesValidator::compile(ctx, schema, location).map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

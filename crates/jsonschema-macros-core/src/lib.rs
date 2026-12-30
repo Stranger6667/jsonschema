@@ -883,18 +883,22 @@ so the generated methods cannot depend on type parameters",
     };
 
     // Validate the base URI first so a malformed one gives a clear error, not an opaque registry one.
-    let base_uri_uri = uri::from_str(&base_uri).map_err(|err| {
+    let mut base_uri_uri = uri::from_str(&base_uri).map_err(|err| {
         syn::Error::new(
             proc_macro2::Span::call_site(),
             format!("Invalid base URI: {err}"),
         )
     })?;
+    if attr.base_uri.is_some() {
+        // References resolve against a base URI without its fragment
+        base_uri_uri.set_fragment(None);
+    }
 
     // Each resource is in its own draft, an Open API document in its `jsonSchemaDialect`.
     let mut builder = if attr.openapi {
-        Registry::new().add(base_uri.as_ref(), OpenApi::document(schema.clone()))
+        Registry::new().add(base_uri_uri.as_str(), OpenApi::document(schema.clone()))
     } else {
-        Registry::new().add(base_uri.as_ref(), draft.create_resource(schema.clone()))
+        Registry::new().add(base_uri_uri.as_str(), draft.create_resource(schema.clone()))
     }
     .map_err(registry_error)?;
 

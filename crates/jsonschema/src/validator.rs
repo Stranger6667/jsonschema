@@ -1224,12 +1224,6 @@ pub(crate) trait Validate<F: Json = SerdeJson>: Send + Sync {
         true
     }
 
-    /// Whether this validator checks keywords beside its own and reports every unit itself,
-    /// through [`Self::evaluate_units`]. Asked once, when the schema node is built.
-    fn reports_units(&self) -> bool {
-        false
-    }
-
     /// The output units of the keywords this validator checks, its own included, in priority
     /// order; returns whether any of them fails.
     fn evaluate_units(

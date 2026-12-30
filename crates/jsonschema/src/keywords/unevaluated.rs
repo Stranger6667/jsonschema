@@ -9,9 +9,14 @@ use std::{
 
 use serde_json::{Map, Value};
 
-use crate::{compiler, node::SchemaNode, validator::ValidationContext, Json, ValidationError};
+use crate::{
+    compiler,
+    node::{CompiledValidator, SchemaNode},
+    validator::ValidationContext,
+    Json, ValidationError,
+};
 
-use super::{get_for_draft, ref_, BuiltinKeyword};
+use super::{get_for_draft, ref_, BuiltinKeyword, CompiledKeyword};
 
 /// Which result the marks feed. A failing `allOf` branch, `$ref` or taken `then`/`else` evaluates
 /// nothing but fails the schema, so the true/false result may count it.
@@ -268,12 +273,12 @@ pub(crate) fn reference<'a, F: Json>(
         ),
         _ => (BuiltinKeyword::Ref, ref_::compile_ref(ctx, parent, value)),
     };
-    let Some(validator) = compiled.transpose()? else {
+    let CompiledKeyword::Check(validator) = compiled? else {
         return Ok(None);
     };
     Ok(Some(SchemaNode::from_keywords(
         ctx,
-        vec![(builtin.into(), validator)],
+        [CompiledValidator::new(builtin.into(), validator)],
         None,
         Vec::new(),
         None,

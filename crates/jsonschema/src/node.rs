@@ -2,7 +2,10 @@ use crate::{
     compiler::{Context, DeferredAbsoluteLocation},
     cycle_results::{Cycle, CycleTarget, Outcome},
     evaluation::{Annotations, ChildList, EvaluationNode, InstancePosition},
-    keywords::{items::ArrayShapeKeywords, BoxedValidator, BuiltinKeyword, Keyword},
+    keywords::{
+        helpers::AcceptingKeyword, items::ArrayShapeKeywords, BoxedValidator, BuiltinKeyword,
+        Keyword,
+    },
     paths::{LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
     validator::{AssumedKey, EvaluationResult, MemoKey, MemoScope, Validate, ValidationContext},
@@ -10,7 +13,7 @@ use crate::{
 };
 use referencing::Uri;
 use std::{
-    fmt, iter,
+    fmt,
     ops::Range,
     sync::{
         atomic::{AtomicU8, Ordering},
@@ -66,6 +69,46 @@ impl SchemaLocation {
         SchemaLocation {
             formatted: crate::evaluation::format_keyword_location(location, absolute),
             absolute: absolute.cloned(),
+        }
+    }
+}
+
+impl EvaluationResult {
+    /// The output unit of the subschema at `schema_location` that gave this result.
+    #[inline]
+    fn into_node(
+        self,
+        evaluation_path: Location,
+        schema_location: &SchemaLocation,
+        instance_location: InstancePosition,
+    ) -> EvaluationNode {
+        let absolute = schema_location.absolute.clone();
+        let formatted = Arc::clone(&schema_location.formatted);
+        match self {
+            EvaluationResult::Valid {
+                annotations,
+                children,
+            } => EvaluationNode::valid(
+                evaluation_path,
+                absolute,
+                formatted,
+                instance_location,
+                annotations,
+                children,
+            ),
+            EvaluationResult::Invalid {
+                errors,
+                children,
+                annotations,
+            } => EvaluationNode::invalid(
+                evaluation_path,
+                absolute,
+                formatted,
+                instance_location,
+                annotations,
+                errors,
+                children,
+            ),
         }
     }
 }
@@ -215,7 +258,7 @@ struct UnlistedKeywords<F: Json> {
 struct EvaluateOnlyKeyword<F: Json> {
     /// How many of the node's validators run before it.
     position: usize,
-    entry: KeywordValidator<F>,
+    accepting: AcceptingKeyword<F>,
     metadata: KeywordMetadata,
 }
 
@@ -238,6 +281,32 @@ impl<F: Json> KeywordList<F> {
         match self {
             KeywordList::One(entry) => std::slice::from_ref(entry),
             KeywordList::Many(entries) => entries,
+        }
+    }
+}
+
+/// A validator to put in a node, under the keyword it was compiled for.
+pub(crate) struct CompiledValidator<F: Json> {
+    keyword: Keyword,
+    validator: BoxedValidator<F>,
+    reports_units: bool,
+}
+
+impl<F: Json> CompiledValidator<F> {
+    pub(crate) fn new(keyword: Keyword, validator: BoxedValidator<F>) -> Self {
+        CompiledValidator {
+            keyword,
+            validator,
+            reports_units: false,
+        }
+    }
+
+    /// `validator` reports the units of the sibling keywords it checks, with its own.
+    pub(crate) fn combined(keyword: Keyword, validator: BoxedValidator<F>) -> Self {
+        CompiledValidator {
+            keyword,
+            validator,
+            reports_units: true,
         }
     }
 }
@@ -317,6 +386,16 @@ impl KeywordMetadata {
         )
     }
 
+    fn schema_location(
+        &self,
+        base: Option<&DeferredAbsoluteLocation>,
+        node: &Location,
+    ) -> &SchemaLocation {
+        self.schema_location.get_or_init(|| {
+            SchemaLocation::new(self.location(node), self.absolute_location(base, node))
+        })
+    }
+
     fn parts<'a, F: Json>(
         &'a self,
         node: &'a Location,
@@ -338,16 +417,16 @@ impl<F: Json> UnlistedKeywords<F> {
     /// Places the keywords among the sorted `validators`; `None` without any.
     fn new(
         array_shape_keywords: Option<Arc<ArrayShapeKeywords>>,
-        mut evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
-        validators: &[(Keyword, BoxedValidator<F>)],
+        mut evaluate_only: Vec<(Keyword, AcceptingKeyword<F>)>,
+        validators: &[CompiledValidator<F>],
     ) -> Option<Box<Self>> {
         if array_shape_keywords.is_none() && evaluate_only.is_empty() {
             return None;
         }
         let position = |keyword: &Keyword| {
             let priority = crate::keywords::keyword_priority(keyword);
-            validators.partition_point(|(keyword, _)| {
-                crate::keywords::keyword_priority(keyword) < priority
+            validators.partition_point(|entry| {
+                crate::keywords::keyword_priority(&entry.keyword) < priority
             })
         };
         evaluate_only.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
@@ -359,13 +438,9 @@ impl<F: Json> UnlistedKeywords<F> {
             }),
             evaluate_only: evaluate_only
                 .into_iter()
-                .map(|(keyword, validator)| EvaluateOnlyKeyword {
+                .map(|(keyword, accepting)| EvaluateOnlyKeyword {
                     position: position(&keyword),
-                    entry: KeywordValidator {
-                        validator,
-                        is_leaf: false,
-                        reports_units: false,
-                    },
+                    accepting,
                     metadata: KeywordMetadata::new(keyword),
                 })
                 .collect(),
@@ -1254,40 +1329,33 @@ impl<F: Json> SchemaNode<F> {
         ctx: &Context<'_, F>,
         mut validators: V,
         array_shape_keywords: Option<Arc<ArrayShapeKeywords>>,
-        evaluate_only: Vec<(Keyword, BoxedValidator<F>)>,
+        evaluate_only: Vec<(Keyword, AcceptingKeyword<F>)>,
         unmatched_keywords: Option<Annotations>,
     ) -> SchemaNode<F>
     where
-        V: AsMut<[(Keyword, BoxedValidator<F>)]>
-            + IntoIterator<Item = (Keyword, BoxedValidator<F>)>,
+        V: AsMut<[CompiledValidator<F>]> + IntoIterator<Item = CompiledValidator<F>>,
     {
         let sorted = validators.as_mut();
         // Sort validators by priority (lower = execute first).
         // This enables "fail fast" by running cheap validators (type, const)
         // before expensive ones (allOf, $ref).
-        sorted.sort_by_key(|(keyword, _)| crate::keywords::keyword_priority(keyword));
+        sorted.sort_by_key(|entry| crate::keywords::keyword_priority(&entry.keyword));
         let unlisted = UnlistedKeywords::new(array_shape_keywords, evaluate_only, sorted);
         let count = sorted.len();
 
         let mut metadata = Vec::with_capacity(count);
-        let mut entries = validators.into_iter().map(|(keyword, validator)| {
+        let mut entries = validators.into_iter().map(|compiled| {
+            let CompiledValidator {
+                keyword,
+                validator,
+                reports_units,
+            } = compiled;
             // Only `required` may lean on a sibling keyword; asking every validator costs a call each.
             let is_leaf = crate::keywords::keyword_is_leaf(&keyword)
                 && (!matches!(
                     keyword,
                     crate::keywords::Keyword::Builtin(crate::keywords::BuiltinKeyword::Required)
                 ) || validator.is_valid_alone());
-            // Only these keywords check sibling keywords; asking every validator costs a call each.
-            let reports_units = matches!(
-                keyword,
-                crate::keywords::Keyword::Builtin(
-                    crate::keywords::BuiltinKeyword::MinLength
-                        | crate::keywords::BuiltinKeyword::Properties
-                        | crate::keywords::BuiltinKeyword::AdditionalProperties
-                        | crate::keywords::BuiltinKeyword::If
-                        | crate::keywords::BuiltinKeyword::ContentMediaType
-                )
-            ) && validator.reports_units();
             metadata.push(KeywordMetadata::new(keyword));
             KeywordValidator {
                 validator,
@@ -1498,18 +1566,30 @@ impl<F: Json> SchemaNode<F> {
         }
         // Each sorts after `maxItems`
         for keyword in &unlisted.evaluate_only {
-            let unit = keyword
-                .metadata
-                .parts(&self.location, &keyword.entry, absolute_base);
             Self::push_subschemas(
                 instance,
                 location,
                 instance_loc,
                 tracker,
-                parts(start..keyword.position).chain(iter::once(unit)),
+                parts(start..keyword.position),
                 &mut children,
                 ctx,
             );
+            let result = keyword
+                .accepting
+                .evaluate(instance, location, instance_loc, tracker, ctx);
+            let unit = result.into_node(
+                crate::paths::evaluation_path(
+                    tracker,
+                    keyword.metadata.location(&self.location),
+                    ctx,
+                ),
+                keyword
+                    .metadata
+                    .schema_location(absolute_base, &self.location),
+                instance_loc,
+            );
+            children.push(ctx.arena(), unit);
             start = keyword.position;
         }
         Self::push_subschemas(
@@ -1582,40 +1662,9 @@ impl<F: Json> SchemaNode<F> {
             );
 
             let schema_location = parts.schema_location();
-            let absolute_location = schema_location.absolute.clone();
-            let formatted_schema_location = Arc::clone(&schema_location.formatted);
-
             let eval_path = crate::paths::evaluation_path(tracker, parts.location, ctx);
-
-            let child_node = match child_result {
-                EvaluationResult::Valid {
-                    annotations,
-                    children,
-                } => EvaluationNode::valid(
-                    eval_path,
-                    absolute_location,
-                    formatted_schema_location,
-                    instance_loc,
-                    annotations,
-                    children,
-                ),
-                EvaluationResult::Invalid {
-                    errors,
-                    children,
-                    annotations,
-                } => {
-                    invalid = true;
-                    EvaluationNode::invalid(
-                        eval_path,
-                        absolute_location,
-                        formatted_schema_location,
-                        instance_loc,
-                        annotations,
-                        errors,
-                        children,
-                    )
-                }
-            };
+            let child_node = child_result.into_node(eval_path, schema_location, instance_loc);
+            invalid |= !child_node.valid;
             children.push(ctx.arena(), child_node);
         }
         invalid

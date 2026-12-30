@@ -14,7 +14,7 @@ use crate::{
 };
 use serde_json::{Map, Value};
 
-use super::CompilationResult;
+use super::{CompilationResult, CompiledKeyword, KeywordResult};
 
 pub(crate) struct AnyOfValidator<F: Json, D = NoDispatch> {
     schemas: Vec<SchemaNode<F>>,
@@ -265,21 +265,21 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::Array(items) = schema {
         match items.as_slice() {
-            [item] => Some(SingleAnyOfValidator::compile(ctx, item)),
-            items => Some(AnyOfValidator::compile(ctx, items)),
+            [item] => SingleAnyOfValidator::compile(ctx, item).map(CompiledKeyword::Check),
+            items => AnyOfValidator::compile(ctx, items).map(CompiledKeyword::Check),
         }
     } else {
         let location = ctx.location().join("anyOf");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Array,
-        )))
+        ))
     }
 }
 

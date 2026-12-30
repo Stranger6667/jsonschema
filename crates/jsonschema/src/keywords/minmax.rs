@@ -1,7 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult},
+    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult},
     numeric,
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -385,7 +385,7 @@ fn number_type_error<'a, F: Json>(
     ctx: &compiler::Context<F>,
     keyword: BuiltinKeyword,
     schema: &'a Value,
-) -> CompilationResult<'a, F> {
+) -> KeywordResult<'a, F> {
     let location = ctx.location().join(keyword.as_str());
     Err(ValidationError::single_type_error(
         location.clone(),
@@ -397,26 +397,20 @@ fn number_type_error<'a, F: Json>(
 }
 
 macro_rules! create_numeric_validator {
-    ($validator_type:ident, $ctx:expr, $keyword:expr, $limit:expr, $schema:expr) => {
-        if let Some(limit) = $limit.as_u64() {
-            Some(create_validator::<_, $validator_type<u64>, _>(
-                $ctx, $keyword, limit, $schema,
-            ))
+    ($validator_type:ident, $ctx:expr, $keyword:expr, $limit:expr, $schema:expr) => {{
+        let validator = if let Some(limit) = $limit.as_u64() {
+            create_validator::<_, $validator_type<u64>, _>($ctx, $keyword, limit, $schema)
         } else if let Some(limit) = $limit.as_i64() {
-            Some(create_validator::<_, $validator_type<i64>, _>(
-                $ctx, $keyword, limit, $schema,
-            ))
+            create_validator::<_, $validator_type<i64>, _>($ctx, $keyword, limit, $schema)
         } else {
             #[cfg(feature = "arbitrary-precision")]
             {
                 if let Some(result) = create_bigint_validator($ctx, $keyword, $limit, $schema) {
-                    return Some(result);
+                    return result.map(CompiledKeyword::Check);
                 }
             }
             if let Some(limit_f64) = $limit.as_f64() {
-                Some(create_validator::<_, $validator_type<f64>, _>(
-                    $ctx, $keyword, limit_f64, $schema,
-                ))
+                create_validator::<_, $validator_type<f64>, _>($ctx, $keyword, limit_f64, $schema)
             } else {
                 // Past `f64` and not placed exactly (e.g. `1e10000`), so the limit becomes the
                 // infinity of its sign. Reachable without `arbitrary-precision` too: another crate
@@ -427,15 +421,16 @@ macro_rules! create_numeric_validator {
                 } else {
                     f64::INFINITY
                 };
-                Some(create_validator::<_, $validator_type<f64>, _>(
+                create_validator::<_, $validator_type<f64>, _>(
                     $ctx,
                     $keyword,
                     infinity_limit,
                     $schema,
-                ))
+                )
             }
-        }
-    };
+        };
+        validator.map(CompiledKeyword::Check)
+    }};
 }
 
 #[cfg(feature = "arbitrary-precision")]
@@ -533,12 +528,12 @@ pub(crate) fn compile_minimum<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
         Value::Number(limit) => {
             create_numeric_validator!(Minimum, ctx, BuiltinKeyword::Minimum, limit, schema)
         }
-        _ => Some(number_type_error(ctx, BuiltinKeyword::Minimum, schema)),
+        _ => number_type_error(ctx, BuiltinKeyword::Minimum, schema),
     }
 }
 
@@ -547,12 +542,12 @@ pub(crate) fn compile_maximum<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
         Value::Number(limit) => {
             create_numeric_validator!(Maximum, ctx, BuiltinKeyword::Maximum, limit, schema)
         }
-        _ => Some(number_type_error(ctx, BuiltinKeyword::Maximum, schema)),
+        _ => number_type_error(ctx, BuiltinKeyword::Maximum, schema),
     }
 }
 
@@ -561,7 +556,7 @@ pub(crate) fn compile_exclusive_minimum<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
         Value::Number(limit) => {
             create_numeric_validator!(
@@ -572,11 +567,7 @@ pub(crate) fn compile_exclusive_minimum<'a, F: Json>(
                 schema
             )
         }
-        _ => Some(number_type_error(
-            ctx,
-            BuiltinKeyword::ExclusiveMinimum,
-            schema,
-        )),
+        _ => number_type_error(ctx, BuiltinKeyword::ExclusiveMinimum, schema),
     }
 }
 
@@ -585,7 +576,7 @@ pub(crate) fn compile_exclusive_maximum<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
         Value::Number(limit) => {
             create_numeric_validator!(
@@ -596,11 +587,7 @@ pub(crate) fn compile_exclusive_maximum<'a, F: Json>(
                 schema
             )
         }
-        _ => Some(number_type_error(
-            ctx,
-            BuiltinKeyword::ExclusiveMaximum,
-            schema,
-        )),
+        _ => number_type_error(ctx, BuiltinKeyword::ExclusiveMaximum, schema),
     }
 }
 

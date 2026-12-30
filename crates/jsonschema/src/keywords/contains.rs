@@ -2,7 +2,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::{Annotations, ChildList, ErrorDescription},
-    keywords::CompilationResult,
+    keywords::{CompilationResult, CompiledKeyword, KeywordResult},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -541,10 +541,10 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match ctx.draft() {
         Draft::Draft4 | Draft::Draft6 | Draft::Draft7 => {
-            Some(ContainsValidator::compile(ctx, schema))
+            ContainsValidator::compile(ctx, schema).map(CompiledKeyword::Check)
         }
         _ => compile_contains(ctx, parent, schema),
     }
@@ -555,26 +555,21 @@ fn compile_contains<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     // `minContains` and `maxContains` belong to the validation vocabulary
     if !ctx.has_vocabulary(&Vocabulary::Validation) {
-        return Some(ContainsValidator::compile(ctx, schema));
+        return ContainsValidator::compile(ctx, schema).map(CompiledKeyword::Check);
     }
-    let min_contains = match map_get_u64(parent, ctx, "minContains").transpose() {
-        Ok(n) => n,
-        Err(err) => return Some(Err(err)),
-    };
-    let max_contains = match map_get_u64(parent, ctx, "maxContains").transpose() {
-        Ok(n) => n,
-        Err(err) => return Some(Err(err)),
-    };
+    let min_contains = map_get_u64(parent, ctx, "minContains").transpose()?;
+    let max_contains = map_get_u64(parent, ctx, "maxContains").transpose()?;
 
     match (min_contains, max_contains) {
-        (Some(min), Some(max)) => Some(MinMaxContainsValidator::compile(ctx, schema, min, max)),
-        (Some(min), None) => Some(MinContainsValidator::compile(ctx, schema, min)),
-        (None, Some(max)) => Some(MaxContainsValidator::compile(ctx, schema, max)),
-        (None, None) => Some(ContainsValidator::compile(ctx, schema)),
+        (Some(min), Some(max)) => MinMaxContainsValidator::compile(ctx, schema, min, max),
+        (Some(min), None) => MinContainsValidator::compile(ctx, schema, min),
+        (None, Some(max)) => MaxContainsValidator::compile(ctx, schema, max),
+        (None, None) => ContainsValidator::compile(ctx, schema),
     }
+    .map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

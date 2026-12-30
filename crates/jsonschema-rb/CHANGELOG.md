@@ -38,6 +38,11 @@
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.
+- `$comment` and `$vocabulary` reported as annotations by `evaluate`.
+- Wrong `evaluate` annotations for `items`, `prefixItems` and `additionalItems` that apply to no item.
+- Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
+- Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
+- `$ref` failing to resolve when the base URI has a fragment.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - Panic in `CanonicalSchema#covers` for some schemas with nested `not` and `$ref`s.
@@ -68,6 +73,14 @@
 - For a schema that refers to itself under many properties.
 - For `patternProperties` whose patterns match different keys.
 - For a `$ref` combined with other keywords in a recursive schema.
+
+#### Missing output units or annotations in `evaluate`
+
+- For `uniqueItems: false`.
+- For an unknown `format` when formats are validated.
+- For numbers with a registered number format when formats are not validated.
+- For `contentEncoding` and `contentMediaType` in Draft 7.
+- For keywords that the draft or the vocabularies in use do not define.
 
 ## [0.68.0] - 2026-12-27
 

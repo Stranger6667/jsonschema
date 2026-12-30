@@ -1,7 +1,6 @@
 use crate::{
     compiler,
     error::ValidationError,
-    evaluation::{Annotations, ChildList},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -11,7 +10,7 @@ use crate::{
 use serde_json::{Map, Value};
 use std::borrow::Cow;
 
-use super::CompilationResult;
+use super::{items::evaluate_tuple, CompilationResult, CompiledKeyword, KeywordResult};
 
 pub(crate) struct PrefixItemsValidator<F: Json = SerdeJson> {
     schemas: Vec<SchemaNode<F>>,
@@ -86,33 +85,7 @@ impl<F: Json> Validate<F> for PrefixItemsValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        if let Some(array) = instance.as_array() {
-            if array.len() != 0 {
-                let mut children = ChildList::default();
-                let mut max_index_applied = 0usize;
-                for (idx, (schema_node, item)) in
-                    self.schemas.iter().zip(array.elements()).enumerate()
-                {
-                    let child = schema_node.evaluate_instance_below(
-                        &item,
-                        &location.push(idx),
-                        tracker,
-                        ctx,
-                    );
-                    children.push(ctx.arena(), child);
-                    max_index_applied = idx;
-                }
-                let annotation = if children.len() == array.len() {
-                    Value::Bool(true)
-                } else {
-                    Value::from(max_index_applied)
-                };
-                let mut result = EvaluationResult::from_children(children);
-                result.annotate(Annotations::new(annotation));
-                return result;
-            }
-        }
-        EvaluationResult::valid_empty()
+        evaluate_tuple(&self.schemas, instance, location, tracker, ctx)
     }
 }
 
@@ -121,18 +94,18 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::Array(items) = schema {
-        Some(PrefixItemsValidator::compile(ctx, items))
+        PrefixItemsValidator::compile(ctx, items).map(CompiledKeyword::Check)
     } else {
         let location = ctx.location().join("prefixItems");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Array,
-        )))
+        ))
     }
 }
 

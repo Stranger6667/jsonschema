@@ -1,7 +1,10 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{helpers::keyword_type_error, BuiltinKeyword, CompilationResult},
+    keywords::{
+        helpers::{keyword_type_error, AcceptingKeyword},
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+    },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     types::JsonType,
     validator::{Validate, ValidationContext},
@@ -57,18 +60,19 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
-        Value::Bool(true) => Some(UniqueItemsValidator::compile(
-            ctx.keyword_location(BuiltinKeyword::UniqueItems),
-        )),
-        Value::Bool(false) => None,
-        _ => Some(Err(keyword_type_error(
+        Value::Bool(true) => {
+            UniqueItemsValidator::compile(ctx.keyword_location(BuiltinKeyword::UniqueItems))
+                .map(CompiledKeyword::Check)
+        }
+        Value::Bool(false) => Ok(CompiledKeyword::EvaluateOnly(AcceptingKeyword::Disabled)),
+        _ => Err(keyword_type_error(
             ctx,
             "uniqueItems",
             schema,
             JsonType::Boolean,
-        ))),
+        )),
     }
 }
 

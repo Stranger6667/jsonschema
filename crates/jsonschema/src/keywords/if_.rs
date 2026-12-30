@@ -2,13 +2,13 @@ use crate::{
     compiler,
     evaluation::{ChildList, InstancePosition},
     keywords::{
-        helpers::{unit_over, SchemaSite},
-        BuiltinKeyword, CompilationResult, Keyword,
+        helpers::{unit_over, AcceptingKeyword, SchemaSite},
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
     node::SchemaNode,
     paths::{LazyLocation, RefTracker},
     unfinished_matches::{MatchAssumptions, MatchSite},
-    validator::{EvaluationResult, Validate, ValidationContext},
+    validator::{Validate, ValidationContext},
     Json, SerdeJson, ValidationError,
 };
 use serde_json::{Map, Value};
@@ -22,7 +22,7 @@ struct Conditional<'a, F: Json> {
 
 /// The unit of the `if` subschema when it accepts `instance`. The output leaves a rejecting one
 /// out, so it is not evaluated.
-fn evaluate_condition<F: Json>(
+pub(crate) fn evaluate_condition<F: Json>(
     condition: &SchemaNode<F>,
     instance: &F::Node<'_>,
     location: &LazyLocation,
@@ -195,10 +195,6 @@ impl<F: Json> Validate<F> for IfThenValidator<F> {
         }
     }
 
-    fn reports_units(&self) -> bool {
-        true
-    }
-
     fn evaluate_units(
         &self,
         instance: &F::Node<'_>,
@@ -294,10 +290,6 @@ impl<F: Json> Validate<F> for IfElseValidator<F> {
             self.else_schema
                 .collect_errors(instance, location, tracker, ctx, errors);
         }
-    }
-
-    fn reports_units(&self) -> bool {
-        true
     }
 
     fn evaluate_units(
@@ -408,10 +400,6 @@ impl<F: Json> Validate<F> for IfThenElseValidator<F> {
         }
     }
 
-    fn reports_units(&self) -> bool {
-        true
-    }
-
     fn evaluate_units(
         &self,
         instance: &F::Node<'_>,
@@ -437,87 +425,29 @@ impl<F: Json> Validate<F> for IfThenElseValidator<F> {
     }
 }
 
-/// An `if` without `then` and `else`, which accepts every instance.
-struct IfValidator<F: Json> {
-    schema: SchemaNode<F>,
-}
-
-impl IfValidator<SerdeJson> {
-    fn compile<'a, F: Json>(
-        ctx: &compiler::Context<F>,
-        schema: &'a Value,
-    ) -> CompilationResult<'a, F> {
-        let ctx = ctx.new_at_location("if");
-        Ok(Box::new(IfValidator {
-            schema: compiler::compile_lone_condition(&ctx, ctx.as_resource_ref(schema))?,
-        }))
-    }
-}
-
-impl<F: Json> Validate<F> for IfValidator<F> {
-    fn is_valid(&self, _: &F::Node<'_>, _: &mut ValidationContext) -> bool {
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        _: &F::Node<'i>,
-        _: &LazyLocation,
-        _: Option<&RefTracker>,
-        _: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        Ok(())
-    }
-
-    fn evaluate_with_location(
-        &self,
-        instance: &F::Node<'_>,
-        location: &LazyLocation,
-        instance_location: InstancePosition,
-        tracker: Option<&RefTracker>,
-        ctx: &mut ValidationContext,
-    ) -> EvaluationResult {
-        EvaluationResult::Valid {
-            annotations: None,
-            children: evaluate_condition(
-                &self.schema,
-                instance,
-                location,
-                instance_location,
-                tracker,
-                ctx,
-            )
-            .unwrap_or_default(),
-        }
-    }
-}
-
-/// Whether `keyword` is the built-in `if` and `parent` has neither `then` nor `else`.
-pub(crate) fn is_without_branches(keyword: &Keyword, parent: &Map<String, Value>) -> bool {
-    matches!(keyword, Keyword::Builtin(BuiltinKeyword::If))
-        && !parent.contains_key("then")
-        && !parent.contains_key("else")
-}
-
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let then = ctx.built_in_keyword(parent, "then");
     let else_ = ctx.built_in_keyword(parent, "else");
-    match (then, else_) {
-        (Some(then_schema), Some(else_schema)) => Some(IfThenElseValidator::compile(
-            ctx,
-            schema,
-            then_schema,
-            else_schema,
-        )),
-        (None, Some(else_schema)) => Some(IfElseValidator::compile(ctx, schema, else_schema)),
-        (Some(then_schema), None) => Some(IfThenValidator::compile(ctx, schema, then_schema)),
-        (None, None) => Some(IfValidator::compile(ctx, schema)),
-    }
+    let validator = match (then, else_) {
+        (Some(then_schema), Some(else_schema)) => {
+            IfThenElseValidator::compile(ctx, schema, then_schema, else_schema)
+        }
+        (None, Some(else_schema)) => IfElseValidator::compile(ctx, schema, else_schema),
+        (Some(then_schema), None) => IfThenValidator::compile(ctx, schema, then_schema),
+        (None, None) => {
+            let ctx = ctx.new_at_location("if");
+            let condition = compiler::compile_lone_condition(&ctx, ctx.as_resource_ref(schema))?;
+            return Ok(CompiledKeyword::EvaluateOnly(AcceptingKeyword::Condition(
+                condition,
+            )));
+        }
+    };
+    validator.map(CompiledKeyword::Combined)
 }
 
 #[cfg(test)]
