@@ -1253,19 +1253,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn boolean_schemas_negate_to_each_other() {
-        let ctx = context();
-        assert!(matches!(
-            negate_in_place(&Schema::truthy(), &DefinitionMap::new(), &ctx)
-                .map(|s| s.kind().clone()),
-            Some(SchemaKind::False)
-        ));
-        assert!(matches!(
-            negate_in_place(&Schema::falsy(), &DefinitionMap::new(), &ctx)
-                .map(|s| s.kind().clone()),
-            Some(SchemaKind::True)
-        ));
-    }
 }

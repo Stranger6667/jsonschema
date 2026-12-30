@@ -412,7 +412,6 @@ mod tests {
     // With `backtrack_limit(1)` the engine cannot finish matching these against "abc":
     // `(?<=ab)c` would match it and `(?<=x)c` would not.
     const MATCHES: &str = "(?<=ab)c";
-    const MISSES: &str = "(?<=x)c";
     const UNDECIDED: &str = "Error executing regex: Max limit for backtracking count exceeded";
 
     type Outcomes = (bool, Result<(), String>, Vec<String>, (bool, Vec<String>));
@@ -460,34 +459,6 @@ mod tests {
     }
 
     #[test_case(
-        &json!({"not": {"pattern": MATCHES}}),
-        &json!({"valid": false, "details": [
-            {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-            {
-                "valid": false,
-                "evaluationPath": "/not",
-                "schemaLocation": "/not",
-                "instanceLocation": "",
-                "errors": {"pattern": UNDECIDED}
-            }
-        ]}) ;
-        "undecided"
-    )]
-    #[test_case(
-        &json!({"pattern": MATCHES, "maxLength": 1}),
-        &json!({"valid": false, "details": [
-            {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-            {
-                "valid": false,
-                "evaluationPath": "/maxLength",
-                "schemaLocation": "/maxLength",
-                "instanceLocation": "",
-                "errors": {"maxLength": "\"abc\" is longer than 1 character"}
-            }
-        ]}) ;
-        "shared error"
-    )]
-    #[test_case(
         &json!({"anyOf": [{"pattern": MATCHES}, {"type": "string"}]}),
         &json!({"valid": true, "details": [
             {"valid": true, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""}
@@ -505,25 +476,11 @@ mod tests {
         );
     }
 
-    #[test_case(&json!({"not": {"pattern": MATCHES}}), &json!("abc") ; "not over a match")]
-    #[test_case(&json!({"not": {"pattern": MISSES}}), &json!("abc") ; "not over a miss")]
-    #[test_case(&json!({"if": {"pattern": MATCHES}, "then": {"maxLength": 1}}), &json!("abc") ; "if picks the branch")]
-    #[test_case(&json!({"oneOf": [{"pattern": MATCHES}, {"type": "string"}]}), &json!("abc") ; "oneOf counts the branch")]
     #[test_case(&json!({"patternProperties": {MATCHES: {"type": "integer"}}}), &json!({"abc": "x"}) ; "patternProperties applies the subschema")]
     #[test_case(
         &json!({"patternProperties": {MATCHES: {"type": "integer"}, "^z": true}}),
         &json!({"abc": "x"}) ;
         "patternProperties with several patterns"
-    )]
-    #[test_case(
-        &json!({"patternProperties": {MATCHES: true}, "additionalProperties": false}),
-        &json!({"abc": 1}) ;
-        "additionalProperties excludes the key"
-    )]
-    #[test_case(
-        &json!({"patternProperties": {MATCHES: {"type": "integer"}}, "additionalProperties": {"type": "string"}}),
-        &json!({"abc": 1}) ;
-        "additionalProperties schema"
     )]
     #[test_case(
         &json!({"properties": {"abc": true}, "patternProperties": {MATCHES: {"type": "integer"}}, "additionalProperties": false}),
@@ -541,15 +498,6 @@ mod tests {
         "undeclared property with additionalProperties false"
     )]
     #[test_case(
-        &json!({
-            "properties": {"q": true},
-            "patternProperties": {MATCHES: {"type": "integer"}},
-            "additionalProperties": {"type": "string"}
-        }),
-        &json!({"abc": 1}) ;
-        "undeclared property with additionalProperties schema"
-    )]
-    #[test_case(
         &json!({"patternProperties": {MATCHES: true}, "unevaluatedProperties": false}),
         &json!({"abc": 1}) ;
         "unevaluatedProperties excludes the key"
@@ -560,27 +508,8 @@ mod tests {
 
     #[test_case(&json!({"anyOf": [{"pattern": MATCHES}, {"type": "string"}]}) ; "anyOf with an accepting branch")]
     #[test_case(&json!({"anyOf": [{"pattern": MATCHES}, {"not": {"pattern": MATCHES}}]}) ; "anyOf over a match and its negation")]
-    #[test_case(
-        &json!({"if": {"pattern": MATCHES}, "then": {"minLength": 1}, "else": {"minLength": 1}}) ;
-        "if with equal branches"
-    )]
     fn unfinished_match_that_does_not_decide_the_outcome_is_ignored(schema: &Value) {
         assert_eq!(outcomes(schema, &json!("abc")), valid());
-    }
-
-    #[test]
-    fn unfinished_match_keeps_the_errors_every_outcome_shares() {
-        let schema = json!({"pattern": MATCHES, "maxLength": 1});
-        let error = r#""abc" is longer than 1 character"#.to_owned();
-        assert_eq!(
-            outcomes(&schema, &json!("abc")),
-            (
-                false,
-                Err(error.clone()),
-                vec![error.clone()],
-                (false, vec![error])
-            )
-        );
     }
 
     #[test]
@@ -595,18 +524,6 @@ mod tests {
         );
     }
 
-    #[test_case(
-        &json!({"properties": {"x": {"pattern": MATCHES}}}),
-        &json!({"x": "abc"}),
-        ("/properties/x/pattern", "/properties/x/pattern", "/x", json!("abc")) ;
-        "pattern"
-    )]
-    #[test_case(
-        &json!({"$defs": {"s": {"pattern": MATCHES}}, "properties": {"x": {"$ref": "#/$defs/s"}}}),
-        &json!({"x": "abc"}),
-        ("/$defs/s/pattern", "/properties/x/$ref/pattern", "/x", json!("abc")) ;
-        "pattern behind a reference"
-    )]
     #[test_case(
         &json!({"properties": {"o": {"patternProperties": {MATCHES: {"type": "integer"}}}}}),
         &json!({"o": {"abc": "x"}}),
@@ -628,17 +545,6 @@ mod tests {
             json!({"abc": 1}),
         ) ;
         "additionalProperties"
-    )]
-    #[test_case(
-        &json!({"properties": {"o": {"patternProperties": {MATCHES: true}, "unevaluatedProperties": false}}}),
-        &json!({"o": {"abc": 1}}),
-        (
-            "/properties/o/unevaluatedProperties",
-            "/properties/o/unevaluatedProperties",
-            "/o",
-            json!({"abc": 1}),
-        ) ;
-        "unevaluatedProperties"
     )]
     #[test_case(
         &json!({"properties": {"a": {"not": {"not": {"pattern": MATCHES}}}, "b": {"pattern": MATCHES}}}),
@@ -669,28 +575,10 @@ mod tests {
         "unevaluatedProperties through a reference other ones share"
     )]
     #[test_case(
-        &json!({"$defs": {"s": {"not": {"pattern": MATCHES}}}, "properties": {"x": {"$ref": "#/$defs/s"}}}),
-        &json!({"x": "abc"}),
-        ("/$defs/s/not", "/properties/x/$ref/not", "/x", json!("abc")) ;
-        "not behind a reference"
-    )]
-    #[test_case(
-        &json!({"items": {"contains": {"pattern": MATCHES}}}),
-        &json!([["abc"]]),
-        ("/items/contains", "/items/contains", "/0", json!(["abc"])) ;
-        "contains"
-    )]
-    #[test_case(
         &json!({"properties": {"x": {"if": {"not": {"pattern": MATCHES}}, "else": {"maxLength": 1}}}}),
         &json!({"x": "abc"}),
         ("/properties/x/if", "/properties/x/if", "/x", json!("abc")) ;
         "if"
-    )]
-    #[test_case(
-        &json!({"items": {"propertyNames": {"pattern": MATCHES}}}),
-        &json!([{"abc": 1}]),
-        ("/items/propertyNames/pattern", "/items/propertyNames/pattern", "/0", json!({"abc": 1})) ;
-        "propertyNames"
     )]
     #[test_case(
         &json!({

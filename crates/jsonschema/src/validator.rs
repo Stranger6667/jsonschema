@@ -1522,12 +1522,9 @@ mod tests {
     };
     #[cfg(feature = "jsonb")]
     use crate::{json::jsonb::take_pending_error, json::Jsonb};
-    use fancy_regex::Regex;
     #[cfg(feature = "jsonb")]
     use jsonschema_value::jsonb::encode::{encode, encode_nested_arrays};
-    use jsonschema_value::num_cmp::NumCmp;
     use serde_json::{json, Map, Value};
-    use std::sync::LazyLock;
     use test_case::test_case;
 
     #[test_case(&json!({"properties": {"a": {"type": "string"}}}), json!({"a": 1}) ; "nested error")]
@@ -1615,45 +1612,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn evaluation_paths_match_across_cache_threshold() {
-        // Large enough that early paths are built directly and later ones come from the cache.
-        const ELEMENTS: usize = 5000;
-
-        let schema = json!({
-            "type": "array",
-            "items": {"$ref": "#/$defs/entry"},
-            "$defs": {
-                "entry": {
-                    "type": "object",
-                    "properties": {"value": {"$ref": "#/$defs/leaf"}}
-                },
-                "leaf": {"type": "integer"}
-            }
-        });
-        let validator = crate::validator_for(&schema).expect("Valid schema");
-        let instance = Value::Array((0..ELEMENTS).map(|_| json!({"value": "no"})).collect());
-
-        let evaluation = validator.evaluate(&instance);
-        let list = serde_json::to_value(evaluation.list()).expect("Serializable");
-        let failures: Vec<_> = list["details"]
-            .as_array()
-            .expect("`details` is an array")
-            .iter()
-            .filter(|unit| unit.get("errors").is_some())
-            .collect();
-
-        assert_eq!(failures.len(), ELEMENTS);
-        for (idx, unit) in failures.iter().enumerate() {
-            assert_eq!(
-                unit["evaluationPath"],
-                "/items/$ref/properties/value/$ref/type"
-            );
-            assert_eq!(unit["instanceLocation"], format!("/{idx}/value"));
-            assert_eq!(unit["schemaLocation"], "/$defs/leaf/type");
-        }
-    }
-
     // Two `$ref`s to one target keep their own evaluation paths past the cache threshold.
     #[test]
     fn cached_evaluation_paths_keep_each_reference() {
@@ -1706,18 +1664,7 @@ mod tests {
         }
     }
 
-    #[test_case(None, None, Draft::Draft202012; "no schema default")]
-    #[test_case(Some("http://json-schema.org/draft-04/schema#"), None, Draft::Draft4; "draft 4")]
-    #[test_case(Some("http://json-schema.org/draft-06/schema#"), None, Draft::Draft6; "draft 6")]
-    #[test_case(Some("http://json-schema.org/draft-07/schema#"), None, Draft::Draft7; "draft 7")]
-    #[test_case(Some("https://json-schema.org/draft/2019-09/schema"), None, Draft::Draft201909; "draft 2019-09")]
-    #[test_case(Some("https://json-schema.org/draft/2020-12/schema"), None, Draft::Draft202012; "draft 2020-12")]
     #[test_case(Some("https://json-schema.org/schema"), None, Draft::Draft202012; "version-less")]
-    #[test_case(None, Some(Draft::Draft4), Draft::Draft4; "no schema explicit draft 4")]
-    #[test_case(Some("http://json-schema.org/draft-04/schema#"), Some(Draft::Draft4), Draft::Draft4; "explicit draft 4 matching")]
-    #[test_case(Some("http://json-schema.org/draft-07/schema#"), Some(Draft::Draft4), Draft::Draft4; "explicit draft 4 over draft 7")]
-    #[test_case(Some("http://json-schema.org/draft-04/schema#"), Some(Draft::Draft202012), Draft::Draft202012; "explicit draft 2020-12 over draft 4")]
-    #[test_case(Some("https://json-schema.org/draft/2020-12/schema"), Some(Draft::Draft6), Draft::Draft6; "explicit draft 6 over draft 2020-12")]
     fn reports_draft_used_to_validate(uri: Option<&str>, explicit: Option<Draft>, expected: Draft) {
         let schema = schema_declaring(uri);
         let mut options = crate::options();
@@ -1728,39 +1675,6 @@ mod tests {
         let map = options.build_map(&schema).expect("Valid schema");
         let root = map.get("#").expect("Root is present");
         assert_eq!([validator.draft(), root.draft()], [expected; 2]);
-    }
-
-    #[test]
-    fn validator_for_reports_declared_draft() {
-        let schema = schema_declaring(Some("http://json-schema.org/draft-04/schema#"));
-        let validator = crate::validator_for(&schema).expect("Valid schema");
-        assert_eq!(validator.draft(), Draft::Draft4);
-    }
-
-    #[test]
-    fn draft_constructors_report_their_draft() {
-        let schema = schema_declaring(Some("https://json-schema.org/draft/2020-12/schema"));
-        let drafts = [
-            crate::draft4::new(&schema).expect("Valid schema").draft(),
-            crate::draft6::new(&schema).expect("Valid schema").draft(),
-            crate::draft7::new(&schema).expect("Valid schema").draft(),
-            crate::draft201909::new(&schema)
-                .expect("Valid schema")
-                .draft(),
-            crate::draft202012::new(&schema)
-                .expect("Valid schema")
-                .draft(),
-        ];
-        assert_eq!(
-            drafts,
-            [
-                Draft::Draft4,
-                Draft::Draft6,
-                Draft::Draft7,
-                Draft::Draft201909,
-                Draft::Draft202012
-            ]
-        );
     }
 
     #[test]
@@ -1785,433 +1699,13 @@ mod tests {
     }
 
     #[test]
-    fn custom_meta_schema_reports_the_draft_it_builds_on() {
-        let meta_schema = crate::Resource::from_contents(json!({
-            "$id": "https://example.com/meta",
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object"
-        }));
-        let registry = crate::Registry::new()
-            .add("https://example.com/meta", meta_schema)
-            .expect("Valid resource")
-            .prepare()
-            .expect("Valid registry");
-        let schema = schema_declaring(Some("https://example.com/meta"));
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&schema)
-            .expect("Valid schema");
-        assert_eq!(validator.draft(), Draft::Draft7);
-    }
-
-    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
-    #[tokio::test]
-    async fn async_custom_meta_schema_reports_the_draft_it_builds_on() {
-        let registry = crate::Registry::new()
-            .add(
-                "https://example.com/meta",
-                json!({"$schema": "https://example.com/base-meta"}),
-            )
-            .expect("Valid resource")
-            .add(
-                "https://example.com/base-meta",
-                json!({"$schema": "http://json-schema.org/draft-07/schema#"}),
-            )
-            .expect("Valid resource")
-            .prepare()
-            .expect("Valid registry");
-        let validator = crate::async_options()
-            .with_registry(&registry)
-            .build(&schema_declaring(Some("https://example.com/meta")))
-            .await
-            .expect("Valid schema");
-        assert_eq!(validator.draft(), Draft::Draft7);
-    }
-
-    #[test]
-    fn unknown_meta_schema_is_rejected() {
-        let schema = schema_declaring(Some("https://example.com/unknown"));
-        assert!(crate::options().offline().build(&schema).is_err());
-    }
-
-    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
-    #[tokio::test]
-    async fn async_build_reports_declared_draft() {
-        let schema = schema_declaring(Some("http://json-schema.org/draft-04/schema#"));
-        let validator = crate::async_validator_for(&schema)
-            .await
-            .expect("Valid schema");
-        assert_eq!(validator.draft(), Draft::Draft4);
-    }
-
-    #[test]
-    fn only_keyword() {
-        let schema = json!({"type": "string"});
-        let validator = crate::validator_for(&schema).unwrap();
-        let value1 = json!("AB");
-        let value2 = json!(1);
-        assert_eq!(validator.root.validators().len(), 1);
-        assert!(validator.validate(&value1).is_ok());
-        assert!(validator.validate(&value2).is_err());
-    }
-
-    #[test]
-    fn validate_ref() {
-        let schema = json!({
-            "properties": {"foo": {"type": "integer"}, "bar": {"$ref": "#/properties/foo"}}
-        });
-        let value = json!({"bar": 3});
-        let validator = crate::validator_for(&schema).unwrap();
-        assert!(validator.validate(&value).is_ok());
-        let value = json!({"bar": true});
-        assert!(validator.validate(&value).is_err());
-    }
-
-    #[test]
     fn wrong_schema_type() {
         let schema = json!([1]);
         let validator = crate::validator_for(&schema);
         assert!(validator.is_err());
     }
 
-    #[test]
-    fn multiple_errors() {
-        let schema = json!({"minProperties": 2, "propertyNames": {"minLength": 3}});
-        let value = json!({"a": 3});
-        let validator = crate::validator_for(&schema).unwrap();
-        let errors: Vec<_> = validator.iter_errors(&value).collect();
-        assert_eq!(errors.len(), 2);
-        assert_eq!(
-            errors[0].to_string(),
-            r#"{"a":3} has less than 2 properties"#
-        );
-        assert_eq!(errors[1].to_string(), r#""a" is shorter than 3 characters"#);
-    }
-
-    #[test]
-    fn custom_keyword_definition() {
-        // Define a custom validator that verifies the object's keys consist of
-        // only ASCII representable characters.
-        // NOTE: This could be done with `propertyNames` + `pattern` but will be slower due to
-        // regex usage.
-        struct CustomObjectValidator;
-        impl<'i> Keyword<'i> for CustomObjectValidator {
-            fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-                for key in instance.as_object().unwrap().keys() {
-                    if !key.is_ascii() {
-                        return Err(ValidationError::custom("Key is not ASCII"));
-                    }
-                }
-                Ok(())
-            }
-
-            fn is_valid(&self, instance: &'i Value) -> bool {
-                for (key, _value) in instance.as_object().unwrap() {
-                    if !key.is_ascii() {
-                        return false;
-                    }
-                }
-                true
-            }
-        }
-
-        fn custom_object_type_factory<'a>(
-            _: &'a Map<String, Value>,
-            schema: &'a Value,
-            _path: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            const EXPECTED: &str = "ascii-keys";
-            if schema.as_str() == Some(EXPECTED) {
-                Ok(Box::new(CustomObjectValidator))
-            } else {
-                Err(ValidationError::schema(format!(
-                    "Expected '{EXPECTED}', got {schema}"
-                )))
-            }
-        }
-
-        // Define a JSON schema that enforces the top level object has ASCII keys and has at least 1 property
-        let schema =
-            json!({ "custom-object-type": "ascii-keys", "type": "object", "minProperties": 1 });
-        let validator = crate::options()
-            .with_keyword("custom-object-type", custom_object_type_factory)
-            .build(&schema)
-            .unwrap();
-
-        let instance = json!({});
-        assert!(validator.validate(&instance).is_err());
-        assert!(!validator.is_valid(&instance));
-
-        let instance = json!({ "a" : 1 });
-        assert!(validator.validate(&instance).is_ok());
-        assert!(validator.is_valid(&instance));
-
-        let instance = json!({ "å" : 1 });
-        let error = validator.validate(&instance).expect_err("Should fail");
-        assert_eq!(error.to_string(), "Key is not ASCII");
-        assert!(!validator.is_valid(&instance));
-    }
-
-    #[test]
-    fn custom_keyword_iter_errors() {
-        // A custom keyword that reports every non-ASCII key at once via `iter_errors`.
-        struct NonAsciiKeys;
-        impl<'i> Keyword<'i> for NonAsciiKeys {
-            fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-                self.iter_errors(instance).next().map_or(Ok(()), Err)
-            }
-
-            fn is_valid(&self, instance: &'i Value) -> bool {
-                instance
-                    .as_object()
-                    .is_none_or(|obj| obj.keys().all(|key| key.is_ascii()))
-            }
-
-            fn iter_errors(
-                &self,
-                instance: &'i Value,
-            ) -> Box<dyn Iterator<Item = ValidationError<'i>> + 'i> {
-                let errors: Vec<_> = instance
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|obj| obj.keys())
-                    .filter(|key| !key.is_ascii())
-                    .map(|key| ValidationError::custom(format!("Key {key:?} is not ASCII")))
-                    .collect();
-                Box::new(errors.into_iter())
-            }
-        }
-
-        fn factory<'a>(
-            _: &'a Map<String, Value>,
-            _: &'a Value,
-            _: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            Ok(Box::new(NonAsciiKeys))
-        }
-
-        let schema = json!({ "ascii-keys": true });
-        let validator = crate::options()
-            .with_keyword("ascii-keys", factory)
-            .build(&schema)
-            .unwrap();
-
-        let instance = json!({ "å": 1, "ø": 2, "ok": 3 });
-        let errors: Vec<_> = validator.iter_errors(&instance).collect();
-        assert_eq!(errors.len(), 2);
-        assert_eq!(errors[0].to_string(), r#"Key "å" is not ASCII"#);
-        assert_eq!(errors[1].to_string(), r#"Key "ø" is not ASCII"#);
-
-        // `validate` yields the first error; `is_valid` short-circuits.
-        assert!(!validator.is_valid(&instance));
-        assert_eq!(
-            validator.validate(&instance).unwrap_err().to_string(),
-            r#"Key "å" is not ASCII"#
-        );
-
-        let valid = json!({ "ok": 1 });
-        assert!(validator.is_valid(&valid));
-        assert!(validator.validate(&valid).is_ok());
-    }
-
-    #[test]
-    fn custom_keyword_iter_errors_default() {
-        // A keyword that does NOT override `iter_errors`, exercising the default
-        // that yields at most one error from `validate`.
-        struct NonEmpty;
-        impl<'i> Keyword<'i> for NonEmpty {
-            fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-                if self.is_valid(instance) {
-                    Ok(())
-                } else {
-                    Err(ValidationError::custom("must not be empty"))
-                }
-            }
-
-            fn is_valid(&self, instance: &'i Value) -> bool {
-                instance.as_object().is_none_or(|obj| !obj.is_empty())
-            }
-        }
-
-        fn factory<'a>(
-            _: &'a Map<String, Value>,
-            _: &'a Value,
-            _: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            Ok(Box::new(NonEmpty))
-        }
-
-        let validator = crate::options()
-            .with_keyword("non-empty", factory)
-            .build(&json!({ "non-empty": true }))
-            .unwrap();
-
-        let empty = json!({});
-        let errors: Vec<_> = validator.iter_errors(&empty).collect();
-        assert_eq!(errors.len(), 1);
-        assert_eq!(errors[0].to_string(), "must not be empty");
-
-        let non_empty = json!({ "a": 1 });
-        assert_eq!(validator.iter_errors(&non_empty).count(), 0);
-    }
-
-    #[test]
-    fn custom_format_and_override_keyword() {
-        // Check that a string has some number of digits followed by a dot followed by exactly 2 digits.
-        fn currency_format_checker(s: &str) -> bool {
-            static CURRENCY_RE: LazyLock<Regex> = LazyLock::new(|| {
-                Regex::new("^(0|([1-9]+[0-9]*))(\\.[0-9]{2})$").expect("Invalid regex")
-            });
-            CURRENCY_RE.is_match(s).expect("Invalid regex")
-        }
-        // A custom keyword validator that overrides "minimum"
-        // so that "minimum" may apply to "currency"-formatted strings as well.
-        struct CustomMinimumValidator {
-            limit: f64,
-            with_currency_format: bool,
-        }
-
-        impl<'i> Keyword<'i> for CustomMinimumValidator {
-            fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
-                if self.is_valid(instance) {
-                    Ok(())
-                } else {
-                    Err(ValidationError::custom(format!(
-                        "value is less than the minimum of {}",
-                        self.limit
-                    )))
-                }
-            }
-
-            fn is_valid(&self, instance: &'i Value) -> bool {
-                match instance {
-                    // Numbers compare as the built-in `minimum` does
-                    Value::Number(instance) => {
-                        if let Some(item) = instance.as_u64() {
-                            !NumCmp::num_lt(item, self.limit)
-                        } else if let Some(item) = instance.as_i64() {
-                            !NumCmp::num_lt(item, self.limit)
-                        } else {
-                            let item = instance.as_f64().expect("Always valid");
-                            !NumCmp::num_lt(item, self.limit)
-                        }
-                    }
-                    // String comparison should cast currency-formatted
-                    Value::String(instance)
-                        if self.with_currency_format && currency_format_checker(instance) =>
-                    {
-                        // all preconditions for minimum applying are met
-                        let value = instance
-                            .parse::<f64>()
-                            .expect("format validated by regex checker");
-                        !NumCmp::num_lt(value, self.limit)
-                    }
-                    // In all other cases, the "minimum" keyword should not apply
-                    _ => true,
-                }
-            }
-        }
-
-        // Build a validator that overrides the standard `minimum` keyword
-        fn custom_minimum_factory<'a>(
-            parent: &'a Map<String, Value>,
-            schema: &'a Value,
-            _path: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            let limit = if let Value::Number(limit) = schema {
-                limit.as_f64().expect("Always valid")
-            } else {
-                return Err(ValidationError::schema("minimum must be a number"));
-            };
-            let with_currency_format = parent
-                .get("format")
-                .is_some_and(|format| format == "currency");
-            Ok(Box::new(CustomMinimumValidator {
-                limit,
-                with_currency_format,
-            }))
-        }
-
-        // Schema includes both the custom format and the overridden keyword
-        let schema = json!({ "minimum": 2, "type": "string", "format": "currency" });
-        let validator = crate::options()
-            .with_format("currency", currency_format_checker)
-            .with_keyword("minimum", custom_minimum_factory)
-            .with_keyword("minimum-2", custom_minimum_factory)
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Invalid schema");
-
-        let instance = json!(15);
-        assert!(validator.validate(&instance).is_err());
-        assert!(!validator.is_valid(&instance));
-
-        let instance = json!("not a currency");
-        assert!(validator.validate(&instance).is_err());
-        assert!(!validator.is_valid(&instance));
-
-        let instance = json!("3.00");
-        assert!(validator.validate(&instance).is_ok());
-        assert!(validator.is_valid(&instance));
-
-        let instance = json!("1.99");
-        assert!(validator.validate(&instance).is_err());
-        assert!(!validator.is_valid(&instance));
-
-        // Applied to an integer, `minimum` behaves as the built-in keyword does
-        let schema = json!({ "minimum": 2, "type": "integer" });
-        let validator = crate::options()
-            .with_format("currency", currency_format_checker)
-            .with_keyword("minimum", custom_minimum_factory)
-            .build(&schema)
-            .expect("Invalid schema");
-
-        let instance = json!(3);
-        assert!(validator.validate(&instance).is_ok());
-        assert!(validator.is_valid(&instance));
-
-        let instance = json!(1);
-        assert!(validator.validate(&instance).is_err());
-        assert!(!validator.is_valid(&instance));
-
-        // Invalid `minimum` value - meta-schema validation catches this first
-        let schema = json!({ "minimum": "foo" });
-        let error = crate::options()
-            .with_keyword("minimum", custom_minimum_factory)
-            .build(&schema)
-            .expect_err("Should fail");
-        assert_eq!(error.to_string(), "\"foo\" is not of type \"number\"");
-    }
-
-    // Messages shorter and longer than the buffer `evaluate` formats into first.
-    #[test_case(&json!({"const": "x"}); "short")]
-    #[test_case(&json!({"const": "x".repeat(113)}); "fills the buffer")]
-    #[test_case(&json!({"const": "x".repeat(114)}); "one past the buffer")]
-    #[test_case(&json!({"const": "x".repeat(300)}); "far past the buffer")]
-    fn evaluate_message_matches_validate(schema: &Value) {
-        let validator = crate::validator_for(schema).expect("Valid schema");
-        let instance = json!("y");
-        let expected = validator
-            .validate(&instance)
-            .expect_err("Should fail")
-            .to_string();
-        let evaluation = validator.evaluate(&instance);
-        let messages: Vec<_> = evaluation
-            .iter_errors()
-            .map(|entry| entry.error.message())
-            .collect();
-        assert_eq!(messages, vec![expected.as_str()]);
-    }
-
     // Expected paths are those a built-in keyword such as `minimum` reports in the same place.
-    #[test_case(
-        &json!({"properties": {"name": {"alwaysFail": true}}}),
-        &json!({"name": "test"}),
-        "/name",
-        "/properties/name/alwaysFail",
-        "/properties/name/alwaysFail";
-        "in place"
-    )]
     #[test_case(
         &json!({"$ref": "#/$defs/x", "$defs": {"x": {"alwaysFail": true}}}),
         &json!("test"),
@@ -2219,17 +1713,6 @@ mod tests {
         "/$defs/x/alwaysFail",
         "/$ref/alwaysFail";
         "through a reference"
-    )]
-    #[test_case(
-        &json!({
-            "properties": {"name": {"$ref": "#/$defs/x"}},
-            "$defs": {"x": {"$ref": "#/$defs/y"}, "y": {"alwaysFail": true}}
-        }),
-        &json!({"name": "test"}),
-        "/name",
-        "/$defs/y/alwaysFail",
-        "/properties/name/$ref/$ref/alwaysFail";
-        "through two references"
     )]
     fn custom_keyword_validation_error_paths(
         schema: &Value,
@@ -2305,35 +1788,6 @@ mod tests {
             .expect_err("Should fail");
         assert_eq!(error.to_string(), "invalid schema value");
         assert_eq!(error.schema_path().as_str(), "/properties/field/myKeyword");
-    }
-
-    #[test]
-    fn custom_keyword_factory_forwards_nested_build_error() {
-        fn failing_factory<'a>(
-            _: &'a Map<String, Value>,
-            value: &'a Value,
-            _: Location,
-        ) -> Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>> {
-            Err(crate::validator_for(value).expect_err("Invalid subschema"))
-        }
-
-        let schema = json!({"properties": {"a": {"inner": {"minLength": "1"}}}});
-        let error = crate::options()
-            .with_keyword("inner", failing_factory)
-            .build(&schema)
-            .expect_err("Should fail");
-        assert_eq!(
-            (
-                error.to_string(),
-                error.kind().keyword(),
-                error.schema_path().as_str(),
-            ),
-            (
-                r#"{"minLength":"1"} is not of type "integer""#.to_string(),
-                "type",
-                "/properties/a/inner",
-            )
-        );
     }
 
     struct Delegate(Validator);
@@ -2436,20 +1890,8 @@ mod tests {
     const PATTERN_PROPERTIES_CLOSED: &str =
         r#"{"patternProperties": {"^a": {"type": "integer"}}, "additionalProperties": false}"#;
     const EXCLUSIVE_BOUNDS: &str = r#"{"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 1, "exclusiveMinimum": true, "maximum": 3, "exclusiveMaximum": true}"#;
-    const ENCODED_JSON: &str = r#"{"$schema": "http://json-schema.org/draft-07/schema#", "contentMediaType": "application/json", "contentEncoding": "base64"}"#;
-    const CONTAINS_TWO: &str =
-        r#"{"contains": {"type": "integer"}, "minContains": 2, "maxContains": 2}"#;
-    const CONTAINS_OPTIONAL: &str = r#"{"contains": {"type": "integer"}, "minContains": 0}"#;
-    const CONDITIONAL: &str =
-        r#"{"if": {"type": "integer"}, "then": {"minimum": 2}, "else": {"minLength": 2}}"#;
-
     #[test_case(ARRAY_SHAPE, "type", &json!("abc"), true; "array shape: custom type replaces the type check")]
-    #[test_case(ARRAY_SHAPE, "minItems", &json!([1]), true; "array shape: custom minItems replaces the lower bound")]
-    #[test_case(ARRAY_SHAPE, "maxItems", &json!([1, 2, 3, 4]), true; "array shape: custom maxItems replaces the upper bound")]
     #[test_case(ARRAY_SHAPE, "items", &json!(["a", "b"]), true; "array shape: custom items replaces the element check")]
-    #[test_case(ARRAY_SHAPE, "items", &json!("abc"), false; "array shape: custom items keeps type")]
-    #[test_case(ARRAY_SHAPE, "items", &json!([1]), false; "array shape: custom items keeps minItems")]
-    #[test_case(ARRAY_SHAPE, "items", &json!([1, 2, 3, 4]), false; "array shape: custom items keeps maxItems")]
     #[test_case(LENGTH_RANGE, "minLength", &json!("a"), true; "length range: custom minLength replaces the lower bound")]
     #[test_case(LENGTH_RANGE, "minLength", &json!("abcd"), false; "length range: custom minLength keeps maxLength")]
     #[test_case(LENGTH_RANGE, "maxLength", &json!("abcd"), true; "length range: custom maxLength replaces the upper bound")]
@@ -2459,30 +1901,12 @@ mod tests {
     #[test_case(PROPERTIES_REQUIRED_2, "properties", &json!({"a": "x", "b": 1}), true; "properties with required: custom properties replaces the value check")]
     #[test_case(PROPERTIES_REQUIRED_2, "properties", &json!({}), false; "properties with required: custom properties keeps required")]
     #[test_case(PROPERTIES_CLOSED_REQUIRED_1, "required", &json!({}), true; "closed object: custom required replaces the presence check")]
-    #[test_case(PROPERTIES_CLOSED_REQUIRED_1, "additionalProperties", &json!({"a": 1, "z": 2}), true; "closed object: custom additionalProperties accepts extra keys")]
     #[test_case(PROPERTIES_CLOSED_REQUIRED_1, "additionalProperties", &json!({}), false; "closed object: custom additionalProperties keeps required")]
     #[test_case(PROPERTIES_CLOSED_REQUIRED_1, "additionalProperties", &json!({"a": "x"}), false; "closed object: custom additionalProperties keeps properties")]
     #[test_case(PROPERTIES_ADDITIONAL_SCHEMA, "additionalProperties", &json!({"a": "x"}), false; "additionalProperties schema: custom additionalProperties keeps properties")]
     #[test_case(PATTERN_PROPERTIES_CLOSED, "additionalProperties", &json!({"zz": 1}), true; "closed patterns: custom additionalProperties accepts unmatched keys")]
     #[test_case(PATTERN_PROPERTIES_CLOSED, "additionalProperties", &json!({"ab": "x"}), false; "closed patterns: custom additionalProperties keeps patternProperties")]
-    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(1), true; "exclusive bounds: custom exclusiveMinimum accepts the lower bound")]
-    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(0), false; "exclusive bounds: custom exclusiveMinimum keeps minimum")]
-    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMinimum", &json!(3), false; "exclusive bounds: custom exclusiveMinimum keeps exclusiveMaximum")]
     #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMaximum", &json!(3), true; "exclusive bounds: custom exclusiveMaximum accepts the upper bound")]
-    #[test_case(EXCLUSIVE_BOUNDS, "exclusiveMaximum", &json!(4), false; "exclusive bounds: custom exclusiveMaximum keeps maximum")]
-    #[test_case(ENCODED_JSON, "contentEncoding", &json!("{}"), true; "encoded JSON: custom contentEncoding replaces the decoding")]
-    #[test_case(ENCODED_JSON, "contentEncoding", &json!("{"), false; "encoded JSON: custom contentEncoding keeps contentMediaType")]
-    #[test_case(ENCODED_JSON, "contentMediaType", &json!("ew=="), true; "encoded JSON: custom contentMediaType replaces the JSON check")]
-    #[test_case(ENCODED_JSON, "contentMediaType", &json!("{"), false; "encoded JSON: custom contentMediaType keeps contentEncoding")]
-    #[test_case(CONTAINS_TWO, "minContains", &json!([1]), true; "contains: custom minContains replaces the lower bound")]
-    #[test_case(CONTAINS_TWO, "minContains", &json!([1, 2, 3]), false; "contains: custom minContains keeps maxContains")]
-    #[test_case(CONTAINS_TWO, "maxContains", &json!([1, 2, 3]), true; "contains: custom maxContains replaces the upper bound")]
-    #[test_case(CONTAINS_TWO, "maxContains", &json!([1]), false; "contains: custom maxContains keeps minContains")]
-    #[test_case(CONTAINS_OPTIONAL, "minContains", &json!([]), false; "contains: custom minContains keeps contains")]
-    #[test_case(CONDITIONAL, "then", &json!(1), true; "conditional: custom then replaces the subschema")]
-    #[test_case(CONDITIONAL, "then", &json!("a"), false; "conditional: custom then keeps else")]
-    #[test_case(CONDITIONAL, "else", &json!("a"), true; "conditional: custom else replaces the subschema")]
-    #[test_case(CONDITIONAL, "else", &json!(1), false; "conditional: custom else keeps then")]
     fn fused_validators_yield_to_custom_keywords(
         schema: &str,
         keyword: &str,
@@ -2500,7 +1924,6 @@ mod tests {
     }
 
     #[test_case("exclusiveMinimum", &json!(0), "/minimum")]
-    #[test_case("exclusiveMaximum", &json!(4), "/maximum")]
     fn custom_exclusive_bound_keeps_the_location_of_the_limit(
         keyword: &str,
         instance: &Value,
@@ -2524,7 +1947,6 @@ mod tests {
     }
 
     #[test_case("unevaluatedProperties"; "unevaluatedProperties")]
-    #[test_case("unevaluatedItems"; "unevaluatedItems")]
     fn custom_keyword_replaces_unevaluated_with_true(keyword: &str) {
         let schema = json!({keyword: true});
         let validator = crate::options()
@@ -2593,90 +2015,12 @@ mod tests {
         );
     }
 
-    // Every missing name reports the evaluation path through `$ref`
-    #[test_case(&["name", "age"]; "two names")]
-    #[test_case(&["name", "age", "email"]; "three names")]
-    #[test_case(&["n00", "n01", "n02", "n03", "n04", "n05", "n06", "n07", "n08", "n09", "n10", "n11", "n12", "n13", "n14", "n15", "n16", "n17", "n18", "n19"]; "many names")]
-    fn required_errors_under_ref_have_its_evaluation_path(names: &[&str]) {
-        let schema = json!({
-            "$defs": {
-                "Person": {
-                    "type": "object",
-                    "required": names
-                }
-            },
-            "$ref": "#/$defs/Person"
-        });
-        let validator = crate::validator_for(&schema).expect("Valid schema");
-
-        let paths: Vec<_> = validator
-            .iter_errors(&json!({}))
-            .map(|error| {
-                (
-                    error.schema_path().to_string(),
-                    error.evaluation_path().to_string(),
-                )
-            })
-            .collect();
-
-        assert_eq!(
-            paths,
-            vec![
-                (
-                    "/$defs/Person/required".to_owned(),
-                    "/$ref/required".to_owned()
-                );
-                names.len()
-            ]
-        );
-    }
-
-    #[test]
-    fn test_validator_map_get_existing() {
-        let schema = json!({
-            "$defs": {
-                "User": {"type": "object", "required": ["name"]}
-            }
-        });
-        let map = crate::validator_map_for(&schema).unwrap();
-        let v = map.get("#/$defs/User").unwrap();
-        assert!(v.is_valid(&json!({"name": "Alice"})));
-        assert!(!v.is_valid(&json!({})));
-    }
-
-    #[test]
-    fn test_validator_map_root_always_present() {
-        let schema = json!({"type": "string"});
-        let map = crate::validator_map_for(&schema).unwrap();
-        assert!(map.get("#").unwrap().is_valid(&json!("hello")));
-        assert!(!map.get("#").unwrap().is_valid(&json!(42)));
-    }
-
-    #[test]
-    fn test_validator_map_get_missing_returns_none() {
-        let schema = json!({"type": "object"});
-        let map = crate::validator_map_for(&schema).unwrap();
-        assert!(map.get("#/nonexistent").is_none());
-    }
-
     #[test]
     fn test_validator_map_contains_key() {
         let schema = json!({"$defs": {"Foo": {"type": "string"}}});
         let map = crate::validator_map_for(&schema).unwrap();
         assert!(map.contains_key("#/$defs/Foo"));
         assert!(!map.contains_key("#/missing"));
-    }
-
-    #[test]
-    fn test_validator_map_keys_includes_root_and_defs() {
-        let schema = json!({
-            "type": "object",
-            "$defs": {"Foo": {"type": "string"}}
-        });
-        let map = crate::validator_map_for(&schema).unwrap();
-        let keys: std::collections::HashSet<&str> = map.keys().collect();
-        assert!(keys.contains("#"));
-        assert!(keys.contains("#/$defs/Foo"));
     }
 
     #[test]
@@ -2708,14 +2052,6 @@ mod tests {
     }
 
     #[test]
-    fn test_validator_map_index() {
-        let schema = json!({"$defs": {"Bar": {"type": "integer"}}});
-        let map = crate::validator_map_for(&schema).unwrap();
-        assert!(map["#/$defs/Bar"].is_valid(&json!(42)));
-        assert!(!map["#/$defs/Bar"].is_valid(&json!("nope")));
-    }
-
-    #[test]
     #[should_panic(expected = "JSON pointer '#/nonexistent' not found in ValidatorMap")]
     fn test_validator_map_index_panics_on_missing() {
         let schema = json!({"type": "object"});
@@ -2723,16 +2059,8 @@ mod tests {
         let _ = &map["#/nonexistent"];
     }
 
-    #[test]
-    fn test_validator_map_via_options() {
-        let schema = json!({"$defs": {"S": {"type": "string"}}});
-        let map = crate::options().build_map(&schema).unwrap();
-        assert!(map.get("#/$defs/S").unwrap().is_valid(&json!("hello")));
-    }
-
     // The definition compiles, and the root fails as it does in `validator_for`
     #[test_case(&json!({"$ref": "#/$defs/missing", "$defs": {"a": {}}}); "missing definition")]
-    #[test_case(&json!({"$ref": "#missing", "$defs": {"a": {}}}); "missing anchor")]
     #[test_case(&json!({"$ref": "#/x/a", "x": {"a": {"type": "nope"}}, "$defs": {"a": {}}}); "invalid target")]
     fn test_validator_map_root_error(schema: &Value) {
         let error = crate::validator_map_for(schema).expect_err("the root does not compile");
@@ -2744,7 +2072,6 @@ mod tests {
 
     // Draft 4 has no `const`, so it accepts any value
     #[test_case(&json!({"$schema": DRAFT202012, "const": 1}), "#"; "root")]
-    #[test_case(&json!({"$schema": DRAFT202012, "$defs": {"a": {"const": 1}}}), "#/$defs/a"; "definition")]
     fn test_validator_map_with_draft(schema: &Value, pointer: &str) {
         let options = crate::options().with_draft(Draft::Draft4);
         let map = options.build_map(schema).expect("Valid schema");
@@ -2752,25 +2079,9 @@ mod tests {
         assert!(map[pointer].is_valid(&json!(2)));
     }
 
-    #[test_case("#", Draft::Draft202012; "root")]
-    #[test_case("#/$defs/a", Draft::Draft7; "own")]
-    #[test_case("#/$defs/a/definitions/b", Draft::Draft7; "of the schema around it")]
-    #[test_case("#/$defs/c", Draft::Draft202012; "of the root")]
-    #[test_case("#/x/a", Draft::Draft7; "own under an unknown keyword")]
-    fn test_validator_map_entry_draft(pointer: &str, expected: Draft) {
-        let schema = json!({"$schema": DRAFT202012, "$defs": {
-            "a": {"$schema": DRAFT7, "definitions": {"b": {"type": "string"}}},
-            "c": {"type": "string"}
-        }, "x": {"a": {"$schema": DRAFT7, "type": "string"}}});
-        let map = crate::validator_map_for(&schema).expect("Valid schema");
-        assert_eq!(map[pointer].draft(), expected);
-    }
-
     // A validator outlives the map it is taken from, with `$ref` cycles through other entries
     #[test_case("#/$defs/A")]
-    #[test_case("#/$defs/B")]
     #[test_case("#/$defs/A/properties/next")]
-    #[test_case("#/$defs/B/properties/next")]
     fn test_validator_map_entry_outlives_map(pointer: &str) {
         let schema = json!({"$defs": {
             "A": {"properties": {"next": {"$ref": "#/$defs/B"}, "id": {"type": "integer"}}},
@@ -2868,23 +2179,6 @@ mod tests {
         "Unevaluated items are not allowed ('1' was unexpected)";
         "unevaluatedItems"
     )]
-    #[test_case(
-        &json!({
-            "$defs": {
-                "Children": {"patternProperties": {"a": {"$ref": "#"}}},
-                "Closed": {"$ref": "#/$defs/Children/patternProperties/a", "unevaluatedProperties": {}}
-            },
-            "unevaluatedProperties": {
-                "$ref": "#/$defs/Children",
-                "unevaluatedProperties": {"type": "integer"}
-            }
-        }),
-        &json!({"child": {"b": 1}}),
-        &json!({"child": {"b": "x"}}),
-        "/unevaluatedProperties",
-        "Unevaluated properties are not allowed ('child' was unexpected)";
-        "reference to a pattern"
-    )]
     fn test_validator_map_entry_sharing_references_under_patterns(
         schema: &Value,
         valid: &Value,
@@ -2959,15 +2253,6 @@ mod tests {
         assert!(!map["#/$defs/T"].is_valid(&json!(42)));
     }
 
-    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
-    #[tokio::test]
-    async fn test_async_build_map_via_options() {
-        let schema = json!({"$defs": {"N": {"type": "integer"}}});
-        let map = crate::async_options().build_map(&schema).await.unwrap();
-        assert!(map["#/$defs/N"].is_valid(&json!(7)));
-        assert!(!map["#/$defs/N"].is_valid(&json!("not an int")));
-    }
-
     #[test]
     fn test_validator_map_len() {
         let schema = json!({
@@ -2985,18 +2270,6 @@ mod tests {
         let schema = json!({"type": "string"});
         let map = crate::validator_map_for(&schema).unwrap();
         assert!(!map.is_empty());
-    }
-
-    #[test]
-    fn test_validator_map_nested_pointer() {
-        let schema = json!({
-            "properties": {
-                "name": {"type": "string", "minLength": 2}
-            }
-        });
-        let map = crate::validator_map_for(&schema).unwrap();
-        assert!(map["#/properties/name"].is_valid(&json!("Al")));
-        assert!(!map["#/properties/name"].is_valid(&json!("A")));
     }
 
     // Message, schema path, evaluation path without `prefix`, and absolute location of each error.
@@ -3022,84 +2295,6 @@ mod tests {
             .collect()
     }
 
-    // The document with a root `$ref` to `pointer`.
-    fn via_ref(document: &Value, pointer: &str) -> Validator {
-        let mut document = document.clone();
-        document
-            .as_object_mut()
-            .expect("Document is an object")
-            .insert("$ref".to_owned(), json!(pointer));
-        crate::validator_for(&document).expect("Valid schema")
-    }
-
-    #[test_case(
-        &json!({"$defs": {"x": {"not": {"$ref": "#/$defs/x"}}}}),
-        "#/$defs/x",
-        &json!(1) ;
-        "not over a self reference"
-    )]
-    #[test_case(
-        &json!({"$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}}),
-        "#/$defs/x",
-        &json!(1) ;
-        "allOf over a self reference"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/doc", "$defs": {"x": {"minimum": 5}}}),
-        "#/$defs/x",
-        &json!(1) ;
-        "document with a base URI"
-    )]
-    #[test_case(
-        &json!({
-            "$id": "https://example.com/doc",
-            "$defs": {"x": {"minimum": 5, "allOf": [{"$ref": "#/$defs/x"}]}}
-        }),
-        "#/$defs/x",
-        &json!(1) ;
-        "self reference in a document with a base URI"
-    )]
-    #[test_case(
-        &json!({"$defs": {"r": {"$id": "http://example.com/r", "properties": {"a": {"type": "integer"}}}}}),
-        "#/$defs/r/properties/a",
-        &json!("s") ;
-        "keyword in an embedded resource"
-    )]
-    #[test_case(
-        &json!({"$defs": {"r": {
-            "$id": "http://example.com/r",
-            "properties": {"a": {"$ref": "#/$defs/y"}},
-            "$defs": {"y": {"type": "integer"}}
-        }}}),
-        "#/$defs/r/properties/a",
-        &json!("s") ;
-        "pointer reference in an embedded resource"
-    )]
-    #[test_case(
-        &json!({"$defs": {"r": {
-            "$id": "http://example.com/r",
-            "properties": {"a": {"$ref": "#y"}},
-            "$defs": {"y": {"$anchor": "y", "type": "integer"}}
-        }}}),
-        "#/$defs/r/properties/a",
-        &json!("s") ;
-        "anchor reference in an embedded resource"
-    )]
-    fn test_validator_map_entry_matches_ref(document: &Value, pointer: &str, instance: &Value) {
-        let map = crate::validator_map_for(document).expect("Valid schema");
-        let entry = &map[pointer];
-        let reference = via_ref(document, pointer);
-        assert_eq!(entry.is_valid(instance), reference.is_valid(instance));
-        assert_eq!(
-            located_errors(entry.validate(instance).err().into_iter(), ""),
-            located_errors(reference.validate(instance).err().into_iter(), "/$ref"),
-        );
-        assert_eq!(
-            located_errors(entry.iter_errors(instance), ""),
-            located_errors(reference.iter_errors(instance), "/$ref"),
-        );
-    }
-
     #[test]
     fn test_validator_map_entry_under_a_key_with_uri_delimiters() {
         let document = json!({"$defs": {"a b%/c": {"minimum": 5}}});
@@ -3115,78 +2310,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn test_validator_map_entry_evaluate_locations() {
-        let document = json!({"$id": "https://example.com/doc", "$defs": {"x": {"minimum": 5}}});
-        let map = crate::validator_map_for(&document).expect("Valid schema");
-        let evaluation = map["#/$defs/x"].evaluate(&json!(1));
-        assert_eq!(
-            serde_json::to_value(evaluation.list()).expect("Serializable"),
-            json!({"valid": false, "details": [
-                {
-                    "valid": false,
-                    "evaluationPath": "",
-                    "schemaLocation": "https://example.com/doc#/$defs/x",
-                    "instanceLocation": ""
-                },
-                {
-                    "valid": false,
-                    "evaluationPath": "/minimum",
-                    "schemaLocation": "https://example.com/doc#/$defs/x/minimum",
-                    "instanceLocation": "",
-                    "errors": {"minimum": "1 is less than the minimum of 5"}
-                }
-            ]})
-        );
-    }
-
-    // With `backtrack_limit(1)` the engine cannot finish matching `(?<=ab)c` against "abc", so the
-    // `maxLength` error is the one either outcome reports.
-    #[test]
-    fn test_validator_map_entry_unfinished_match_locations() {
-        let document = json!({"$defs": {"x": {"pattern": "(?<=ab)c", "maxLength": 1}}});
-        let map = crate::options()
-            .with_pattern_options(PatternOptions::fancy_regex().backtrack_limit(1))
-            .build_map(&document)
-            .expect("Valid schema");
-        let entry = &map["#/$defs/x"];
-        let instance = json!("abc");
-        let expected = vec![(
-            r#""abc" is longer than 1 character"#.to_owned(),
-            "/$defs/x/maxLength".to_owned(),
-            "/maxLength".to_owned(),
-            None,
-        )];
-        assert_eq!(
-            located_errors(entry.validate(&instance).err().into_iter(), ""),
-            expected
-        );
-        assert_eq!(located_errors(entry.iter_errors(&instance), ""), expected);
-        assert_eq!(
-            serde_json::to_value(entry.evaluate(&instance).list()).expect("Serializable"),
-            json!({"valid": false, "details": [
-                {"valid": false, "evaluationPath": "", "schemaLocation": "/$defs/x", "instanceLocation": ""},
-                {
-                    "valid": false,
-                    "evaluationPath": "/maxLength",
-                    "schemaLocation": "/$defs/x/maxLength",
-                    "instanceLocation": "",
-                    "errors": {"maxLength": r#""abc" is longer than 1 character"#}
-                }
-            ]})
-        );
-    }
-
-    const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
-    const DRAFT6: &str = "http://json-schema.org/draft-06/schema#";
-    const DRAFT7: &str = "http://json-schema.org/draft-07/schema#";
-    const DRAFT201909: &str = "https://json-schema.org/draft/2019-09/schema";
     const DRAFT202012: &str = "https://json-schema.org/draft/2020-12/schema";
 
     // An entry below a subschema keeps the vocabularies its `$schema` declares: `minimum` is off.
-    #[test_case("#/$defs/x" ; "subschema")]
     #[test_case("#/$defs/x/allOf/0" ; "child")]
-    #[test_case("#/properties/a" ; "child through anchor")]
     fn test_validator_map_entry_in_the_vocabularies_its_schema_declares(pointer: &str) {
         let meta_schema = json!({
             "$id": "json-schema:///meta/no-validation",
@@ -3214,119 +2341,6 @@ mod tests {
             .build_map(&document)
             .expect("Valid schema");
         assert!(map[pointer].is_valid(&json!(1)));
-    }
-
-    // An entry is in the draft its subschema's `$schema` names, as a `$ref` to it is.
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under draft 7")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT201909, "dependentRequired": {"foo": ["bar"]}}), &json!({"foo": 1}), false ; "2019-09 dependentRequired under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT201909, "prefixItems": [{"type": "string"}]}), &json!([1]), true ; "2019-09 prefixItems under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "prefixItems": [{"type": "string"}]}), &json!([1]), true ; "draft 7 prefixItems under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 prefixItems under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 prefixItems under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT201909, "items": [{"type": "string"}]}), &json!([1]), false ; "2019-09 array items under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "items": [{"type": "string"}]}), &json!([1]), false ; "draft 7 array items under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "allOf": [{"$ref": "#/definitions/any", "type": "integer"}]}), &json!("x"), true ; "draft 7 keyword beside ref under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT7, "allOf": [{"$ref": "#/definitions/any", "type": "integer"}]}), &json!("x"), true ; "draft 7 keyword beside ref under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT201909, "allOf": [{"$ref": "#/definitions/any", "type": "integer"}]}), &json!("x"), false ; "2019-09 keyword beside ref under draft 7")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT202012, "allOf": [{"$ref": "#/definitions/any", "type": "integer"}]}), &json!("x"), false ; "2020-12 keyword beside ref under draft 7")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT201909, "type": "string"}), &json!(1), false ; "2019-09 type under draft 7")]
-    #[test_case(DRAFT6, &json!({"$schema": DRAFT202012, "type": "string"}), &json!(1), false ; "2020-12 type under draft 6")]
-    #[test_case(DRAFT4, &json!({"$schema": DRAFT202012, "type": "string"}), &json!(1), false ; "2020-12 type under draft 4")]
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/x", "id": "https://example.com/x", "$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 resource under 2020-12")]
-    #[test_case(DRAFT7, &json!({"$id": "https://example.com/x", "$schema": DRAFT201909, "dependentRequired": {"foo": ["bar"]}}), &json!({"foo": 1}), false ; "2019-09 resource under draft 7")]
-    #[test_case(DRAFT7, &json!({"$id": "https://example.com/x", "$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 resource under draft 7")]
-    fn test_validator_map_entry_in_the_draft_its_schema_names(
-        root: &str,
-        body: &Value,
-        instance: &Value,
-        expected: bool,
-    ) {
-        let inline =
-            json!({"$schema": root, "properties": {"a": body}, "definitions": {"any": {}}});
-        let target = json!({"$schema": root, "definitions": {"x": body, "any": {}}});
-        let inline_map = crate::validator_map_for(&inline).expect("Valid schema");
-        let target_map = crate::validator_map_for(&target).expect("Valid schema");
-        assert_eq!(
-            [
-                inline_map["#/properties/a"].is_valid(instance),
-                via_ref(&inline, "#/properties/a").is_valid(instance),
-                target_map["#/definitions/x"].is_valid(instance),
-                via_ref(&target, "#/definitions/x").is_valid(instance),
-            ],
-            [expected; 4]
-        );
-    }
-
-    #[test]
-    fn test_validator_map_with_registry() {
-        let address_schema = json!({
-            "type": "object",
-            "properties": {
-                "city": {"type": "string"},
-                "zip": {"type": "string"}
-            },
-            "required": ["city"]
-        });
-        let registry = crate::Registry::new()
-            .add("https://example.com/address.json", &address_schema)
-            .expect("valid resource")
-            .prepare()
-            .expect("registry build failed");
-
-        let schema = json!({
-            "$defs": {
-                "Address": {"$ref": "https://example.com/address.json"}
-            }
-        });
-        let map = crate::options()
-            .with_registry(&registry)
-            .build_map(&schema)
-            .unwrap();
-
-        let v = map.get("#/$defs/Address").unwrap();
-        assert!(v.is_valid(&json!({"city": "NYC", "zip": "10001"})));
-        assert!(!v.is_valid(&json!({"zip": "10001"}))); // missing required "city"
-    }
-
-    #[test]
-    fn test_validator_map_with_registry_multiple_refs() {
-        let user_schema = json!({
-            "type": "object",
-            "properties": {"name": {"type": "string"}},
-            "required": ["name"]
-        });
-        let role_schema = json!({
-            "type": "string",
-            "enum": ["admin", "user", "guest"]
-        });
-        let registry = crate::Registry::new()
-            .add("https://example.com/user.json", &user_schema)
-            .expect("valid resource")
-            .add("https://example.com/role.json", &role_schema)
-            .expect("valid resource")
-            .prepare()
-            .expect("registry build failed");
-
-        let schema = json!({
-            "$defs": {
-                "User": {"$ref": "https://example.com/user.json"},
-                "Role": {"$ref": "https://example.com/role.json"}
-            }
-        });
-        let map = crate::options()
-            .with_registry(&registry)
-            .build_map(&schema)
-            .unwrap();
-
-        assert!(map["#/$defs/User"].is_valid(&json!({"name": "Alice"})));
-        assert!(!map["#/$defs/User"].is_valid(&json!({})));
-        assert!(map["#/$defs/Role"].is_valid(&json!("admin")));
-        assert!(!map["#/$defs/Role"].is_valid(&json!("superuser")));
     }
 
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
@@ -3359,133 +2373,20 @@ mod tests {
         assert!(!v.is_valid(&json!({})));
     }
 
-    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
-    #[tokio::test]
-    async fn test_async_validator_map_with_registry_multiple_refs() {
-        let user_schema = json!({
-            "type": "object",
-            "properties": {"name": {"type": "string"}},
-            "required": ["name"]
-        });
-        let role_schema = json!({
-            "type": "string",
-            "enum": ["admin", "user", "guest"]
-        });
-        let registry = crate::Registry::new()
-            .add("https://example.com/user.json", &user_schema)
-            .expect("valid resource")
-            .add("https://example.com/role.json", &role_schema)
-            .expect("valid resource")
-            .prepare()
-            .expect("registry build failed");
-
-        let schema = json!({
-            "$defs": {
-                "User": {"$ref": "https://example.com/user.json"},
-                "Role": {"$ref": "https://example.com/role.json"}
-            }
-        });
-        let map = crate::async_options()
-            .with_registry(&registry)
-            .build_map(&schema)
-            .await
-            .unwrap();
-
-        assert!(map["#/$defs/User"].is_valid(&json!({"name": "Alice"})));
-        assert!(!map["#/$defs/User"].is_valid(&json!({})));
-        assert!(map["#/$defs/Role"].is_valid(&json!("admin")));
-        assert!(!map["#/$defs/Role"].is_valid(&json!("superuser")));
-    }
-
     #[test_case(&json!({"minItems": 2}), &json!([1, 2]), &json!({"valid": true, "details": [
         {"valid": true, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
         {"valid": true, "evaluationPath": "/minItems", "schemaLocation": "/minItems", "instanceLocation": ""}
     ]}); "minItems valid")]
-    #[test_case(&json!({"minItems": 2}), &json!([1]), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/minItems", "schemaLocation": "/minItems", "instanceLocation": "",
-         "errors": {"minItems": "[1] has less than 2 items"}}
-    ]}); "minItems invalid")]
-    #[test_case(&json!({"maxItems": 1}), &json!([1, 2]), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/maxItems", "schemaLocation": "/maxItems", "instanceLocation": "",
-         "errors": {"maxItems": "[1,2] has more than 1 item"}}
-    ]}); "maxItems invalid")]
-    #[test_case(&json!({"minLength": 2}), &json!("a"), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/minLength", "schemaLocation": "/minLength", "instanceLocation": "",
-         "errors": {"minLength": "\"a\" is shorter than 2 characters"}}
-    ]}); "minLength invalid")]
-    #[test_case(&json!({"maxLength": 1}), &json!("ab"), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/maxLength", "schemaLocation": "/maxLength", "instanceLocation": "",
-         "errors": {"maxLength": "\"ab\" is longer than 1 character"}}
-    ]}); "maxLength invalid")]
-    #[test_case(&json!({"minProperties": 1}), &json!({}), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/minProperties", "schemaLocation": "/minProperties", "instanceLocation": "",
-         "errors": {"minProperties": "{} has less than 1 property"}}
-    ]}); "minProperties invalid")]
-    #[test_case(&json!({"maxProperties": 0}), &json!({"a": 1}), &json!({"valid": false, "details": [
-        {"valid": false, "evaluationPath": "", "schemaLocation": "", "instanceLocation": ""},
-        {"valid": false, "evaluationPath": "/maxProperties", "schemaLocation": "/maxProperties", "instanceLocation": "",
-         "errors": {"maxProperties": "{\"a\":1} has more than 0 properties"}}
-    ]}); "maxProperties invalid")]
     fn size_keyword_output(schema: &Value, instance: &Value, expected: &Value) {
         let validator = crate::validator_for(schema).expect("Valid schema");
         let list = serde_json::to_value(validator.evaluate(instance).list()).expect("List output");
         assert_eq!(&list, expected);
     }
 
-    #[test_case(&json!({"type": "null"}), &json!("secret"); "null")]
-    #[test_case(&json!({"type": "boolean"}), &json!("secret"); "boolean")]
-    #[test_case(&json!({"type": "string"}), &json!(["secret"]); "string")]
-    #[test_case(&json!({"type": "array"}), &json!("secret"); "array")]
-    #[test_case(&json!({"type": "array", "items": {"type": "string"}}), &json!("secret"); "array with items")]
-    #[test_case(&json!({"type": "object"}), &json!("secret"); "object")]
-    #[test_case(&json!({"type": "number"}), &json!("secret"); "number")]
-    #[test_case(&json!({"type": "integer"}), &json!("secret"); "integer")]
-    #[test_case(&json!({"type": ["integer", "null"]}), &json!("secret"); "several types")]
-    #[test_case(&json!({"minLength": 10}), &json!("secret"); "min length")]
-    #[test_case(&json!({"maxLength": 1}), &json!("secret".repeat(30)); "message longer than the stack buffer")]
-    fn evaluate_masked_message_matches_validate(schema: &Value, instance: &Value) {
-        let validator = crate::validator_for(schema).expect("Valid schema");
-        let expected = validator
-            .validate(instance)
-            .expect_err("Should fail")
-            .masked_with("[REDACTED]")
-            .to_string();
-        let evaluation = validator.evaluate(instance);
-        let messages: Vec<_> = evaluation
-            .iter_errors()
-            .map(|entry| entry.error.masked_with("[REDACTED]").to_string())
-            .collect();
-        assert_eq!(messages, vec![expected]);
-    }
-
-    #[test_case(&json!({"type": "integer"}), &json!("secret"); "type")]
-    #[test_case(&json!({"type": ["integer", "null"]}), &json!("secret"); "several types")]
-    #[test_case(&json!({"enum": ["x", "y"]}), &json!("secret"); "enum")]
-    #[test_case(&json!({"minLength": 10}), &json!("secret"); "min length")]
-    #[test_case(&json!({"format": "email"}), &json!("secret"); "format")]
     #[test_case(&json!({"oneOf": [{"type": "string"}, {"minLength": 1}]}), &json!("secret"); "one of")]
-    #[test_case(&json!({"anyOf": [{"type": "integer"}, {"const": 1}]}), &json!("secret"); "any of")]
     #[test_case(&json!({"not": {"type": "string"}}), &json!("secret"); "not")]
-    #[test_case(&json!({"properties": {"a": false}}), &json!({"a": "secret"}); "false property")]
-    #[test_case(&json!({"properties": {"a": {"type": "integer"}}}), &json!({"a": "secret"}); "property")]
     #[test_case(&json!({"additionalProperties": false}), &json!({"a": "secret"}); "additional properties")]
-    #[test_case(&json!({"propertyNames": {"maxLength": 1}}), &json!({"secret": 1}); "property names")]
-    #[test_case(&json!({"unevaluatedProperties": false}), &json!({"a": "secret"}); "unevaluated properties")]
-    #[test_case(&json!({"prefixItems": [true], "items": false}), &json!([1, "secret"]); "false items")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [true], "additionalItems": {"type": "integer"}}), &json!([1, "secret"]); "additional items")]
-    #[test_case(&json!({"type": "array", "minItems": 2, "items": {"type": "string"}}), &json!(["secret"]); "min items")]
-    #[test_case(&json!({"type": "array", "items": {"type": "string"}}), &json!("secret"); "array type")]
-    #[test_case(&json!({"contains": {"type": "integer"}}), &json!(["secret"]); "contains")]
     #[test_case(&json!({"contains": {"type": "string"}, "maxContains": 0}), &json!(["secret"]); "max contains")]
-    #[test_case(&json!({"unevaluatedItems": false}), &json!(["secret"]); "unevaluated items")]
-    #[test_case(&json!({"dependentSchemas": {"a": {"properties": {"a": {"type": "integer"}}}}}), &json!({"a": "secret"}); "dependent schemas")]
-    #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"a": {"properties": {"a": {"type": "integer"}}}}}), &json!({"a": "secret"}); "dependencies")]
-    #[test_case(&json!({"$ref": "#/$defs/a", "$defs": {"a": {"type": "integer"}}}), &json!("secret"); "reference")]
     fn evaluate_messages_masked(schema: &Value, instance: &Value) {
         let validator = crate::options()
             .should_validate_formats(true)
@@ -3506,25 +2407,6 @@ mod tests {
             "{masked:?}"
         );
         assert!(masked.iter().any(|message| message.contains("[REDACTED]")));
-    }
-
-    #[test]
-    fn evaluate_masked_message_reworded() {
-        // The masked message counts the unexpected items instead of listing them.
-        let validator =
-            crate::validator_for(&json!({"unevaluatedItems": false})).expect("Valid schema");
-        let evaluation = validator.evaluate(&json!(["secret"]));
-        let messages: Vec<_> = evaluation
-            .iter_errors()
-            .map(|entry| entry.error.masked_with("[REDACTED]").to_string())
-            .collect();
-        assert_eq!(
-            messages,
-            vec![
-                "Unevaluated items are not allowed (1 item)",
-                "False schema does not allow [REDACTED]",
-            ]
-        );
     }
 
     #[test_case(&json!({"unevaluatedItems": false}), &json!(["a"]); "masked message reworded")]

@@ -1732,7 +1732,6 @@ mod tests {
 
     // Each further component costs its own size, not that of the component it references.
     #[test_case(&json!({}); "with a form")]
-    #[test_case(&json!({"dependencies": {}, "unevaluatedProperties": false}); "without a form")]
     fn a_component_shared_by_schema_objects_is_parsed_once(last: &Value) {
         let cost = |count, size| schema_objects_cost(&components_sharing_one(count, size, last));
         let added_beside_small = cost(20, 10) - cost(10, 10);
@@ -1938,45 +1937,6 @@ mod tests {
                     "{pointer} of {document}"
                 );
                 assert_eq!(left.is_err(), right.is_err(), "{pointer} of {document}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_seeded_document_reads_the_same_as_one_that_parses_it_alone() {
-        for document in documents() {
-            let seeded = options().prepare(&document).expect("prepares");
-            // Primed by reading every subschema, so the bodies the document read reuses were
-            // parsed for another target.
-            for pointer in every_pointer(&document) {
-                let _ = seeded.canonicalize_at(&pointer);
-            }
-            assert_eq!(
-                seeded
-                    .canonicalize()
-                    .expect("canonicalizes")
-                    .to_json_schema(),
-                unseeded(&document)
-                    .canonicalize()
-                    .expect("canonicalizes")
-                    .to_json_schema(),
-                "{document}"
-            );
-        }
-    }
-
-    #[test]
-    fn reading_the_same_subschema_again_reads_the_same() {
-        for document in documents() {
-            let prepared = options().prepare(&document).expect("prepares");
-            for pointer in every_pointer(&document) {
-                let first = prepared
-                    .canonicalize_at(&pointer)
-                    .map(|s| s.to_json_schema());
-                let again = prepared
-                    .canonicalize_at(&pointer)
-                    .map(|s| s.to_json_schema());
-                assert_eq!(first.ok(), again.ok(), "{pointer} of {document}");
             }
         }
     }

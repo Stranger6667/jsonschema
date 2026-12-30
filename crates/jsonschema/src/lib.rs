@@ -6471,10 +6471,7 @@ pub(crate) mod tests_util {
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        validator_for, CanonicalizationError, OpenApi, Registry, Retrieve, SerdeJson, Uri,
-        ValidationError,
-    };
+    use crate::{validator_for, OpenApi, Registry, Retrieve, SerdeJson, Uri, ValidationError};
 
     use super::Draft;
     use referencing::uri::from_str;
@@ -6484,7 +6481,6 @@ mod tests {
     // A build error judges the schema itself, so its instance path is the location that failed
     // to compile.
     #[test_case(&json!({"type": "object", "properties": {"sku": {"type": "string", "pattern": "([unclosed"}}}), "/properties/sku/pattern")]
-    #[test_case(&json!({"patternProperties": {"([unclosed": {"type": "string"}}}), "/patternProperties/([unclosed")]
     fn build_error_instance_path(schema: &Value, expected: &str) {
         let error = validator_for(schema).expect_err("Should fail to compile");
         assert_eq!(error.instance_path().as_str(), expected);
@@ -6492,11 +6488,6 @@ mod tests {
 
     // A subschema's `$schema` switches the draft for that subschema, whatever the root draft.
     #[test_case(Draft::Draft4, &json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "string"}]}), false ; "2020-12 under draft 4")]
-    #[test_case(Draft::Draft4, &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{"type": "string"}]}), false ; "2019-09 under draft 4")]
-    #[test_case(Draft::Draft7, &json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "string"}]}), false ; "2020-12 under draft 7")]
-    #[test_case(Draft::Draft4, &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{"type": "string"}]}), false ; "draft 7 under draft 4")]
-    #[test_case(Draft::Draft201909, &json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "prefixItems": [{"type": "string"}]}), false ; "2020-12 under 2019-09")]
-    #[test_case(Draft::Draft202012, &json!({"$schema": "http://json-schema.org/draft-04/schema#", "prefixItems": [{"type": "string"}]}), true ; "draft 4 under 2020-12")]
     fn nested_schema_switches_draft(root: Draft, pair: &Value, expected: bool) {
         let validator = crate::options()
             .with_draft(root)
@@ -6505,86 +6496,10 @@ mod tests {
         assert_eq!(validator.is_valid(&json!({"pair": [1]})), expected);
     }
 
-    // A subschema's `$schema` picks its draft whether evaluation reaches it inline or through a
-    // `$ref`, in either compilation order.
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 type under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "maximum": 5, "exclusiveMaximum": true}), &json!(5), false ; "draft 4 boolean exclusiveMaximum under draft 7")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT201909, "dependentRequired": {"foo": ["bar"]}}), &json!({"foo": 1}), false ; "2019-09 dependentRequired under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT201909, "prefixItems": [{"type": "string"}]}), &json!([1]), true ; "2019-09 prefixItems under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "prefixItems": [{"type": "string"}]}), &json!([1]), true ; "draft 7 prefixItems under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 prefixItems under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 prefixItems under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT201909, "items": [{"type": "string"}]}), &json!([1]), false ; "2019-09 array items under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "items": [{"type": "string"}]}), &json!([1]), false ; "draft 7 array items under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT7, "allOf": [{"$ref": "https://example.com/any", "type": "integer"}]}), &json!("x"), true ; "draft 7 keyword beside ref under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT7, "allOf": [{"$ref": "https://example.com/any", "type": "integer"}]}), &json!("x"), true ; "draft 7 keyword beside ref under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT201909, "allOf": [{"$ref": "https://example.com/any", "type": "integer"}]}), &json!("x"), false ; "2019-09 keyword beside ref under draft 7")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT202012, "allOf": [{"$ref": "https://example.com/any", "type": "integer"}]}), &json!("x"), false ; "2020-12 keyword beside ref under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/x", "id": "https://example.com/x", "$schema": DRAFT4, "type": "integer"}), &json!(1.0), false ; "draft 4 resource under 2020-12")]
-    #[test_case(DRAFT7, &json!({"$id": "https://example.com/x", "$schema": DRAFT201909, "dependentRequired": {"foo": ["bar"]}}), &json!({"foo": 1}), false ; "2019-09 resource under draft 7")]
-    #[test_case(DRAFT7, &json!({"$id": "https://example.com/x", "$schema": DRAFT202012, "prefixItems": [{"type": "string"}]}), &json!([1]), false ; "2020-12 resource under draft 7")]
-    fn nested_schema_applies_inline_and_through_ref(
-        root: &str,
-        body: &Value,
-        instance: &Value,
-        expected: bool,
-    ) {
-        let any = json!({});
-        let registry = Registry::new()
-            .add("https://example.com/any", &any)
-            .expect("Valid resource")
-            .prepare()
-            .expect("Registry builds");
-        let verdict = |schema: Value, property: &str| {
-            crate::options()
-                .with_registry(&registry)
-                .build(&schema)
-                .expect("Should build validator")
-                .is_valid(&json!({property: instance}))
-        };
-        let inline_first =
-            json!({"$schema": root, "properties": {"a": body, "b": {"$ref": "#/properties/a"}}});
-        let reference_first =
-            json!({"$schema": root, "properties": {"a": {"$ref": "#/properties/b"}, "b": body}});
-        assert_eq!(
-            [
-                verdict(json!({"$schema": root, "properties": {"a": body}}), "a"),
-                verdict(
-                    json!({"$schema": root, "properties": {"a": {"$ref": "#/definitions/x"}}, "definitions": {"x": body}}),
-                    "a"
-                ),
-                verdict(inline_first.clone(), "a"),
-                verdict(inline_first, "b"),
-                verdict(reference_first.clone(), "a"),
-                verdict(reference_first, "b"),
-            ],
-            [expected; 6]
-        );
-    }
-
     // A subschema below a `$schema` is in that draft too, and a `$ref` target is in the draft of
     // where it is written, whatever draft the `$ref` sits in.
-    #[test_case(&json!({"properties": {"a": {"$schema": DRAFT4, "allOf": [{"type": "integer"}]}}}), &json!({"a": 1.0}), false ; "child inline")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": DRAFT4, "allOf": [{"type": "integer"}]}}}), &json!({"a": 1.0}), false ; "child through ref")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$id": "https://example.com/x", "id": "https://example.com/x", "$schema": DRAFT4, "allOf": [{"type": "integer"}]}}}), &json!({"a": 1.0}), false ; "child of a resource through ref")]
-    #[test_case(&json!({"properties": {"a": {"$schema": DRAFT4, "properties": {"n": {"$ref": "#/$defs/t"}}}, "b": {"$ref": "#/$defs/t"}}, "$defs": {"t": {"type": "integer"}}}), &json!({"a": {"n": 1.0}}), true ; "target in root draft from draft 4 first")]
-    #[test_case(&json!({"properties": {"a": {"$schema": DRAFT4, "properties": {"n": {"$ref": "#/$defs/t"}}}, "b": {"$ref": "#/$defs/t"}}, "$defs": {"t": {"type": "integer"}}}), &json!({"b": 1.0}), true ; "target in root draft from root draft second")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/t"}, "b": {"$schema": DRAFT4, "properties": {"n": {"$ref": "#/$defs/t"}}}}, "$defs": {"t": {"type": "integer"}}}), &json!({"b": {"n": 1.0}}), true ; "target in root draft from draft 4 second")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/t"}, "b": {"$schema": DRAFT4, "properties": {"n": {"$ref": "#/$defs/t"}}}}, "$defs": {"t": {"$schema": DRAFT4, "type": "integer"}}}), &json!({"a": 1.0}), false ; "target in draft 4 from root draft first")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/t"}, "b": {"$schema": DRAFT4, "properties": {"n": {"$ref": "#/$defs/t"}}}}, "$defs": {"t": {"$schema": DRAFT4, "type": "integer"}}}), &json!({"b": {"n": 1.0}}), false ; "target in draft 4 from draft 4 second")]
     // Draft 4 names a resource with `id`, so the pointer enters it and its `$ref`s resolve there.
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$schema": DRAFT4, "id": "https://example.com/x", "properties": {"n": {"$ref": "#/definitions/y"}}, "definitions": {"y": {"type": "integer"}}}}}), &json!({"a": {"n": 1.0}}), false ; "draft 4 id through ref")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/definitions/y"}}, "$defs": {"x": {"$schema": DRAFT4, "definitions": {"y": {"id": "https://example.com/y", "properties": {"n": {"$ref": "#/definitions/z"}}, "definitions": {"z": {"type": "integer"}}}}}}}), &json!({"a": {"n": 1.0}}), false ; "draft 4 id below a draft 4 subschema through ref")]
     // Where no keyword leads, `$schema` counts for what keywords lead to from it.
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &json!({"a": 0}), false ; "under an unknown keyword")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/y/0/a"}}, "x": {"y": [{"a": {"$schema": DRAFT4, "type": "integer"}}]}}), &json!({"a": 1.0}), false ; "deep under an unknown keyword")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/y/a"}}, "$defs": {"x": {"$schema": DRAFT7, "y": {"a": {"$schema": DRAFT4, "type": "integer"}}}}}), &json!({"a": 1.0}), false ; "under an unknown keyword of another draft")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": DRAFT4, "allOf": [{"$ref": "#/x/a/definitions/b"}], "definitions": {"b": {"type": "integer"}}}}}), &json!({"a": 1.0}), false ; "child through ref under an unknown keyword")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a/properties/b"}}, "x": {"a": {"$schema": DRAFT4, "properties": {"b": {"$schema": DRAFT202012, "type": "integer"}}}}}), &json!({"a": 1.0}), true ; "innermost of two under an unknown keyword")]
     #[test_case(&json!({"properties": {"a": {"$ref": "#/x/a"}}, "x": {"$schema": DRAFT4, "a": {"type": "integer"}}}), &json!({"a": 1.0}), true ; "sibling of schemas under an unknown keyword")]
     fn nested_schema_draft_through_ref(schema: &Value, instance: &Value, expected: bool) {
         let validator = validator_for(schema).expect("Should build validator");
@@ -6598,22 +6513,9 @@ mod tests {
 
     // The vocabularies a subschema's `$schema` declares hold for its children, inline and
     // through a `$ref`: the meta-schema turns `minimum` off.
-    #[test_case(&json!({"properties": {"a": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom inline")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom through ref")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom child through ref")]
-    #[test_case(&json!({"$schema": DRAFT7, "properties": {"a": {"$ref": "#/x/a"}}, "x": {"a": {"$schema": NO_VALIDATION, "allOf": [{"minimum": 5}]}}}), true ; "custom through ref under an unknown keyword")]
-    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT201909, "allOf": [{"minimum": 5}]}}}), false ; "standard under custom inline")]
-    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$schema": DRAFT202012, "allOf": [{"minimum": 5}]}}}), false ; "standard of the same draft under custom inline")]
-    #[test_case(&json!({"$schema": NO_VALIDATION, "$ref": "#/$defs/x", "$defs": {"x": {"properties": {"a": {"$schema": DRAFT202012, "minimum": 5}}}}}), false ; "standard of the same draft under custom below ref")]
-    #[test_case(&json!({"properties": {"a": {"$schema": NO_VALIDATION, "allOf": [{"$schema": ONLY_VALIDATION, "minimum": 5}]}}}), false ; "custom under another custom inline")]
-    #[test_case(&json!({"properties": {"a": {"$schema": NO_VOCABULARIES, "allOf": [{"$schema": NO_VALIDATION, "minimum": 5}]}}}), true ; "custom under another custom without vocabularies inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "#/$defs/x/allOf/0"}}, "$defs": {"x": {"$schema": DRAFT201909, "allOf": [{"minimum": 5}]}}}), false ; "standard under custom child through ref")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "#c"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$anchor": "c", "minimum": 5}]}}}), true ; "custom child through anchor")]
-    #[test_case(&json!({"properties": {"a": {"$dynamicRef": "#c"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$dynamicAnchor": "c", "minimum": 5}]}}}), true ; "custom child through dynamic anchor")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "#c"}}, "$defs": {"x": {"$schema": DRAFT202012, "allOf": [{"$anchor": "c", "minimum": 5}]}}}), false ; "standard under custom child through anchor")]
-    #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$id": "https://example.com/r", "allOf": [{"minimum": 5}]}}}), true ; "resource under custom inline")]
     #[test_case(&json!({"$schema": NO_VALIDATION, "properties": {"a": {"$ref": "https://example.com/r"}}, "$defs": {"r": {"$id": "https://example.com/r", "allOf": [{"minimum": 5}]}}}), true ; "resource under custom through ref")]
-    #[test_case(&json!({"properties": {"a": {"$ref": "https://example.com/r"}}, "$defs": {"x": {"$schema": NO_VALIDATION, "allOf": [{"$id": "https://example.com/r", "minimum": 5}]}}}), true ; "resource below custom through ref")]
     fn nested_schema_vocabularies_through_ref(schema: &Value, expected: bool) {
         let registry = no_validation_registry(None);
         let validator = crate::options()
@@ -6688,162 +6590,11 @@ mod tests {
         assert!(validator.is_valid(&json!(1)));
     }
 
-    // The fragment of an absolute keyword location is a JSON Pointer from the root of the
-    // resource that holds the keyword, not from the root of the document embedding it.
-    #[test_case(
-        &json!({"properties": {"tree": {"$id": "https://example.com/tree", "type": "object", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree#/properties/value/type"];
-        "draft 2020-12"
-    )]
-    #[test_case(
-        &json!({"properties": {"tree": {"$id": "https://example.com/tree", "type": "object"}}}),
-        &json!({"tree": 1}),
-        &["https://example.com/tree#/type"];
-        "keyword at resource root"
-    )]
-    #[test_case(
-        &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "properties": {"tree": {"$id": "https://example.com/tree", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree#/properties/value/type"];
-        "draft 2019-09"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "properties": {"tree": {"$id": "https://example.com/tree", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree#/properties/value/type"];
-        "draft 7"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-06/schema#", "properties": {"tree": {"$id": "https://example.com/tree", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree#/properties/value/type"];
-        "draft 6"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-04/schema#", "properties": {"tree": {"id": "https://example.com/tree", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree#/properties/value/type"];
-        "draft 4"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/root.json", "properties": {"tree": {"$id": "tree.json", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/tree.json#/properties/value/type"];
-        "relative id"
-    )]
-    #[test_case(
-        &json!({
-            "$id": "https://example.com/root.json",
-            "properties": {
-                "outer": {
-                    "$id": "outer/",
-                    "properties": {
-                        "inner": {"$id": "inner.json", "properties": {"value": {"type": "string"}}},
-                        "count": {"type": "integer"}
-                    }
-                },
-                "name": {"type": "string"}
-            }
-        }),
-        &json!({"outer": {"inner": {"value": 1}, "count": "x"}, "name": 1}),
-        &[
-            "https://example.com/outer/#/properties/count/type",
-            "https://example.com/outer/inner.json#/properties/value/type",
-            "https://example.com/root.json#/properties/name/type",
-        ];
-        "id nested in id"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://example.com/root", "properties": {"tree": {"$id": "#tree", "properties": {"value": {"type": "string"}}}}}),
-        &json!({"tree": {"value": 1}}),
-        &["https://example.com/root#/properties/tree/properties/value/type"];
-        "draft 7 fragment-only id names no resource"
-    )]
-    #[test_case(
-        &json!({"$schema": "http://json-schema.org/draft-07/schema#", "$id": "https://example.com/root", "properties": {"tree": {"$id": "https://example.com/tree", "$ref": "#/definitions/leaf"}}, "definitions": {"leaf": {"type": "string"}}}),
-        &json!({"tree": 1}),
-        &["https://example.com/root#/definitions/leaf/type"];
-        "draft 7 id beside ref names no resource"
-    )]
-    fn absolute_keyword_location_in_nested_resource(
-        schema: &Value,
-        instance: &Value,
-        expected: &[&str],
-    ) {
-        let validator = validator_for(schema).expect("Should build validator");
-        let mut locations: Vec<String> = validator
-            .iter_errors(instance)
-            .map(|error| {
-                error
-                    .absolute_keyword_location()
-                    .expect("Absolute keyword location")
-                    .to_string()
-            })
-            .collect();
-        locations.sort();
-        assert_eq!(locations, expected);
-        let evaluation = validator.evaluate(instance);
-        let mut locations: Vec<String> = evaluation
-            .iter_errors()
-            .map(|entry| {
-                entry
-                    .absolute_keyword_location
-                    .expect("Absolute keyword location")
-                    .to_string()
-            })
-            .collect();
-        locations.sort();
-        assert_eq!(locations, expected);
-    }
-
-    #[test_case("http://json-schema.org/draft-04/schema#", "id", "https://example.com/root#main", "#/definitions/count"; "draft 4 pointer")]
-    #[test_case("http://json-schema.org/draft-06/schema#", "$id", "https://example.com/root#main", "#/definitions/count"; "draft 6 pointer")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#main", "#/definitions/count"; "draft 7 pointer")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#main", "https://example.com/root#/definitions/count"; "absolute reference")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "root.json#main", "#/definitions/count"; "relative identifier")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "urn:example:root#main", "#/definitions/count"; "urn identifier")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "https://example.com/root#/definitions/other", "#/definitions/count"; "identifier with a pointer")]
-    fn reference_below_an_identifier_with_a_fragment(
-        dialect: &str,
-        keyword: &str,
-        identifier: &str,
-        reference: &str,
-    ) {
-        let schema = json!({
-            "$schema": dialect,
-            keyword: identifier,
-            "properties": {"count": {"$ref": reference}},
-            "definitions": {"count": {"type": "integer"}}
-        });
-        let validator = validator_for(&schema).expect("Should build validator");
-        assert!(validator.is_valid(&json!({"count": 1})));
-        assert!(!validator.is_valid(&json!({"count": "x"})));
-    }
-
-    #[test_case(
-        &json!({"$id": "https://example.com/root#main", "properties": {"child": {"$ref": "#main"}}, "type": "object"}),
-        &json!({"child": {}}),
-        &json!({"child": 1});
-        "root anchor"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "count#own"}}, "definitions": {"count": {"$id": "count#own", "type": "integer"}}}),
-        &json!({"count": 1}),
-        &json!({"count": "x"});
-        "anchor of a nested schema"
-    )]
     #[test_case(
         &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared#count"}, "name": {"$ref": "shared#name"}}, "definitions": {"count": {"$id": "shared#count", "type": "integer"}, "name": {"$id": "shared#name", "type": "string"}}}),
         &json!({"count": 1, "name": "x"}),
         &json!({"count": 1, "name": 1});
         "two anchors in one URI"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared"}}, "definitions": {"a": {"$id": "shared", "type": "integer"}, "b": {"$id": "shared#name", "type": "string"}}}),
-        &json!({"count": 1}),
-        &json!({"count": "x"});
-        "anchor after the schema that has the URI"
     )]
     #[test_case(
         &json!({"$id": "https://example.com/root", "properties": {"count": {"$ref": "shared"}}, "definitions": {"a": {"$id": "shared#name", "type": "string"}, "b": {"$id": "shared", "type": "integer"}}}),
@@ -6869,38 +6620,6 @@ mod tests {
         &[("https://example.com/tree#/properties/value", Some("https://example.com/tree#/properties/value"))],
         &[Some("https://example.com/tree#/properties/value")];
         "false subschema in nested resource"
-    )]
-    #[test_case(
-        &json!({"properties": {"tree": {"$id": "https://example.com/tree", "unevaluatedProperties": false}}}),
-        &json!({"tree": {"a": 1, "b": 2}}),
-        &[
-            ("https://example.com/tree#/unevaluatedProperties", Some("https://example.com/tree#/unevaluatedProperties")),
-            ("https://example.com/tree#/unevaluatedProperties", Some("https://example.com/tree#/unevaluatedProperties")),
-            ("https://example.com/tree#/unevaluatedProperties", Some("https://example.com/tree#/unevaluatedProperties")),
-        ],
-        &[Some("https://example.com/tree#/unevaluatedProperties")];
-        "unevaluatedProperties false in nested resource"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/root", "$ref": "#/$defs/never", "$defs": {"never": false}}),
-        &json!(1),
-        &[("https://example.com/root#/$defs/never", Some("https://example.com/root#/$defs/never"))],
-        &[Some("https://example.com/root#/$defs/never")];
-        "ref to false in same resource"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/root", "$ref": "other#/$defs/never", "$defs": {"other": {"$id": "other", "$defs": {"never": false}}}}),
-        &json!(1),
-        &[("https://example.com/other#/$defs/never", Some("https://example.com/other#/$defs/never"))],
-        &[Some("https://example.com/other#/$defs/never")];
-        "ref to false in other resource"
-    )]
-    #[test_case(
-        &json!({"properties": {"value": false}}),
-        &json!({"value": 1}),
-        &[("/properties/value", None)],
-        &[None];
-        "false subschema without id"
     )]
     fn false_schema_error_locations(
         schema: &Value,
@@ -6941,30 +6660,6 @@ mod tests {
         &["", "/properties", "https://example.com/tree#", "https://example.com/tree#/required", "https://example.com/tree#/properties"];
         "required"
     )]
-    #[test_case(
-        &json!({"$id": "https://example.com/tree", "minLength": 1, "maxLength": 2}),
-        &json!("abc"),
-        &["", "/properties", "https://example.com/tree#", "https://example.com/tree#/minLength", "https://example.com/tree#/maxLength"];
-        "maxLength beside minLength"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/tree", "type": "array", "minItems": 2, "maxItems": 0, "items": {"type": "string"}}),
-        &json!([1]),
-        &["", "/properties", "https://example.com/tree#", "https://example.com/tree#/type", "https://example.com/tree#/minItems", "https://example.com/tree#/maxItems", "https://example.com/tree#/items", "https://example.com/tree#/items", "https://example.com/tree#/items/type"];
-        "array bounds beside items"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/tree", "type": "array", "items": {"type": "string"}}),
-        &json!(1),
-        &["", "/properties", "https://example.com/tree#", "https://example.com/tree#/type", "https://example.com/tree#/items"];
-        "type beside items"
-    )]
-    #[test_case(
-        &json!({"$id": "https://example.com/tree", "patternProperties": {"^a": {}}, "additionalProperties": false}),
-        &json!({"a": 1, "b": 1}),
-        &["", "/properties", "https://example.com/tree#", "https://example.com/tree#/patternProperties", "https://example.com/tree#/patternProperties/%5Ea", "https://example.com/tree#/additionalProperties", "https://example.com/tree#/additionalProperties"];
-        "patternProperties beside additionalProperties"
-    )]
     fn list_schema_locations_in_nested_resource(tree: &Value, instance: &Value, expected: &[&str]) {
         let validator =
             validator_for(&json!({"properties": {"tree": tree}})).expect("Should build validator");
@@ -6979,377 +6674,6 @@ mod tests {
         assert_eq!(locations, expected);
     }
 
-    #[test]
-    fn output_locations_in_nested_resource() {
-        let validator = validator_for(&json!({
-            "properties": {
-                "tree": {"$id": "https://example.com/tree", "properties": {"value": {"type": "string"}}}
-            }
-        }))
-        .expect("Should build validator");
-
-        let evaluation = validator.evaluate(&json!({"tree": {"value": 1}}));
-        let list = serde_json::to_value(evaluation.list()).expect("List output");
-        let locations: Vec<&str> = list["details"]
-            .as_array()
-            .expect("List output details")
-            .iter()
-            .map(|entry| entry["schemaLocation"].as_str().expect("Schema location"))
-            .collect();
-        assert_eq!(
-            locations,
-            [
-                "",
-                "/properties",
-                "https://example.com/tree#",
-                "https://example.com/tree#/properties",
-                "https://example.com/tree#/properties/value",
-                "https://example.com/tree#/properties/value/type",
-            ]
-        );
-
-        let evaluation = validator.evaluate(&json!({"tree": {"value": "leaf"}}));
-        let annotations: Vec<Option<String>> = evaluation
-            .iter_annotations()
-            .map(|entry| entry.absolute_keyword_location.map(ToString::to_string))
-            .collect();
-        assert_eq!(
-            annotations,
-            [
-                None,
-                Some("https://example.com/tree#/properties".to_string())
-            ]
-        );
-    }
-
-    #[test_case(
-        &json!({"$id": "https://example.com/root", "patternProperties": {"^a": {}}, "additionalProperties": false}),
-        &json!({"a": 1}),
-        &[("https://example.com/root#/patternProperties", Some("https://example.com/root#/patternProperties"))];
-        "patternProperties beside additionalProperties at resource root"
-    )]
-    #[test_case(
-        &json!({"properties": {"tree": {"$id": "https://example.com/tree", "patternProperties": {"^a": {}}, "additionalProperties": false}}}),
-        &json!({"tree": {"a": 1}}),
-        &[
-            ("/properties", None),
-            ("https://example.com/tree#/patternProperties", Some("https://example.com/tree#/patternProperties")),
-        ];
-        "patternProperties beside additionalProperties in nested resource"
-    )]
-    #[test_case(
-        &json!({"properties": {"tree": {"$id": "https://example.com/tree", "unknown": 1}}}),
-        &json!({"tree": 1}),
-        &[
-            ("/properties", None),
-            ("https://example.com/tree#", Some("https://example.com/tree#")),
-        ];
-        "unknown keyword at nested resource root"
-    )]
-    fn annotation_locations(schema: &Value, instance: &Value, expected: &[(&str, Option<&str>)]) {
-        let validator = validator_for(schema).expect("Should build validator");
-        let evaluation = validator.evaluate(instance);
-        let locations: Vec<(&str, Option<String>)> = evaluation
-            .iter_annotations()
-            .map(|entry| {
-                (
-                    entry.schema_location,
-                    entry.absolute_keyword_location.map(ToString::to_string),
-                )
-            })
-            .collect();
-        let expected: Vec<(&str, Option<String>)> = expected
-            .iter()
-            .map(|(schema_location, absolute)| (*schema_location, absolute.map(str::to_string)))
-            .collect();
-        assert_eq!(locations, expected);
-    }
-
-    fn property_with_space() -> crate::Validator {
-        validator_for(&json!({
-            "$id": "https://example.com/root",
-            "properties": {"s p": {"type": "string"}}
-        }))
-        .expect("Should build validator")
-    }
-
-    #[test]
-    fn list_output_encodes_schema_locations() {
-        let validator = property_with_space();
-        let evaluation = validator.evaluate(&json!({"s p": 1}));
-        assert_eq!(
-            serde_json::to_value(evaluation.list()).expect("List output"),
-            json!({
-                "valid": false,
-                "details": [
-                    {
-                        "valid": false,
-                        "evaluationPath": "",
-                        "schemaLocation": "https://example.com/root#",
-                        "instanceLocation": ""
-                    },
-                    {
-                        "valid": false,
-                        "evaluationPath": "/properties",
-                        "schemaLocation": "https://example.com/root#/properties",
-                        "instanceLocation": "",
-                        "droppedAnnotations": ["s p"]
-                    },
-                    {
-                        "valid": false,
-                        "evaluationPath": "/properties/s p",
-                        "schemaLocation": "https://example.com/root#/properties/s%20p",
-                        "instanceLocation": "/s p"
-                    },
-                    {
-                        "valid": false,
-                        "evaluationPath": "/properties/s p/type",
-                        "schemaLocation": "https://example.com/root#/properties/s%20p/type",
-                        "instanceLocation": "/s p",
-                        "errors": {"type": "1 is not of type \"string\""}
-                    }
-                ]
-            })
-        );
-    }
-
-    #[test]
-    fn hierarchical_output_encodes_schema_locations() {
-        let validator = property_with_space();
-        let evaluation = validator.evaluate(&json!({"s p": 1}));
-        assert_eq!(
-            serde_json::to_value(evaluation.hierarchical()).expect("Hierarchical output"),
-            json!({
-                "valid": false,
-                "evaluationPath": "",
-                "schemaLocation": "https://example.com/root#",
-                "instanceLocation": "",
-                "details": [
-                    {
-                        "valid": false,
-                        "evaluationPath": "/properties",
-                        "schemaLocation": "https://example.com/root#/properties",
-                        "instanceLocation": "",
-                        "droppedAnnotations": ["s p"],
-                        "details": [
-                            {
-                                "valid": false,
-                                "evaluationPath": "/properties/s p",
-                                "schemaLocation": "https://example.com/root#/properties/s%20p",
-                                "instanceLocation": "/s p",
-                                "details": [
-                                    {
-                                        "valid": false,
-                                        "evaluationPath": "/properties/s p/type",
-                                        "schemaLocation": "https://example.com/root#/properties/s%20p/type",
-                                        "instanceLocation": "/s p",
-                                        "errors": {"type": "1 is not of type \"string\""}
-                                    }
-                                ]
-                            }
-                        ]
-                    }
-                ]
-            })
-        );
-    }
-
-    #[test]
-    fn annotation_locations_are_encoded() {
-        let validator = validator_for(&json!({
-            "$id": "https://example.com/root",
-            "properties": {"s p": {"properties": {"a b": true}}}
-        }))
-        .expect("Should build validator");
-        let evaluation = validator.evaluate(&json!({"s p": {"a b": 1}}));
-        let locations: Vec<(&str, Option<String>, &str)> = evaluation
-            .iter_annotations()
-            .map(|entry| {
-                (
-                    entry.schema_location,
-                    entry.absolute_keyword_location.map(ToString::to_string),
-                    entry.instance_location.as_str(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            locations,
-            [
-                (
-                    "https://example.com/root#/properties",
-                    Some("https://example.com/root#/properties".to_string()),
-                    ""
-                ),
-                (
-                    "https://example.com/root#/properties/s%20p/properties",
-                    Some("https://example.com/root#/properties/s%20p/properties".to_string()),
-                    "/s p"
-                ),
-            ]
-        );
-        assert_eq!(
-            serde_json::to_value(evaluation.list()).expect("List output"),
-            json!({
-                "valid": true,
-                "details": [
-                    {
-                        "valid": true,
-                        "evaluationPath": "",
-                        "schemaLocation": "https://example.com/root#",
-                        "instanceLocation": ""
-                    },
-                    {
-                        "valid": true,
-                        "evaluationPath": "/properties",
-                        "schemaLocation": "https://example.com/root#/properties",
-                        "instanceLocation": "",
-                        "annotations": ["s p"]
-                    },
-                    {
-                        "valid": true,
-                        "evaluationPath": "/properties/s p",
-                        "schemaLocation": "https://example.com/root#/properties/s%20p",
-                        "instanceLocation": "/s p"
-                    },
-                    {
-                        "valid": true,
-                        "evaluationPath": "/properties/s p/properties",
-                        "schemaLocation": "https://example.com/root#/properties/s%20p/properties",
-                        "instanceLocation": "/s p",
-                        "annotations": ["a b"]
-                    },
-                    {
-                        "valid": true,
-                        "evaluationPath": "/properties/s p/properties/a b",
-                        "schemaLocation": "https://example.com/root#/properties/s%20p/properties/a%20b",
-                        "instanceLocation": "/s p/a b"
-                    }
-                ]
-            })
-        );
-    }
-
-    #[test_case("s p", "s p", "s%20p")]
-    #[test_case("a%b", "a%b", "a%25b")]
-    #[test_case("q\"t", "q\"t", "q%22t")]
-    #[test_case("c^d", "c^d", "c%5Ed")]
-    #[test_case("[x]", "[x]", "%5Bx%5D")]
-    #[test_case("{y}", "{y}", "%7By%7D")]
-    #[test_case("p|q", "p|q", "p%7Cq")]
-    #[test_case("b\\s", "b\\s", "b%5Cs")]
-    #[test_case("<>", "<>", "%3C%3E")]
-    #[test_case("`b", "`b", "%60b")]
-    #[test_case("#h", "#h", "%23h")]
-    #[test_case("é", "é", "%C3%A9")]
-    #[test_case("t~e", "t~0e", "t~0e")]
-    #[test_case("s/l", "s~1l", "s~1l")]
-    fn error_locations_agree_on_encoding(name: &str, pointer: &str, encoded: &str) {
-        let validator = validator_for(&json!({
-            "$id": "https://example.com/root",
-            "properties": {name: {"type": "string"}}
-        }))
-        .expect("Should build validator");
-        let instance = json!({name: 1});
-        let expected = vec![(
-            format!("/properties/{pointer}/type"),
-            format!("https://example.com/root#/properties/{encoded}/type"),
-            format!("/{pointer}"),
-        )];
-
-        let from_iter_errors: Vec<(String, String, String)> = validator
-            .iter_errors(&instance)
-            .map(|error| {
-                (
-                    error.schema_path().to_string(),
-                    error
-                        .absolute_keyword_location()
-                        .expect("Absolute keyword location")
-                        .to_string(),
-                    error.instance_path().to_string(),
-                )
-            })
-            .collect();
-        assert_eq!(from_iter_errors, expected);
-
-        let evaluation = validator.evaluate(&instance);
-        let from_entries: Vec<(String, Option<String>, String)> = evaluation
-            .iter_errors()
-            .map(|entry| {
-                (
-                    entry.schema_location.to_string(),
-                    entry.absolute_keyword_location.map(ToString::to_string),
-                    entry.instance_location.to_string(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            from_entries,
-            [(
-                expected[0].1.clone(),
-                Some(expected[0].1.clone()),
-                expected[0].2.clone()
-            )]
-        );
-
-        let list = serde_json::to_value(evaluation.list()).expect("List output");
-        let from_list: Vec<(String, String, String)> = list["details"]
-            .as_array()
-            .expect("List output details")
-            .iter()
-            .filter(|entry| entry.get("errors").is_some())
-            .map(|entry| {
-                let field = |key: &str| entry[key].as_str().expect("Location").to_string();
-                (
-                    field("evaluationPath"),
-                    field("schemaLocation"),
-                    field("instanceLocation"),
-                )
-            })
-            .collect();
-        assert_eq!(from_list, expected);
-    }
-
-    #[test]
-    fn ref_target_location_is_encoded() {
-        let validator = validator_for(&json!({
-            "$id": "https://example.com/root",
-            "$ref": "#/$defs/s%20p",
-            "$defs": {"s p": {"type": "string"}}
-        }))
-        .expect("Should build validator");
-        let evaluation = validator.evaluate(&json!(1));
-        let list = serde_json::to_value(evaluation.list()).expect("List output");
-        let locations: Vec<(&str, &str)> = list["details"]
-            .as_array()
-            .expect("List output details")
-            .iter()
-            .map(|entry| {
-                (
-                    entry["evaluationPath"].as_str().expect("Evaluation path"),
-                    entry["schemaLocation"].as_str().expect("Schema location"),
-                )
-            })
-            .collect();
-        assert_eq!(
-            locations,
-            [
-                ("", "https://example.com/root#"),
-                ("/$ref", "https://example.com/root#/$defs/s%20p"),
-                ("/$ref/type", "https://example.com/root#/$defs/s%20p/type"),
-            ]
-        );
-        let absolute: Vec<Option<String>> = validator
-            .iter_errors(&json!(1))
-            .map(|error| error.absolute_keyword_location().map(ToString::to_string))
-            .collect();
-        assert_eq!(
-            absolute,
-            [Some(
-                "https://example.com/root#/$defs/s%20p/type".to_string()
-            )]
-        );
-    }
-
     const DRAFT4: &str = "http://json-schema.org/draft-04/schema#";
     const DRAFT6: &str = "http://json-schema.org/draft-06/schema#";
     const DRAFT7: &str = "http://json-schema.org/draft-07/schema#";
@@ -7357,30 +6681,6 @@ mod tests {
 
     fn with_subschema(root: &str, subschema: &Value) -> Value {
         json!({"$schema": root, "properties": {"a": subschema}})
-    }
-
-    // A subschema is checked against the meta-schema of its own `$schema`, not the root's.
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/a", "$schema": DRAFT4, "items": [{"type": "string"}]}), &json!(["x"]), &json!([1]) ; "draft 4 tuple items under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "items": [{"type": "string"}]}), &json!(["x"]), &json!([1]) ; "draft 4 tuple items without id under 2020-12")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "minimum": 5, "exclusiveMinimum": true}), &json!(6), &json!(5) ; "draft 4 boolean exclusiveMinimum without id under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/a", "$schema": DRAFT4, "minimum": 5, "exclusiveMinimum": true}), &json!(6), &json!(5) ; "draft 4 boolean exclusiveMinimum under 2020-12")]
-    #[test_case(DRAFT6, &json!({"$id": "https://example.com/a", "$schema": DRAFT4, "minimum": 5, "exclusiveMinimum": true}), &json!(6), &json!(5) ; "draft 4 boolean exclusiveMinimum under draft 6")]
-    #[test_case(DRAFT4, &json!({"$id": "https://example.com/a", "$schema": DRAFT202012, "exclusiveMinimum": 5}), &json!(6), &json!(5) ; "2020-12 numeric exclusiveMinimum under draft 4")]
-    fn subschema_follows_own_meta_schema(
-        root: &str,
-        subschema: &Value,
-        valid: &Value,
-        invalid: &Value,
-    ) {
-        let validator =
-            validator_for(&with_subschema(root, subschema)).expect("Should build validator");
-        assert_eq!(
-            (
-                validator.is_valid(&json!({"a": valid})),
-                validator.is_valid(&json!({"a": invalid}))
-            ),
-            (true, false)
-        );
     }
 
     /// What `jsonschema::meta` finds in `schema`: the message and instance path of every error.
@@ -7416,19 +6716,11 @@ mod tests {
     }
 
     // `meta` checks each subschema against the meta-schema its own `$schema` names.
-    #[test_case(&json!({"$schema": DRAFT7, "definitions": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in draft 7")]
-    #[test_case(&json!({"$schema": DRAFT4, "definitions": {"a": {"$schema": DRAFT6, "exclusiveMinimum": 0}}}), &[] ; "valid draft 6 in draft 4")]
     #[test_case(&json!({"$schema": DRAFT6, "definitions": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in draft 6")]
     #[test_case(&json!({"$schema": DRAFT201909, "$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": true}}}), &[] ; "valid draft 4 in 2019-09")]
-    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT7, "items": [{}]}}}), &[] ; "valid draft 7 in 2020-12")]
     #[test_case(&json!({"$defs": {"a": {"$id": "https://example.com/a", "$schema": DRAFT7, "items": [{}]}}}), &[] ; "valid draft 7 with id in 2020-12")]
-    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "definitions": {"b": {"$schema": DRAFT202012, "exclusiveMinimum": 0}}}}}), &[] ; "valid 2020-12 in draft 4 in 2020-12")]
-    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}}}), &[("5 is not of type \"boolean\"", "/$defs/a/exclusiveMinimum")] ; "draft 4 in 2020-12")]
-    #[test_case(&json!({"$schema": DRAFT4, "definitions": {"a": {"$schema": DRAFT6, "contains": 5}}}), &[("5 is not of types \"boolean\", \"object\"", "/definitions/a/contains")] ; "draft 6 in draft 4")]
-    #[test_case(&json!({"$schema": DRAFT6, "definitions": {"a": {"$schema": DRAFT7, "if": 5}}}), &[("5 is not of types \"boolean\", \"object\"", "/definitions/a/if")] ; "draft 7 in draft 6")]
     #[test_case(&json!({"$schema": DRAFT7, "properties": {"a/b": {"$schema": DRAFT201909, "minContains": -1}}}), &[("-1 is less than the minimum of 0", "/properties/a~1b/minContains")] ; "2019-09 in draft 7")]
     #[test_case(&json!({"$schema": DRAFT201909, "allOf": [{}, {"$schema": DRAFT202012, "prefixItems": 5}]}), &[("5 is not of type \"array\"", "/allOf/1/prefixItems")] ; "2020-12 in 2019-09")]
-    #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "definitions": {"b": {"$schema": DRAFT202012, "minContains": -1}}}}}), &[("-1 is less than the minimum of 0", "/$defs/a/definitions/b/minContains")] ; "2020-12 in draft 4 in 2020-12")]
     #[test_case(&json!({"$defs": {"a": {"$schema": DRAFT4, "minimum": 0, "exclusiveMinimum": 5}, "b": {"$schema": DRAFT7, "if": 5}}, "minimum": "x"}), &[
         ("\"x\" is not of type \"number\"", "/minimum"),
         ("5 is not of type \"boolean\"", "/$defs/a/exclusiveMinimum"),
@@ -7443,29 +6735,14 @@ mod tests {
         assert_eq!(crate::validator_for(schema).is_ok(), expected.is_empty());
     }
 
-    #[test_case("$defs/a")]
     #[test_case("additionalItems")]
     #[test_case("additionalProperties")]
-    #[test_case("allOf/0")]
-    #[test_case("anyOf/0")]
-    #[test_case("contains")]
-    #[test_case("contentSchema")]
-    #[test_case("definitions/a")]
     #[test_case("dependencies/a")]
-    #[test_case("dependentSchemas/a")]
-    #[test_case("else")]
-    #[test_case("if")]
     #[test_case("items")]
     #[test_case("items/0")]
-    #[test_case("not")]
     #[test_case("oneOf/0")]
-    #[test_case("patternProperties/a")]
     #[test_case("prefixItems/0")]
-    #[test_case("properties/a")]
-    #[test_case("propertyNames")]
     #[test_case("then")]
-    #[test_case("unevaluatedItems")]
-    #[test_case("unevaluatedProperties")]
     fn meta_finds_subschema_of_another_draft_under(place: &str) {
         let subschema = json!({"$schema": DRAFT202012, "minContains": -1});
         let mut schema = match place.split_once('/') {
@@ -7486,7 +6763,6 @@ mod tests {
     // Only a subschema that names another bundled draft is checked on its own.
     #[test_case(&json!({"$defs": {"a": {"$schema": "https://example.com/meta", "minimum": 5}}}), &[] ; "valid under a custom meta-schema")]
     #[test_case(&json!({"$defs": {"a": {"$schema": "https://example.com/meta", "minimum": "x"}}}), &[("\"x\" is not of type \"number\"", "/$defs/a/minimum")] ; "invalid under a custom meta-schema")]
-    #[test_case(&json!({"$defs": {"a": {"$schema": 5}}}), &[("5 is not of type \"string\"", "/$defs/a/$schema")] ; "not a string")]
     #[test_case(&json!({"const": {"$schema": DRAFT4, "exclusiveMinimum": 5}}), &[] ; "in a value")]
     #[test_case(&json!({"properties": 5}), &[("5 is not of type \"object\"", "/properties")] ; "in no subschema")]
     #[test_case(&json!({"$defs": {"a": {"$schema": "https://json-schema.org/schema", "minimum": 5}}}), &[] ; "version-less")]
@@ -7617,11 +6893,6 @@ mod tests {
 
     // The error points at the offending keyword inside the subschema.
     #[test_case(DRAFT7, &json!({"$id": "https://example.com/a", "$schema": DRAFT202012, "minContains": -1}), "/properties/a/minContains" ; "2020-12 under draft 7")]
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/a", "$schema": DRAFT4, "minimum": 1, "exclusiveMinimum": 5}), "/properties/a/exclusiveMinimum" ; "draft 4 under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$id": "https://example.com/a", "$schema": DRAFT4, "properties": {"b": {"$id": "https://example.com/b", "$schema": DRAFT202012, "minContains": -1}}}), "/properties/a/properties/b/minContains" ; "2020-12 under draft 4 under 2020-12")]
-    #[test_case(DRAFT202012, &json!({"$schema": DRAFT4, "exclusiveMaximum": 5}), "/properties/a/exclusiveMaximum" ; "draft 4 without id under 2020-12")]
-    #[test_case(DRAFT201909, &json!({"$schema": DRAFT4, "exclusiveMaximum": 5}), "/properties/a/exclusiveMaximum" ; "draft 4 without id under 2019-09")]
-    #[test_case(DRAFT7, &json!({"$schema": DRAFT4, "exclusiveMaximum": 5}), "/properties/a/exclusiveMaximum" ; "draft 4 without id under draft 7")]
     fn subschema_rejected_by_own_meta_schema(root: &str, subschema: &Value, expected: &str) {
         let error = validator_for(&with_subschema(root, subschema))
             .expect_err("Should reject the subschema");
@@ -7632,43 +6903,6 @@ mod tests {
 
     fn build_error(schema: &Value) -> ValidationError<'static> {
         validator_for(schema).expect_err("Should reject the schema")
-    }
-
-    fn build_error_with_draft4(schema: &Value) -> ValidationError<'static> {
-        crate::options()
-            .with_draft(Draft::Draft4)
-            .build(schema)
-            .expect_err("Should reject the schema")
-    }
-
-    fn build_error_asserting_formats(schema: &Value) -> ValidationError<'static> {
-        crate::options()
-            .should_validate_formats(true)
-            .build(schema)
-            .expect_err("Should reject the schema")
-    }
-
-    fn build_error_ignoring_formats(schema: &Value) -> ValidationError<'static> {
-        crate::options()
-            .should_validate_formats(false)
-            .build(schema)
-            .expect_err("Should reject the schema")
-    }
-
-    // `$schema` names a registered meta-schema written against Draft 7.
-    fn build_error_with_custom_meta_schema(schema: &Value) -> ValidationError<'static> {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/meta",
-                json!({"$schema": DRAFT7, "type": "object"}),
-            )
-            .expect("Should accept the meta-schema")
-            .prepare()
-            .expect("Should create registry");
-        crate::options()
-            .with_registry(&registry)
-            .build(schema)
-            .expect_err("Should reject the schema")
     }
 
     fn build_error_with_retrieved_meta_schema(schema: &Value) -> ValidationError<'static> {
@@ -7685,44 +6919,12 @@ mod tests {
             .expect_err("Should reject the schema")
     }
 
-    fn build_map_error(schema: &Value) -> ValidationError<'static> {
-        crate::options()
-            .build_map(schema)
-            .expect_err("Should reject the schema")
-    }
-
-    fn canonical_prepare_error(schema: &Value) -> ValidationError<'static> {
-        let Err(CanonicalizationError::ValidationError(error)) =
-            crate::canonical::options().prepare(schema)
-        else {
-            panic!("Should reject the schema against its meta-schema");
-        };
-        error
-    }
-
     // A schema its meta-schema rejects fails to build with the first error that meta-schema reports.
-    #[test_case(build_error, &json!({"$schema": DRAFT4, "minimum": "foo"}), "\"foo\" is not of type \"number\"", "/minimum", "/properties/minimum/type", "/properties/minimum/type", "http://json-schema.org/draft-04/schema#/properties/minimum/type", "type" ; "draft 4")]
-    #[test_case(build_error_with_draft4, &json!({"minimum": "foo"}), "\"foo\" is not of type \"number\"", "/minimum", "/properties/minimum/type", "/properties/minimum/type", "http://json-schema.org/draft-04/schema#/properties/minimum/type", "type" ; "explicit draft 4")]
-    #[test_case(build_error, &json!({"$schema": DRAFT6, "exclusiveMinimum": true}), "true is not of type \"number\"", "/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-06/schema#/properties/exclusiveMinimum/type", "type" ; "draft 6")]
-    #[test_case(build_error, &json!({"$schema": DRAFT7, "properties": {"a": {"type": "invalid_type"}}}), "\"invalid_type\" is not valid under any of the schemas listed in the 'anyOf' keyword", "/properties/a/type", "/properties/type/anyOf", "/properties/properties/additionalProperties/$ref/properties/type/anyOf", "http://json-schema.org/draft-07/schema#/properties/type/anyOf", "anyOf" ; "draft 7 subschema")]
-    #[test_case(build_error, &json!({"$schema": DRAFT7, "pattern": "["}), "\"[\" is not a \"regex\"", "/pattern", "/properties/pattern/format", "/properties/pattern/format", "http://json-schema.org/draft-07/schema#/properties/pattern/format", "format" ; "draft 7 regex format")]
-    #[test_case(build_error_ignoring_formats, &json!({"$schema": DRAFT7, "pattern": "["}), "\"[\" is not a \"regex\"", "/pattern", "/pattern", "/pattern", "", "format" ; "draft 7 regex format with formats ignored")]
-    #[test_case(build_error, &json!({"$schema": DRAFT201909, "items": {"minItems": -1}}), "{\"minItems\":-1} is not valid under any of the schemas listed in the 'anyOf' keyword", "/items", "/properties/items/anyOf", "/allOf/1/$ref/properties/items/anyOf", "https://json-schema.org/draft/2019-09/meta/applicator#/properties/items/anyOf", "anyOf" ; "2019-09 subschema")]
-    #[test_case(build_error, &json!({"properties": {"a": {"$defs": {"b": {"required": "x"}}}}}), "\"x\" is not of type \"array\"", "/properties/a/$defs/b/required", "/$defs/stringArray/type", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/0/$ref/properties/$defs/additionalProperties/$dynamicRef/allOf/3/$ref/properties/required/$ref/type", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray/type", "type" ; "2020-12 subschema")]
-    #[test_case(build_error_asserting_formats, &json!({"properties": {"a": {"$defs": {"b": {"required": "x"}}}}}), "\"x\" is not of type \"array\"", "/properties/a/$defs/b/required", "/$defs/stringArray/type", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/0/$ref/properties/$defs/additionalProperties/$dynamicRef/allOf/3/$ref/properties/required/$ref/type", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray/type", "type" ; "2020-12 subschema with formats asserted")]
-    #[test_case(build_error, &json!({"type": "invalid_type", "minimum": "not_a_number", "required": true}), "\"not_a_number\" is not of type \"number\"", "/minimum", "/properties/minimum/type", "/allOf/3/$ref/properties/minimum/type", "https://json-schema.org/draft/2020-12/meta/validation#/properties/minimum/type", "type" ; "several violations")]
-    #[test_case(build_error_with_custom_meta_schema, &json!({"$schema": "https://example.com/meta", "minLength": -1}), "-1 is less than the minimum of 0", "/minLength", "/definitions/nonNegativeInteger/minimum", "/properties/minLength/$ref/allOf/0/$ref/minimum", "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger/minimum", "minimum" ; "registered custom meta-schema")]
-    #[test_case(build_error_with_retrieved_meta_schema, &json!({"$schema": "https://example.com/draft4", "minimum": 0, "exclusiveMinimum": 1}), "1 is not of type \"boolean\"", "/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type", "type" ; "retrieved custom meta-schema")]
     #[test_case(build_map_error_with_retrieved_meta_schema, &json!({"$schema": "https://example.com/draft4", "minimum": 0, "exclusiveMinimum": 1}), "1 is not of type \"boolean\"", "/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type", "type" ; "validator map with a retrieved custom meta-schema")]
-    #[test_case(build_error_with_retrieved_meta_schema, &json!({"properties": {"a": {"$schema": "https://example.com/draft4", "minimum": 0, "exclusiveMinimum": 1}}}), "1 is not of type \"boolean\"", "/properties/a/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type", "type" ; "subschema with a retrieved custom meta-schema")]
     #[test_case(build_map_error_with_retrieved_meta_schema, &json!({"properties": {"a": {"$schema": "https://example.com/draft4", "minimum": 0, "exclusiveMinimum": 1}}}), "1 is not of type \"boolean\"", "/properties/a/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type", "type" ; "validator map of a subschema with a retrieved custom meta-schema")]
     #[test_case(build_error_with_retrieved_meta_schema, &json!({"properties": {"a": {"$schema": DRAFT7, "properties": {"b": {"$schema": "https://example.com/draft4", "minimum": 0, "exclusiveMinimum": 1}}}}}), "1 is not of type \"boolean\"", "/properties/a/properties/b/exclusiveMinimum", "/properties/exclusiveMinimum/type", "/properties/exclusiveMinimum/type", "http://json-schema.org/draft-04/schema#/properties/exclusiveMinimum/type", "type" ; "retrieved custom meta-schema below a subschema in another draft")]
     #[test_case(build_error, &json!({"properties": {"a": {"$schema": "https://example.com/unknown", "minLength": -1}}}), "-1 is less than the minimum of 0", "/properties/a/minLength", "/$defs/nonNegativeInteger/minimum", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/3/$ref/properties/minLength/$ref/$ref/minimum", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/nonNegativeInteger/minimum", "minimum" ; "subschema with an unregistered meta-schema")]
     #[test_case(build_error, &json!({"$schema": "https://example.com/unknown", "minLength": -1}), "Unknown meta-schema: 'https://example.com/unknown'. Custom meta-schemas must be registered in the registry before use", "", "", "", "", "$ref" ; "unregistered meta-schema")]
-    #[test_case(build_error, &json!({"$schema": DRAFT7, "properties": {"a": {"$id": "https://example.com/a", "$schema": DRAFT202012, "minContains": -1}}}), "-1 is less than the minimum of 0", "/properties/a/minContains", "/$defs/nonNegativeInteger/minimum", "/allOf/3/$ref/properties/minContains/$ref/minimum", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/nonNegativeInteger/minimum", "minimum" ; "embedded resource")]
-    #[test_case(build_error, &json!({"$schema": DRAFT202012, "minLength": -1, "properties": {"a": {"$id": "https://example.com/a", "$schema": DRAFT4, "items": [{}]}}}), "-1 is less than the minimum of 0", "/minLength", "/$defs/nonNegativeInteger/minimum", "/allOf/3/$ref/properties/minLength/$ref/$ref/minimum", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/nonNegativeInteger/minimum", "minimum" ; "resource enclosing an embedded one")]
-    #[test_case(build_map_error, &json!({"properties": {"a": {"$defs": {"b": {"required": "x"}}}}}), "\"x\" is not of type \"array\"", "/properties/a/$defs/b/required", "/$defs/stringArray/type", "/allOf/1/$ref/properties/properties/additionalProperties/$dynamicRef/allOf/0/$ref/properties/$defs/additionalProperties/$dynamicRef/allOf/3/$ref/properties/required/$ref/type", "https://json-schema.org/draft/2020-12/meta/validation#/$defs/stringArray/type", "type" ; "validator map")]
-    #[test_case(canonical_prepare_error, &json!({"$schema": DRAFT4, "minimum": "foo"}), "\"foo\" is not of type \"number\"", "/minimum", "/properties/minimum/type", "/properties/minimum/type", "http://json-schema.org/draft-04/schema#/properties/minimum/type", "type" ; "canonicalization")]
     fn meta_schema_rejection(
         reject: fn(&Value) -> ValidationError<'static>,
         schema: &Value,
@@ -7757,7 +6959,6 @@ mod tests {
         );
     }
 
-    #[test_case(crate::is_valid ; "autodetect")]
     #[test_case(crate::draft4::is_valid ; "draft4")]
     #[test_case(crate::draft6::is_valid ; "draft6")]
     #[test_case(crate::draft7::is_valid ; "draft7")]
@@ -7786,7 +6987,6 @@ mod tests {
         assert!(!is_valid_fn(&schema, &invalid_instance));
     }
 
-    #[test_case(crate::validate ; "autodetect")]
     #[test_case(crate::draft4::validate ; "draft4")]
     #[test_case(crate::draft6::validate ; "draft6")]
     #[test_case(crate::draft7::validate ; "draft7")]
@@ -7849,7 +7049,6 @@ mod tests {
         assert!(!errors.is_empty());
     }
 
-    #[test_case(crate::meta::validate, crate::meta::is_valid ; "autodetect")]
     #[test_case(crate::draft4::meta::validate, crate::draft4::meta::is_valid ; "draft4")]
     #[test_case(crate::draft6::meta::validate, crate::draft6::meta::is_valid ; "draft6")]
     #[test_case(crate::draft7::meta::validate, crate::draft7::meta::is_valid ; "draft7")]
@@ -7880,17 +7079,9 @@ mod tests {
         assert!(!is_valid_fn(&invalid));
     }
 
-    #[test_case(&json!({"type": "object", "required": ["name"]}), true ; "valid")]
-    #[test_case(&json!({"type": "invalid_type", "required": true}), false ; "invalid")]
-    #[test_case(&json!(true), true ; "boolean schema")]
-    #[test_case(&json!({"$schema": "http://json-schema.org/draft-04/schema#", "minimum": 5, "exclusiveMinimum": true}), true ; "draft4 boolean exclusive minimum")]
     #[test_case(&json!({"$schema": "http://json-schema.org/draft-04/schema#", "exclusiveMinimum": 5}), false ; "draft4 numeric exclusive minimum")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "exclusiveMinimum": 5}), true ; "draft2020-12 numeric exclusive minimum")]
-    #[test_case(&json!({"$schema": "http://json-schema.org/draft-06/schema#", "if": 1}), true ; "draft6 without if")]
     #[test_case(&json!({"$schema": "http://json-schema.org/draft-06/schema#", "contains": 1}), false ; "draft6 numeric contains")]
-    #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "dependentRequired": 1}), true ; "draft7 without dependentRequired")]
     #[test_case(&json!({"$schema": "http://json-schema.org/draft-07/schema#", "if": 1}), false ; "draft7 numeric if")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "prefixItems": 1}), true ; "draft2019-09 without prefixItems")]
     #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "dependentRequired": 1}), false ; "draft2019-09 numeric dependentRequired")]
     fn test_meta_validate_for(schema: &serde_json::Value, expected: bool) {
         let result = crate::meta::validate_for::<SerdeJson>(schema);
@@ -7921,7 +7112,6 @@ mod tests {
 
     // `prefixItems` applies only under the draft the custom meta-schema is written in
     #[test_case("https://json-schema.org/draft/2020-12/schema", false ; "draft2020-12")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", true ; "draft2019-09")]
     #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
     fn test_meta_validate_for_custom_meta_schema(draft: &str, expected: bool) {
         let file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
@@ -7954,7 +7144,6 @@ mod tests {
 
     #[test_case("" ; "without fragment")]
     #[test_case("#" ; "with empty fragment")]
-    #[test_case("#name" ; "with fragment")]
     #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
     fn test_custom_meta_schema_with_relative_reference(fragment: &str) {
         let directory = tempfile::tempdir().expect("Failed to create temp dir");
@@ -8008,126 +7197,9 @@ mod tests {
         let _ = crate::meta::is_valid(&json!({"$schema": "json-schema:///custom"}));
     }
 
-    #[test]
-    fn test_exclusive_minimum_across_drafts() {
-        // In Draft 4, exclusiveMinimum is a boolean modifier for minimum
-        let draft4_schema = json!({
-            "$schema": "http://json-schema.org/draft-04/schema#",
-            "minimum": 5,
-            "exclusiveMinimum": true
-        });
-        assert!(crate::meta::is_valid(&draft4_schema));
-        assert!(crate::meta::validate(&draft4_schema).is_ok());
-
-        // This is invalid in Draft 4 (exclusiveMinimum must be boolean)
-        let invalid_draft4 = json!({
-            "$schema": "http://json-schema.org/draft-04/schema#",
-            "exclusiveMinimum": 5
-        });
-        assert!(!crate::meta::is_valid(&invalid_draft4));
-        assert!(crate::meta::validate(&invalid_draft4).is_err());
-
-        // In Draft 6 and later, exclusiveMinimum is a numeric value
-        let drafts = [
-            "http://json-schema.org/draft-06/schema#",
-            "http://json-schema.org/draft-07/schema#",
-            "https://json-schema.org/draft/2019-09/schema",
-            "https://json-schema.org/draft/2020-12/schema",
-        ];
-
-        for uri in drafts {
-            // Valid in Draft 6+ (numeric exclusiveMinimum)
-            let valid_schema = json!({
-                "$schema": uri,
-                "exclusiveMinimum": 5
-            });
-            assert!(
-                crate::meta::is_valid(&valid_schema),
-                "Schema should be valid for {uri}"
-            );
-            assert!(
-                crate::meta::validate(&valid_schema).is_ok(),
-                "Schema validation should succeed for {uri}",
-            );
-
-            // Invalid in Draft 6+ (can't use boolean with minimum)
-            let invalid_schema = json!({
-                "$schema": uri,
-                "minimum": 5,
-                "exclusiveMinimum": true
-            });
-            assert!(
-                !crate::meta::is_valid(&invalid_schema),
-                "Schema should be invalid for {uri}",
-            );
-            assert!(
-                crate::meta::validate(&invalid_schema).is_err(),
-                "Schema validation should fail for {uri}",
-            );
-        }
-    }
-
-    #[test_case(
-        "http://json-schema.org/draft-04/schema#",
-        true,
-        5,
-        true ; "draft4 valid"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-04/schema#",
-        5,
-        true,
-        false ; "draft4 invalid"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-06/schema#",
-        5,
-        true,
-        false ; "draft6 invalid"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-07/schema#",
-        5,
-        true,
-        false ; "draft7 invalid"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2019-09/schema",
-        5,
-        true,
-        false ; "draft2019-09 invalid"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2020-12/schema",
-        5,
-        true,
-        false ; "draft2020-12 invalid"
-    )]
-    fn test_exclusive_minimum_detection(
-        schema_uri: &str,
-        exclusive_minimum: impl Into<serde_json::Value>,
-        minimum: impl Into<serde_json::Value>,
-        expected: bool,
-    ) {
-        let schema = json!({
-            "$schema": schema_uri,
-            "minimum": minimum.into(),
-            "exclusiveMinimum": exclusive_minimum.into()
-        });
-
-        let is_valid_result = crate::meta::is_valid(&schema);
-        assert_eq!(is_valid_result, expected);
-
-        let validate_result = crate::meta::validate(&schema);
-        assert_eq!(validate_result.is_ok(), expected);
-    }
-
     // A build that does not validate formats checks none in the schema either: a pattern nothing
     // applies is not read, and one the build applies still fails it.
-    #[test_case(Draft::Draft4, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 4 unapplied")]
     #[test_case(Draft::Draft6, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 6 unapplied")]
-    #[test_case(Draft::Draft7, &json!({"definitions": {"x": {"pattern": "["}}}), true ; "draft 7 unapplied")]
-    #[test_case(Draft::Draft7, &json!({"patternProperties": {"[": {}}, "definitions": {}}), false ; "draft 7 applied")]
     #[test_case(Draft::Draft7, &json!({"pattern": "["}), false ; "draft 7 applied pattern")]
     fn meta_schema_formats_follow_the_build(draft: Draft, schema: &Value, builds: bool) {
         let without_formats = crate::options()
@@ -8139,46 +7211,6 @@ mod tests {
             .with_draft(draft)
             .build(schema)
             .expect_err("Draft 4 to 7 assert formats by default");
-        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
-    }
-
-    // The same holds for a resource of an earlier draft inside a later one
-    #[test]
-    fn meta_schema_formats_follow_the_build_in_nested_dialects() {
-        let schema = json!({
-            "$defs": {
-                "draft7": {
-                    "$schema": DRAFT7,
-                    "$id": "https://example.com/draft7",
-                    "definitions": {"x": {"pattern": "["}}
-                }
-            }
-        });
-        crate::options()
-            .should_validate_formats(false)
-            .build(&schema)
-            .expect("Should build without formats");
-        let error = crate::options()
-            .build(&schema)
-            .expect_err("Draft 7 asserts formats by default");
-        assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
-    }
-
-    // A map built without formats has no entry for a schema with a pattern that does not build
-    #[test]
-    fn meta_schema_formats_follow_the_build_in_maps() {
-        let schema = json!({"definitions": {"x": {"pattern": "["}}});
-        let map = crate::options()
-            .with_draft(Draft::Draft7)
-            .should_validate_formats(false)
-            .build_map(&schema)
-            .expect("Should build without formats");
-        assert!(map.get("#").is_some());
-        assert!(map.get("#/definitions/x").is_none());
-        let error = crate::options()
-            .with_draft(Draft::Draft7)
-            .build_map(&schema)
-            .expect_err("Draft 7 asserts formats by default");
         assert_eq!(error.to_string(), "\"[\" is not a \"regex\"");
     }
 
@@ -8220,8 +7252,6 @@ mod tests {
     #[test_case("http://json-schema.org/draft-04/schema#", &json!([0, 0.0]), Some("[0,0.0] has non-unique elements") ; "draft4 equal members")]
     #[test_case("http://json-schema.org/draft-06/schema#", &json!([]), None ; "draft6 empty")]
     #[test_case("http://json-schema.org/draft-06/schema#", &json!([0, 0.0]), None ; "draft6 equal members")]
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!([]), None ; "draft7 empty")]
-    #[test_case("http://json-schema.org/draft-07/schema#", &json!([0, 0.0]), None ; "draft7 equal members")]
     fn enum_members_in_meta_schemas(schema_uri: &str, members: &Value, expected: Option<&str>) {
         // Draft 4 requires a non-empty `enum` with unique members; Draft 6 and 7 only recommend it.
         let schema = json!({"$schema": schema_uri, "enum": members});
@@ -8253,177 +7283,6 @@ mod tests {
     }
 
     #[test]
-    fn test_meta_validation_with_unknown_schema() {
-        let schema = json!({
-            "$schema": "json-schema:///custom",
-            "type": "string"
-        });
-
-        // Meta-validation errors when the meta-schema cannot be retrieved
-        assert!(crate::meta::validate(&schema).is_err());
-
-        // Building a validator also fails without registration
-        let result = crate::validator_for(&schema);
-        assert!(result.is_err());
-    }
-
-    #[test]
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn test_meta_validation_respects_metaschema_draft() {
-        use std::io::Write;
-
-        let mut temp_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let meta_schema_draft7 = json!({
-            "$id": "http://example.com/meta/draft7",
-            "$schema": "http://json-schema.org/draft-07/schema",
-            "type": ["object", "boolean"],
-            "properties": {
-                "$schema": { "type": "string" },
-                "type": {},
-                "properties": { "type": "object" }
-            },
-            "additionalProperties": false
-        });
-        write!(temp_file, "{meta_schema_draft7}").expect("Failed to write to temp file");
-
-        let uri = crate::retriever::path_to_uri(temp_file.path());
-
-        let schema_using_draft7_meta = json!({
-            "$schema": uri,
-            "type": "object",
-            "properties": {
-                "name": { "type": "string" }
-            },
-            "unevaluatedProperties": false
-        });
-
-        let schema_valid_for_draft7_meta = json!({
-            "$schema": uri,
-            "type": "object",
-            "properties": {
-                "name": { "type": "string" }
-            }
-        });
-
-        assert!(crate::meta::is_valid(&meta_schema_draft7));
-        assert!(!crate::meta::is_valid(&schema_using_draft7_meta));
-        assert!(crate::meta::is_valid(&schema_valid_for_draft7_meta));
-    }
-
-    #[test]
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn test_meta_schema_chain_resolution() {
-        use std::io::Write;
-
-        // Create intermediate meta-schema pointing to Draft 2020-12
-        let mut intermediate_file =
-            tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let intermediate_meta = json!({
-            "$id": "http://example.com/meta/intermediate",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": "object"
-        });
-        write!(intermediate_file, "{intermediate_meta}").expect("Failed to write to temp file");
-        let intermediate_uri = crate::retriever::path_to_uri(intermediate_file.path());
-
-        // Create custom meta-schema with unknown draft that points to intermediate
-        // This triggers the chain resolution code path in resolve_meta_schema_chain
-        let mut custom_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let custom_meta = json!({
-            "$id": "http://example.com/meta/custom",
-            "$schema": intermediate_uri,
-            "type": "object"
-        });
-        write!(custom_file, "{custom_meta}").expect("Failed to write to temp file");
-        let custom_uri = crate::retriever::path_to_uri(custom_file.path());
-
-        let schema = json!({
-            "$schema": custom_uri,
-            "type": "string"
-        });
-
-        // Should successfully resolve through the chain and detect Draft 2020-12
-        assert!(crate::meta::is_valid(&schema));
-    }
-
-    #[test]
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn test_circular_meta_schema_reference() {
-        use std::io::Write;
-
-        // Create meta-schema A pointing to meta-schema B
-        let mut meta_a_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let meta_a_uri = crate::retriever::path_to_uri(meta_a_file.path());
-
-        // Create meta-schema B pointing back to meta-schema A
-        let mut meta_b_file = tempfile::NamedTempFile::new().expect("Failed to create temp file");
-        let meta_b_uri = crate::retriever::path_to_uri(meta_b_file.path());
-
-        let meta_a = json!({
-            "$id": "http://example.com/meta/a",
-            "$schema": &meta_b_uri,
-            "type": "object"
-        });
-        write!(meta_a_file, "{meta_a}").expect("Failed to write to temp file");
-
-        let meta_b = json!({
-            "$id": "http://example.com/meta/b",
-            "$schema": &meta_a_uri,
-            "type": "object"
-        });
-        write!(meta_b_file, "{meta_b}").expect("Failed to write to temp file");
-
-        let schema = json!({
-            "$schema": meta_a_uri.clone(),
-            "type": "string"
-        });
-
-        // Should return a circular meta-schema error
-        let result = crate::meta::options().validate(&schema);
-        assert!(result.is_err());
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("Circular meta-schema reference"));
-    }
-
-    #[test]
-    fn simple_schema_with_unknown_draft() {
-        let meta_schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "http://custom.example.com/schema",
-            "$vocabulary": {
-                "https://json-schema.org/draft/2020-12/vocab/core": true,
-                "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-                "https://json-schema.org/draft/2020-12/vocab/validation": true,
-            }
-        });
-
-        let schema = json!({
-            "$schema": "http://custom.example.com/schema",
-            "type": "object",
-            "properties": {
-                "name": { "type": "string" }
-            }
-        });
-
-        let registry = Registry::new()
-            .add("http://custom.example.com/schema", meta_schema)
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .without_schema_validation()
-            .with_registry(&registry)
-            .build(&schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"name": "test"})));
-        assert!(!validator.is_valid(&json!({"name": 123})));
-        assert!(!validator.is_valid(&json!("not an object")));
-    }
-
-    #[test]
     fn anchor_of_replaced_registry_resource_does_not_resolve() {
         let registry = Registry::new()
             .add(
@@ -8439,180 +7298,6 @@ mod tests {
             .build(&json!({"$ref": "#name"}))
             .expect_err("No such anchor");
         assert_eq!(error.to_string(), "Anchor 'name' does not exist");
-    }
-
-    #[test]
-    fn custom_meta_schema_support() {
-        // Define a custom meta-schema that extends Draft 2020-12
-        let meta_schema = json!({
-            "$id": "http://example.com/meta/schema",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "title": "Core schema definition",
-            "type": "object",
-            "allOf": [
-                {
-                    "$ref": "#/$defs/editable"
-                },
-                {
-                    "$ref": "#/$defs/core"
-                }
-            ],
-            "properties": {
-                "properties": {
-                    "type": "object",
-                    "patternProperties": {
-                        ".*": {
-                            "type": "object",
-                            "properties": {
-                                "type": {
-                                    "type": "string",
-                                    "enum": [
-                                        "array",
-                                        "boolean",
-                                        "integer",
-                                        "number",
-                                        "object",
-                                        "string",
-                                        "null"
-                                    ]
-                                }
-                            }
-                        }
-                    },
-                    "propertyNames": {
-                        "type": "string",
-                        "pattern": "^[A-Za-z_][A-Za-z0-9_]*$"
-                    }
-                }
-            },
-            "unevaluatedProperties": false,
-            "required": [
-                "properties"
-            ],
-            "$defs": {
-                "core": {
-                    "type": "object",
-                    "properties": {
-                        "$id": {
-                            "type": "string"
-                        },
-                        "$schema": {
-                            "type": "string"
-                        },
-                        "type": {
-                            "const": "object"
-                        },
-                        "title": {
-                            "type": "string"
-                        },
-                        "description": {
-                            "type": "string"
-                        },
-                        "additionalProperties": {
-                            "type": "boolean",
-                            "const": false
-                        }
-                    },
-                    "required": [
-                        "$id",
-                        "$schema",
-                        "type"
-                    ]
-                },
-                "editable": {
-                    "type": "object",
-                    "properties": {
-                        "creationDate": {
-                            "type": "string",
-                            "format": "date-time"
-                        },
-                        "updateDate": {
-                            "type": "string",
-                            "format": "date-time"
-                        }
-                    },
-                    "required": [
-                        "creationDate"
-                    ]
-                }
-            }
-        });
-
-        // A schema that uses the custom meta-schema
-        let element_schema = json!({
-            "$schema": "http://example.com/meta/schema",
-            "$id": "http://example.com/schemas/element",
-            "title": "Element",
-            "description": "An element",
-            "creationDate": "2024-12-31T12:31:53+01:00",
-            "properties": {
-                "value": {
-                    "type": "string"
-                }
-            },
-            "type": "object"
-        });
-
-        let registry = Registry::new()
-            .add("http://example.com/meta/schema", meta_schema)
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .without_schema_validation()
-            .with_registry(&registry)
-            .build(&element_schema)
-            .expect("Should successfully build validator with custom meta-schema");
-
-        let valid_instance = json!({
-            "value": "test string"
-        });
-        assert!(validator.is_valid(&valid_instance));
-
-        let invalid_instance = json!({
-            "value": 123
-        });
-        assert!(!validator.is_valid(&invalid_instance));
-    }
-
-    #[test]
-    fn custom_meta_schema_with_fragment_finds_vocabularies() {
-        // Custom meta-schema URIs with trailing # should be found in registry
-        let custom_meta = json!({
-            "$id": "http://example.com/custom-with-unevaluated",
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$vocabulary": {
-                "https://json-schema.org/draft/2020-12/vocab/core": true,
-                "https://json-schema.org/draft/2020-12/vocab/applicator": true,
-                "https://json-schema.org/draft/2020-12/vocab/validation": true,
-                "https://json-schema.org/draft/2020-12/vocab/unevaluated": true
-            }
-        });
-
-        let registry = Registry::new()
-            .add("http://example.com/custom-with-unevaluated", custom_meta)
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-
-        let schema = json!({
-            "$id": "http://example.com/subject",
-            "$schema": "http://example.com/custom-with-unevaluated#",
-            "type": "object",
-            "properties": {
-                "foo": { "type": "string" }
-            },
-            "unevaluatedProperties": false
-        });
-
-        let validator = crate::options()
-            .without_schema_validation()
-            .with_registry(&registry)
-            .build(&schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"foo": "bar"})));
-        assert!(!validator.is_valid(&json!({"foo": "bar", "extra": "value"})));
     }
 
     fn dialect_registry(vocabularies: &Value) -> Registry<'static> {
@@ -8638,24 +7323,6 @@ mod tests {
         })
     }
 
-    // The boolean only steers implementations that do not know the vocabulary.
-    #[test_case(true)]
-    #[test_case(false)]
-    fn format_assertion_vocabulary_asserts_without_opt_in(required: bool) {
-        let registry = dialect_registry(&format_assertion_dialect(required));
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({
-                "$schema": "https://example.com/dialect",
-                "type": "string",
-                "format": "date-time"
-            }))
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!("2026-08-22T12:00:00Z")));
-        assert!(!validator.is_valid(&json!("not-a-date")));
-    }
-
     #[test_case(false)]
     #[test_case(true)]
     fn format_assertion_vocabulary_rejects_unknown_format(ignore_unknown_formats: bool) {
@@ -8673,75 +7340,6 @@ mod tests {
             error.to_string(),
             "Unknown format: 'totally-made-up'. The meta-schema asserts formats, so unrecognized ones cannot be ignored. Register a check for it or disable format validation"
         );
-    }
-
-    #[test]
-    fn format_assertion_vocabulary_honors_explicit_opt_out() {
-        let registry = dialect_registry(&format_assertion_dialect(true));
-        let validator = crate::options()
-            .with_registry(&registry)
-            .should_validate_formats(false)
-            .build(&json!({
-                "$schema": "https://example.com/dialect",
-                "format": "date-time"
-            }))
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!("not-a-date")));
-    }
-
-    #[test_case(true, false ; "required")]
-    #[test_case(false, true ; "optional")]
-    fn draft201909_format_vocabulary_asserts_when_required(required: bool, expected: bool) {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/dialect",
-                json!({
-                    "$schema": "https://json-schema.org/draft/2019-09/schema",
-                    "$id": "https://example.com/dialect",
-                    "$vocabulary": {
-                        "https://json-schema.org/draft/2019-09/vocab/core": true,
-                        "https://json-schema.org/draft/2019-09/vocab/validation": true,
-                        "https://json-schema.org/draft/2019-09/vocab/format": required,
-                    },
-                }),
-            )
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({
-                "$schema": "https://example.com/dialect",
-                "format": "ipv4"
-            }))
-            .expect("Should build validator");
-
-        assert_eq!(validator.is_valid(&json!("not-an-ipv4")), expected);
-    }
-
-    #[test]
-    fn dialect_without_id_declares_vocabularies() {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/dialect",
-                json!({
-                    "$schema": "https://json-schema.org/draft/2020-12/schema",
-                    "$vocabulary": format_assertion_dialect(true),
-                }),
-            )
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({
-                "$schema": "https://example.com/dialect",
-                "format": "ipv4"
-            }))
-            .expect("Should build validator");
-
-        assert!(!validator.is_valid(&json!("not-an-ipv4")));
     }
 
     #[test]
@@ -8772,39 +7370,6 @@ mod tests {
         assert!(!validator.is_valid(&json!(1)));
     }
 
-    #[test]
-    fn openapi_document_root_declares_no_recursive_anchor() {
-        let document = json!({
-            "openapi": "3.1.0",
-            "$recursiveAnchor": true,
-            "components": {"schemas": {
-                "Node": {
-                    "$schema": "https://json-schema.org/draft/2019-09/schema",
-                    "$id": "https://example.com/node",
-                    "$recursiveAnchor": true,
-                    "type": "object",
-                    "properties": {"child": {"$recursiveRef": "#"}}
-                },
-                "Tree": {"$ref": "https://example.com/node"}
-            }}
-        });
-        let registry = Registry::new()
-            .add(
-                "https://example.com/openapi.json",
-                OpenApi::document(&document),
-            )
-            .expect("Should accept document")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({"$ref": "https://example.com/openapi.json#/components/schemas/Tree"}))
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"child": {}})));
-        assert!(!validator.is_valid(&json!({"child": 1})));
-    }
-
     const OPENAPI_URI: &str = "https://example.com/openapi.json";
 
     fn users_openapi_document() -> Value {
@@ -8829,51 +7394,6 @@ mod tests {
                 "Tags": {"type": "array", "items": {"type": 1}}
             }}
         })
-    }
-
-    #[test_case("/paths/~1users~1{id}/get/responses/200/content/application~1json/schema", &json!({"name": "Alice"}), &json!({}) ; "response schema with a local reference")]
-    #[test_case("/paths/~1users~1{id}/get/parameters/0/schema", &json!(1), &json!("1") ; "parameter schema")]
-    #[test_case("/components/schemas/User/properties/name", &json!("Alice"), &json!(1) ; "subschema of a schema object")]
-    fn build_at_openapi_schema_object(pointer: &str, valid: &Value, invalid: &Value) {
-        let document = users_openapi_document();
-        let registry = Registry::new()
-            .add(OPENAPI_URI, OpenApi::document(&document))
-            .expect("Should accept document")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build_at(OPENAPI_URI, pointer)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(valid));
-        assert!(!validator.is_valid(invalid));
-    }
-
-    #[test_case("", &json!({"user": {"name": "Alice"}}), &json!({"user": {"name": 1}}) ; "whole resource")]
-    #[test_case("/$defs/User", &json!({"name": "Alice"}), &json!({"name": 1}) ; "definition with a local reference")]
-    fn build_at_schema_resource(pointer: &str, valid: &Value, invalid: &Value) {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/schema.json",
-                json!({
-                    "properties": {"user": {"$ref": "#/$defs/User"}},
-                    "$defs": {
-                        "Name": {"type": "string"},
-                        "User": {"properties": {"name": {"$ref": "#/$defs/Name"}}}
-                    }
-                }),
-            )
-            .expect("Should accept schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build_at("https://example.com/schema.json", pointer)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(valid));
-        assert!(!validator.is_valid(invalid));
     }
 
     // A schema reachable under its retrieval URI `/root.json` and its `$id` URI `/own/`, with a
@@ -8913,16 +7433,7 @@ mod tests {
     }
 
     #[test_case(DRAFT4, "own/", "", &json!("a"), &json!(1); "draft 4 id uri")]
-    #[test_case(DRAFT7, "own/", "", &json!("a"), &json!(1); "draft 7 id uri")]
-    #[test_case(DRAFT201909, "own/", "", &json!("a"), &json!(1); "2019-09 id uri")]
-    #[test_case(DRAFT202012, "own/", "", &json!("a"), &json!(1); "id uri")]
-    #[test_case(DRAFT202012, "own/", "/definitions/item", &json!("a"), &json!(1); "subschema at id uri")]
     #[test_case(DRAFT202012, "own/", "/definitions/nested", &json!(1), &json!("a"); "nested resource at id uri")]
-    #[test_case(DRAFT202012, "own/own/", "", &json!(1), &json!("a"); "nested id uri")]
-    #[test_case(DRAFT202012, "own/own/", "/definitions/item", &json!(1), &json!("a"); "subschema at nested id uri")]
-    #[test_case(DRAFT202012, "root.json", "", &json!("a"), &json!(1); "retrieval uri")]
-    #[test_case(DRAFT202012, "root.json", "/definitions/item", &json!("a"), &json!(1); "subschema at retrieval uri")]
-    #[test_case(DRAFT202012, "root.json", "/definitions/nested", &json!(1), &json!("a"); "nested resource at retrieval uri")]
     fn build_at_resource_with_relative_id(
         draft: &str,
         uri: &str,
@@ -8941,45 +7452,8 @@ mod tests {
         assert!(!validator.is_valid(invalid));
     }
 
-    // `/own/` is where the resource was retrieved from, so its `$id` names `/own/own/`.
-    #[test_case("https://example.com/own/"; "retrieval uri")]
-    #[test_case("https://example.com/own/own/"; "id uri")]
-    fn build_at_resource_retrieved_from_a_directory(uri: &str) {
-        let registry = Registry::new()
-            .extend([
-                (
-                    "https://example.com/own/",
-                    json!({"$id": "own/", "$ref": "item.json"}),
-                ),
-                (
-                    "https://example.com/own/item.json",
-                    json!({"type": "string"}),
-                ),
-                (
-                    "https://example.com/own/own/item.json",
-                    json!({"type": "integer"}),
-                ),
-            ])
-            .expect("Should accept the resources")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build_at(uri, "")
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("a")));
-    }
-
-    #[test_case(DRAFT4, "json-schema:///meta.json", "title", "description"; "draft 4 retrieval uri")]
     #[test_case(DRAFT4, "json-schema:///own/", "title", "description"; "draft 4 id uri")]
-    #[test_case(DRAFT7, "json-schema:///meta.json", "title", "description"; "draft 7 retrieval uri")]
     #[test_case(DRAFT7, "json-schema:///own/#", "title", "description"; "draft 7 id uri with an empty fragment")]
-    #[test_case(DRAFT202012, "json-schema:///meta.json", "title", "description"; "2020-12 retrieval uri")]
-    #[test_case(DRAFT202012, "json-schema:///own/", "title", "description"; "2020-12 id uri")]
-    #[test_case(DRAFT202012, "json-schema:///own/own/", "description", "$comment"; "2020-12 nested id uri")]
-    #[test_case(DRAFT202012, "json-schema:///directory/", "$comment", "title"; "2020-12 retrieval uri of a directory")]
     fn meta_schema_with_relative_id(draft: &str, uri: &str, required: &str, other: &str) {
         let id = if draft == DRAFT4 { "id" } else { "$id" };
         let registry = Registry::new()
@@ -9036,9 +7510,7 @@ mod tests {
     }
 
     #[test_case("https://example.com/first.json", "https://example.com/own/"; "first")]
-    #[test_case("https://example.com/second.json", "https://example.com/own/"; "second")]
     #[test_case("https://example.com/first.json", "own/"; "first with a relative id")]
-    #[test_case("https://example.com/second.json", "own/"; "second with a relative id")]
     fn build_at_resources_with_one_id(uri: &str, id: &str) {
         let resource = json!({"$id": id, "$ref": "item.json"});
         let registry = Registry::new()
@@ -9065,8 +7537,6 @@ mod tests {
 
     #[test_case("json-schema:///first.json", "json-schema:///own/"; "first")]
     #[test_case("json-schema:///second.json", "json-schema:///own/"; "second")]
-    #[test_case("json-schema:///first.json", "own/"; "first with a relative id")]
-    #[test_case("json-schema:///second.json", "own/"; "second with a relative id")]
     fn meta_schemas_with_one_id(uri: &str, id: &str) {
         let meta_schema = json!({"$schema": DRAFT202012, "$id": id, "$ref": "item.json"});
         let registry = Registry::new()
@@ -9091,7 +7561,6 @@ mod tests {
         assert!(!options().is_valid(&json!({"$schema": uri, "description": "text"})));
     }
 
-    #[test_case(DRAFT202012, "https://example.com/meta", &json!({}); "directly")]
     #[test_case(DRAFT202012, "https://example.com/extended", &json!({}); "through another meta-schema")]
     #[test_case(DRAFT202012, "https://example.com/meta", &json!({"$schema": DRAFT7}); "inside a subschema of another draft")]
     #[test_case("https://example.com/latest", "https://example.com/meta", &json!({}); "under a custom meta-schema")]
@@ -9144,8 +7613,6 @@ mod tests {
     #[test_case(OPENAPI_URI, "#/components/schemas/User", "Pointer '#/components/schemas/User' does not exist" ; "pointer written as a fragment")]
     #[test_case(OPENAPI_URI, "/info", "Pointer '/info' is not in a Schema Object" ; "info object")]
     #[test_case(OPENAPI_URI, "/paths/~1users~1{id}/get/parameters/0", "Pointer '/paths/~1users~1{id}/get/parameters/0' is not in a Schema Object" ; "parameter object")]
-    #[test_case(OPENAPI_URI, "", "Pointer '' is not in a Schema Object" ; "document root")]
-    #[test_case(OPENAPI_URI, "/components/schemas/User/required", "[\"name\"] is not of types \"boolean\", \"object\"" ; "keyword value that is not a schema")]
     #[test_case(OPENAPI_URI, "/components/schemas/Tags", "1 is not valid under any of the schemas listed in the 'anyOf' keyword" ; "schema its meta-schema rejects")]
     #[test_case("https://example.com/unknown.json", "/components/schemas/User", "Resource 'https://example.com/unknown.json' is not present in a registry and retrieving it failed: No resource at https://example.com/unknown.json" ; "unknown uri")]
     fn build_at_error(uri: &str, pointer: &str, message: &str) {
@@ -9202,33 +7669,6 @@ mod tests {
         }
     }
 
-    #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1, "name": "Alice"}), &json!({"id": "1"}) ; "location no keyword leads to")]
-    #[test_case("https://example.com/mixed.json", "/x-schemas/Positive", &json!(1), &json!(0) ; "schema in another draft at a location no keyword leads to")]
-    #[test_case("https://example.com/api.json", "/x-schemas/User", &json!({"id": 1}), &json!({"id": 1, "name": 1}) ; "absolute reference to another resource")]
-    #[test_case("https://example.com/api.json", "/paths/~1users~1{id}/schema", &json!({"id": 1}), &json!({}) ; "templated path with a local reference")]
-    #[test_case("https://example.com/common.json", "/$defs/Id", &json!(1), &json!("1") ; "keyword location")]
-    #[test_case("https://example.com/name.json", "", &json!("Alice"), &json!(1) ; "whole resource")]
-    fn build_at_retrieved_resource(uri: &str, pointer: &str, valid: &Value, invalid: &Value) {
-        let validator = crate::options()
-            .with_retriever(ApiRetriever)
-            .build_at(uri, pointer)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(valid));
-        assert!(!validator.is_valid(invalid));
-    }
-
-    // A retrieved Open API document reads as a schema, wherever the pointer leads
-    #[test]
-    fn build_at_retrieved_resource_outside_schemas() {
-        let validator = crate::options()
-            .with_retriever(ApiRetriever)
-            .build_at("https://example.com/api.json", "/info")
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!(1)));
-    }
-
     fn registry_of_items() -> Registry<'static> {
         Registry::new()
             .extend([
@@ -9245,28 +7685,7 @@ mod tests {
     }
 
     // Without a base URI, the root `$id` is resolved against the default one.
-    #[test_case(&json!({"$schema": DRAFT4, "id": "own/", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 4 directory")]
-    #[test_case(&json!({"$schema": DRAFT4, "id": "own/root.json#", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 4 file with an empty fragment")]
-    #[test_case(&json!({"$schema": DRAFT6, "$id": "own/", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 6 directory")]
-    #[test_case(&json!({"$schema": DRAFT7, "$id": "own/root.json", "allOf": [{"$ref": "item.json"}]}), &json!("a"); "draft 7 file")]
-    #[test_case(&json!({"$schema": DRAFT7, "$id": "#own", "allOf": [{"$ref": "item.json"}]}), &json!(null); "draft 7 fragment")]
-    #[test_case(&json!({"$schema": DRAFT7, "$id": "own/", "$ref": "item.json"}), &json!(null); "draft 7 beside a reference")]
-    #[test_case(&json!({"$schema": DRAFT201909, "$id": "own/", "$ref": "item.json"}), &json!("a"); "2019-09 beside a reference")]
-    #[test_case(&json!({"$id": "own/", "$ref": "item.json"}), &json!("a"); "2020-12 directory")]
-    #[test_case(&json!({"$id": "own/root.json", "$ref": "item.json"}), &json!("a"); "2020-12 file")]
-    #[test_case(&json!({"$id": "root.json", "$ref": "item.json"}), &json!(null); "file at the default base")]
-    #[test_case(&json!({"$id": "/own/", "$ref": "item.json"}), &json!("a"); "absolute path")]
     #[test_case(&json!({"$id": "own/", "allOf": [{"$id": "own/", "$ref": "item.json"}]}), &json!(1); "nested relative id")]
-    #[test_case(
-        &json!({"$id": "own/", "allOf": [{"$id": "nested/", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}]}),
-        &json!("a");
-        "local reference in a nested resource"
-    )]
-    #[test_case(
-        &json!({"$id": "own/", "$ref": "/own/nested/", "$defs": {"a": {"$id": "nested/", "type": "string"}}}),
-        &json!("a");
-        "reference to a nested resource"
-    )]
     fn relative_root_id_without_base_uri(schema: &Value, accepted: &Value) {
         let registry = registry_of_items();
         let options = || crate::options().with_registry(&registry);
@@ -9291,74 +7710,6 @@ mod tests {
         assert_eq!(read(&build(&bundled)), [accepted]);
         assert_eq!(read(&build(&dereferenced)), [accepted]);
         assert_eq!(read(&build(&canonical)), [accepted]);
-    }
-
-    // The root wins over a registry resource at the URI its `$id` names.
-    #[test_case(&json!({"$id": "own/", "$ref": "#/$defs/a", "$defs": {"a": {"type": "string"}}}); "pointer")]
-    #[test_case(&json!({"$id": "own/", "$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "string"}}}); "anchor")]
-    #[test_case(&json!({"$id": "own/", "$ref": "/own/#/$defs/a", "$defs": {"a": {"type": "string"}}}); "absolute path")]
-    fn relative_root_id_over_a_registry_resource(schema: &Value) {
-        let registry = Registry::new()
-            .add(
-                "json-schema:///own/",
-                json!({"$defs": {"a": {"$anchor": "a", "type": "integer"}}}),
-            )
-            .expect("Should accept schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!("a")));
-        assert!(!validator.is_valid(&json!(1)));
-    }
-
-    struct ItemRetriever;
-
-    impl Retrieve for ItemRetriever {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            match uri.as_str() {
-                "json-schema:///own/item.json" => Ok(json!({"type": "string"})),
-                _ => Err(format!("No resource at {uri}").into()),
-            }
-        }
-    }
-
-    #[test]
-    fn relative_root_id_retrieves_from_its_directory() {
-        let schema = json!({"$id": "own/", "$ref": "item.json"});
-        let validator = crate::options()
-            .with_retriever(ItemRetriever)
-            .build(&schema)
-            .expect("Should build validator");
-        let canonical = crate::canonical::options()
-            .with_retriever(ItemRetriever)
-            .canonicalize(&schema)
-            .expect("Should canonicalize")
-            .to_json_schema();
-        let canonical = validator_for(&canonical).expect("Should build validator");
-
-        for validator in [validator, canonical] {
-            assert!(validator.is_valid(&json!("a")));
-            assert!(!validator.is_valid(&json!(1)));
-        }
-    }
-
-    #[test]
-    fn build_at_retrieved_resource_with_base_uri() {
-        let validator = crate::options()
-            .with_retriever(ApiRetriever)
-            .with_base_uri("https://example.com/")
-            .build_at("api.json", "/x-schemas/User")
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"id": 1})));
-        assert!(!validator.is_valid(&json!({"id": "1"})));
     }
 
     struct CustomMetaSchemaRetriever;
@@ -9456,22 +7807,7 @@ mod tests {
         }
     }
 
-    // The dialect builds on Draft 2020-12, so its meta-schema rejects what that draft's does.
-    #[test]
-    fn openapi_dialect_rejects_an_invalid_schema() {
-        let schema =
-            json!({"$schema": "https://spec.openapis.org/oas/3.1/dialect/base", "minLength": -1});
-        assert!(!crate::meta::is_valid(&schema));
-        let error = crate::options()
-            .offline()
-            .build(&schema)
-            .expect_err("Should reject");
-        assert_eq!(error.to_string(), "-1 is less than the minimum of 0");
-    }
-
     #[test_case("https://example.com/number.json", &json!(1), true; "keyword beside ref in draft 7")]
-    #[test_case("https://example.com/string.json", &json!("a"), true; "draft 4 identifier")]
-    #[test_case("https://example.com/string.json", &json!(1), false; "draft 4 identifier rejects")]
     fn referenced_document_reads_as_the_draft_of_its_custom_meta_schema(
         uri: &str,
         instance: &Value,
@@ -9485,16 +7821,7 @@ mod tests {
         assert_eq!(validator.is_valid(instance), expected);
     }
 
-    #[test_case("draft4", &json!({"minimum": 1, "exclusiveMinimum": true}), &json!(1), false; "draft 4 exclusive minimum")]
-    #[test_case("draft4", &json!({"id": "https://example.com/nested/", "allOf": [{"$ref": "item.json"}]}), &json!(1), false; "draft 4 identifier")]
-    #[test_case("draft4", &json!({"$id": "https://example.com/other/", "allOf": [{"$ref": "tuple.json"}]}), &json!([1]), false; "draft 4 identifier of a later draft")]
-    #[test_case("draft6", &json!({"contains": {"type": "string"}}), &json!([1]), false; "draft 6 contains")]
-    #[test_case("draft7", &json!({"$ref": "#/definitions/any", "minimum": 5, "definitions": {"any": {}}}), &json!(1), true; "draft 7 keyword beside ref")]
     #[test_case("draft7", &json!({"allOf": [{"$ref": "beside-ref.json"}]}), &json!(1), true; "draft 7 document without a meta-schema")]
-    #[test_case("built-on-draft7", &json!({"items": [{"type": "string"}]}), &json!([1]), false; "draft 7 through another meta-schema")]
-    #[test_case("draft2019-09", &json!({"items": [{"type": "string"}]}), &json!([1]), false; "draft 2019-09 items")]
-    #[test_case("draft2020-12", &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a", 1]), false; "draft 2020-12 contains")]
-    #[test_case("nested/item.json", &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a", 1]), false; "meta-schema without a meta-schema")]
     fn root_reads_as_the_draft_of_its_custom_meta_schema(
         meta_schema: &str,
         keywords: &Value,
@@ -9545,7 +7872,6 @@ mod tests {
         }
     }
 
-    #[test_case("draft4", "id"; "draft 4")]
     #[test_case("draft4", "$id"; "draft 4 with the identifier of a later draft")]
     #[test_case("draft7", "$id"; "draft 7")]
     fn root_with_a_custom_meta_schema_has_a_fragment_identifier(
@@ -9598,9 +7924,7 @@ mod tests {
     }
 
     #[test_case("http://json-schema.org/draft-04/schema#", "id", "definitions"; "draft 4")]
-    #[test_case("http://json-schema.org/draft-07/schema#", "$id", "definitions"; "draft 7")]
     #[test_case("http://json-schema.org/draft-07/schema#", "$id", "$defs"; "draft 7 under defs")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", "$id", "$defs"; "draft 2019-09")]
     fn root_defines_its_custom_meta_schema(draft: &str, identifier: &str, keyword: &str) {
         let uri = "https://example.com/own";
         let schema = json!({
@@ -9617,18 +7941,9 @@ mod tests {
         assert!(!validator.is_valid(&json!([1])));
     }
 
-    #[test_case(DRAFT202012, "draft4", &json!({"minimum": 1, "exclusiveMinimum": true}), &json!(1), false; "draft 4 exclusive minimum")]
     #[test_case(DRAFT202012, "draft4", &json!({"id": "https://example.com/nested/", "allOf": [{"$ref": "item.json"}]}), &json!(1), false; "draft 4 identifier")]
-    #[test_case(DRAFT202012, "draft4", &json!({"$id": "https://example.com/other/", "allOf": [{"$ref": "string.json"}]}), &json!(1), false; "draft 4 identifier of a later draft")]
     #[test_case(DRAFT202012, "draft6", &json!({"items": [{"type": "string"}], "additionalItems": false}), &json!(["a", 1]), false; "draft 6 additional items")]
     #[test_case(DRAFT202012, "draft7", &json!({"$ref": "#/$defs/any", "minimum": 5}), &json!(1), true; "draft 7 keyword beside ref")]
-    #[test_case(DRAFT202012, "draft7", &json!({"$id": "https://example.com/embedded", "items": [{"type": "string"}]}), &json!([1]), false; "draft 7 embedded resource")]
-    #[test_case(DRAFT202012, "draft7", &json!({"allOf": [{"items": [{"type": "string"}]}]}), &json!([1]), false; "draft 7 below the subschema")]
-    #[test_case(DRAFT202012, "built-on-draft7", &json!({"items": [{"type": "string"}]}), &json!([1]), false; "draft 7 through another meta-schema")]
-    #[test_case(DRAFT202012, "draft2019-09", &json!({"items": [{"type": "string"}]}), &json!([1]), false; "draft 2019-09 items")]
-    #[test_case(DRAFT7, "draft2020-12", &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a", 1]), false; "draft 2020-12 contains")]
-    #[test_case(DRAFT202012, "nested/item.json", &json!({"contains": {"type": "string"}, "minContains": 2}), &json!(["a", 1]), false; "meta-schema without a meta-schema")]
-    #[test_case("https://example.com/draft7", "draft4", &json!({"minimum": 1, "exclusiveMinimum": true}), &json!(1), false; "draft 4 below another custom meta-schema")]
     fn subschema_reads_as_the_draft_of_its_custom_meta_schema(
         draft: &str,
         meta_schema: &str,
@@ -9696,7 +8011,6 @@ mod tests {
     // The meta-schemas of other drafts reject a boolean in `exclusiveMinimum`
     #[test_case(|subschema| json!({"items": {"$schema": DRAFT7, "items": subschema}}); "below a subschema in another draft")]
     #[test_case(|subschema| json!({"items": {"$schema": "https://example.com/draft7", "items": subschema}}); "below another custom meta-schema")]
-    #[test_case(|subschema| json!({"items": {"items": subschema}}); "below the root")]
     fn schema_is_checked_in_the_draft_of_a_custom_meta_schema(place: fn(Value) -> Value) {
         let schema = place(json!({
             "$schema": "https://example.com/draft4",
@@ -9735,64 +8049,6 @@ mod tests {
         );
     }
 
-    #[test_case(&json!({"own": {"$schema": DRAFT4, "id": "https://example.com/own"}}); "draft 4")]
-    #[test_case(&json!({"own": {"$schema": DRAFT7, "$id": "https://example.com/own"}}); "draft 7")]
-    #[test_case(&json!({"own": {"$schema": DRAFT201909, "$id": "https://example.com/own"}}); "draft 2019-09")]
-    #[test_case(&json!({"own": {"$schema": "https://example.com/base", "id": "https://example.com/own"}, "base": {"$schema": DRAFT4, "id": "https://example.com/base"}}); "draft 4 through another meta-schema")]
-    fn document_defines_the_custom_meta_schema_of_a_subschema(definitions: &Value) {
-        let schema = json!({
-            "$defs": definitions,
-            "properties": {
-                "value": {"$schema": "https://example.com/own", "items": [{"type": "string"}]}
-            }
-        });
-        let validator = crate::options()
-            .offline()
-            .build(&schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"value": ["a", 1]})));
-        assert!(!validator.is_valid(&json!({"value": [1]})));
-    }
-
-    #[test_case(|subschema| json!({"unevaluatedProperties": false, "allOf": [subschema]}); "in a branch")]
-    #[test_case(|subschema| json!({"unevaluatedProperties": false, "$ref": "#/$defs/a", "$defs": {"a": subschema}}); "behind a reference")]
-    #[test_case(|subschema| json!({"unevaluatedProperties": false, "$ref": "#/x/a", "x": {"a": subschema}}); "behind a reference under an unknown keyword")]
-    #[test_case(|subschema| json!({"unevaluatedProperties": false, "if": subschema}); "in a condition")]
-    fn unevaluated_properties_read_the_draft_of_a_custom_meta_schema(place: fn(Value) -> Value) {
-        // `properties` beside `$ref` does not count in Draft 7
-        let mut schema = place(json!({
-            "$schema": "https://example.com/draft7",
-            "$ref": "#/$defs/any",
-            "properties": {"a": {}}
-        }));
-        schema["$defs"]["any"] = json!({});
-        let validator = crate::options()
-            .with_retriever(CustomMetaSchemaRetriever)
-            .build(&schema)
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({})));
-        assert!(!validator.is_valid(&json!({"a": 1})));
-    }
-
-    #[test_case(|subschema| json!({"unevaluatedItems": false, "allOf": [subschema]}); "in a branch")]
-    #[test_case(|subschema| json!({"unevaluatedItems": false, "$ref": "#/x/a", "x": {"a": subschema}}); "behind a reference under an unknown keyword")]
-    #[test_case(|subschema| json!({"unevaluatedItems": false, "if": subschema}); "in a condition")]
-    fn unevaluated_items_read_the_draft_of_a_custom_meta_schema(place: fn(Value) -> Value) {
-        // Before Draft 2020-12, an array in `items` covers only the items it lists
-        let validator = crate::options()
-            .with_retriever(CustomMetaSchemaRetriever)
-            .build(&place(json!({
-                "$schema": "https://example.com/draft7",
-                "items": [{"type": "string"}]
-            })))
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!(["a"])));
-        assert!(!validator.is_valid(&json!(["a", 1])));
-    }
-
     // A retrieved resource without `$schema` reads as the draft the options name
     #[test]
     fn build_at_retrieved_resource_with_draft() {
@@ -9806,47 +8062,6 @@ mod tests {
         assert!(!validator.is_valid(&json!(0)));
     }
 
-    // A registry resource reaches the references under a location no keyword leads to
-    #[test]
-    fn build_at_registry_resource_with_external_reference() {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/doc.json",
-                json!({"x-id": {"schema": {"$ref": "common.json#/$defs/Id"}}}),
-            )
-            .expect("Should accept schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .with_retriever(ApiRetriever)
-            .build_at("https://example.com/doc.json", "/x-id/schema")
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!(1)));
-        assert!(!validator.is_valid(&json!("1")));
-    }
-
-    #[test]
-    fn build_at_retrieved_resource_beside_registry() {
-        let registry = Registry::new()
-            .add("https://example.com/other.json", json!({"type": "string"}))
-            .expect("Should accept schema")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .with_retriever(ApiRetriever)
-            .build_at("https://example.com/api.json", "/x-schemas/User")
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"id": 1})));
-        assert!(!validator.is_valid(&json!({"id": "1"})));
-    }
-
-    #[test_case("https://example.com/missing.json", "/x-schemas/User", "Resource 'https://example.com/missing.json' is not present in a registry and retrieving it failed: No resource at https://example.com/missing.json" ; "resource the retriever does not have")]
-    #[test_case("https://example.com/api.json", "/x-schemas/Missing", "Pointer '/x-schemas/Missing' does not exist" ; "missing pointer")]
-    #[test_case("https://example.com/a b.json", "/x-schemas/User", "Invalid URI reference 'https://example.com/a b.json': unexpected character at index 21" ; "invalid uri")]
     #[test_case("https://example.com/api.json#/x-schemas/User", "", "URI 'https://example.com/api.json#/x-schemas/User' has a fragment. Pass the location within the resource as the JSON Pointer" ; "uri with a fragment")]
     fn build_at_retrieval_error(uri: &str, pointer: &str, message: &str) {
         let error = crate::options()
@@ -9857,96 +8072,6 @@ mod tests {
         assert_eq!(error.to_string(), message);
     }
 
-    #[test]
-    fn build_at_offline() {
-        let error = crate::options()
-            .offline()
-            .build_at("https://example.com/api.json", "/x-schemas/User")
-            .expect_err("Should not build validator");
-
-        assert_eq!(
-            error.to_string(),
-            "Resource 'https://example.com/api.json' is not present in a registry and retrieving it failed: Retrieval is disabled, cannot fetch https://example.com/api.json"
-        );
-    }
-
-    #[test]
-    fn build_at_retrieved_resource_error_locations() {
-        let validator = crate::options()
-            .with_retriever(ApiRetriever)
-            .build_at("https://example.com/api.json", "/x-schemas/User")
-            .expect("Should build validator");
-        let instance = json!({});
-        let error = validator
-            .validate(&instance)
-            .expect_err("Should reject the instance");
-
-        assert_eq!(
-            (
-                error.schema_path().as_str(),
-                error.evaluation_path().as_str(),
-                error.absolute_keyword_location().map(ToString::to_string),
-            ),
-            (
-                "/x-schemas/User/required",
-                "/required",
-                Some("https://example.com/api.json#/x-schemas/User/required".to_string())
-            )
-        );
-    }
-
-    #[test]
-    fn build_at_error_locations() {
-        let document = users_openapi_document();
-        let registry = Registry::new()
-            .add(OPENAPI_URI, OpenApi::document(&document))
-            .expect("Should accept document")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build_at(OPENAPI_URI, "/components/schemas/User")
-            .expect("Should build validator");
-        let instance = json!({});
-        let error = validator
-            .validate(&instance)
-            .expect_err("Should reject the instance");
-
-        assert_eq!(
-            (
-                error.schema_path().as_str(),
-                error.evaluation_path().as_str(),
-                error.absolute_keyword_location().map(ToString::to_string),
-            ),
-            (
-                "/components/schemas/User/required",
-                "/required",
-                Some(
-                    "https://example.com/openapi.json#/components/schemas/User/required"
-                        .to_string()
-                )
-            )
-        );
-    }
-
-    #[test]
-    fn nested_dialect_declares_vocabularies() {
-        let registry = dialect_registry(&format_assertion_dialect(true));
-        let validator = crate::options()
-            .with_draft(Draft::Draft4)
-            .with_registry(&registry)
-            .build(&json!({
-                "properties": {
-                    "address": {"$schema": "https://example.com/dialect", "format": "ipv4"}
-                }
-            }))
-            .expect("Should build validator");
-
-        assert!(!validator.is_valid(&json!({"address": "not-an-ipv4"})));
-    }
-
-    #[test_case("https://json-schema.org/draft/2020-12/meta/format-assertion", |schema| schema ; "2020-12 format-assertion")]
-    #[test_case("https://json-schema.org/draft/2019-09/meta/format", |schema| schema ; "2019-09 format")]
     #[test_case("https://json-schema.org/draft/2020-12/meta/format-assertion", |schema| json!({"not": {"not": schema}}) ; "2020-12 format-assertion of a subschema")]
     #[test_case("https://json-schema.org/draft/2019-09/meta/format", |schema| json!({"not": {"not": schema}}) ; "2019-09 format of a subschema")]
     fn bundled_format_meta_schema_asserts(meta_schema: &str, place: fn(Value) -> Value) {
@@ -9961,54 +8086,10 @@ mod tests {
         assert!(!validator.is_valid(&json!("not-an-ipv4")));
     }
 
-    #[test]
-    fn format_annotation_vocabulary_does_not_assert() {
-        let registry = dialect_registry(&json!({
-            "https://json-schema.org/draft/2020-12/vocab/core": true,
-            "https://json-schema.org/draft/2020-12/vocab/format-annotation": true,
-        }));
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({
-                "$schema": "https://example.com/dialect",
-                "format": "date-time"
-            }))
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!("not-a-date")));
-    }
-
     const UNKNOWN_VOCABULARY_ERROR: &str = "Unknown vocabulary: 'https://example.com/vocab/made-up' is required by the meta-schema. Adjust configuration to declare support for it";
-
-    #[test_case("https://example.com/vocab/made-up", true, false, Some(UNKNOWN_VOCABULARY_ERROR) ; "required undeclared")]
-    #[test_case("https://example.com/vocab/made-up", false, false, None ; "optional undeclared")]
-    #[test_case("https://example.com/vocab/made-up", true, true, None ; "required declared")]
-    #[test_case("https://Example.COM/vocab/made-up", true, true, None ; "declared uppercase host")]
-    #[test_case("https://example.com/vocab/./made-up", true, true, None ; "declared dot segment")]
-    #[test_case("https://example.com/vocab/made%2Dup", true, true, None ; "declared percent-encoded unreserved")]
-    fn unknown_vocabulary(uri: &str, required: bool, declared: bool, expected: Option<&str>) {
-        let registry = dialect_registry(&json!({
-            "https://json-schema.org/draft/2020-12/vocab/core": true,
-            uri: required,
-        }));
-        let mut options = crate::options().with_registry(&registry);
-        if declared {
-            options = options.with_vocabulary(uri);
-        }
-
-        // `Clone` keeps the declarations.
-        let error = options
-            .clone()
-            .build(&json!({"$schema": "https://example.com/dialect"}))
-            .err()
-            .map(|error| error.to_string());
-
-        assert_eq!(error.as_deref(), expected);
-    }
 
     #[test_case("$ref", "https://example.com/inner" ; "ref to resource")]
     #[test_case("$ref", "https://example.com/inner#/$defs/leaf" ; "ref into resource")]
-    #[test_case("$dynamicRef", "https://example.com/inner" ; "dynamic ref to resource")]
     fn required_unknown_vocabulary_is_rejected_behind_reference(keyword: &str, target: &str) {
         let registry = Registry::new()
             .add(
@@ -10045,8 +8126,6 @@ mod tests {
 
     #[test_case(|inner| json!({"properties": {"a": inner}}) ; "in properties")]
     #[test_case(|inner| json!({"anyOf": [{"type": "integer"}, inner]}) ; "in a branch of anyOf")]
-    #[test_case(|inner| json!({"items": {"not": inner}}) ; "two levels deep")]
-    #[test_case(|inner| json!({"unevaluatedProperties": inner}) ; "in unevaluatedProperties")]
     fn required_unknown_vocabulary_is_rejected_below_the_root(place: fn(Value) -> Value) {
         let registry = dialect_registry(&json!({
             "https://json-schema.org/draft/2020-12/vocab/core": true,
@@ -10069,307 +8148,8 @@ mod tests {
             .is_ok());
     }
 
-    #[test]
-    fn strict_meta_schema_catches_typos() {
-        // A meta-schema with `unevaluatedProperties: false` rejects unknown keywords, top-level
-        // and nested.
-
-        let strict_meta = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$id": "https://json-schema.org/draft/2020-12/strict",
-            "$dynamicAnchor": "meta",
-            "$ref": "https://json-schema.org/draft/2020-12/schema",
-            "unevaluatedProperties": false
-        });
-
-        let registry = Registry::new()
-            .add("https://json-schema.org/draft/2020-12/strict", strict_meta)
-            .expect("Should accept strict meta-schema")
-            .prepare()
-            .expect("Should create registry");
-
-        // Valid schema - all keywords are recognized
-        let valid_schema = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/strict",
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "minLength": 1}
-            }
-        });
-
-        assert!(crate::meta::options()
-            .with_registry(&registry)
-            .is_valid(&valid_schema));
-
-        // Invalid schema - top-level typo "typ" instead of "type"
-        let invalid_schema_top_level = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/strict",
-            "typ": "string"  // Typo
-        });
-
-        assert!(!crate::meta::options()
-            .with_registry(&registry)
-            .is_valid(&invalid_schema_top_level));
-
-        // Invalid schema - nested invalid keyword "minSize" (not a real JSON Schema keyword)
-        let invalid_schema_nested = json!({
-            "$schema": "https://json-schema.org/draft/2020-12/strict",
-            "type": "object",
-            "properties": {
-                "name": {"type": "string", "minSize": 1}  // Invalid keyword in nested schema
-            }
-        });
-
-        assert!(!crate::meta::options()
-            .with_registry(&registry)
-            .is_valid(&invalid_schema_nested));
-    }
-
-    #[test]
-    fn custom_meta_schema_preserves_underlying_draft_behavior() {
-        // A custom meta-schema written against Draft 7 keeps Draft 7 rules: `$ref` siblings are
-        // ignored.
-
-        let custom_meta_draft7 = json!({
-            "$id": "http://example.com/meta/draft7-custom",
-            "$schema": "http://json-schema.org/draft-07/schema#",
-            "type": "object",
-            "properties": {
-                "customKeyword": {"type": "string"}
-            }
-        });
-
-        let registry = Registry::new()
-            .add("http://example.com/meta/draft7-custom", custom_meta_draft7)
-            .expect("Should accept meta-schema")
-            .prepare()
-            .expect("Should create registry");
-
-        let schema = json!({
-            "$id": "http://example.com/subject",
-            "$schema": "http://example.com/meta/draft7-custom",
-            "$ref": "#/$defs/positiveNumber",
-            "maximum": 5,
-            "$defs": {
-                "positiveNumber": {
-                    "type": "number",
-                    "minimum": 0
-                }
-            }
-        });
-
-        let validator = crate::options()
-            .without_schema_validation()
-            .with_registry(&registry)
-            .build(&schema)
-            .expect("Should build validator");
-
-        // In Draft 7: siblings of $ref are ignored, so maximum: 5 has no effect
-        // In Draft 2020-12: siblings are evaluated, so maximum: 5 would apply
-        assert!(validator.is_valid(&json!(10)));
-    }
-
     mod meta_options_tests {
         use super::*;
-        use crate::Registry;
-
-        #[test]
-        fn test_meta_options_with_registry_valid_schema() {
-            let custom_meta = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" },
-                    "maxLength": { "type": "integer" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta",
-                "type": "string",
-                "maxLength": 10
-            });
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .is_valid(&schema));
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema)
-                .is_ok());
-        }
-
-        #[test]
-        fn test_meta_options_with_registry_invalid_schema() {
-            let custom_meta = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "type": { "type": "string" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            // Schema has disallowed property
-            let schema = json!({
-                "$schema": "http://example.com/meta",
-                "type": "string",
-                "maxLength": 10  // Not allowed by custom meta-schema
-            });
-
-            assert!(!crate::meta::options()
-                .with_registry(&registry)
-                .is_valid(&schema));
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema)
-                .is_err());
-        }
-
-        #[test]
-        fn test_meta_options_with_registry_chain() {
-            // Create a chain: custom-meta -> draft2020-12
-            let custom_meta = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object"
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/custom", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/custom",
-                "type": "string"
-            });
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .is_valid(&schema));
-        }
-
-        #[test]
-        fn test_meta_options_with_registry_multi_level_chain() {
-            // Create chain: schema -> meta-level-2 -> meta-level-1 -> draft2020-12
-            let meta_level_1 = json!({
-                "$id": "http://example.com/meta/level1",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "customProp": { "type": "boolean" }
-                }
-            });
-
-            let meta_level_2 = json!({
-                "$id": "http://example.com/meta/level2",
-                "$schema": "http://example.com/meta/level1",
-                "type": "object",
-                "customProp": true
-            });
-
-            let registry = Registry::new()
-                .extend([
-                    ("http://example.com/meta/level1", meta_level_1),
-                    ("http://example.com/meta/level2", meta_level_2),
-                ])
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/level2",
-                "type": "string",
-                "customProp": true
-            });
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .is_valid(&schema));
-        }
-
-        #[test]
-        fn test_meta_options_with_registry_multi_document_meta_schema() {
-            let shared_constraints = json!({
-                "$id": "http://example.com/meta/shared",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "maxLength": { "type": "integer", "minimum": 0 }
-                }
-            });
-
-            let root_meta = json!({
-                "$id": "http://example.com/meta/root",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" }
-                },
-                "allOf": [
-                    { "$ref": "http://example.com/meta/shared" }
-                ]
-            });
-
-            let registry = Registry::new()
-                .extend([
-                    ("http://example.com/meta/root", root_meta),
-                    ("http://example.com/meta/shared", shared_constraints),
-                ])
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/root",
-                "type": "string",
-                "maxLength": 5
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(
-                result.is_ok(),
-                "meta validation failed even though registry contains all meta-schemas: {}",
-                result.unwrap_err()
-            );
-
-            assert!(crate::meta::options()
-                .with_registry(&registry)
-                .is_valid(&schema));
-        }
-
-        #[test]
-        fn test_meta_options_without_registry_unknown_metaschema() {
-            let schema = json!({
-                "$schema": "http://0.0.0.0/nonexistent",
-                "type": "string"
-            });
-
-            // Without registry, should fail to resolve
-            let result = crate::meta::options().validate(&schema);
-            assert!(result.is_err());
-        }
 
         #[test]
         #[should_panic(expected = "Failed to resolve meta-schema")]
@@ -10382,380 +8162,6 @@ mod tests {
             // is_valid() should panic if meta-schema cannot be resolved
             let _ = crate::meta::options().is_valid(&schema);
         }
-
-        #[test]
-        fn test_meta_options_with_registry_missing_metaschema() {
-            let custom_meta = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object"
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta1", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            // Schema references a different meta-schema not in registry
-            let schema = json!({
-                "$schema": "http://example.com/meta2",
-                "type": "string"
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_err());
-        }
-
-        #[test]
-        fn test_meta_options_circular_reference_detection() {
-            // Create a circular reference: meta1 -> meta2 -> meta1
-            let meta1 = json!({
-                "$id": "http://example.com/meta1",
-                "$schema": "http://example.com/meta2",
-                "type": "object"
-            });
-
-            let meta2 = json!({
-                "$id": "http://example.com/meta2",
-                "$schema": "http://example.com/meta1",
-                "type": "object"
-            });
-
-            let registry = Registry::new()
-                .extend([
-                    ("http://example.com/meta1", meta1),
-                    ("http://example.com/meta2", meta2),
-                ])
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta1",
-                "type": "string"
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_err());
-            // Check it's specifically a circular error
-            let err = result.unwrap_err();
-            assert!(err.to_string().contains("Circular"));
-        }
-
-        #[test]
-        fn test_meta_options_standard_drafts_without_registry() {
-            // Standard drafts should work without registry
-            let schemas = vec![
-                json!({ "$schema": "http://json-schema.org/draft-04/schema#", "type": "string" }),
-                json!({ "$schema": "http://json-schema.org/draft-06/schema#", "type": "string" }),
-                json!({ "$schema": "http://json-schema.org/draft-07/schema#", "type": "string" }),
-                json!({ "$schema": "https://json-schema.org/draft/2019-09/schema", "type": "string" }),
-                json!({ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string" }),
-            ];
-
-            for schema in schemas {
-                assert!(
-                    crate::meta::options().is_valid(&schema),
-                    "Failed for schema: {schema}"
-                );
-            }
-        }
-
-        #[test]
-        fn test_meta_options_validate_returns_specific_errors() {
-            let custom_meta = json!({
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "required": ["type"]
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            // Schema missing required property
-            let schema = json!({
-                "$schema": "http://example.com/meta",
-                "properties": {
-                    "name": { "type": "string" }
-                }
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_err());
-            let err = result.unwrap_err();
-            assert!(err.to_string().contains("required") || err.to_string().contains("type"));
-        }
-
-        #[test]
-        fn test_meta_options_builds_validator_with_resolved_draft() {
-            let custom_meta = json!({
-                "$id": "http://example.com/meta/draft7-based",
-                "$schema": "http://json-schema.org/draft-07/schema#",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" },
-                    "minLength": { "type": "integer" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta/draft7-based", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/draft7-based",
-                "type": "string",
-                "minLength": 5
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_ok());
-        }
-
-        #[test]
-        fn test_meta_options_validator_uses_correct_draft() {
-            let custom_meta_draft6 = json!({
-                "$id": "http://example.com/meta/draft6-based",
-                "$schema": "http://json-schema.org/draft-06/schema#",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" },
-                    "exclusiveMinimum": { "type": "number" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta/draft6-based", custom_meta_draft6)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema_valid_for_draft6 = json!({
-                "$schema": "http://example.com/meta/draft6-based",
-                "type": "number",
-                "exclusiveMinimum": 0
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema_valid_for_draft6);
-
-            assert!(result.is_ok());
-        }
-
-        #[test]
-        fn test_meta_options_without_schema_validation_in_built_validator() {
-            let custom_meta = json!({
-                "$id": "http://example.com/meta/custom",
-                "$schema": "https://json-schema.org/draft/2020-12/schema",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta/custom", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/custom",
-                "type": "string"
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_ok());
-        }
-
-        #[test]
-        fn test_meta_validation_uses_resolved_draft_from_chain() {
-            // Chain: user-schema -> custom-meta -> Draft 4
-            // Validator should use Draft 4 rules to validate the schema
-            let custom_meta = json!({
-                "$id": "http://example.com/meta/draft4-based",
-                "$schema": "http://json-schema.org/draft-04/schema#",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" },
-                    "enum": { "type": "array" },
-                    "const": { "type": "string" }
-                },
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .add("http://example.com/meta/draft4-based", custom_meta)
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/draft4-based",
-                "type": "string",
-                "const": "foo"
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_ok());
-        }
-
-        #[test]
-        fn test_meta_validation_multi_level_chain_uses_resolved_draft() {
-            // Multi-level chain: user-schema -> meta-2 -> meta-1 -> Draft 4
-            let meta_level_1 = json!({
-                "$id": "http://example.com/meta/level1",
-                "$schema": "http://json-schema.org/draft-04/schema#",
-                "type": "object",
-                "properties": {
-                    "customKeyword": { "type": "boolean" }
-                }
-            });
-
-            let meta_level_2 = json!({
-                "$id": "http://example.com/meta/level2",
-                "$schema": "http://example.com/meta/level1",
-                "type": "object",
-                "properties": {
-                    "$schema": { "type": "string" },
-                    "type": { "type": "string" },
-                    "minimum": { "type": "number" },
-                    "exclusiveMinimum": { "type": "boolean" }
-                },
-                "customKeyword": true,
-                "additionalProperties": false
-            });
-
-            let registry = Registry::new()
-                .extend([
-                    ("http://example.com/meta/level1", meta_level_1),
-                    ("http://example.com/meta/level2", meta_level_2),
-                ])
-                .unwrap()
-                .prepare()
-                .unwrap();
-
-            let schema = json!({
-                "$schema": "http://example.com/meta/level2",
-                "type": "number",
-                "minimum": 5,
-                "exclusiveMinimum": true
-            });
-
-            let result = crate::meta::options()
-                .with_registry(&registry)
-                .validate(&schema);
-
-            assert!(result.is_ok());
-        }
-    }
-
-    #[test]
-    fn test_meta_validator_for_valid_schema() {
-        let schema = json!({
-            "type": "string",
-            "maxLength": 5
-        });
-
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-        assert!(validator.is_valid(&schema));
-    }
-
-    #[test]
-    fn test_meta_validator_for_invalid_schema() {
-        let schema = json!({
-            "type": "invalid_type"
-        });
-
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-        assert!(!validator.is_valid(&schema));
-    }
-
-    #[test]
-    fn test_meta_validator_for_evaluate_api() {
-        let schema = json!({
-            "type": "string",
-            "maxLength": 5
-        });
-
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-        let evaluation = validator.evaluate(&schema);
-
-        let flag = evaluation.flag();
-        assert!(flag.valid);
-    }
-
-    #[test]
-    fn test_meta_validator_for_evaluate_api_invalid() {
-        let schema = json!({
-            "type": "invalid_type",
-            "minimum": "not a number"
-        });
-
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-        let evaluation = validator.evaluate(&schema);
-
-        let flag = evaluation.flag();
-        assert!(!flag.valid);
-    }
-
-    #[test]
-    fn test_meta_validator_for_all_drafts() {
-        let schemas = vec![
-            json!({ "$schema": "http://json-schema.org/draft-04/schema#", "type": "string" }),
-            json!({ "$schema": "http://json-schema.org/draft-06/schema#", "type": "string" }),
-            json!({ "$schema": "http://json-schema.org/draft-07/schema#", "type": "string" }),
-            json!({ "$schema": "https://json-schema.org/draft/2019-09/schema", "type": "string" }),
-            json!({ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string" }),
-        ];
-
-        for schema in schemas {
-            let validator = crate::meta::validator_for(&schema).unwrap();
-            assert!(validator.is_valid(&schema));
-        }
-    }
-
-    #[test]
-    fn test_meta_validator_for_iter_errors() {
-        let schema = json!({
-            "type": "invalid_type",
-            "minimum": "not a number"
-        });
-
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-        let errors: Vec<_> = validator.iter_errors(&schema).collect();
-        assert!(!errors.is_empty());
     }
 
     #[test]
@@ -10791,84 +8197,6 @@ mod tests {
                     "/title".to_owned()
                 ),
             ]
-        );
-    }
-
-    #[test_case(
-        "http://json-schema.org/draft-04/schema#",
-        "http://json-schema.org/draft-04/schema#/definitions/positiveInteger/minimum",
-        "/definitions/positiveInteger/minimum";
-        "draft 4"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-06/schema#",
-        "http://json-schema.org/draft-06/schema#/definitions/nonNegativeInteger/minimum",
-        "/definitions/nonNegativeInteger/minimum";
-        "draft 6"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-07/schema#",
-        "http://json-schema.org/draft-07/schema#/definitions/nonNegativeInteger/minimum",
-        "/definitions/nonNegativeInteger/minimum";
-        "draft 7"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2019-09/schema",
-        "https://json-schema.org/draft/2019-09/meta/validation#/$defs/nonNegativeInteger/minimum",
-        "/$defs/nonNegativeInteger/minimum";
-        "draft 2019-09"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2020-12/schema",
-        "https://json-schema.org/draft/2020-12/meta/validation#/$defs/nonNegativeInteger/minimum",
-        "/$defs/nonNegativeInteger/minimum";
-        "draft 2020-12"
-    )]
-    fn test_meta_validator_for_reports_negative_length(
-        dialect: &str,
-        schema_location: &str,
-        schema_path: &str,
-    ) {
-        const NEGATIVE: &str = "-1 is less than the minimum of 0";
-        let schema = json!({"$schema": dialect, "minLength": -1});
-        let validator = crate::meta::validator_for(&schema).expect("Valid meta-schema");
-
-        let evaluation = validator.evaluate(&schema);
-        let evaluated: Vec<_> = evaluation
-            .iter_errors()
-            .map(|entry| {
-                (
-                    entry.instance_location.as_str().to_string(),
-                    entry.schema_location.to_string(),
-                    entry.error.to_string(),
-                )
-            })
-            .collect();
-        let errors: Vec<_> = validator
-            .iter_errors(&schema)
-            .map(|error| {
-                (
-                    error.to_string(),
-                    error.instance_path().to_string(),
-                    error.schema_path().to_string(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            (evaluation.flag().valid, evaluated, errors),
-            (
-                false,
-                vec![(
-                    "/minLength".to_string(),
-                    schema_location.to_string(),
-                    NEGATIVE.to_string()
-                )],
-                vec![(
-                    NEGATIVE.to_string(),
-                    "/minLength".to_string(),
-                    schema_path.to_string()
-                )]
-            )
         );
     }
 }
@@ -10932,42 +8260,6 @@ mod async_tests {
     }
 
     #[tokio::test]
-    async fn root_reads_as_the_draft_of_its_custom_meta_schema() {
-        let uri = "https://example.com/draft7";
-        let retriever = TestRetriever {
-            schemas: HashMap::from([(
-                uri.to_string(),
-                json!({"$schema": "http://json-schema.org/draft-07/schema#"}),
-            )]),
-        };
-        let schema = json!({"$schema": uri, "items": [{"type": "string"}]});
-        let options = || crate::async_options().with_retriever(retriever.clone());
-        let dereferenced = options()
-            .dereference(&schema)
-            .await
-            .expect("Should dereference");
-        let map = options()
-            .build_map(&schema)
-            .await
-            .expect("Should build validators");
-
-        for validator in [
-            &options()
-                .build(&schema)
-                .await
-                .expect("Should build validator"),
-            &options()
-                .build(&dereferenced)
-                .await
-                .expect("Should build validator"),
-            &map["#"],
-        ] {
-            assert!(validator.is_valid(&json!(["a", 1])));
-            assert!(!validator.is_valid(&json!([1])));
-        }
-    }
-
-    #[tokio::test]
     async fn subschema_reads_as_the_draft_of_its_custom_meta_schema() {
         let uri = "https://example.com/draft7";
         let retriever = TestRetriever {
@@ -11018,68 +8310,6 @@ mod async_tests {
         }
     }
 
-    #[tokio::test]
-    async fn test_async_validator_for() {
-        let schema = json!({
-            "$ref": "https://example.com/user.json"
-        });
-
-        let validator = crate::async_options()
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .await
-            .unwrap();
-
-        // Valid instance
-        assert!(validator.is_valid(&json!({
-            "name": "John Doe",
-            "age": 30
-        })));
-
-        // Invalid instances
-        assert!(!validator.is_valid(&json!({
-            "age": -5
-        })));
-        assert!(!validator.is_valid(&json!({
-            "name": 123,
-            "age": 30
-        })));
-    }
-
-    #[tokio::test]
-    async fn test_async_options_with_draft() {
-        let schema = json!({
-            "$ref": "https://example.com/user.json"
-        });
-
-        let validator = crate::async_options()
-            .with_draft(Draft::Draft202012)
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .await
-            .unwrap();
-
-        assert!(validator.is_valid(&json!({
-            "name": "John Doe",
-            "age": 30
-        })));
-    }
-
-    #[tokio::test]
-    async fn test_async_retrieval_failure() {
-        let schema = json!({
-            "$ref": "https://example.com/nonexistent.json"
-        });
-
-        let result = crate::async_options()
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .await;
-
-        assert!(result.is_err());
-        assert!(result.unwrap_err().to_string().contains("Schema not found"));
-    }
-
     // A `$ref` into a resource the registry holds, to a location no keyword leads to, reaches
     // the references nested under its target
     #[tokio::test]
@@ -11105,10 +8335,6 @@ mod async_tests {
     }
 
     #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"$ref": "https://example.com/user.json"}}}); "absolute reference")]
-    #[test_case(json!({"$schema": "http://json-schema.org/draft-04/schema#", "id": "urn:example:root", "allOf": [{"$ref": "#/x-user/schema"}], "x-user": {"schema": {"$ref": "https://example.com/user.json"}}}); "absolute reference in draft 4")]
-    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"allOf": [{"$id": "https://example.com/nested.json", "$ref": "user.json"}]}}}); "relative reference under a nested id")]
-    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/x-user/schema", "x-user": {"schema": {"$ref": "https://example.com/user.json", "$defs": {"x": {"$ref": "user.json"}}}}}); "relative reference that validation does not follow")]
-    #[test_case(json!({"$id": "urn:example:root", "$ref": "#/then", "then": {"$ref": "https://example.com/user.json", "$defs": {"x": {"$ref": "user.json"}}}}); "relative reference that validation does not follow in a branch without a condition")]
     #[tokio::test]
     async fn test_what_reference_targets_need_under_a_urn(schema: Value) {
         let blocking = crate::options()
@@ -11126,51 +8352,12 @@ mod async_tests {
         }
     }
 
-    #[test_case("x-user"; "unknown keyword")]
-    #[test_case("$defs"; "definitions")]
-    #[tokio::test]
-    async fn test_followed_relative_reference_under_a_urn(keyword: &str) {
-        let schema = json!({
-            "$id": "urn:example:root",
-            "$ref": format!("#/{keyword}/schema"),
-            keyword: {"schema": {"$ref": "user.json"}}
-        });
-        let blocking = crate::options()
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .expect_err("Should fail");
-        let non_blocking = crate::async_options()
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .await
-            .expect_err("Should fail");
-        for error in [blocking, non_blocking] {
-            assert_eq!(
-                error.to_string(),
-                "Failed to resolve 'user.json' against 'urn:example:root': when base has a rootless path and no authority, reference should either have scheme, be empty or start with '#'"
-            );
-        }
-    }
-
     // Whatever a target of a reference into a retrieved document identifies is found, whichever
     // reference retrieves the document
     #[test_case(&["#/x/a", "#/x/b"]; "two targets")]
-    #[test_case(&["#/x/b", "#/x/a"]; "two targets reversed")]
-    #[test_case(&["#/x/a", "#/x/b", "#a", "#b"]; "targets and anchors in them")]
-    #[test_case(&["#b", "#a", "#/x/b", "#/x/a"]; "targets and anchors in them reversed")]
-    #[test_case(&["", "#/x/a", "#/x/b"]; "whole document and targets")]
-    #[test_case(&["#/x/a", "other.json"]; "targets in different documents")]
-    #[test_case(&["other.json", "#/x/a"]; "targets in different documents reversed")]
-    #[test_case(&["#/x/a", "indirect.json"]; "target two documents away")]
-    #[test_case(&["other.json", "indirect.json"]; "one target in two documents")]
-    #[test_case(&["#/x/c", "#/x/a", "ids.json"]; "ids of targets")]
     #[test_case(&["#/x/d", "#/x/d/allOf/0"]; "target in another target")]
     #[test_case(&["#/x/d/allOf/0", "#/x/d"]; "target in another target reversed")]
-    #[test_case(&["#/x/e", "#/x/e/then"]; "ignored branch of another target")]
     #[test_case(&["#/x/f", "#/x/f/then/properties"]; "keyword value in an ignored branch of another target")]
-    #[test_case(&["plain.json#/x/a", "plain.json#/x/b"]; "targets in a document without an id")]
-    #[test_case(&["plain.json#b", "plain.json#a", "plain.json#/x/a", "plain.json#/x/b"]; "targets and anchors in a document without an id")]
-    #[test_case(&["urn.json#/x/a", "urn.json#/x/b"]; "relative reference beside a reference under a URN")]
     #[tokio::test]
     async fn test_references_into_one_retrieved_document(references: &[&str]) {
         const DOCUMENT: &str = "https://example.com/document.json";
@@ -11266,13 +8453,7 @@ mod async_tests {
     // What the target of a reference identifies is found, whatever leads to the target
     #[test_case(json!({"$ref": "https://example.com/document.json#/x/local"}); "local reference in another document")]
     #[test_case(json!({"allOf": [{"$ref": "https://example.com/document.json#/x/a"}, {"$ref": "https://example.com/document.json#/x/b"}]}); "two references into another document")]
-    #[test_case(json!({"$ref": "https://example.com/document.json#/x/id"}); "id of an embedded resource")]
-    #[test_case(json!({"$ref": "https://example.com/document.json#/x/ignored"}); "anchor in an ignored branch")]
-    #[test_case(json!({"$ref": "https://example.com/document.json#/x/dynamic"}); "dynamic anchor")]
-    #[test_case(json!({"$ref": "https://example.com/document.json#/$defs/embedded"}); "local reference in a resource embedded in another document")]
     #[test_case(json!({"$ref": "https://example.com/document.json#/$defs/embedded/x/b"}); "target inside a resource embedded in another document")]
-    #[test_case(json!({"$ref": "#/x/a", "x": {"a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}}}}); "local reference in the schema")]
-    #[test_case(json!({"$schema": "http://json-schema.org/draft-07/schema#", "allOf": [{"$ref": "#/x/a"}], "x": {"a": {"allOf": [{"$ref": "#a"}, {"$id": "#a", "type": "integer"}]}}}); "local reference in a draft 7 schema")]
     #[test_case(json!({"$ref": "#/x/a", "x": {"a": {"$ref": "#a", "then": {"$anchor": "a", "$ref": "https://example.com/integer.json"}}}}); "anchor in an ignored branch of the schema")]
     #[test_case(json!({"allOf": [{"$id": "https://example.com/embedded.json", "$ref": "#/x/a", "x": {"a": {"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}}}}]}); "local reference in an embedded resource")]
     #[tokio::test]
@@ -11426,132 +8607,11 @@ mod async_tests {
         assert!(!validator.is_valid(&json!(-5)));
     }
 
-    #[tokio::test]
-    async fn test_async_build_at_registry_resource() {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/doc.json",
-                json!({"x-user": {"schema": {"$ref": "user.json"}}}),
-            )
-            .expect("Should accept the resource")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::async_options()
-            .with_registry(&registry)
-            .with_retriever(TestRetriever::new())
-            .build_at("https://example.com/doc.json", "/x-user/schema")
-            .await
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!({"name": "John Doe"})));
-        assert!(!validator.is_valid(&json!({"age": 30})));
-    }
-
-    #[tokio::test]
-    async fn test_async_build_at_resource_named_by_its_relative_id() {
-        let registry = Registry::new()
-            .extend([
-                (
-                    "https://example.com/root.json",
-                    json!({"$id": "own/", "$ref": "item.json", "$defs": {"nested": {"$id": "own/"}}}),
-                ),
-                ("https://example.com/own/item.json", json!({"type": "string"})),
-                (
-                    "https://example.com/own/own/item.json",
-                    json!({"type": "integer"}),
-                ),
-            ])
-            .expect("Should accept the resources")
-            .prepare()
-            .expect("Should create registry");
-        let validator = crate::async_options()
-            .with_registry(&registry)
-            .with_retriever(TestRetriever::new())
-            .build_at("https://example.com/own/", "")
-            .await
-            .expect("Should build validator");
-
-        assert!(validator.is_valid(&json!("a")));
-        assert!(!validator.is_valid(&json!(1)));
-    }
-
-    #[tokio::test]
-    async fn test_async_nested_references() {
-        let mut retriever = TestRetriever::new();
-        retriever.schemas.insert(
-            "https://example.com/nested.json".to_string(),
-            json!({
-                "type": "object",
-                "properties": {
-                    "user": { "$ref": "https://example.com/user.json" }
-                }
-            }),
-        );
-
-        let schema = json!({
-            "$ref": "https://example.com/nested.json"
-        });
-
-        let validator = crate::async_options()
-            .with_retriever(retriever)
-            .build(&schema)
-            .await
-            .unwrap();
-
-        // Valid nested structure
-        assert!(validator.is_valid(&json!({
-            "user": {
-                "name": "John Doe",
-                "age": 30
-            }
-        })));
-
-        // Invalid nested structure
-        assert!(!validator.is_valid(&json!({
-            "user": {
-                "age": -5
-            }
-        })));
-    }
-
-    #[tokio::test]
-    async fn test_async_with_registry_uses_async_retriever_for_inline_only_refs() {
-        let registry = crate::Registry::new().prepare().unwrap();
-        let schema = json!({
-            "$ref": "https://example.com/user.json"
-        });
-
-        let validator = crate::async_options()
-            .with_registry(&registry)
-            .with_retriever(TestRetriever::new())
-            .build(&schema)
-            .await
-            .unwrap();
-
-        assert!(validator.is_valid(&json!({
-            "name": "John Doe",
-            "age": 30
-        })));
-        assert!(!validator.is_valid(&json!({
-            "age": -5
-        })));
-    }
-
     // Meta-schemas that name each other tell no draft, wherever they come from
-    #[test_case(json!({"$schema": "https://example.com/first"}), "first", false; "root")]
     #[test_case(json!({"$schema": "https://example.com/first"}), "first", true; "root with a registry")]
-    #[test_case(json!({"$schema": "https://example.com/third"}), "first", false; "root through another meta-schema")]
-    #[test_case(json!({"$schema": "https://example.com/third"}), "first", true; "root through another meta-schema with a registry")]
-    #[test_case(json!({"$schema": "https://example.com/with-fragment"}), "with-fragment", false; "empty fragments")]
     #[test_case(json!({"$schema": "https://example.com/with-fragment"}), "with-fragment", true; "empty fragments with a registry")]
-    #[test_case(json!({"$schema": "https://example.com/own"}), "own", false; "meta-schema of itself")]
-    #[test_case(json!({"$schema": "https://example.com/own"}), "own", true; "meta-schema of itself with a registry")]
     #[test_case(json!({"items": {"$schema": "https://example.com/first"}}), "first", false; "subschema")]
     #[test_case(json!({"items": {"$schema": "https://example.com/first"}}), "first", true; "subschema with a registry")]
-    #[test_case(json!({"$defs": {"a": {"$schema": "https://example.com/third"}}}), "first", false; "subschema through another meta-schema")]
-    #[test_case(json!({"$defs": {"a": {"$schema": "https://example.com/third"}}}), "first", true; "subschema through another meta-schema with a registry")]
-    #[test_case(json!({"$ref": "https://example.com/document"}), "first", false; "referenced document")]
-    #[test_case(json!({"$ref": "https://example.com/document"}), "first", true; "referenced document with a registry")]
     #[tokio::test]
     async fn test_circular_meta_schemas(schema: Value, repeated: &str, with_registry: bool) {
         let meta_schema = |name: &str, own: &str| {

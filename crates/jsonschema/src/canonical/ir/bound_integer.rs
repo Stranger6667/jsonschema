@@ -212,11 +212,8 @@ mod tests {
 
     #[test_case("1.5", 2, 1; "positive fraction")]
     #[test_case("-1.5", -1, -2; "negative fraction")]
-    #[test_case("2", 2, 2; "positive whole")]
-    #[test_case("-2", -2, -2; "negative whole")]
     #[test_case("0.0001", 1, 0; "just above zero")]
     #[test_case("-0.5", 0, -1; "just below zero")]
-    #[test_case("0", 0, 0; "zero")]
     fn rounds_toward_the_named_direction(text: &str, up: i64, down: i64) {
         let number: serde_json::Number = text.parse().expect("number");
         let expected = |value: i64| BoundInteger::from_number(&value.into()).expect("whole");

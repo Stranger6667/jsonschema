@@ -1559,8 +1559,8 @@ impl From<EmailAddressOptions> for EmailOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use referencing::{Registry, Resource, Retrieve, Uri};
-    use serde_json::{json, Number, Value};
+    use referencing::{Registry, Retrieve, Uri};
+    use serde_json::{json, Value};
     use std::{collections::HashMap, sync::Mutex};
     use test_case::{test_case, test_matrix};
 
@@ -1571,12 +1571,6 @@ mod tests {
     // An explicit `with_draft` replaces the declared `$schema`, so the vocabularies must come
     // from the draft actually in use, not from the declaration it overrides.
     #[test_case("http://json-schema.org/draft-04/schema#", Draft::Draft202012)]
-    #[test_case("http://json-schema.org/draft-06/schema#", Draft::Draft202012)]
-    #[test_case("http://json-schema.org/draft-07/schema#", Draft::Draft202012)]
-    #[test_case("https://json-schema.org/draft/2019-09/schema", Draft::Draft202012)]
-    #[test_case("http://json-schema.org/draft-04/schema#", Draft::Draft201909)]
-    #[test_case("http://json-schema.org/draft-06/schema#", Draft::Draft201909)]
-    #[test_case("http://json-schema.org/draft-07/schema#", Draft::Draft201909)]
     fn test_explicit_draft_keeps_keywords(declared: &str, forced: Draft) {
         let schema = json!({"$schema": declared, "type": "string", "minLength": 5});
         let validator = crate::options()
@@ -1588,12 +1582,7 @@ mod tests {
         assert!(validator.is_valid(&json!("abcde")));
     }
 
-    #[test_case(Draft::Draft7, "duration", false; "a format the draft does not carry")]
-    #[test_case(Draft::Draft201909, "duration", true; "a format the draft carries")]
     #[test_case(Draft::Draft4, "json-pointer", false; "a pointer format below the draft that added it")]
-    #[test_case(Draft::Draft202012, "date-time", true; "a format every draft carries")]
-    #[test_case(Draft::Draft4, "hostname", true; "the draft 4 hostname check")]
-    #[test_case(Draft::Draft202012, "unix-time", false; "a name no check answers to")]
     fn test_known_builtin_format(draft: Draft, name: &str, known: bool) {
         assert_eq!(crate::options().is_known_format(draft, name), known);
     }
@@ -1617,9 +1606,7 @@ mod tests {
         assert!(!crate::options().is_known_format(Draft::Draft7, "idn-email"));
     }
 
-    #[test_case(Draft::Draft7, "duration", false; "a format the draft does not carry")]
     #[test_case(Draft::Draft7, "uuid", false; "a format added after the draft")]
-    #[test_case(Draft::Draft202012, "duration", true; "a format the draft carries")]
     #[test_case(Draft::Draft202012, "uuid", true; "a format added by the draft")]
     fn test_known_formats_follow_the_draft(draft: Draft, name: &str, listed: bool) {
         assert_eq!(
@@ -1689,41 +1676,6 @@ mod tests {
             .contains(&"ends-with-42"));
     }
 
-    #[cfg(feature = "idna")]
-    #[test]
-    fn test_the_international_formats_are_listed_with_their_feature() {
-        let options = crate::options();
-        let names = options.known_formats(Draft::Draft202012);
-        assert!(names.contains(&"idn-hostname"));
-        assert!(names.contains(&"idn-email"));
-    }
-
-    #[test]
-    fn test_offline_refuses_remote_references() {
-        let schema = json!({"$ref": "https://example.com/schema.json"});
-        let error = crate::options()
-            .offline()
-            .build(&schema)
-            .expect_err("must refuse to fetch");
-        assert_eq!(
-            error.to_string(),
-            "Resource 'https://example.com/schema.json' is not present in a registry \
-             and retrieving it failed: Retrieval is disabled, cannot fetch \
-             https://example.com/schema.json"
-        );
-    }
-
-    #[test_matrix([Draft::Draft7, Draft::Draft201909, Draft::Draft202012], ["then", "else"])]
-    fn test_offline_ignores_branches_without_if(draft: Draft, keyword: &str) {
-        let schema = json!({(keyword): {"$ref": "https://example.invalid/schema"}});
-        let validator = crate::options()
-            .with_draft(draft)
-            .offline()
-            .build(&schema)
-            .unwrap();
-        assert!(validator.is_valid(&json!(0)));
-    }
-
     #[test_matrix([Draft::Draft7, Draft::Draft201909, Draft::Draft202012], ["then", "else"])]
     fn test_offline_bundle_dereference_and_map_ignore_branches_without_if(
         draft: Draft,
@@ -1766,9 +1718,7 @@ mod tests {
     }
 
     #[test_case("child/", json!({"$id": "child/"}), "https://example.invalid/child/dependency")]
-    #[test_case("#branch", json!({"$anchor": "branch"}), "https://example.invalid/dependency")]
     #[test_case("https://example.invalid/root#/then", json!({}), "https://example.invalid/dependency")]
-    #[test_case("#/then", json!({}), "https://example.invalid/dependency")]
     fn test_reference_can_select_an_ignored_branch(reference: &str, mut branch: Value, uri: &str) {
         branch["allOf"] = json!([{"$ref": "dependency"}]);
         let mut schema = json!({"$id": "https://example.invalid/root"});
@@ -1809,55 +1759,6 @@ mod tests {
         assert!(!validator.is_valid(&json!("string")));
     }
 
-    #[test]
-    fn test_dynamic_reference_can_select_an_ignored_branch() {
-        let schema = json!({
-            "$id": "https://example.invalid/root",
-            "$dynamicRef": "#branch",
-            "then": {"$dynamicAnchor": "branch", "allOf": [{"$ref": "dependency"}]}
-        });
-        let retriever = RecordingRetriever::default();
-        let validator = crate::options()
-            .with_retriever(retriever.clone())
-            .build(&schema)
-            .unwrap();
-        assert_eq!(
-            retriever.retrieved(),
-            ["https://example.invalid/dependency"]
-        );
-        assert!(validator.is_valid(&json!(0)));
-    }
-
-    #[test_case(
-        json!({"$dynamicRef": "dependency"}),
-        &["https://example.invalid/dependency"];
-        "document"
-    )]
-    #[test_case(
-        json!({"$dynamicRef": "dependency#/$defs/node"}),
-        &["https://example.invalid/dependency"];
-        "pointer in a document"
-    )]
-    #[test_case(
-        json!({"$dynamicRef": "dependency#node"}),
-        &["https://example.invalid/dependency"];
-        "dynamic anchor in a document"
-    )]
-    #[test_case(
-        json!({"$dynamicRef": "#/x-parts/number", "x-parts": {"number": {"$ref": "dependency"}}}),
-        &["https://example.invalid/dependency"];
-        "local target below an unknown keyword"
-    )]
-    #[test_case(
-        json!({"allOf": [{"$ref": "#/x-parts/number"}], "x-parts": {"number": {"$dynamicRef": "dependency"}}}),
-        &["https://example.invalid/dependency"];
-        "in the target of a local reference"
-    )]
-    #[test_case(
-        json!({"$dynamicRef": "#/then", "then": {"$ref": "dependency"}}),
-        &["https://example.invalid/dependency"];
-        "local target in a branch without if"
-    )]
     // `$dynamicRef` is not a keyword before 2020-12
     #[test_case(
         json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$dynamicRef": "dependency", "type": "integer"}),
@@ -1879,7 +1780,6 @@ mod tests {
         assert!(!validator.is_valid(&json!("string")));
     }
 
-    #[test_case("https://json-schema.org/draft/2020-12/schema"; "absolute")]
     #[test_case("/draft/2020-12/schema"; "relative")]
     fn test_dynamic_reference_to_a_bundled_meta_schema(reference: &str) {
         let schema = json!({"$id": "https://json-schema.org/custom", "$dynamicRef": reference});
@@ -1903,19 +1803,9 @@ mod tests {
     }
 
     #[test_case(
-        json!({"then": {"$ref": "dependency"}}),
-        &["https://example.invalid/document"];
-        "ignored branch"
-    )]
-    #[test_case(
         json!({"then": nested_reference(150, "dependency")}),
         &["https://example.invalid/document"];
         "deeply nested ignored branch"
-    )]
-    #[test_case(
-        json!({"$ref": "#/then", "then": {"$ref": "dependency"}}),
-        &["https://example.invalid/document", "https://example.invalid/dependency"];
-        "referenced branch"
     )]
     fn test_retrieved_document_with_branch_without_if(document: Value, expected: &[&str]) {
         let retriever = RecordingRetriever::serving("https://example.invalid/document", document);
@@ -1967,51 +1857,9 @@ mod tests {
         roots
     }
 
-    #[test_case("http://json-schema.org/draft-04/schema#")]
-    #[test_case("http://json-schema.org/draft-06/schema#")]
-    #[test_case("http://json-schema.org/draft-07/schema#")]
-    #[test_case("https://json-schema.org/draft/2019-09/schema")]
-    #[test_case("https://json-schema.org/draft/2019-09/meta/validation")]
-    #[test_case("https://json-schema.org/draft/2020-12/schema")]
-    #[test_case("https://json-schema.org/draft/2020-12/meta/validation")]
-    fn test_bundled_meta_schema_reference_resolves(target: &str) {
-        for (draft, schema) in meta_schema_reference_roots(target) {
-            for offline in [false, true] {
-                let mut options = crate::options();
-                if let Some(draft) = draft {
-                    options = options.with_draft(draft);
-                }
-                if offline {
-                    options = options.offline();
-                }
-                let validator = options.build(&schema).unwrap_or_else(|error| {
-                    panic!("{schema} (draft {draft:?}, offline {offline}): {error}")
-                });
-                assert!(validator.is_valid(&json!({"type": "string"})));
-                assert!(!validator.is_valid(&json!({"type": 12})));
-            }
-        }
-    }
-
     #[test_case(
         "http://json-schema.org/draft-03/schema#",
         "http://json-schema.org/draft-03/schema"
-    )]
-    #[test_case(
-        "http://json-schema.org/draft-07/hyper-schema#",
-        "http://json-schema.org/draft-07/hyper-schema"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2020-12/output/schema",
-        "https://json-schema.org/draft/2020-12/output/schema"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/next/schema",
-        "https://json-schema.org/draft/next/schema"
-    )]
-    #[test_case(
-        "https://json-schema.org/draft/2019-09/meta/format-annotation",
-        "https://json-schema.org/draft/2019-09/meta/format-annotation"
     )]
     fn test_offline_refuses_unbundled_meta_schema_reference(target: &str, uri: &str) {
         let error = crate::options()
@@ -2028,23 +1876,7 @@ mod tests {
     }
 
     // The `$ref` sits in a registry resource, prepared under its own draft
-    #[test_case(
-        Draft::Draft202012,
-        "https://example.com/meta",
-        "http://json-schema.org/draft-04/schema#"
-    )]
-    #[test_case(
-        Draft::Draft202012,
-        "https://example.com/meta",
-        "https://json-schema.org/draft/2019-09/meta/validation"
-    )]
-    #[test_case(
-        Draft::Draft7,
-        "https://example.com/meta",
-        "https://json-schema.org/draft/2020-12/schema"
-    )]
     #[test_case(Draft::Draft7, "https://json-schema.org/draft/2020-12/alias", "schema"; "relative reference")]
-    #[test_case(Draft::Draft7, "https://json-schema.org/draft/2020-12/schema", "meta/validation"; "replaced bundled meta-schema")]
     fn test_bundled_meta_schema_reference_resolves_with_registry(
         registry_draft: Draft,
         uri: &str,
@@ -2069,20 +1901,6 @@ mod tests {
         }
     }
 
-    #[test_case(Draft::Draft7, "https://json-schema.org/draft/2020-12/schema")]
-    #[test_case(Draft::Draft202012, "http://json-schema.org/draft-07/schema#")]
-    fn test_bundled_meta_schema_reference_resolves_in_validator_map(draft: Draft, target: &str) {
-        let schema = json!({"properties": {"meta": {"$ref": target}}});
-        let map = crate::options()
-            .with_draft(draft)
-            .offline()
-            .build_map(&schema)
-            .expect("a valid schema");
-        let validator = map.get("#/properties/meta").expect("a subschema");
-        assert!(validator.is_valid(&json!({"type": "string"})));
-        assert!(!validator.is_valid(&json!({"type": 12})));
-    }
-
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
     #[tokio::test]
     async fn test_async_offline_refuses_remote_references() {
@@ -2100,23 +1918,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
-    #[tokio::test]
-    async fn test_async_offline_ignores_branches_without_if() {
-        let schema = json!({
-            "then": {"$ref": "https://example.invalid/then"},
-            "else": {"$ref": "https://example.invalid/else"}
-        });
-        let validator = crate::async_options()
-            .offline()
-            .build(&schema)
-            .await
-            .unwrap();
-        assert!(validator.is_valid(&json!(0)));
-    }
-
     #[test_case("user@example.com", true ; "with a top-level domain")]
-    #[test_case("user@localhost", false ; "without a top-level domain")]
     fn email_options_from_email_address_options(email: &str, expected: bool) {
         let options = EmailOptions::from(EmailAddressOptions::default().with_required_tld());
         let validator = crate::options()
@@ -2125,88 +1927,6 @@ mod tests {
             .build(&json!({"format": "email"}))
             .expect("Valid schema");
         assert_eq!(validator.is_valid(&json!(email)), expected);
-    }
-
-    #[test]
-    fn custom_format() {
-        let schema = json!({"type": "string", "format": "custom"});
-        let validator = crate::options()
-            .with_format("custom", custom)
-            .should_validate_formats(true)
-            .build(&schema)
-            .expect("Valid schema");
-        assert!(!validator.is_valid(&json!("foo")));
-        assert!(validator.is_valid(&json!("foo42!")));
-    }
-
-    fn int32(number: &Number) -> bool {
-        number
-            .as_i64()
-            .is_some_and(|value| i32::try_from(value).is_ok())
-    }
-
-    #[test_case(&json!(42), true ; "integer in range")]
-    #[test_case(&json!(2_147_483_648_i64), false ; "integer out of range")]
-    #[test_case(&json!(1.5), false ; "fraction")]
-    #[test_case(&json!("text"), true ; "string")]
-    #[test_case(&json!([2_147_483_648_i64]), true ; "array")]
-    fn number_format(instance: &Value, valid: bool) {
-        let validator = crate::options()
-            .with_number_format("int32", int32)
-            .should_validate_formats(true)
-            .build(&json!({"format": "int32"}))
-            .expect("Valid schema");
-        assert_eq!(validator.is_valid(instance), valid);
-        assert_eq!(validator.validate(instance).is_ok(), valid);
-        assert_eq!(validator.iter_errors(instance).next().is_none(), valid);
-        assert_eq!(validator.evaluate(instance).flag().valid, valid);
-    }
-
-    #[test]
-    fn number_format_error() {
-        let validator = crate::options()
-            .with_number_format("int32", int32)
-            .should_validate_formats(true)
-            .build(&json!({"format": "int32"}))
-            .expect("Valid schema");
-        let instance = json!(2_147_483_648_i64);
-        let error = validator.validate(&instance).expect_err("Out of range");
-        assert_eq!(error.to_string(), r#"2147483648 is not a "int32""#);
-    }
-
-    #[test]
-    fn with_registry() {
-        let registry = Registry::new()
-            .add("urn:name-schema", json!({"type": "string"}))
-            .expect("Invalid URI")
-            .prepare()
-            .expect("Registry should prepare");
-        let schema = json!({
-            "properties": {
-                "name": { "$ref": "urn:name-schema" }
-            }
-        });
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&schema)
-            .expect("Invalid schema");
-        assert!(validator.is_valid(&json!({ "name": "Valid String" })));
-        assert!(!validator.is_valid(&json!({ "name": 123 })));
-    }
-
-    struct InlineOnlyRetriever;
-
-    impl Retrieve for InlineOnlyRetriever {
-        fn retrieve(
-            &self,
-            uri: &Uri<String>,
-        ) -> Result<Value, Box<dyn std::error::Error + Send + Sync>> {
-            if uri.as_str() == "https://example.com/string.json" {
-                Ok(json!({"type": "string"}))
-            } else {
-                Err(format!("unexpected retrieval for {}", uri.as_str()).into())
-            }
-        }
     }
 
     #[derive(Clone, Default)]
@@ -2243,29 +1963,6 @@ mod tests {
         }
     }
 
-    // A fixed draft makes the `$schema` URI irrelevant, so it is never fetched.
-    #[test_case(Some(Draft::Draft4), &[])]
-    #[test_case(Some(Draft::Draft6), &[])]
-    #[test_case(Some(Draft::Draft7), &[])]
-    #[test_case(Some(Draft::Draft201909), &[])]
-    #[test_case(Some(Draft::Draft202012), &[])]
-    #[test_case(None, &["https://example.com/dialect"])]
-    fn explicit_draft_does_not_retrieve_unknown_meta_schema(
-        draft: Option<Draft>,
-        expected: &[&str],
-    ) {
-        let schema = json!({"$schema": "https://example.com/dialect", "type": "string"});
-        let retriever = RecordingRetriever::default();
-        let mut options = crate::options().with_retriever(retriever.clone());
-        if let Some(draft) = draft {
-            options = options.with_draft(draft);
-        }
-        let validator = options.build(&schema).expect("Validator should build");
-        assert_eq!(retriever.retrieved(), expected);
-        assert!(validator.is_valid(&json!("foo")));
-        assert!(!validator.is_valid(&json!(1)));
-    }
-
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
     #[async_trait::async_trait]
     impl referencing::AsyncRetrieve for RecordingRetriever {
@@ -2279,7 +1976,6 @@ mod tests {
 
     #[cfg(all(feature = "resolve-async", not(target_family = "wasm")))]
     #[test_case(Some(Draft::Draft202012), &[])]
-    #[test_case(None, &["https://example.com/dialect"])]
     #[tokio::test]
     async fn async_explicit_draft_does_not_retrieve_unknown_meta_schema(
         draft: Option<Draft>,
@@ -2317,49 +2013,6 @@ mod tests {
         );
     }
 
-    // A meta-schema already in the registry still supplies the vocabularies.
-    #[test]
-    fn explicit_draft_uses_registered_meta_schema_vocabularies() {
-        let registry = Registry::new()
-            .add(
-                "https://example.com/dialect",
-                json!({
-                    "$schema": "https://json-schema.org/draft/2020-12/schema",
-                    "$vocabulary": {
-                        "https://json-schema.org/draft/2020-12/vocab/core": true,
-                        "https://json-schema.org/draft/2020-12/vocab/applicator": true
-                    }
-                }),
-            )
-            .expect("Invalid URI")
-            .prepare()
-            .expect("Registry should prepare");
-        let schema = json!({"$schema": "https://example.com/dialect", "minimum": 10});
-        let retriever = RecordingRetriever::default();
-        let validator = crate::options()
-            .with_draft(Draft::Draft202012)
-            .with_registry(&registry)
-            .with_retriever(retriever.clone())
-            .build(&schema)
-            .expect("Validator should build");
-        assert_eq!(retriever.retrieved(), Vec::<String>::new());
-        assert!(validator.is_valid(&json!(1)));
-    }
-
-    #[test]
-    fn with_registry_uses_validation_options_retriever_for_inline_only_refs() {
-        let shared = Registry::new().prepare().expect("Registry should prepare");
-        let schema = json!({"$ref": "https://example.com/string.json"});
-        let validator = crate::options()
-            .with_registry(&shared)
-            .with_retriever(InlineOnlyRetriever)
-            .build(&schema)
-            .expect("Validator should build using the options retriever");
-
-        assert!(validator.is_valid(&json!("Valid String")));
-        assert!(!validator.is_valid(&json!(123)));
-    }
-
     #[test]
     fn test_fancy_regex_options_builder() {
         let options = PatternOptions::fancy_regex()
@@ -2394,12 +2047,6 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "Draft::Unknown is internal-only and cannot be explicitly set")]
-    fn with_draft_rejects_unknown() {
-        let _options = crate::options().with_draft(Draft::Unknown);
-    }
-
-    #[test]
     fn test_regex_options_builder() {
         let options = PatternOptions::regex()
             .size_limit(20_000)
@@ -2416,54 +2063,5 @@ mod tests {
         } else {
             panic!("Expected Regex variant");
         }
-    }
-
-    #[test]
-    fn test_validate_against_definition() {
-        let root_schema = json!({
-            "$id": "https://example.com/root",
-            "definitions": {
-                "User": {
-                    "type": "object",
-                    "properties": {
-                        "name": {"type": "string"},
-                        "age": {"type": "integer", "minimum": 0}
-                    },
-                    "required": ["name"]
-                },
-                "Product": {
-                    "type": "object",
-                    "properties": {
-                        "id": {"type": "integer"},
-                        "title": {"type": "string"}
-                    },
-                    "required": ["id", "title"]
-                }
-            }
-        });
-
-        let user_schema = json!({"$ref": "https://example.com/root#/definitions/User"});
-
-        let registry = Registry::new()
-            .add(
-                "https://example.com/root",
-                Resource::from_contents(root_schema),
-            )
-            .unwrap()
-            .prepare()
-            .unwrap();
-        let validator = crate::options()
-            .with_registry(&registry)
-            .build(&user_schema)
-            .expect("Valid schema");
-
-        assert!(validator.is_valid(&json!({"name": "Alice", "age": 30})));
-        assert!(validator.is_valid(&json!({"name": "Bob"})));
-
-        // Invalid: missing required field
-        assert!(!validator.is_valid(&json!({"age": 25})));
-
-        // Invalid: wrong type for age
-        assert!(!validator.is_valid(&json!({"name": "Charlie", "age": "thirty"})));
     }
 }

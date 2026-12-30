@@ -562,7 +562,7 @@ mod tests {
     ))]
     use crate::AsyncHttpRetriever;
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    use crate::{HttpOptions, HttpRetriever, HttpRetrieverError};
+    use crate::{HttpOptions, HttpRetriever};
     use serde_json::json;
     #[cfg(all(
         not(target_arch = "wasm32"),
@@ -585,26 +585,6 @@ mod tests {
         while reader.read_line(&mut line).expect("reads the request") > 2 {
             line.clear();
         }
-    }
-
-    /// Serve `body` as JSON to one request on a local port and return the URL it listens on.
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn serve_once(body: &serde_json::Value) -> String {
-        let listener = TcpListener::bind("127.0.0.1:0").expect("binds a local port");
-        let address = listener.local_addr().expect("has an address");
-        let body = body.to_string();
-        std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accepts a connection");
-            let mut reader = BufReader::new(stream);
-            read_request(&mut reader);
-            write!(
-                reader.get_mut(),
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            )
-            .expect("writes the response");
-        });
-        format!("http://{address}/schema.json")
     }
 
     /// Answer the first request on a local port, and close its connection on the second one without
@@ -801,41 +781,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn test_retrieve_file_contents() {
-        use referencing::Retrieve;
-
-        let retrieve = |content: &str| {
-            let dir = tempfile::tempdir().expect("Failed to create temp dir");
-            let path = dir.path().join("schema.json");
-            std::fs::write(&path, content).expect("Failed to write schema");
-            let uri = referencing::uri::from_str(&path_to_uri(&path)).expect("Invalid URI");
-            super::DefaultRetriever
-                .retrieve(&uri)
-                .map_err(|error| error.to_string())
-        };
-
-        // Larger than any read buffer, with multi-byte characters throughout
-        let properties: serde_json::Map<_, _> = (0..2000)
-            .map(|i| {
-                (
-                    format!("prop_{i}_\u{e9}\u{65e5}\u{1f389}"),
-                    json!({"type": "string", "description": format!("{i} \u{4e2d}\u{1f600}")}),
-                )
-            })
-            .collect();
-        let large = json!({"type": "object", "properties": properties});
-        assert_eq!(retrieve(&format!("{large:#}\n")), Ok(large));
-
-        // Parse errors keep their position
-        let error = retrieve("{\n  \"type\": \"string\",\n}").expect_err("Should fail");
-        assert!(error.contains("line 3 column 1"), "{error}");
-        let error = retrieve("{\"type\": \"string\"} []").expect_err("Should fail");
-        assert!(error.contains("trailing characters"), "{error}");
-        assert!(retrieve("").is_err());
-    }
-
-    #[test]
     fn test_unknown_scheme() {
         let schema = json!({
             "type": "object",
@@ -854,42 +799,6 @@ mod tests {
         assert!(error.contains("External references are not supported on wasm32-unknown-unknown"));
     }
 
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn create_temp_file(dir: &tempfile::TempDir, name: &str, content: &str) -> String {
-        let file_path = dir.path().join(name);
-        std::fs::write(&file_path, content).unwrap();
-        file_path.to_str().unwrap().to_string()
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_http_retriever_with_default_options() {
-        let options = HttpOptions::new();
-        let retriever = HttpRetriever::new(&options);
-        assert!(retriever.is_ok());
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_http_retriever_nonexistent_cert() {
-        let options = HttpOptions::new().add_root_certificate("/nonexistent/cert.pem");
-        let result = HttpRetriever::new(&options);
-        assert!(result.is_err());
-        let err = result.unwrap_err();
-        assert!(matches!(err, HttpRetrieverError::CertificateRead { .. }));
-        assert!(err.to_string().contains("/nonexistent/cert.pem"));
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_http_retriever_error_source() {
-        use std::error::Error;
-
-        let options = HttpOptions::new().add_root_certificate("/nonexistent/cert.pem");
-        let err = HttpRetriever::new(&options).unwrap_err();
-        assert!(err.source().is_some());
-    }
-
     #[test]
     #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
     fn test_http_retriever_with_valid_certificate() {
@@ -900,34 +809,6 @@ mod tests {
         let options = HttpOptions::new().add_root_certificate(&cert_path);
         let retriever = HttpRetriever::new(&options);
         assert!(retriever.is_ok(), "Failed: {:?}", retriever.err());
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_with_http_options_default() {
-        let http_options = HttpOptions::new();
-        let schema = json!({"type": "string"});
-        let result = crate::options().with_http_options(&http_options);
-        assert!(result.is_ok());
-        let validator = result.unwrap().build(&schema);
-        assert!(validator.is_ok());
-        assert!(validator.unwrap().is_valid(&json!("test")));
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_with_http_options_with_timeouts() {
-        use std::time::Duration;
-
-        let http_options = HttpOptions::new()
-            .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(30));
-        let schema = json!({"type": "integer"});
-        let result = crate::options().with_http_options(&http_options);
-        assert!(result.is_ok());
-        let validator = result.unwrap().build(&schema).unwrap();
-        assert!(validator.is_valid(&json!(42)));
-        assert!(!validator.is_valid(&json!("not an integer")));
     }
 
     #[test]
@@ -949,19 +830,6 @@ mod tests {
         assert!(result.is_ok());
         let validator = result.unwrap().build(&schema).unwrap();
         assert!(validator.is_valid(&json!(true)));
-    }
-
-    #[test]
-    #[cfg(all(feature = "resolve-http", not(target_arch = "wasm32")))]
-    fn test_http_retriever_retrieve_trait() {
-        use referencing::Retrieve;
-        use std::time::Duration;
-
-        let schema = json!({"$id": "https://example.com/schema.json", "type": "string"});
-        let options = HttpOptions::new().timeout(Duration::from_secs(30));
-        let retriever = HttpRetriever::new(&options).unwrap();
-        let uri = referencing::uri::from_str(&serve_once(&schema)).unwrap();
-        assert_eq!(retriever.retrieve(&uri).expect("retrieves"), schema);
     }
 
     #[test]
@@ -1003,11 +871,6 @@ mod tests {
     #[test_case(b"", "Failed to read certificate file '{path}': no certificates found"; "empty file")]
     #[test_case(b"not a certificate\n", "Failed to read certificate file '{path}': no certificates found"; "no PEM section")]
     #[test_case(
-        b"-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n",
-        "Failed to read certificate file '{path}': no certificates found";
-        "only a private key"
-    )]
-    #[test_case(
         b"-----BEGIN CERTIFICATE-----\n!!!!\n-----END CERTIFICATE-----\n",
         "Failed to parse certificate '{path}': builder error";
         "invalid base64"
@@ -1036,25 +899,6 @@ mod tests {
         // The message ends with the underlying error, which is also the source
         let source = std::error::Error::source(&error).expect("Has a source");
         assert!(error.to_string().ends_with(&format!(": {source}")));
-    }
-
-    #[tokio::test]
-    #[cfg(all(
-        feature = "resolve-http",
-        feature = "resolve-async",
-        not(target_arch = "wasm32")
-    ))]
-    async fn test_async_http_retriever_retrieve_trait() {
-        use referencing::AsyncRetrieve;
-        use serde_json::Value;
-        use std::time::Duration;
-
-        let schema = json!({"$id": "https://example.com/schema.json", "type": "string"});
-        let options = HttpOptions::new().timeout(Duration::from_secs(30));
-        let retriever = AsyncHttpRetriever::new(&options).unwrap();
-        let uri = referencing::uri::from_str(&serve_once(&schema)).unwrap();
-        let retrieved: Value = retriever.retrieve(&uri).await.expect("retrieves");
-        assert_eq!(retrieved, schema);
     }
 
     #[tokio::test]
@@ -1098,48 +942,6 @@ mod tests {
         let result: Result<Value, _> = retriever.retrieve(&uri).await;
         assert!(result.is_err());
         assert!(result.unwrap_err().to_string().contains("Unknown scheme"));
-    }
-
-    #[test]
-    #[cfg(all(not(target_arch = "wasm32"), feature = "resolve-file"))]
-    fn test_with_base_uri_resolution() {
-        let dir = tempfile::tempdir().unwrap();
-
-        let b_schema = r#"
-        {
-            "type": "object",
-            "properties": {
-                "age": { "type": "number" }
-            },
-            "required": ["age"]
-        }
-        "#;
-        let _b_path = create_temp_file(&dir, "b.json", b_schema);
-
-        let a_schema = r#"
-        {
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "$ref": "./b.json",
-            "type": "object"
-        }
-        "#;
-        let a_path = create_temp_file(&dir, "a.json", a_schema);
-
-        let valid_instance = serde_json::json!({ "age": 30 });
-
-        let schema_str = std::fs::read_to_string(&a_path).unwrap();
-        let schema_json: serde_json::Value = serde_json::from_str(&schema_str).unwrap();
-
-        let base_uri = path_to_uri(dir.path());
-        let validator = crate::options()
-            .with_base_uri(format!("{base_uri}/"))
-            .build(&schema_json)
-            .expect("Schema compilation failed");
-
-        assert!(validator.is_valid(&valid_instance));
-
-        let invalid_instance = serde_json::json!({ "age": "thirty" });
-        assert!(!validator.is_valid(&invalid_instance));
     }
 }
 

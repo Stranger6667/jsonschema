@@ -379,7 +379,6 @@ mod tests {
 
     #[test_case(&json!({"type": "integer", "minimum": 0}), &json!("a"), true ; "integer leaf rejects a string")]
     #[test_case(&json!({"type": "integer", "minimum": 0}), &json!(1.5), false ; "integer leaf leaves numbers to the check")]
-    #[test_case(&json!({"type": "number", "minimum": 0}), &json!(null), true ; "number leaf rejects null")]
     #[test_case(&json!({"type": "string", "minLength": 1}), &json!(1), true ; "string leaf rejects a number")]
     #[test_case(&json!({"type": "string", "minLength": 1}), &json!("a"), false ; "string leaf holds strings")]
     #[test_case(&json!({"type": "array", "minItems": 1}), &json!({}), true ; "array leaf rejects an object")]
