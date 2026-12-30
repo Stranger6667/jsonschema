@@ -528,10 +528,10 @@ impl MergedEdges {
         MemoNode(self.targets_before_merge[self.edges.starts[number] as usize + position])
     }
 
-    /// The cycle of subschemas applying to one instance that each node is on, by
-    /// [`MemoNode::index`]. `unknown` lists nodes with an edge whose keyword is not certain.
+    /// The cycles of subschemas applying to one instance. `unknown` lists nodes with an edge whose
+    /// keyword is not certain.
     #[must_use]
-    pub fn same_instance_cycles(&self, unknown: &[MemoNode]) -> Vec<SameInstanceCycle> {
+    pub fn same_instance_cycles(&self, unknown: &[MemoNode]) -> SameInstanceCycles {
         let mut same = EdgeList {
             starts: Vec::with_capacity(self.edges.starts.len()),
             targets: Vec::new(),
@@ -553,7 +553,10 @@ impl MergedEdges {
         let components = Components::compute(&same);
         let mut cycles = vec![SameInstanceCycle::None; self.nodes.len()];
         if !components.cyclic.contains(&true) {
-            return cycles;
+            return SameInstanceCycles {
+                of: cycles,
+                members: Vec::new(),
+            };
         }
         let mut found: Vec<SameInstanceCycle> = components
             .cyclic
@@ -604,7 +607,27 @@ impl MergedEdges {
         for (&node, &component) in self.original.iter().zip(&components.of) {
             cycles[node as usize] = found[component as usize];
         }
-        cycles
+        let members = found
+            .iter()
+            .enumerate()
+            .filter(|(_, cycle)| {
+                matches!(
+                    cycle,
+                    SameInstanceCycle::Positive | SameInstanceCycle::Inverting
+                )
+            })
+            .map(|(component, _)| {
+                components
+                    .members(component)
+                    .iter()
+                    .map(|&node| MemoNode(self.original[node as usize]))
+                    .collect()
+            })
+            .collect();
+        SameInstanceCycles {
+            of: cycles,
+            members,
+        }
     }
 
     /// The target before merging of the edge at `position` of the node numbered `node`, which
@@ -612,6 +635,15 @@ impl MergedEdges {
     fn target_before_merge(&self, node: usize, position: usize) -> MemoNode {
         MemoNode(self.targets_before_merge[self.edges.starts[node] as usize + position])
     }
+}
+
+/// The cycles of subschemas that apply to one instance.
+pub struct SameInstanceCycles {
+    /// The cycle each node is on, by [`MemoNode::index`].
+    pub of: Vec<SameInstanceCycle>,
+    /// The nodes of each [`SameInstanceCycle::Positive`] and [`SameInstanceCycle::Inverting`]
+    /// cycle.
+    pub members: Vec<Vec<MemoNode>>,
 }
 
 /// A cycle of subschemas that apply to one instance.

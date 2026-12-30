@@ -36,7 +36,9 @@ impl<F: Json, T: ReferenceTarget<F>> Validate<F> for RefValidator<T> {
     }
 
     fn collect_object_part<'a>(&'a self, part: &mut super::all_of::ObjectPart<'a, F>) -> bool {
-        self.inner.collect_object_part(part)
+        self.inner
+            .mergeable_node()
+            .is_some_and(|node| node.collect_object_part(part))
     }
 
     fn is_valid(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {

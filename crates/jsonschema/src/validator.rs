@@ -3,7 +3,7 @@
 use std::{collections::hash_map::Entry, mem::ManuallyDrop, sync::Arc};
 
 use crate::{
-    cycle_results::{CycleTarget, CycleWalk, KeptCycleResults, CYCLE_MIN_VISITS},
+    cycle_results::{CycleTarget, CycleWalk, KeptCycleResults, Outcome, CYCLE_MIN_VISITS},
     error::ErrorIterator,
     evaluation::{
         Annotations, ChildList, ErrorDescription, Evaluation, EvaluationArena, EvaluationNode,
@@ -122,6 +122,14 @@ pub(crate) enum MemoKey {
     Scalar(u64),
 }
 
+impl MemoKey {
+    /// The key of a container; scalars have one only inside a [`MemoScope`].
+    #[inline]
+    pub(crate) fn container<F: Json>(instance: &F::Node<'_>) -> Option<MemoKey> {
+        instance.container_identity().map(MemoKey::Container)
+    }
+}
+
 /// The scalars that the outermost walks of kept `$ref` targets running are on, with their keys.
 ///
 /// Nodes alive at once never share an identity, so while the outermost walk on a scalar runs,
@@ -169,12 +177,11 @@ pub(crate) struct MemoScope {
 }
 
 impl MemoScope {
-    /// [`ValidationContext::start_memo_scope`] for containers only: walks entered under the cycle
-    /// guard keep no results for scalars.
+    /// [`ValidationContext::start_memo_scope`] for containers only.
     #[inline]
     pub(crate) fn container<F: Json>(instance: &F::Node<'_>) -> MemoScope {
         MemoScope {
-            key: instance.container_identity().map(MemoKey::Container),
+            key: MemoKey::container::<F>(instance),
             opened: false,
         }
     }
@@ -765,48 +772,30 @@ impl ValidationContext {
             .record_cut(node_id, entry);
     }
 
-    /// The kept `is_valid` of `node_id` on the instance of the running walk, or the target to
-    /// give [`Self::keep_cycle_result`]. `guarded` tells whether its guard entry is on top.
+    /// The kept `outcome` of `target` on the instance of the running walk. Without one the target
+    /// has to run and give [`Self::keep_cycle_result`] its result.
     pub(crate) fn kept_cycle_result(
         &mut self,
-        node_id: usize,
-        guarded: bool,
-        inverting: bool,
-    ) -> Result<bool, CycleTarget> {
+        target: CycleTarget<'_>,
+        outcome: Outcome,
+    ) -> Option<bool> {
         let state = self.lazy.0.as_mut().expect("the walk keeps its results");
         state.cycle_results.innermost().get(
-            node_id,
-            guarded,
-            inverting,
+            target,
+            outcome,
             self.cycle.instance,
             &self.validating,
             &self.marking,
         )
     }
 
-    /// Whether the errors path of `node_id` is known to report nothing on the instance of the
-    /// running walk, or the target to give [`Self::keep_cycle_result`].
-    pub(crate) fn kept_cycle_report(
-        &mut self,
-        node_id: usize,
-        guarded: bool,
-    ) -> Result<(), CycleTarget> {
-        let state = self.lazy.0.as_mut().expect("the walk keeps its results");
-        state.cycle_results.innermost().reports_nothing(
-            node_id,
-            guarded,
-            self.cycle.instance,
-            &self.validating,
-            &self.marking,
-        )
-    }
-
-    pub(crate) fn keep_cycle_result(&mut self, target: &CycleTarget, accepts: bool) {
+    /// Keeps the result of the innermost target [`Self::kept_cycle_result`] had none for.
+    pub(crate) fn keep_cycle_result(&mut self, accepts: bool) {
         let guard_len = self.validating.len();
         self.lazy()
             .cycle_results
             .innermost()
-            .keep(target, accepts, guard_len);
+            .keep(accepts, guard_len);
     }
 
     /// Counts a visit to a `$ref` target, returning the count before it.
