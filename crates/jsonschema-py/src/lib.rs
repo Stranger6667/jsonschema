@@ -1912,6 +1912,25 @@ fn evaluate(
     Ok(PyEvaluation::new(evaluation, mask))
 }
 
+struct MissingReference(String);
+
+impl<'i> jsonschema::Keyword<'i, Pyo3> for MissingReference {
+    fn validate(
+        &self,
+        instance: Borrowed<'i, 'i, PyAny>,
+    ) -> Result<(), jsonschema::ValidationError<'i>> {
+        self.is_valid(instance);
+        Err(jsonschema::ValidationError::custom(self.0.clone()))
+    }
+
+    fn is_valid(&self, instance: Borrowed<'i, 'i, PyAny>) -> bool {
+        // A missing document fails the whole call, even when `not` or `anyOf` accepts the instance.
+        let error = call_python(|| referencing_error_pyerr(instance.py(), self.0.clone()));
+        Pyo3::record_error(error.unwrap_or_else(|error| error));
+        false
+    }
+}
+
 #[allow(clippy::needless_pass_by_value)]
 fn handle_format_checked_panic(err: Box<dyn Any + Send>) -> PyErr {
     LAST_FORMAT_ERROR.with(|last| {
@@ -2177,17 +2196,20 @@ impl ValidatorMap {
     }
 }
 
-/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)
+/// validator_for(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, defer_missing=False)
 ///
 /// Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft
 /// 2020-12 without one).
+///
+/// With `offline=True, defer_missing=True`, a missing external document raises
+/// `ReferencingError` when validation reaches the reference.
 ///
 ///     >>> validator = validator_for({"minimum": 5})
 ///     >>> validator.is_valid(3)
 ///     False
 ///
 #[pyfunction]
-#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+#[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, defer_missing=false))]
 fn validator_for<'py>(
     py: Python<'py>,
     schema: &Bound<'_, PyAny>,
@@ -2204,6 +2226,7 @@ fn validator_for<'py>(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    defer_missing: bool,
 ) -> PyResult<Bound<'py, Validator>> {
     validator_for_impl(
         py,
@@ -2222,6 +2245,7 @@ fn validator_for<'py>(
         keywords,
         vocabularies,
         offline,
+        defer_missing,
     )?
     .into_draft_instance(py)
 }
@@ -2511,7 +2535,13 @@ fn validator_for_impl(
     keywords: Option<&Bound<'_, PyDict>>,
     vocabularies: Option<Vec<String>>,
     offline: Option<bool>,
+    defer_missing: bool,
 ) -> PyResult<Validator> {
+    if defer_missing && offline != Some(true) {
+        return Err(PyValueError::new_err(
+            "`defer_missing` requires `offline=True`",
+        ));
+    }
     let schema = parse_schema_str(schema)?;
     let options = make_options::<Pyo3>(
         draft,
@@ -2528,11 +2558,20 @@ fn validator_for_impl(
         vocabularies,
         offline,
     )?;
-    match options.build(&schema) {
+    let result = if defer_missing {
+        options.build_with_deferred_references(&schema, |uri| {
+            Box::new(MissingReference(format!(
+                "Resource '{uri}' is unavailable offline"
+            )))
+        })
+    } else {
+        options.build(&schema)
+    };
+    match result {
         Ok(validator) => Ok(Validator {
             validator,
             mask,
-            holding: runs_python(formats, keywords),
+            holding: defer_missing || runs_python(formats, keywords),
         }),
         Err(error) => Err(into_py_err(py, error, mask.as_deref(), None)?),
     }
@@ -2566,7 +2605,7 @@ impl Validator {
 #[pymethods]
 impl Validator {
     #[new]
-    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+    #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry = None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, defer_missing=false))]
     fn new<'py>(
         py: Python<'py>,
         schema: &Bound<'_, PyAny>,
@@ -2583,6 +2622,7 @@ impl Validator {
         keywords: Option<&Bound<'_, PyDict>>,
         vocabularies: Option<Vec<String>>,
         offline: Option<bool>,
+        defer_missing: bool,
     ) -> PyResult<Bound<'py, Self>> {
         validator_for(
             py,
@@ -2600,6 +2640,7 @@ impl Validator {
             keywords,
             vocabularies,
             offline,
+            defer_missing,
         )
     }
     /// is_valid(instance)
@@ -2686,7 +2727,7 @@ impl Validator {
 /// A validator class for one draft, called `$title` in its docstring.
 macro_rules! draft_validator {
     ($class:ident, $draft:expr, $title:literal) => {
-        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None)")]
+        #[doc = concat!(stringify!($class), "(schema, formats=None, validate_formats=None, ignore_unknown_formats=True, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, defer_missing=False)")]
         ///
         #[doc = concat!("A JSON Schema ", $title, " validator.")]
         ///
@@ -2700,7 +2741,7 @@ macro_rules! draft_validator {
         #[pymethods]
         impl $class {
             #[new]
-            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None))]
+            #[pyo3(signature = (schema, formats=None, validate_formats=None, ignore_unknown_formats=true, retriever=None, registry=None, mask=None, base_uri=None, pattern_options=None, email_options=None, http_options=None, keywords=None, vocabularies=None, offline=None, *, defer_missing=false))]
             fn new(
                 py: Python<'_>,
                 schema: &Bound<'_, PyAny>,
@@ -2717,6 +2758,7 @@ macro_rules! draft_validator {
                 keywords: Option<&Bound<'_, PyDict>>,
                 vocabularies: Option<Vec<String>>,
                 offline: Option<bool>,
+                defer_missing: bool,
             ) -> PyResult<PyClassInitializer<Self>> {
                 Ok(PyClassInitializer::from(validator_for_impl(
                     py,
@@ -2735,6 +2777,7 @@ macro_rules! draft_validator {
                     keywords,
                     vocabularies,
                     offline,
+                    defer_missing,
                 )?)
                 .add_subclass($class {}))
             }

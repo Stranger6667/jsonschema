@@ -452,7 +452,7 @@ pub(super) fn index_resources<'a>(
     pairs: impl IntoIterator<Item = (Uri<String>, PendingResource<'a>)>,
     references: Vec<Uri<String>>,
     baseline: Option<&'a Registry<'a>>,
-    retriever: &dyn Retrieve,
+    retriever: Option<&dyn Retrieve>,
     documents: &mut ResourceStore<'a>,
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
@@ -474,7 +474,7 @@ pub(super) fn index_resources<'a>(
         &mut state,
         resolution_cache,
         meta_schema_draft(draft_override),
-        retriever,
+        retriever.unwrap_or(&crate::DefaultRetriever),
     )?;
     let default_draft = default_draft(draft_override, &added[..added_count]);
     enqueue_resources(added, documents, known_resources, &mut state);
@@ -613,7 +613,7 @@ fn fetch_and_index<'a>(
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
-    retriever: &dyn Retrieve,
+    retriever: Option<&dyn Retrieve>,
 ) -> Result<(), Error> {
     loop {
         while state.has_pending_work() {
@@ -626,7 +626,7 @@ fn fetch_and_index<'a>(
                     state,
                     resolution_cache,
                     default_draft,
-                    retriever,
+                    retriever.unwrap_or(&crate::DefaultRetriever),
                 )?;
                 index_again(retrieved, documents, known_resources, state);
                 continue;
@@ -1904,12 +1904,15 @@ fn fetch_external_resources<'a>(
     known_resources: &mut KnownResources,
     resolution_cache: &mut UriCache,
     default_draft: Draft,
-    retriever: &dyn Retrieve,
+    retriever: Option<&dyn Retrieve>,
 ) -> Result<(), Error> {
     if defer_known_targets(documents, known_resources, state.baseline, &mut state.crawl) {
         return Ok(());
     }
     let external = std::mem::take(&mut state.crawl.external);
+    let Some(retriever) = retriever else {
+        return Ok(());
+    };
     let mut added = Vec::with_capacity(external.len());
     for (original, uri, kind) in external {
         let fragmentless = without_fragment(&uri);
@@ -3474,6 +3477,29 @@ mod tests {
     }
 
     #[test]
+    fn deferred_references_still_resolve_known_targets() {
+        let registry = Registry::new()
+            .add(
+                "https://example.com/root",
+                json!({"anyOf": [{"$ref": "known"}, {"$ref": "missing"}]}),
+            )
+            .unwrap()
+            .add("https://example.com/known", json!({"type": "array"}))
+            .unwrap()
+            .prepare_with_deferred_references(true)
+            .unwrap();
+        let resolver = registry.resolver(from_str("https://example.com/root").unwrap());
+        assert_eq!(
+            resolver.lookup("known").unwrap().contents(),
+            &json!({"type": "array"})
+        );
+        assert!(matches!(
+            resolver.lookup("missing"),
+            Err(crate::Error::Unretrievable { .. })
+        ));
+    }
+
+    #[test]
     fn test_malformed_uri_names_no_resource() {
         let registry = Registry::new()
             .add("http://example.com/root", json!({}))
@@ -4735,6 +4761,23 @@ mod tests {
 
     #[test]
     fn test_openapi_error_names_the_first_invalid_self() {
+        // Visit the smallest URI second to exercise both replacing and keeping the
+        // first error regardless of the builder's hash map order.
+        let documents = ["b", "a", "c"].map(|name| {
+            let uri = from_str(&format!("https://example.com/{name}.json")).unwrap();
+            let document = json!({"openapi": "3.2.0", "$self": format!("http://[{name}")});
+            (
+                uri,
+                super::PendingResource::OpenApi(OpenApi::document(document)),
+            )
+        });
+        assert!(super::collect_resources(documents, None)
+            .is_err_and(|error| error.to_string().contains("http://[a")));
+    }
+
+    #[test_case(false; "eager")]
+    #[test_case(true; "deferred")]
+    fn invalid_openapi_self_fails_during_preparation(defer: bool) {
         let first = json!({"openapi": "3.2.0", "$self": "http://[first"});
         let second = json!({"openapi": "3.2.0", "$self": "http://[second"});
         let error = Registry::new()
@@ -4742,7 +4785,7 @@ mod tests {
             .expect("Invalid resources")
             .add("https://example.com/a.json", OpenApi::document(&first))
             .expect("Invalid resources")
-            .prepare()
+            .prepare_with_deferred_references(defer)
             .expect_err("Invalid `$self`");
         assert!(error.to_string().contains("http://[first"), "{error}");
     }

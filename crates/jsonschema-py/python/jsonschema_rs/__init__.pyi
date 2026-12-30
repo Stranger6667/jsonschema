@@ -582,6 +582,8 @@ class Validator:
         keywords: dict[str, type[KeywordValidator]] | None = None,
         vocabularies: Sequence[str] | None = None,
         offline: bool | None = None,
+        *,
+        defer_missing: bool = False,
     ) -> Self: ...
     def is_valid(self, instance: Any) -> bool:
         """Return whether `instance` is valid. Stops at the first error.
@@ -762,8 +764,13 @@ def validator_for(
     keywords: dict[str, type[KeywordValidator]] | None = None,
     vocabularies: Sequence[str] | None = None,
     offline: bool | None = None,
+    *,
+    defer_missing: bool = False,
 ) -> Validator:
     """Create a validator for `schema`, an instance of the draft class its `$schema` names (Draft 2020-12 without one).
+
+    With `offline=True, defer_missing=True`, a missing external document raises
+    `ReferencingError` when validation reaches the reference.
 
     >>> validator = validator_for({"minimum": 5})
     >>> validator.is_valid(3)

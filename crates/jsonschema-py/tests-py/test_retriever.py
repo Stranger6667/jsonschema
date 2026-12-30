@@ -8,6 +8,7 @@ from jsonschema_rs import (
     Draft7Validator,
     Draft201909Validator,
     Draft202012Validator,
+    ReferencingError,
     Registry,
     ValidationError,
     validator_for,
@@ -112,6 +113,72 @@ def test_base_uri_resolution(tmp_path):
 def test_offline_refuses_remote_reference():
     with pytest.raises(ValueError, match="Retrieval is disabled"):
         validator_for({"$ref": "https://example.com/schema.json"}, offline=True)
+
+
+@pytest.mark.parametrize("method", ["is_valid", "validate", "iter_errors", "evaluate"])
+@pytest.mark.parametrize(
+    "branch", [{"$ref": "other"}, {"not": {"$ref": "other"}}, {"anyOf": [{"$ref": "other"}, True]}]
+)
+def test_defer_missing_raises_when_the_reference_is_used(method, branch):
+    schema = {"$id": "https://example.com/root", "properties": {"item": branch}}
+    validator = validator_for(schema, offline=True, defer_missing=True)
+    check = getattr(validator, method)
+    check({})
+    with pytest.raises(ReferencingError, match="https://example.com/other"):
+        check({"item": 1})
+    assert validator.is_valid({})
+
+
+@pytest.mark.parametrize("keyword", ["$ref", "$dynamicRef"])
+@pytest.mark.parametrize("unevaluated", ["unevaluatedItems", "unevaluatedProperties"])
+def test_defer_missing_in_conditional(keyword, unevaluated):
+    schema = {"if": {"type": "string"}, "then": {keyword: "https://example.com/other"}, unevaluated: False}
+    validator = validator_for(schema, offline=True, defer_missing=True)
+    assert validator.is_valid([])
+    with pytest.raises(ReferencingError):
+        validator.is_valid("text")
+
+
+def test_defer_missing_never_reads_files(tmp_path):
+    path = tmp_path / "schema.json"
+    path.write_text("{}")
+    schema = {"properties": {"item": {"$ref": path.as_uri()}}}
+    with pytest.raises(ValidationError, match="Retrieval is disabled"):
+        validator_for(schema, offline=True)
+    validator = validator_for(schema, offline=True, defer_missing=True)
+    with pytest.raises(ReferencingError, match="schema.json"):
+        validator.validate({"item": 1})
+
+
+def test_defer_missing_requires_offline():
+    with pytest.raises(ValueError, match="offline=True"):
+        validator_for({}, defer_missing=True)
+
+
+def test_defer_missing_respects_the_registry():
+    retrieved = []
+
+    def retrieve(uri):
+        retrieved.append(uri)
+        return {}
+
+    registry = Registry([("https://example.com/known", {"type": "integer"})], retriever=retrieve)
+    schema = {
+        "if": {"type": "number"},
+        "then": {"$ref": "https://example.com/known"},
+        "else": {"$ref": "https://example.com/missing#/$defs/name"},
+    }
+    validator = Draft202012Validator(schema, registry=registry, offline=True, defer_missing=True)
+    assert validator.is_valid(1)
+    assert not validator.is_valid(1.5)
+    with pytest.raises(ReferencingError, match="https://example.com/missing"):
+        validator.is_valid("name")
+    assert not retrieved
+
+
+def test_defer_missing_keeps_pointer_errors_at_build_time():
+    with pytest.raises(ValidationError, match="Pointer"):
+        validator_for({"properties": {"item": {"$ref": "#/absent"}}}, offline=True, defer_missing=True)
 
 
 def test_offline_rejects_a_retriever():

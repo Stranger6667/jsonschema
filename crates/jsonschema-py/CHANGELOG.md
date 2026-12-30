@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `defer_missing=True` on offline Python validators to raise `ReferencingError` when validation reaches a missing external document.
+
 ### Performance
 
 - Building a validator up to 7% faster, most for schemas with many keywords.

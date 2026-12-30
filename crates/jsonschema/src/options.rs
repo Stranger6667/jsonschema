@@ -25,6 +25,8 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+pub(crate) type MissingReference<F> = fn(String) -> Box<dyn for<'i> Keyword<'i, F>>;
+
 /// Configuration options for JSON Schema validation.
 ///
 /// `F` selects the JSON representation the built validator accepts.
@@ -35,6 +37,7 @@ pub struct ValidationOptions<'i, R = Arc<dyn Retrieve>, F: Json = SerdeJson> {
         AHashMap<&'static str, Option<(ContentEncodingCheckType, ContentEncodingConverterType)>>,
     pub(crate) base_uri: Option<String>,
     pub(crate) retriever: R,
+    pub(crate) missing_reference: Option<MissingReference<F>>,
     pub(crate) registry: Option<&'i referencing::Registry<'i>>,
     formats: AHashMap<String, CustomFormat>,
     validate_formats: Option<bool>,
@@ -59,6 +62,7 @@ impl<R: Clone, F: Json> Clone for ValidationOptions<'_, R, F> {
                 .clone(),
             base_uri: self.base_uri.clone(),
             retriever: self.retriever.clone(),
+            missing_reference: self.missing_reference,
             registry: self.registry,
             formats: self.formats.clone(),
             validate_formats: self.validate_formats,
@@ -82,6 +86,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn Retrieve>, F> {
             content_encoding_checks_and_converters: AHashMap::default(),
             base_uri: None,
             retriever: Arc::new(DefaultRetriever),
+            missing_reference: None,
             registry: None,
             formats: AHashMap::default(),
             validate_formats: None,
@@ -106,6 +111,7 @@ impl<F: Json> Default for ValidationOptions<'_, Arc<dyn referencing::AsyncRetrie
             content_encoding_checks_and_converters: AHashMap::default(),
             base_uri: None,
             retriever: Arc::new(DefaultRetriever),
+            missing_reference: None,
             registry: None,
             formats: AHashMap::default(),
             validate_formats: None,
@@ -664,6 +670,18 @@ impl<F: Json> ValidationOptions<'_, Arc<dyn referencing::Retrieve>, F> {
     /// in a separate blocking thread via `tokio::task::spawn_blocking`.
     pub fn build(&self, schema: &Value) -> Result<Validator<F>, ValidationError<'static>> {
         compiler::build_validator(self, schema)
+    }
+
+    /// Build offline, letting a binding raise its own error when validation visits a
+    /// reference to a missing document. A broken pointer in a known document still fails here.
+    #[doc(hidden)]
+    pub fn build_with_deferred_references(
+        mut self,
+        schema: &Value,
+        missing: MissingReference<F>,
+    ) -> Result<Validator<F>, ValidationError<'static>> {
+        self.missing_reference = Some(missing);
+        self.offline().build(schema)
     }
 
     /// Build a [`ValidatorMap`](crate::ValidatorMap) — a map of compiled validators keyed by

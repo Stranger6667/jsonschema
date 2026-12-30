@@ -1365,7 +1365,9 @@ fn compile_ref<'a, F: Json>(
         return Ok(None);
     };
 
-    let resolved = ctx.lookup(reference).map_err(ValidationError::from)?;
+    let Some(resolved) = unevaluated::target(ctx, ctx.lookup(reference))? else {
+        return Ok(None);
+    };
 
     let target = ref_::locate_reference_target(ctx, "$ref", reference, &resolved)
         .map_err(ValidationError::from)?;
@@ -1399,9 +1401,9 @@ fn compile_dynamic_ref<'a, F: Json>(
         return Ok(None);
     };
 
-    let resolved = ctx
-        .lookup_dynamic_ref(reference)
-        .map_err(ValidationError::from)?;
+    let Some(resolved) = unevaluated::target(ctx, ctx.lookup_dynamic_ref(reference))? else {
+        return Ok(None);
+    };
 
     let target = ref_::locate_reference_target(ctx, "$dynamicRef", reference, &resolved)
         .map_err(ValidationError::from)?;
@@ -2774,6 +2776,16 @@ mod tests {
         .expect("schema compiles");
         assert_eq!(validator.is_valid(instance), expected);
         assert_eq!(validator.validate(instance).is_ok(), expected);
+    }
+
+    #[test]
+    fn broken_pointer_in_deferred_reference_chain() {
+        let schema = chain_to(|next| json!({"$ref": next}), json!({"$ref": "#/absent"}));
+        let error = crate::validator_for(&schema).expect_err("the pointer must resolve");
+        assert!(matches!(
+            error.kind(),
+            ValidationErrorKind::Referencing(referencing::Error::PointerToNowhere { .. })
+        ));
     }
 
     // The target's draft does not read the keyword that would evaluate `x`
