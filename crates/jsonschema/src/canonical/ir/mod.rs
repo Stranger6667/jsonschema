@@ -287,6 +287,13 @@ impl Schema {
         self.0.hash
     }
 
+    /// Where the node lives. Two handles share it only when they are the same node.
+    #[inline]
+    #[must_use]
+    pub(crate) fn address(&self) -> usize {
+        Arc::as_ptr(&self.0) as usize
+    }
+
     /// Take the kind out, cloning only when the node is shared.
     #[must_use]
     pub(crate) fn into_kind(self) -> SchemaKind {
