@@ -566,7 +566,8 @@ fn same_instance_cycles(
     let unknown: Vec<MemoNode> = unknown.iter().copied().map(MemoNode::new).collect();
     assert_eq!(
         MergedEdges::new(expected.len(), &edges, RepeatedEdges::Merged)
-            .same_instance_cycles(&unknown),
+            .same_instance_cycles(&unknown)
+            .of,
         expected
     );
 }

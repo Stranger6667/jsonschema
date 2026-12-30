@@ -523,6 +523,24 @@ def test_unevaluated_properties_below_an_assumed_result(schema, build):
     assert not is_valid(schema, build())
 
 
+# Validation leaves the loop of `A` and `C` through the member and comes back to it on the same value
+def test_loop_of_references_reached_again_from_a_member():
+    schema = {
+        "$ref": "#/$defs/C",
+        "$defs": {
+            "A": {"allOf": [{"$ref": "#/$defs/C"}], "properties": {"b": {"$ref": "#/$defs/B"}}},
+            "B": {
+                "if": {},
+                "then": {"properties": {"b": {"$ref": "#/$defs/B"}}},
+                "not": {"$ref": "#"},
+                "allOf": [{"$ref": "#/$defs/C"}],
+            },
+            "C": {"$ref": "#/$defs/A"},
+        },
+    }
+    assert is_valid(schema, dict_beside_a_number())
+
+
 # Validating each nested schema again to see what it evaluates never finishes
 @pytest.mark.parametrize(
     ("instance", "expected"),

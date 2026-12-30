@@ -452,6 +452,130 @@ fn shared_definition_reached_twice_per_level_stays_linear(
     assert_eq!(valid, expected);
 }
 
+// The `$ref`s of this chain go through the cycle guard, though it has no cycle.
+#[test_case("allOf", &json!(1), Mode::IsValid, true; "allOf is_valid on a number")]
+#[test_case("allOf", &json!("x"), Mode::Validate, true; "allOf validate on a string")]
+#[test_case("allOf", &json!(null), Mode::IterErrors, true; "allOf iter_errors on null")]
+#[test_case("anyOf", &json!(1), Mode::IsValid, false; "anyOf is_valid on a number")]
+#[test_case("oneOf", &json!("x"), Mode::IsValid, false; "oneOf is_valid on a string")]
+fn shared_definition_reached_under_the_cycle_guard_stays_linear(
+    keyword: &str,
+    instance: &Value,
+    mode: Mode,
+    expected: bool,
+) {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        let level = if idx % 2 == 0 {
+            json!({keyword: [next, next], "unevaluatedProperties": false})
+        } else {
+            json!({"if": true, "then": next})
+        };
+        definitions.insert(format!("D{idx}"), level);
+    }
+    let last = if expected {
+        json!({"required": ["p"]})
+    } else {
+        json!({"type": "array"})
+    };
+    definitions.insert(
+        format!("D{TREE_DEPTH}"),
+        json!({"allOf": [{"counted": true}, last]}),
+    );
+    let schema = json!({"$defs": definitions, "$ref": "#/$defs/D0"});
+    let validator = counted_validator(&schema, WALK_BUDGET);
+    let valid = match mode {
+        Mode::IsValid => validator.is_valid(instance),
+        Mode::Validate => validator.validate(instance).is_ok(),
+        Mode::IterErrors => validator.iter_errors(instance).next().is_none(),
+    };
+    assert_eq!(valid, expected);
+}
+
+// Every level applies the next one to the value itself and twice to its member.
+fn definitions_for_a_value_and_its_member() -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        definitions.insert(
+            format!("D{idx}"),
+            json!({
+                "$ref": format!("#/$defs/D{}", idx + 1),
+                "properties": {"c": {"allOf": [next, next]}}
+            }),
+        );
+    }
+    definitions.insert(
+        format!("D{TREE_DEPTH}"),
+        json!({"properties": {"c": {"counted": true}}}),
+    );
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+// Every level is a loop of two definitions, one of which also applies a definition that refers to
+// itself.
+fn loops_beside_a_self_reference() -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let level = json!({"$ref": format!("#/$defs/D{idx}")});
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        let back = json!({"$ref": format!("#/$defs/Back{idx}")});
+        definitions.insert(format!("D{idx}"), json!({"allOf": [next, back]}));
+        definitions.insert(
+            format!("Back{idx}"),
+            json!({"allOf": [{"$ref": "#/$defs/Itself"}], "oneOf": [level]}),
+        );
+    }
+    definitions.insert(
+        "Itself".to_string(),
+        json!({"allOf": [{"$ref": "#/$defs/Itself"}]}),
+    );
+    definitions.insert(format!("D{TREE_DEPTH}"), json!({"counted": true}));
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+// Every level is a loop of two definitions that applies the next loop to the value and its members.
+fn loops_leading_to_loops() -> Value {
+    let mut definitions = Map::new();
+    for idx in 0..TREE_DEPTH {
+        let level = json!({"$ref": format!("#/$defs/D{idx}")});
+        let next = json!({"$ref": format!("#/$defs/D{}", idx + 1)});
+        let back = json!({"$ref": format!("#/$defs/Back{idx}")});
+        definitions.insert(format!("Back{idx}"), json!({"allOf": [level]}));
+        definitions.insert(
+            format!("D{idx}"),
+            json!({
+                "allOf": [back],
+                "anyOf": [next],
+                "if": {"additionalProperties": next},
+                "then": true
+            }),
+        );
+    }
+    definitions.insert(format!("D{TREE_DEPTH}"), json!({"counted": true}));
+    json!({"$defs": definitions, "$ref": "#/$defs/D0"})
+}
+
+#[test_case(&definitions_for_a_value_and_its_member(), Mode::IsValid; "value and member is_valid")]
+#[test_case(&definitions_for_a_value_and_its_member(), Mode::Validate; "value and member validate")]
+#[test_case(&definitions_for_a_value_and_its_member(), Mode::IterErrors; "value and member iter_errors")]
+#[test_case(&loops_beside_a_self_reference(), Mode::IsValid; "self reference is_valid")]
+#[test_case(&loops_beside_a_self_reference(), Mode::Validate; "self reference validate")]
+#[test_case(&loops_beside_a_self_reference(), Mode::IterErrors; "self reference iter_errors")]
+#[test_case(&loops_leading_to_loops(), Mode::IsValid; "loops is_valid")]
+#[test_case(&loops_leading_to_loops(), Mode::Validate; "loops validate")]
+#[test_case(&loops_leading_to_loops(), Mode::IterErrors; "loops iter_errors")]
+fn definitions_reached_again_on_an_instance_take_few_walks(schema: &Value, mode: Mode) {
+    let validator = counted_validator(schema, WALK_BUDGET);
+    let instance = nested(8, json!({}));
+    match mode {
+        Mode::IsValid => assert!(validator.is_valid(&instance)),
+        Mode::Validate => assert!(validator.validate(&instance).is_ok()),
+        Mode::IterErrors => assert!(validator.iter_errors(&instance).next().is_none()),
+    }
+}
+
 // Each level reaches the next two `$ref`s through `not`, which takes a single subschema.
 #[test]
 fn shared_definition_reached_through_negation_stays_linear() {

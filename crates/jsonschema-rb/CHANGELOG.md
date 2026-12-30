@@ -36,6 +36,7 @@
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
 #### `JSONSchema.canonicalize` keeping a document `Raw`
 

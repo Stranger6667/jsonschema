@@ -25,6 +25,7 @@
 ### Fixed
 
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for schemas where many `$ref`s lead to the same definition.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - Slow validation and high memory use for deeply nested schemas that each have `unevaluatedProperties` or `unevaluatedItems`.

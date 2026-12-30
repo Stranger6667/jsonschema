@@ -36,6 +36,7 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
+- Exponential validation time for schemas where many `$ref`s lead to the same definition.
 
 #### `canonicalize()` keeping a document `Raw`
 

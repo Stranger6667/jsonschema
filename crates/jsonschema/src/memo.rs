@@ -1,11 +1,14 @@
 //! Subschemas one validation can reach more than once on one instance, from the subschemas
 //! the compiler records as it compiles them.
+use std::sync::Arc;
+
 use jsonschema_graph::{
     memo_points, nodes_between, AppliedEdge, EdgeKind, ExclusiveEdges, Keyword, MemoNode,
     MemoNodes, MergedEdges, Position, RepeatedEdges, SameInstanceCycle, SharedInstances,
 };
 
 use crate::{
+    cycle_results::Cycle,
     keywords::BuiltinKeyword,
     node::{KeptResults, SchemaNode},
     types::JsonTypeSet,
@@ -284,7 +287,12 @@ impl Recording {
         // The cycle guard cuts short a walk that comes back to a node on its instance, so through a
         // cycle that stays on one instance, a walk's result depends on where it entered the cycle
         let cycles = edges.same_instance_cycles(&unknown);
-        if unevaluated && cycles.iter().any(|&cycle| cycle != SameInstanceCycle::None) {
+        if unevaluated
+            && cycles
+                .of
+                .iter()
+                .any(|&cycle| cycle != SameInstanceCycle::None)
+        {
             // Collecting evaluated members follows the cycle too, from schemas that are not on it
             kept.fill(KeptResults::EvaluatingCycle);
         } else {
@@ -299,11 +307,21 @@ impl Recording {
             for point in memo_points(&edges, &mut graph) {
                 kept[point.index()] = KeptResults::ForRun;
             }
-            for (kept, cycle) in kept.iter_mut().zip(cycles) {
+            for (kept, cycle) in kept.iter_mut().zip(cycles.of) {
                 match cycle {
                     SameInstanceCycle::None | SameInstanceCycle::SingleTarget => {}
                     SameInstanceCycle::Positive => *kept = KeptResults::PositiveCycle,
                     SameInstanceCycle::Inverting => *kept = KeptResults::InvertingCycle,
+                }
+            }
+            // A value that contains itself brings validation back to a cycle it left
+            if F::ACYCLIC {
+                for members in cycles.members {
+                    let targets = || members.iter().filter_map(|member| nodes[member.index()]);
+                    let cycle = Arc::new(Cycle::new(targets().map(SchemaNode::node_id)));
+                    for target in targets() {
+                        target.set_cycle(Arc::clone(&cycle));
+                    }
                 }
             }
         }
