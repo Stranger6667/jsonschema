@@ -79,6 +79,14 @@ pip install jsonschema-rs
 
 ## Usage
 
+When validating Python objects, converting a nested value has a recursion limit of 255 levels.
+Reaching it raises `ValueError("Recursion limit reached")`, even for a finite, acyclic value.
+This limit applies to conversion, so a validator can traverse a deeper instance without hitting it.
+
+For example, `is_valid` can return `False` for a deeply nested list where the schema expects an integer.
+Reporting that same error through `validate`, `iter_errors`, or `evaluate` can require converting the
+entire list and raise `ValueError`. Checks such as `uniqueItems` can require conversion even in `is_valid`.
+
 Pass a schema as a JSON string to skip parsing it in Python:
 
 ```python
