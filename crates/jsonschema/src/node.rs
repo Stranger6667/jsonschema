@@ -431,17 +431,17 @@ impl<F: Json> WeakTarget<F> {
 /// on where it is entered from.
 #[inline(never)]
 fn memoized_is_valid<F: Json>(
-    node: &SchemaNode<F>,
+    node: &SchemaNodeInner<F>,
     instance: &F::Node<'_>,
     ctx: &mut ValidationContext,
 ) -> bool {
-    let node_id = node.node_id();
+    let node_id = node.address();
     let scope = ctx.start_memo_scope::<F>(instance);
     let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
         cached
     } else {
         let visit = ctx.start_ref_visit();
-        let computed = node.is_valid(instance, ctx);
+        let computed = node.validators.is_valid(instance, ctx);
         ctx.cache_result(node_id, scope.key, computed, visit);
         computed
     };
@@ -727,7 +727,7 @@ impl<F: Json> ReferenceTarget<F> for SchemaNode<F> {
     fn is_valid_by_reference(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         match self.inner.kept_results() {
             KeptResults::None | KeptResults::ForMarking => self.is_valid(instance, ctx),
-            KeptResults::ForRun => memoized_is_valid(self, instance, ctx),
+            KeptResults::ForRun => memoized_is_valid(&self.inner, instance, ctx),
             _ => self.inner.is_valid_on_cycle(false, instance, ctx),
         }
     }
@@ -836,21 +836,23 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
             .inner
             .upgrade()
             .expect("pending schema target dropped");
-        if inner.is_on_cycle() {
-            let result = inner.is_valid_on_cycle(true, instance, ctx);
-            ctx.exit::<F>(node_id, identity);
-            return result;
-        }
-        let scope = MemoScope::container::<F>(instance);
-        let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
-            cached
-        } else {
-            let visit = ctx.start_ref_visit();
-            let computed = inner.validators.is_valid(instance, ctx);
-            ctx.cache_result(node_id, scope.key, computed, visit);
-            computed
+        let result = match inner.kept_results() {
+            KeptResults::ForRun if instance.container_identity().is_none() => {
+                memoized_is_valid(&inner, instance, ctx)
+            }
+            KeptResults::None | KeptResults::ForMarking | KeptResults::ForRun => {
+                let scope = MemoScope::container::<F>(instance);
+                if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
+                    cached
+                } else {
+                    let visit = ctx.start_ref_visit();
+                    let computed = inner.validators.is_valid(instance, ctx);
+                    ctx.cache_result(node_id, scope.key, computed, visit);
+                    computed
+                }
+            }
+            _ => inner.is_valid_on_cycle(true, instance, ctx),
         };
-        ctx.end_memo_scope(scope);
         ctx.exit::<F>(node_id, identity);
         result
     }
@@ -875,10 +877,18 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
             return Ok(());
         }
         let node = target.materialize();
-        if node.inner.is_on_cycle() {
-            let result = validate_on_cycle(&node, true, instance, location, tracker, ctx);
-            ctx.exit::<F>(node_id, identity);
-            return result;
+        match node.inner.kept_results() {
+            KeptResults::ForRun if instance.container_identity().is_none() => {
+                let result = memoized_validate(&node, instance, location, tracker, ctx);
+                ctx.exit::<F>(node_id, identity);
+                return result;
+            }
+            KeptResults::None | KeptResults::ForMarking | KeptResults::ForRun => {}
+            _ => {
+                let result = validate_on_cycle(&node, true, instance, location, tracker, ctx);
+                ctx.exit::<F>(node_id, identity);
+                return result;
+            }
         }
         let scope = MemoScope::container::<F>(instance);
         let result = match scope.key.filter(|_| F::ACYCLIC) {
@@ -922,10 +932,18 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
             return;
         }
         let node = target.materialize();
-        if node.inner.is_on_cycle() {
-            collect_errors_on_cycle(&node, true, instance, location, tracker, ctx, errors);
-            ctx.exit::<F>(node_id, identity);
-            return;
+        match node.inner.kept_results() {
+            KeptResults::ForRun if instance.container_identity().is_none() => {
+                memoized_collect_errors(&node, instance, location, tracker, ctx, errors);
+                ctx.exit::<F>(node_id, identity);
+                return;
+            }
+            KeptResults::None | KeptResults::ForMarking | KeptResults::ForRun => {}
+            _ => {
+                collect_errors_on_cycle(&node, true, instance, location, tracker, ctx, errors);
+                ctx.exit::<F>(node_id, identity);
+                return;
+            }
         }
         let scope = MemoScope::container::<F>(instance);
         match scope.key.filter(|_| F::ACYCLIC) {
@@ -1022,7 +1040,7 @@ impl<F: Json> SchemaNode<F> {
         match self.inner.kept_results() {
             KeptResults::None => self.is_valid(instance, ctx),
             KeptResults::ForMarking | KeptResults::ForRun if F::ACYCLIC => {
-                memoized_is_valid(self, instance, ctx)
+                memoized_is_valid(&self.inner, instance, ctx)
             }
             KeptResults::ForMarking | KeptResults::ForRun => {
                 self.is_valid_while_marking_cyclic(instance, ctx)

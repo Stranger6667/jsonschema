@@ -27,6 +27,7 @@
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - `$ref` failing to resolve a JSON Pointer whose leading `/` is percent-encoded as `%2F`.
+- Exponential validation time for strings, numbers, booleans and `null` with chains of `$ref` targets that apply the next one twice, as through two `anyOf` branches, and combine `unevaluatedProperties` or `unevaluatedItems` with `then` or `else`.
 - `canonicalize()` keeping the keywords of a schema that accepts no value because its root and a definition require each other.
 - `canonical.find_always_valid` listing `additionalItems` in Draft 2020-12, which ignores it.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.

@@ -169,8 +169,7 @@ pub(crate) struct MemoScope {
 }
 
 impl MemoScope {
-    /// [`ValidationContext::start_memo_scope`] for containers only: walks entered under the cycle
-    /// guard keep no results for scalars.
+    /// [`ValidationContext::start_memo_scope`] for containers only.
     #[inline]
     pub(crate) fn container<F: Json>(instance: &F::Node<'_>) -> MemoScope {
         MemoScope {
