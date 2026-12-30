@@ -7,6 +7,7 @@
 - Building a validator up to 7% faster, most for schemas with many keywords.
 - `evaluate` up to 17x faster, with less memory, for `contains` that rejects most items and for `if` that rejects the instance.
 - Building a validator up to 2% faster for schemas with `enum`.
+- Building a validator up to 3x faster for schemas with `unevaluatedProperties` or `unevaluatedItems` and definitions that refer to each other in a loop.
 - Building a `Registry` in time proportional to the number of its documents instead of the square of that number.
 - Building a validator with a shared `Registry` in time independent of the number of documents in it.
 - First `is_valid` call for `allOf` in time proportional to the number of properties its branches declare instead of the square of that number.
