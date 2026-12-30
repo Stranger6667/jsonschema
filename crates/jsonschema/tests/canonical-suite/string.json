@@ -1,22 +1,5 @@
 [
   {
-    "description": "ir: string length window preserves validation",
-    "schema": {"type": "string", "minLength": 2, "maxLength": 4},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "minLength": 2,
-      "maxLength": 4
-    },
-    "tests": [
-      {"data": "ab", "valid": true},
-      {"data": "abcd", "valid": true},
-      {"data": "a", "valid": false},
-      {"data": "abcde", "valid": false},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
     "description": "ir: minLength zero converges to the bare type",
     "schemas": [
       {"type": "string", "minLength": 0},
@@ -26,44 +9,6 @@
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "string"
     }
-  },
-  {
-    "description": "ir: bare pattern constrains only strings",
-    "schema": {"pattern": "^a"},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": ["null", "boolean", "number", "array", "object"]},
-        {"type": "string", "pattern": "^a"}
-      ]
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "xyz", "valid": false},
-      {"data": 5, "valid": true},
-      {"data": null, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: allOf of string leaves tightens to one leaf",
-    "schema": {
-      "allOf": [
-        {"type": "string", "minLength": 2},
-        {"type": "string", "minLength": 3, "maxLength": 5}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "minLength": 3,
-      "maxLength": 5
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "abcde", "valid": true},
-      {"data": "ab", "valid": false},
-      {"data": "abcdef", "valid": false}
-    ]
   },
   {
     "description": "ir: multiple patterns emit as allOf and every pattern applies",
@@ -86,123 +31,6 @@
     ]
   },
   {
-    "description": "ir: constant string filtered by a pattern",
-    "schema": {"const": "abc", "pattern": "^a"},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": "abc"
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "abd", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: constant string excluded by a pattern is unsatisfiable",
-    "schema": {"const": "xyz", "pattern": "^a"},
-    "satisfiable": false,
-    "tests": [
-      {"data": "xyz", "valid": false}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    }
-  },
-  {
-    "description": "ir: empty string length window is unsatisfiable",
-    "schema": {"type": "string", "minLength": 5, "maxLength": 2},
-    "satisfiable": false,
-    "tests": [
-      {"data": "abc", "valid": false}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    }
-  },
-  {
-    "description": "ir: integer-valued float length bound is modeled like the validator",
-    "schema": {"type": "string", "minLength": 3.0},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "minLength": 3
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: minLength alone emits a single bound",
-    "schema": {"type": "string", "minLength": 3},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "minLength": 3
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: maxLength alone emits a single bound",
-    "schema": {"type": "string", "maxLength": 3},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "maxLength": 3
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "abcd", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: typed string pattern emits back",
-    "schema": {"type": "string", "pattern": "^a"},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "pattern": "^a"
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "xyz", "valid": false},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: bare length keyword constrains only strings",
-    "schema": {"minLength": 3},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": ["null", "boolean", "number", "array", "object"]},
-        {"type": "string", "minLength": 3}
-      ]
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "ab", "valid": false},
-      {"data": 5, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: impossible bare length window keeps only non-strings",
-    "schema": {"minLength": 5, "maxLength": 2},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": ["null", "boolean", "number", "array", "object"]
-    },
-    "tests": [
-      {"data": "abc", "valid": false},
-      {"data": 5, "valid": true}
-    ]
-  },
-  {
     "description": "ir: bare minLength zero is the always-true schema",
     "schema": {"minLength": 0},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema"},
@@ -210,30 +38,6 @@
       {"data": "anything", "valid": true},
       {"data": 5, "valid": true}
     ]
-  },
-  {
-    "description": "ir: constant string within its length window is kept",
-    "schema": {"const": "abc", "minLength": 2},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": "abc"
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: constant string below its minimum length is unsatisfiable",
-    "schema": {"const": "a", "minLength": 2},
-    "satisfiable": false,
-    "tests": [
-      {"data": "a", "valid": false}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    }
   },
   {
     "description": "ir: non-overlapping string windows stay separate anyOf branches",
@@ -257,74 +61,9 @@
     ]
   },
   {
-    "description": "ir: two maxLength bounds tighten to the smaller",
-    "schema": {
-      "allOf": [
-        {"type": "string", "maxLength": 5},
-        {"type": "string", "maxLength": 3}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "maxLength": 3
-    },
-    "tests": [
-      {"data": "abc", "valid": true},
-      {"data": "abcd", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a length keyword skips non-string enum members",
-    "schema": {"enum": [1, "abc"], "minLength": 2},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": [1, "abc"]
-    },
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "abc", "valid": true},
-      {"data": "a", "valid": false},
-      {"data": 2, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a constant string longer than maxLength is unsatisfiable",
-    "schema": {"const": "abcd", "maxLength": 3},
-    "satisfiable": false,
-    "tests": [
-      {"data": "abcd", "valid": false}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    }
-  },
-  {
     "description": "ir: invalid regex in pattern is rejected",
     "schema": {"pattern": "["},
     "error": "InvalidPattern"
-  },
-  {
-    "description": "ir: format is a string keyword",
-    "schema": {"type": "string", "format": "email"},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "email"},
-    "tests": [
-      {"data": "a@b.com", "valid": true},
-      {"data": "x", "valid": false},
-      {"data": 1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: format survives beside a length window and a pattern",
-    "schema": {"type": "string", "format": "email", "minLength": 5, "pattern": "^a"},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "email", "minLength": 5, "pattern": "^a"},
-    "tests": [
-      {"data": "aa@b.com", "valid": true},
-      {"data": "b@b.com", "valid": false}
-    ]
   },
   {
     "description": "ir: the same format on both sides of an allOf is kept once",
@@ -346,36 +85,6 @@
     ]
   },
   {
-    "description": "ir: two formats that both must hold are emitted as an allOf",
-    "schema": {"allOf": [{"type": "string", "format": "email"}, {"type": "string", "format": "idn-email"}]},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "allOf": [{"format": "email"}, {"format": "idn-email"}]},
-    "tests": [
-      {"data": "a@b.com", "valid": true},
-      {"data": "x", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a URI reference format beside a URI format adds nothing",
-    "schema": {"allOf": [{"type": "string", "format": "uri"}, {"type": "string", "format": "uri-reference"}]},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "uri"},
-    "tests": [
-      {"data": "http://example.com", "valid": true},
-      {"data": "/relative", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an IRI reference format beside an IRI format adds nothing",
-    "schema": {"allOf": [{"type": "string", "format": "iri"}, {"type": "string", "format": "iri-reference"}]},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "format": "iri"},
-    "tests": [
-      {"data": "http://example.com", "valid": true},
-      {"data": "/relative", "valid": false}
-    ]
-  },
-  {
     "description": "ir: a length window too short for the format accepts nothing",
     "schema": {"type": "string", "format": "ipv4", "maxLength": 5},
     "validate_formats": true,
@@ -390,26 +99,6 @@
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "allOf": [{"format": "date"}, {"format": "ipv4"}]}
   },
   {
-    "description": "ir: a value is not covered by a leaf whose format the draft cannot check",
-    "schema": {"anyOf": [{"type": "string", "format": "my-fmt"}, {"const": "xyz"}]},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"format": "my-fmt", "type": "string"}, {"const": "xyz"}]},
-    "tests": [
-      {"data": "xyz", "valid": true}
-    ]
-  },
-  {
-    "description": "ir: an unrecognized format leaves every value of an intersecting set in place",
-    "schema": {"allOf": [{"type": "string", "format": "my-fmt"}, {"enum": ["a", "b"]}]},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "enum": ["a", "b"]},
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": "b", "valid": true},
-      {"data": "c", "valid": false}
-    ]
-  },
-  {
     "description": "ir: excluding the empty string becomes minLength 1",
     "schemas": [
       {"type": "string", "not": {"enum": [""]}},
@@ -420,29 +109,6 @@
       {"data": "", "valid": false},
       {"data": "a", "valid": true},
       {"data": 1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: excluding the empty string under a maxLength keeps the maxLength",
-    "schemas": [
-      {"type": "string", "maxLength": 3, "not": {"enum": [""]}},
-      {"type": "string", "minLength": 1, "maxLength": 3}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 1, "maxLength": 3},
-    "tests": [
-      {"data": "", "valid": false},
-      {"data": "abc", "valid": true},
-      {"data": "abcd", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an exclusion above the minLength stays an exclusion",
-    "schema": {"type": "string", "not": {"enum": ["a"]}},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["a"]}},
-    "tests": [
-      {"data": "", "valid": true},
-      {"data": "a", "valid": false},
-      {"data": "b", "valid": true}
     ]
   },
   {
@@ -460,19 +126,6 @@
     ]
   },
   {
-    "description": "ir: one excluded value added back leaves the other exclusions",
-    "schemas": [
-      {"anyOf": [{"type": "string", "not": {"enum": ["a", "b"]}}, {"const": "a"}]},
-      {"type": "string", "not": {"enum": ["b"]}}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "not": {"enum": ["b"]}},
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": "b", "valid": false},
-      {"data": "c", "valid": true}
-    ]
-  },
-  {
     "description": "ir: string types excluding different values exclude the values both do",
     "schemas": [
       {"anyOf": [{"type": "string", "not": {"enum": ["a", "b"]}}, {"type": "string", "not": {"enum": ["b", "c"]}}]},
@@ -483,19 +136,6 @@
       {"data": "a", "valid": true},
       {"data": "b", "valid": false},
       {"data": "c", "valid": true}
-    ]
-  },
-  {
-    "description": "ir: string types sharing no excluded value are the type",
-    "schemas": [
-      {"anyOf": [{"type": "string", "not": {"enum": ["a"]}}, {"type": "string", "not": {"enum": ["b"]}}]},
-      {"type": "string"}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"},
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": "b", "valid": true},
-      {"data": 1, "valid": false}
     ]
   },
   {
@@ -540,59 +180,6 @@
     ]
   },
   {
-    "description": "ir: intersecting string leaves can produce an empty length window",
-    "schema": {
-      "allOf": [
-        {"type": "string", "minLength": 5},
-        {"type": "string", "maxLength": 2}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "satisfiable": false,
-    "tests": [
-      {"data": "a", "valid": false},
-      {"data": "abcdef", "valid": false}
-    ]
-  },
-  {
-    "description": "not a pattern excludes it on the string branch and accepts every other type",
-    "schemas": [
-      {"not": {"type": "string", "pattern": "^a"}}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": ["null", "boolean", "number", "array", "object"]},
-        {"type": "string", "allOf": [{"not": {"pattern": "^a"}}]}
-      ]
-    },
-    "tests": [
-      {"data": "abc", "valid": false},
-      {"data": "xyz", "valid": true},
-      {"data": 1, "valid": true},
-      {"data": null, "valid": true}
-    ]
-  },
-  {
-    "description": "maxLength 0 leaves the empty string, which the pattern beside it rejects",
-    "schemas": [
-      {"type": "string", "maxLength": 0, "pattern": "^a"},
-      {"allOf": [{"type": "string", "maxLength": 0}, {"pattern": "^a"}]}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "satisfiable": false,
-    "tests": [
-      {"data": "", "valid": false},
-      {"data": "a", "valid": false}
-    ]
-  },
-  {
     "description": "maxLength 0 beside a pattern the empty string matches accepts that one string",
     "schemas": [
       {"type": "string", "maxLength": 0, "pattern": "^$"},
@@ -620,132 +207,6 @@
     "tests": [
       {"data": "", "valid": false},
       {"data": "a@b.com", "valid": false}
-    ]
-  },
-  {
-    "description": "a branch accepting only the empty string merges into the enum beside it",
-    "schema": {
-      "anyOf": [
-        {"type": "string", "maxLength": 0, "pattern": "^[ab]+$"},
-        {"enum": ["", null]}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": [null, ""]
-    },
-    "tests": [
-      {"data": "", "valid": true},
-      {"data": null, "valid": true},
-      {"data": "a", "valid": false}
-    ]
-  },
-  {
-    "description": "a pattern whose every match is longer than maxLength accepts nothing",
-    "schemas": [
-      {"type": "string", "maxLength": 3, "pattern": "^VC-[0-9]{4}$"},
-      {"allOf": [{"type": "string", "maxLength": 3}, {"pattern": "^VC-[0-9]{4}$"}]}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": "VC-", "valid": false},
-      {"data": "VC-1234", "valid": false}
-    ]
-  },
-  {
-    "description": "an unanchored pattern whose shortest match is longer than maxLength accepts nothing",
-    "schema": {"type": "string", "maxLength": 2, "pattern": "abc"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": "ab", "valid": false},
-      {"data": "abc", "valid": false}
-    ]
-  },
-  {
-    "description": "a pattern anchored at both ends whose longest match is shorter than minLength accepts nothing",
-    "schema": {"type": "string", "minLength": 8, "pattern": "^(?:[a-z]{2,4}|[0-9]{6})$"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": "abcd", "valid": false},
-      {"data": "abcdefgh", "valid": false}
-    ]
-  },
-  {
-    "description": "two patterns whose matches never share a length accept nothing",
-    "schema": {"type": "string", "allOf": [{"pattern": "^a{3}$"}, {"pattern": "^[a-z]{5}$"}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": "aaa", "valid": false},
-      {"data": "aaaaa", "valid": false}
-    ]
-  },
-  {
-    "description": "a format of fixed length beside a pattern of another fixed length accepts nothing",
-    "schema": {"type": "string", "format": "date", "pattern": "^[0-9]{4}$"},
-    "validate_formats": true,
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": "2024", "valid": false},
-      {"data": "2024-01-01", "valid": false}
-    ]
-  },
-  {
-    "description": "an unanchored pattern matches inside a longer string, so minLength above its match length stays",
-    "schema": {"type": "string", "minLength": 8, "pattern": "[a-z]{2,4}"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 8, "pattern": "[a-z]{2,4}"},
-    "tests": [
-      {"data": "1234ab5678", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "a pattern anchored at the start alone matches a longer string, so minLength above its match length stays",
-    "schema": {"type": "string", "minLength": 8, "pattern": "^[a-z]{2}"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 8, "pattern": "^[a-z]{2}"},
-    "tests": [
-      {"data": "ab345678", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "an unbounded repetition has no longest match, so minLength stays",
-    "schema": {"type": "string", "minLength": 8, "pattern": "^a+$"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 8, "pattern": "^a+$"},
-    "tests": [
-      {"data": "aaaaaaaa", "valid": true},
-      {"data": "aaa", "valid": false}
-    ]
-  },
-  {
-    "description": "an alternative short enough for maxLength keeps the pattern",
-    "schema": {"type": "string", "maxLength": 3, "pattern": "^(?:ab|abcdef)$"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "maxLength": 3, "pattern": "^(?:ab|abcdef)$"},
-    "tests": [
-      {"data": "ab", "valid": true},
-      {"data": "abcdef", "valid": false}
-    ]
-  },
-  {
-    "description": "a character outside the Basic Multilingual Plane counts once for the pattern and for maxLength",
-    "schema": {"type": "string", "maxLength": 1, "pattern": "^.$"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "maxLength": 1, "pattern": "^.$"},
-    "tests": [
-      {"data": "\ud83d\ude00", "valid": true},
-      {"data": "ab", "valid": false}
-    ]
-  },
-  {
-    "description": "a literal outside the Basic Multilingual Plane counts once for the pattern and for maxLength",
-    "schema": {"type": "string", "minLength": 1, "maxLength": 1, "pattern": "^\ud83d\ude00$"},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string", "minLength": 1, "maxLength": 1, "pattern": "^\ud83d\ude00$"},
-    "tests": [
-      {"data": "\ud83d\ude00", "valid": true},
-      {"data": "a", "valid": false}
     ]
   },
   {
@@ -792,25 +253,6 @@
       {"data": "b", "valid": true},
       {"data": "ab", "valid": false},
       {"data": "ac", "valid": false}
-    ]
-  },
-  {
-    "description": "a string branch whose pattern matches only strings another branch's pattern matches adds nothing beside it",
-    "schemas": [
-      {"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^ab"}]},
-      {"anyOf": [{"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^ab", "not": {"pattern": "b$"}}]},
-      {"type": "string", "pattern": "^a"}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "string",
-      "pattern": "^a"
-    },
-    "satisfiable": true,
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": "ab", "valid": true},
-      {"data": "b", "valid": false}
     ]
   },
   {

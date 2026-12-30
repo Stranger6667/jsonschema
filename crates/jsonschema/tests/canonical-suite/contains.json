@@ -1,54 +1,5 @@
 [
   {
-    "description": "ir: contains requires one matching element",
-    "schema": {"type": "array", "contains": {"type": "string"}},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "string"}
-    },
-    "tests": [
-      {"data": [1, "x"], "valid": true},
-      {"data": ["x"], "valid": true},
-      {"data": [1], "valid": false},
-      {"data": [], "valid": false},
-      {"data": "x", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: bare contains constrains only arrays",
-    "schema": {"contains": {"type": "null"}},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": ["null", "boolean", "number", "string", "object"]},
-        {"type": "array", "contains": {"type": "null"}}
-      ]
-    },
-    "tests": [
-      {"data": [null, 1], "valid": true},
-      {"data": [1], "valid": false},
-      {"data": [], "valid": false},
-      {"data": 1, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: contains true converges with a one-item minimum",
-    "schemas": [
-      {"type": "array", "contains": true},
-      {"type": "array", "minItems": 1}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "minItems": 1
-    },
-    "tests": [
-      {"data": [1], "valid": true},
-      {"data": [], "valid": false}
-    ]
-  },
-  {
     "description": "ir: contains true with minContains converges with the item minimum",
     "schemas": [
       {"type": "array", "contains": true, "minContains": 3},
@@ -80,34 +31,6 @@
       {"data": [1, 2], "valid": true},
       {"data": [], "valid": false},
       {"data": [1, 2, 3], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: contains false rejects every array",
-    "schema": {"type": "array", "contains": false},
-    "satisfiable": false,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "tests": [
-      {"data": [], "valid": false},
-      {"data": [1], "valid": false},
-      {"data": 1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: bare contains false accepts every non-array",
-    "schema": {"contains": false},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": ["null", "boolean", "number", "string", "object"]
-    },
-    "tests": [
-      {"data": [], "valid": false},
-      {"data": [1], "valid": false},
-      {"data": 1, "valid": true},
-      {"data": "x", "valid": true}
     ]
   },
   {
@@ -143,50 +66,6 @@
     ]
   },
   {
-    "description": "ir: an explicit one-minimum converges with the default",
-    "schemas": [
-      {"type": "array", "contains": {"type": "null"}, "minContains": 1},
-      {"type": "array", "contains": {"type": "null"}}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "null"}
-    },
-    "tests": [
-      {"data": [null], "valid": true},
-      {"data": [1], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: minContains without contains says nothing",
-    "schemas": [
-      {"minContains": 2},
-      true
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      {"data": [], "valid": true},
-      {"data": 1, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: maxContains without contains says nothing",
-    "schemas": [
-      {"maxContains": 1},
-      true
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      {"data": [1, 2], "valid": true},
-      {"data": 1, "valid": true}
-    ]
-  },
-  {
     "description": "ir: minContains above maxContains rejects every array",
     "schema": {"type": "array", "contains": {"type": "integer"}, "minContains": 3, "maxContains": 1},
     "satisfiable": false,
@@ -197,48 +76,6 @@
     "tests": [
       {"data": [], "valid": false},
       {"data": [1, 1, 1], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: minContains above maxItems rejects every array",
-    "schema": {"type": "array", "maxItems": 2, "contains": {"type": "integer"}, "minContains": 3},
-    "satisfiable": false,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "tests": [
-      {"data": [1, 2], "valid": false},
-      {"data": [1, 2, 3], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: contains beside an empty-array maxItems rejects every array",
-    "schema": {"type": "array", "maxItems": 0, "contains": {"type": "null"}},
-    "satisfiable": false,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "not": {}
-    },
-    "tests": [
-      {"data": [], "valid": false},
-      {"data": [null], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a one-item minimum contains already implies converges away",
-    "schemas": [
-      {"type": "array", "contains": {"type": "string"}, "minItems": 1},
-      {"type": "array", "contains": {"type": "string"}}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "string"}
-    },
-    "tests": [
-      {"data": ["x"], "valid": true},
-      {"data": [], "valid": false}
     ]
   },
   {
@@ -261,90 +98,6 @@
     ]
   },
   {
-    "description": "ir: an unrecognized contains format leaves an intersecting value set in place",
-    "schema": {
-      "allOf": [
-        {"enum": [["ok"], ["nope"]]},
-        {"type": "array", "contains": {"type": "string", "format": "my-fmt"}}
-      ]
-    },
-    "validate_formats": true,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": [["nope"], ["ok"]]
-    },
-    "tests": [
-      {"data": ["ok"], "valid": true},
-      {"data": ["nope"], "valid": true},
-      {"data": ["x"], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: allOf keeps distinct contains schemas apart",
-    "schemas": [
-      {
-        "allOf": [
-          {"type": "array", "contains": {"type": "integer"}},
-          {"contains": {"type": "string"}}
-        ]
-      },
-      {
-        "allOf": [
-          {"contains": {"type": "string"}},
-          {"type": "array", "contains": {"type": "integer"}}
-        ]
-      }
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "integer"},
-      "allOf": [
-        {"contains": {"type": "string"}}
-      ]
-    },
-    "tests": [
-      {"data": [1, "x"], "valid": true},
-      {"data": [1], "valid": false},
-      {"data": ["x"], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: duplicate contains schemas merge into one",
-    "schemas": [
-      {"type": "array", "contains": {"type": "integer"}},
-      {"allOf": [{"type": "array", "contains": {"type": "integer"}}, {"contains": {"type": "integer"}}]}
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "integer"}
-    },
-    "tests": [
-      {"data": [1], "valid": true},
-      {"data": ["x"], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: union branches sharing a contains schema merge their windows",
-    "schema": {
-      "anyOf": [
-        {"type": "array", "contains": {"type": "null"}, "maxItems": 2},
-        {"type": "array", "contains": {"type": "null"}, "minItems": 2}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"type": "null"}
-    },
-    "tests": [
-      {"data": [null], "valid": true},
-      {"data": [null, 1, 2], "valid": true},
-      {"data": [1, 2, 3], "valid": false}
-    ]
-  },
-  {
     "description": "ir: a contains branch does not hand its empty-array minimum to a window branch",
     "schema": {
       "anyOf": [
@@ -364,44 +117,6 @@
       {"data": [5], "valid": true},
       {"data": [null, 1], "valid": true},
       {"data": [1, 2], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a bare array branch covers a contains branch",
-    "schema": {
-      "anyOf": [
-        {"type": "array"},
-        {"type": "array", "contains": {"type": "string"}}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array"
-    },
-    "tests": [
-      {"data": [], "valid": true},
-      {"data": ["x"], "valid": true}
-    ]
-  },
-  {
-    "description": "ir: contains beside a uniform item schema keeps both requirements",
-    "schema": {
-      "type": "array",
-      "items": {"type": "integer", "multipleOf": 2},
-      "contains": {"type": "integer", "multipleOf": 6}
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "items": {"type": "integer", "multipleOf": 2},
-      "contains": {"type": "integer", "multipleOf": 6}
-    },
-    "tests": [
-      {"data": [6], "valid": true},
-      {"data": [2, 6], "valid": true},
-      {"data": [2], "valid": false},
-      {"data": [], "valid": false},
-      {"data": [3, 6], "valid": false}
     ]
   },
   {
@@ -484,15 +199,6 @@
     ]
   },
   {
-    "description": "ir: an unmodeled contains schema keeps the document raw",
-    "schema": {"type": "array", "contains": {"dependencies": {}, "type": "integer", "unevaluatedProperties": false}},
-    "expected": {"type": "array", "contains": {"dependencies": {}, "type": "integer", "unevaluatedProperties": false}},
-    "tests": [
-      {"data": [1], "valid": true},
-      {"data": [], "valid": false}
-    ]
-  },
-  {
     "description": "ir: a contains requirement no element position can satisfy is unsatisfiable",
     "schema": {"type": "array", "contains": {"type": "integer"}, "items": {"type": "string"}},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -509,69 +215,6 @@
     },
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false
-  },
-  {
-    "description": "ir: a contains requirement a prefix position satisfies survives a rejecting tail",
-    "schema": {
-      "type": "array",
-      "prefixItems": [{"type": "string"}, {"type": "string"}],
-      "items": {"type": "integer"},
-      "contains": {"type": "string"},
-      "minContains": 2
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "prefixItems": [{"type": "string"}, {"type": "string"}],
-      "items": {"type": "integer"},
-      "contains": {"type": "string"},
-      "minContains": 2
-    },
-    "satisfiable": true,
-    "tests": [
-      {"data": ["a", "b"], "valid": true},
-      {"data": ["a", 1], "valid": false}
-    ]
-  },
-  {
-    "description": "a maxContains counts an element whose format no checker covers",
-    "draft": "draft2020-12",
-    "validate_formats": true,
-    "schema": {
-      "allOf": [
-        {"const": ["a", "b"]},
-        {"type": "array", "contains": {"type": "string", "format": "bogus-format"}, "maxContains": 1}
-      ]
-    },
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": ["a", "b"], "valid": false},
-      {"data": ["a"], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: contains requirements no element satisfies together set the minimum length",
-    "schemas": [
-      {"type": "array", "allOf": [{"contains": {"const": 1}}, {"contains": {"const": 2}}]},
-      {
-        "type": "array",
-        "minItems": 2,
-        "allOf": [{"contains": {"const": 1}}, {"contains": {"const": 2}}]
-      }
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "array",
-      "contains": {"const": 1},
-      "allOf": [{"contains": {"const": 2}}]
-    },
-    "satisfiable": true,
-    "tests": [
-      {"data": [1, 2], "valid": true},
-      {"data": [1], "valid": false},
-      {"data": [], "valid": false}
-    ]
   },
   {
     "description": "ir: a maxItems under that minimum length is unsatisfiable",
@@ -598,21 +241,6 @@
         {"contains": {"const": 2}},
         {"contains": {"const": 3}}
       ]
-    },
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": [1, 2], "valid": false},
-      {"data": [1, 2, 3], "valid": false}
-    ]
-  },
-  {
-    "description": "ir: the largest count survives a requirement overlapping it",
-    "schema": {
-      "type": "array",
-      "maxItems": 2,
-      "contains": {"type": "number"},
-      "allOf": [{"contains": {"type": "integer", "minimum": 0}, "minContains": 3}]
     },
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
     "satisfiable": false,

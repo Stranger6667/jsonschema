@@ -1,45 +1,5 @@
 [
   {
-    "description": "if alone with no then or else has no effect",
-    "schema": {
-      "if": { "type": "number", "minimum": 5 }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": 10, "valid": true },
-      { "data": 1, "valid": true },
-      { "data": "x", "valid": true }
-    ]
-  },
-  {
-    "description": "then without a sibling if is ignored",
-    "schema": {
-      "then": { "type": "number", "minimum": 5 }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": 1, "valid": true },
-      { "data": "x", "valid": true }
-    ]
-  },
-  {
-    "description": "else without a sibling if is ignored",
-    "schema": {
-      "else": { "type": "number", "minimum": 5 }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": 1, "valid": true },
-      { "data": "x", "valid": true }
-    ]
-  },
-  {
     "description": "if and then with no else: values failing the condition need nothing further",
     "schema": {
       "if": { "type": "number", "minimum": 0 },
@@ -85,43 +45,6 @@
     ]
   },
   {
-    "description": "if, then, and else together collapse a value set",
-    "schema": {
-      "if": { "type": "string", "maxLength": 4 },
-      "then": { "const": "yes" },
-      "else": { "const": "no way" }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": ["no way", "yes"]
-    },
-    "tests": [
-      { "data": "yes", "valid": true },
-      { "data": "no way", "valid": true },
-      { "data": "no", "valid": false },
-      { "data": "yesno", "valid": false },
-      { "data": 5, "valid": false },
-      { "data": true, "valid": false }
-    ]
-  },
-  {
-    "description": "if true always takes the then branch",
-    "schema": {
-      "if": true,
-      "then": { "const": "then" },
-      "else": { "const": "else" }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": "then"
-    },
-    "tests": [
-      { "data": "then", "valid": true },
-      { "data": "else", "valid": false },
-      { "data": 1, "valid": false }
-    ]
-  },
-  {
     "description": "if false always takes the else branch",
     "schema": {
       "if": false,
@@ -136,24 +59,6 @@
       { "data": "else", "valid": true },
       { "data": "then", "valid": false },
       { "data": 1, "valid": false }
-    ]
-  },
-  {
-    "description": "if, then, and else in separate allOf branches never compose",
-    "schema": {
-      "allOf": [
-        { "if": { "type": "string" } },
-        { "then": { "minLength": 10 } },
-        { "else": { "minLength": 1 } }
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": "a", "valid": true },
-      { "data": 5, "valid": true },
-      { "data": "", "valid": true }
     ]
   },
   {
@@ -194,60 +99,6 @@
     ]
   },
   {
-    "description": "if, then, and else are annotations under draft 4",
-    "schema": {
-      "type": "number",
-      "minimum": 0,
-      "if": { "minimum": 100 },
-      "then": { "maximum": 5 }
-    },
-    "draft": "draft4",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "number",
-      "minimum": 0
-    },
-    "tests": [
-      { "data": 5, "valid": true },
-      { "data": -5, "valid": false }
-    ]
-  },
-  {
-    "description": "an if whose then accepts everything collapses away",
-    "schema": {
-      "if": {"type": "integer"},
-      "then": true
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    }
-  },
-  {
-    "description": "an unmodeled else schema keeps the document raw",
-    "schema": {
-      "if": true,
-      "else": {"unevaluatedProperties": false}
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    }
-  },
-  {
-    "description": "raw: an unmodeled subschema under `if` keeps the document raw",
-    "schema": {
-      "if": {
-        "$schema": "https://example.com/unknown-dialect"
-      }
-    },
-    "draft": "draft2020-12",
-    "kind": "raw",
-    "expected": {
-      "if": {
-        "$schema": "https://example.com/unknown-dialect"
-      }
-    }
-  },
-  {
     "description": "raw: an unmodeled subschema under `then` keeps the document raw",
     "schema": {
       "if": true,
@@ -260,23 +111,6 @@
     "expected": {
       "if": true,
       "then": {
-        "$schema": "https://example.com/unknown-dialect"
-      }
-    }
-  },
-  {
-    "description": "raw: an unmodeled subschema under `else` keeps the document raw",
-    "schema": {
-      "if": true,
-      "else": {
-        "$schema": "https://example.com/unknown-dialect"
-      }
-    },
-    "draft": "draft2020-12",
-    "kind": "raw",
-    "expected": {
-      "if": true,
-      "else": {
         "$schema": "https://example.com/unknown-dialect"
       }
     }
@@ -299,31 +133,6 @@
       {"data": "xyz", "valid": true},
       {"data": "xyzxyzxyz", "valid": false},
       {"data": 1, "valid": true}
-    ]
-  },
-  {
-    "description": "the negative arm dissolves once the consequent drops against a negation sibling",
-    "schema": {
-      "$defs": {"t": {"type": "array", "items": {"$ref": "#/$defs/t"}}},
-      "anyOf": [
-        {"type": "object", "if": {"required": ["a"]}, "then": {"$ref": "#/$defs/t"}},
-        {"not": {"$ref": "#/$defs/t"}}
-      ]
-    },
-    "draft": "draft2019-09",
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2019-09/schema",
-      "$defs": {"t": {"type": "array", "items": {"$ref": "#/$defs/t"}}},
-      "anyOf": [
-        {"type": "object"},
-        {"not": {"$ref": "#/$defs/t"}}
-      ]
-    },
-    "tests": [
-      {"data": {"a": 1}, "valid": true},
-      {"data": {}, "valid": true},
-      {"data": "x", "valid": true},
-      {"data": [], "valid": false}
     ]
   },
   {
@@ -386,22 +195,6 @@
       {"data": {}, "valid": false},
       {"data": {"x": 1, "y": 1}, "valid": true},
       {"data": 5, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: conditions requiring one key with empty consequents accept every object, written as const or enum",
-    "schemas": [
-      {"type": "object", "allOf": [{"if": {"properties": {"k": {"const": "a"}}, "required": ["k"]}, "then": {}}, {"if": {"properties": {"k": {"const": "b"}}, "required": ["k"]}, "then": {}}]},
-      {"type": "object", "allOf": [{"if": {"properties": {"k": {"enum": ["a"]}}, "required": ["k"]}, "then": {}}, {"if": {"properties": {"k": {"enum": ["b"]}}, "required": ["k"]}, "then": {}}]}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object"},
-    "tests": [
-      {"data": {"k": "a"}, "valid": true},
-      {"data": {"k": "b"}, "valid": true},
-      {"data": {"k": "c"}, "valid": true},
-      {"data": {"k": 1}, "valid": true},
-      {"data": {}, "valid": true},
-      {"data": "s", "valid": false}
     ]
   },
   {

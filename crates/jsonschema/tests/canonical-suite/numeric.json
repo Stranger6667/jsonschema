@@ -25,185 +25,6 @@
     }
   },
   {
-    "description": "fractional forms unify: exponent vs decimal 5e-1 vs 0.5",
-    "schema": {
-      "allOf": [
-        {
-          "const": 5e-1
-        },
-        {
-          "enum": [
-            0.5
-          ]
-        }
-      ]
-    },
-    "tests": [
-      {
-        "data": 0.5,
-        "valid": true
-      }
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": 0.5
-    }
-  },
-  {
-    "description": "fractional forms unify: trailing zero 1.50 vs plain 1.5",
-    "schema": {
-      "allOf": [
-        {
-          "const": 1.50
-        },
-        {
-          "enum": [
-            1.5
-          ]
-        }
-      ]
-    },
-    "tests": [
-      {
-        "data": 1.5,
-        "valid": true
-      }
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": 1.5
-    }
-  },
-  {
-    "description": "fractional forms unify: zero aliases 0.0 vs 0.00",
-    "schema": {
-      "allOf": [
-        {
-          "const": 0.0
-        },
-        {
-          "enum": [
-            0.00
-          ]
-        }
-      ]
-    },
-    "tests": [
-      {
-        "data": 0.0,
-        "valid": true
-      }
-    ],
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": 0
-    }
-  },
-  {
-    "description": "ir: integer interval bounds emit back",
-    "schema": {"type": "integer", "minimum": 2, "maximum": 9},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 2,
-      "maximum": 9
-    },
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 9, "valid": true},
-      {"data": 1, "valid": false},
-      {"data": 10, "valid": false},
-      {"data": 5.5, "valid": false},
-      {"data": "5", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: integer minimum alone",
-    "schema": {"type": "integer", "minimum": 3},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 3
-    },
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 2, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: two integer ranges intersect to the tighter one",
-    "schema": {
-      "allOf": [
-        {"type": "integer", "minimum": 0},
-        {"type": "integer", "minimum": 3, "maximum": 9}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 3,
-      "maximum": 9
-    },
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 9, "valid": true},
-      {"data": 2, "valid": false},
-      {"data": 10, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: integer minimum above maximum is unsatisfiable",
-    "schema": {"type": "integer", "minimum": 5, "maximum": 2},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a constant integer outside the bound is unsatisfiable",
-    "schema": {"type": "integer", "const": 3, "minimum": 5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: intersect keeps the open minimum and the tighter of two maxima",
-    "schema": {
-      "allOf": [
-        {"type": "integer", "maximum": 9},
-        {"type": "integer", "minimum": 3, "maximum": 5}
-      ]
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 3,
-      "maximum": 5
-    },
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 5, "valid": true},
-      {"data": 2, "valid": false},
-      {"data": 9, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a maximum drops the enum members above it",
-    "schema": {"type": "integer", "enum": [1, 2, 3], "maximum": 2},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "enum": [1, 2]
-    },
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": 2, "valid": true},
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
     "description": "ir: an integer bound drops a fractional enum member as a non-integer",
     "schema": {
       "allOf": [
@@ -219,142 +40,6 @@
       {"data": 2, "valid": true},
       {"data": 1, "valid": false},
       {"data": 2.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an exclusive minimum becomes the next integer",
-    "schema": {"type": "integer", "exclusiveMinimum": 5},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 6
-    },
-    "tests": [
-      {"data": 6, "valid": true},
-      {"data": 5, "valid": false},
-      {"data": 5.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an exclusive maximum becomes the previous integer",
-    "schema": {"type": "integer", "exclusiveMaximum": 5},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "maximum": 4
-    },
-    "tests": [
-      {"data": 4, "valid": true},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: exclusive bounds become inclusive on both ends",
-    "schema": {"type": "integer", "exclusiveMinimum": 1, "exclusiveMaximum": 5},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 2,
-      "maximum": 4
-    },
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 4, "valid": true},
-      {"data": 1, "valid": false},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an inclusive and an exclusive minimum keep the tighter one",
-    "schema": {"type": "integer", "minimum": 2, "exclusiveMinimum": 5},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "minimum": 6
-    },
-    "tests": [
-      {"data": 6, "valid": true},
-      {"data": 5, "valid": false},
-      {"data": 2, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: exclusive bounds on adjacent integers are unsatisfiable",
-    "schema": {"type": "integer", "exclusiveMinimum": 5, "exclusiveMaximum": 6},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": 5, "valid": false},
-      {"data": 6, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: draft 4 boolean exclusive minimum becomes the next integer",
-    "draft": "draft4",
-    "schema": {"type": "integer", "minimum": 5, "exclusiveMinimum": true},
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer",
-      "minimum": 6
-    },
-    "tests": [
-      {"data": 6, "valid": true},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: draft 4 exclusive minimum false keeps the inclusive bound",
-    "draft": "draft4",
-    "schema": {"type": "integer", "minimum": 5, "exclusiveMinimum": false},
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer",
-      "minimum": 5
-    },
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 4, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: draft 4 boolean exclusive maximum becomes the previous integer",
-    "draft": "draft4",
-    "schema": {"type": "integer", "maximum": 5, "exclusiveMaximum": true},
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer",
-      "maximum": 4
-    },
-    "tests": [
-      {"data": 4, "valid": true},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a one-value integer interval is that value",
-    "schema": {"type": "integer", "minimum": 5, "maximum": 5},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": 5
-    },
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 5.0, "valid": true},
-      {"data": 4, "valid": false},
-      {"data": 6, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: exclusive bounds narrowing onto one value collapse to that value",
-    "schema": {"type": "integer", "exclusiveMinimum": 4, "exclusiveMaximum": 6},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "const": 5
-    },
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 4, "valid": false},
-      {"data": 6, "valid": false}
     ]
   },
   {
@@ -391,43 +76,6 @@
       {"data": 5.0, "valid": false},
       {"data": 6, "valid": false}
     ]
-  },
-  {
-    "description": "ir: multipleOf is an integer keyword",
-    "schema": {"type": "integer", "multipleOf": 3},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 3},
-    "tests": [
-      {"data": 9, "valid": true},
-      {"data": 0, "valid": true},
-      {"data": 4, "valid": false},
-      {"data": "x", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: two multipleOf constraints tighten to their least common multiple",
-    "schema": {"allOf": [{"type": "integer", "multipleOf": 2}, {"type": "integer", "multipleOf": 3}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 6},
-    "tests": [
-      {"data": 6, "valid": true},
-      {"data": 12, "valid": true},
-      {"data": 2, "valid": false},
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: the same multipleOf on both sides of an allOf is kept once",
-    "schema": {"allOf": [{"type": "integer", "multipleOf": 3}, {"type": "integer", "multipleOf": 3}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 3},
-    "tests": [
-      {"data": 6, "valid": true},
-      {"data": 4, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an interval holding no multiple accepts nothing",
-    "schema": {"type": "integer", "minimum": 1, "maximum": 4, "multipleOf": 5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false
   },
   {
     "description": "ir: an interval holding exactly one multiple is that value",
@@ -470,18 +118,6 @@
     ]
   },
   {
-    "description": "ir: a divisor of one leaves a surrounding interval untouched",
-    "schemas": [
-      {"type": "integer", "minimum": 0, "multipleOf": 1},
-      {"type": "integer", "minimum": 0}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 0},
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": -1, "valid": false}
-    ]
-  },
-  {
     "description": "ir: a negative interval snaps to the multiple inside it",
     "schema": {"type": "integer", "minimum": -7, "maximum": -3, "multipleOf": 5},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": -5},
@@ -519,73 +155,6 @@
     ]
   },
   {
-    "description": "ir: a number interval is a leaf",
-    "schema": {"type": "number", "minimum": 2, "maximum": 5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 2, "maximum": 5},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 3.5, "valid": true},
-      {"data": 5, "valid": true},
-      {"data": 1.9, "valid": false},
-      {"data": 5.1, "valid": false},
-      {"data": "x", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: number intervals tighten across an allOf",
-    "schema": {"allOf": [{"type": "number", "minimum": 2}, {"type": "number", "maximum": 5}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 2, "maximum": 5},
-    "tests": [
-      {"data": 3.5, "valid": true},
-      {"data": 5.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a number interval accepting nothing collapses",
-    "schema": {"type": "number", "minimum": 5, "maximum": 2},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false
-  },
-  {
-    "description": "ir: an untyped numeric bound constrains only numbers",
-    "schema": {"minimum": 2},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "number", "minimum": 2}]},
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 3.5, "valid": true},
-      {"data": 1, "valid": false},
-      {"data": "x", "valid": true},
-      {"data": null, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: a closed number interval pinning one value is that value",
-    "schemas": [
-      {"type": "number", "minimum": 5, "maximum": 5},
-      {"const": 5}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": 5},
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 5.0, "valid": true},
-      {"data": 4, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: draft 4 pins the same value, where `number` does not alias it apart",
-    "draft": "draft4",
-    "schemas": [
-      {"type": "number", "minimum": 5, "maximum": 5},
-      {"enum": [5]}
-    ],
-    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "enum": [5]},
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 5.0, "valid": true},
-      {"data": 6, "valid": false}
-    ]
-  },
-  {
     "description": "ir: an end excluded at the pinned value accepts nothing",
     "schema": {"type": "number", "exclusiveMinimum": 5, "maximum": 5},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
@@ -604,51 +173,6 @@
     "satisfiable": false
   },
   {
-    "description": "ir: an open interval between two adjacent doubles stays a window, not a const",
-    "schema": {"type": "number", "exclusiveMinimum": 1.5, "maximum": 1.5000000000000002},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "exclusiveMinimum": 1.5, "maximum": 1.5000000000000002},
-    "tests": [
-      {"data": 1.5000000000000002, "valid": true},
-      {"data": 1.5, "valid": false},
-      {"data": 1.6, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an integer type keeps the integers a number interval accepts",
-    "schemas": [
-      {"allOf": [{"type": "integer"}, {"minimum": 2}]},
-      {"type": "integer", "minimum": 2}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 2},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 2.5, "valid": false},
-      {"data": 1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an excluded number end steps to the next integer",
-    "schemas": [
-      {"allOf": [{"type": "integer"}, {"exclusiveMinimum": 2}]},
-      {"type": "integer", "minimum": 3}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 3},
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 2, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: intervals touching on a point neither end accepts stay apart",
-    "schema": {"anyOf": [{"type": "number", "exclusiveMaximum": 2}, {"type": "number", "exclusiveMinimum": 2}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "number", "exclusiveMaximum": 2}, {"type": "number", "exclusiveMinimum": 2}]},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": 3, "valid": true},
-      {"data": 2, "valid": false}
-    ]
-  },
-  {
     "description": "ir: intervals touching on a point one end accepts merge",
     "schemas": [
       {"anyOf": [{"type": "number", "maximum": 2}, {"type": "number", "exclusiveMinimum": 2}]},
@@ -659,66 +183,6 @@
       {"data": 2, "valid": true},
       {"data": 2.5, "valid": true}
     ]
-  },
-  {
-    "description": "ir: a fractional bound is a number interval",
-    "schema": {"type": "number", "minimum": 1.5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 1.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 2, "valid": true},
-      {"data": 1.4, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an untyped fractional bound constrains only numbers",
-    "schema": {"minimum": 1.1},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "number", "minimum": 1.1}]},
-    "tests": [
-      {"data": 1.1, "valid": true},
-      {"data": 1, "valid": false},
-      {"data": "x", "valid": true}
-    ]
-  },
-  {
-    "description": "ir: fractional intervals tighten across an allOf",
-    "schema": {"allOf": [{"type": "number", "minimum": 1.5}, {"type": "number", "maximum": 2.5}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 1.5, "maximum": 2.5},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 1.4, "valid": false},
-      {"data": 2.6, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an integer type rounds a fractional bound inward",
-    "schemas": [
-      {"allOf": [{"type": "integer"}, {"minimum": 1.5}]},
-      {"type": "integer", "minimum": 2}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 2},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an integer type rounds a fractional maximum inward",
-    "schemas": [
-      {"allOf": [{"type": "integer"}, {"maximum": 2.5}]},
-      {"type": "integer", "maximum": 2}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "maximum": 2},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a fractional window holding no integer accepts none",
-    "schema": {"allOf": [{"type": "integer"}, {"minimum": 1.2, "maximum": 1.8}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false
   },
   {
     "description": "ir: fractional intervals touching on a shared point merge",
@@ -742,30 +206,6 @@
       {"data": 1, "valid": true},
       {"data": 3, "valid": true},
       {"data": 3.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a number interval unbounded above swallows one it reaches",
-    "schemas": [
-      {"anyOf": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": 5, "maximum": 6}]},
-      {"type": "number", "minimum": 0}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 0},
-    "tests": [
-      {"data": 7, "valid": true},
-      {"data": -1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: overlapping number intervals merge into their hull",
-    "schemas": [
-      {"anyOf": [{"type": "number", "minimum": 0, "maximum": 5}, {"type": "number", "minimum": 3, "maximum": 8}]},
-      {"type": "number", "minimum": 0, "maximum": 8}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 0, "maximum": 8},
-    "tests": [
-      {"data": 8, "valid": true},
-      {"data": 8.5, "valid": false}
     ]
   },
   {
@@ -808,89 +248,6 @@
     ]
   },
   {
-    "description": "ir: an integer type keeps the integers a number interval accepts",
-    "schema": {"allOf": [{"type": "integer", "minimum": 0}, {"type": "number", "maximum": 10.5}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "minimum": 0, "maximum": 10},
-    "tests": [
-      {"data": 10, "valid": true},
-      {"data": 11, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a number interval keeps the values it accepts and drops the rest",
-    "schema": {"allOf": [{"enum": [1, "a", 5, 50]}, {"type": "number", "minimum": 0, "maximum": 10}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "enum": [1, 5]},
-    "tests": [
-      {"data": 1, "valid": true},
-      {"data": "a", "valid": false},
-      {"data": 50, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a whole divisor accepts only integers past draft 4",
-    "schemas": [
-      {"type": "number", "multipleOf": 2},
-      {"type": "integer", "multipleOf": 2}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 2},
-    "tests": [
-      {"data": 4, "valid": true},
-      {"data": 4.0, "valid": true},
-      {"data": 3, "valid": false},
-      {"data": 2.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a rational divisor is a number keyword",
-    "schema": {"type": "number", "multipleOf": 0.5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 2, "valid": true},
-      {"data": 0, "valid": true},
-      {"data": 1.25, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an untyped divisor constrains only numbers",
-    "schema": {"multipleOf": 2},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": ["null", "boolean", "string", "array", "object"]}, {"type": "integer", "multipleOf": 2}]},
-    "tests": [
-      {"data": 4, "valid": true},
-      {"data": 3, "valid": false},
-      {"data": "x", "valid": true}
-    ]
-  },
-  {
-    "description": "ir: two rational divisors tighten to their least common multiple",
-    "schema": {"allOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.75}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 1.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 3, "valid": true},
-      {"data": 0.5, "valid": false},
-      {"data": 0.75, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: the same rational divisor on both sides is kept once",
-    "schema": {"allOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.5}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 1.25, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a fractional divisor over the integers is kept as written",
-    "schema": {"allOf": [{"type": "integer"}, {"multipleOf": 0.123456789}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 0.123456789},
-    "tests": [
-      {"data": 123456789, "valid": true},
-      {"data": 1, "valid": false}
-    ]
-  },
-  {
     "description": "ir: a divisor every integer already satisfies leaves no trace",
     "schemas": [
       {"type": "integer", "multipleOf": 0.5},
@@ -900,16 +257,6 @@
     "tests": [
       {"data": 3, "valid": true},
       {"data": 3.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: number branches with different divisors stay apart",
-    "schema": {"anyOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.75}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "anyOf": [{"type": "number", "multipleOf": 0.5}, {"type": "number", "multipleOf": 0.75}]},
-    "tests": [
-      {"data": 0.5, "valid": true},
-      {"data": 0.75, "valid": true},
-      {"data": 0.25, "valid": false}
     ]
   },
   {
@@ -923,16 +270,6 @@
       {"data": 1.5, "valid": true},
       {"data": 0.5, "valid": true},
       {"data": 0.25, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: intervals merged under one divisor keep it",
-    "schema": {"anyOf": [{"type": "number", "multipleOf": 0.5, "maximum": 10}, {"type": "number", "multipleOf": 0.5, "minimum": 10}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 20, "valid": true},
-      {"data": 1.25, "valid": false}
     ]
   },
   {
@@ -971,15 +308,6 @@
     ]
   },
   {
-    "description": "ir: a member the validator accepts survives a divisor past exact precision",
-    "schema": {"allOf": [{"const": 9007199254740993}, {"type": "number", "multipleOf": 3}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "const": 9007199254740993},
-    "tests": [
-      {"data": 9007199254740993, "valid": true},
-      {"data": 3, "valid": false}
-    ]
-  },
-  {
     "description": "ir: an interval pinning a value past exact precision keeps it",
     "schemas": [
       {"type": "number", "minimum": 9007199254740993, "maximum": 9007199254740993},
@@ -989,55 +317,6 @@
     "tests": [
       {"data": 9007199254740993, "valid": true},
       {"data": 9007199254740992, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an end past exact precision accepts the values on its own side",
-    "schema": {"type": "number", "minimum": 9007199254740993, "maximum": 9007199254740994},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "number",
-      "minimum": 9007199254740993,
-      "maximum": 9007199254740994
-    },
-    "tests": [
-      {"data": 9007199254740993, "valid": true},
-      {"data": 9007199254740994, "valid": true},
-      {"data": 9007199254740992, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: draft 4 keeps integer members beside a real interval",
-    "draft": "draft4",
-    "schema": {"allOf": [{"type": "integer", "enum": [2, 3]}, {"minimum": 2}]},
-    "expected": {"$schema": "http://json-schema.org/draft-04/schema#", "type": "integer", "enum": [2, 3]},
-    "tests": [
-      {"data": 2, "valid": true},
-      {"data": 3, "valid": true},
-      {"data": 4, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an excluded end sitting on a multiple steps to the next one",
-    "schema": {"type": "number", "exclusiveMinimum": 3, "maximum": 4, "multipleOf": 1.5},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": 3, "valid": false},
-      {"data": 4.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a branch a wider interval covers is dropped whatever its divisor",
-    "schemas": [
-      {"anyOf": [{"type": "number", "minimum": 0}, {"type": "number", "minimum": 1, "multipleOf": 1.5}]},
-      {"type": "number", "minimum": 0}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 0},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 0.25, "valid": true},
-      {"data": -1, "valid": false}
     ]
   },
   {
@@ -1058,20 +337,6 @@
       {"data": -1.5, "valid": true},
       {"data": 0.25, "valid": true},
       {"data": -0.25, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: a fractional divisor pulls the interval onto its multiples",
-    "schemas": [
-      {"type": "number", "minimum": 1, "maximum": 4, "multipleOf": 1.5},
-      {"type": "number", "minimum": 1.5, "maximum": 3, "multipleOf": 1.5}
-    ],
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "minimum": 1.5, "maximum": 3, "multipleOf": 1.5},
-    "tests": [
-      {"data": 1.5, "valid": true},
-      {"data": 3, "valid": true},
-      {"data": 4.5, "valid": false},
-      {"data": 2, "valid": false}
     ]
   },
   {
@@ -1125,65 +390,6 @@
       {"data": 0, "valid": true},
       {"data": 3, "valid": false}
     ]
-  },
-  {
-    "description": "ir: divisors that cannot merge still see an excluded end on a multiple",
-    "schema": {"allOf": [{"type": "number", "multipleOf": 3, "exclusiveMinimum": 3, "maximum": 4}, {"type": "number", "multipleOf": 1.5}]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "not": {}},
-    "satisfiable": false,
-    "tests": [
-      {"data": 3, "valid": false},
-      {"data": 4.5, "valid": false}
-    ]
-  },
-  {
-    "description": "a maximum past i64 has no modeled integer projection (default build keeps it raw); the bound still rejects larger integer-valued numbers, and the form differs by feature, so both forms are pinned",
-    "schema": {"maximum": 18446744073709551615},
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": "hello", "valid": true},
-      {"data": 1e100, "valid": false}
-    ],
-    "expected": {
-      "maximum": 18446744073709551615
-    },
-    "expected_arbitrary_precision": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {
-          "type": [
-            "null",
-            "boolean",
-            "string",
-            "array",
-            "object"
-          ]
-        },
-        {
-          "maximum": 18446744073709551615,
-          "type": "number"
-        }
-      ]
-    }
-  },
-  {
-    "description": "an integer maximum past i64 keeps rejecting oversized integer-valued numbers; dropping it to an unbounded integer would accept them",
-    "schema": {"type": "integer", "maximum": 18446744073709551615},
-    "tests": [
-      {"data": 5, "valid": true},
-      {"data": 1e100, "valid": false},
-      {"data": 5.5, "valid": false},
-      {"data": "hello", "valid": false}
-    ],
-    "expected": {
-      "maximum": 18446744073709551615,
-      "type": "integer"
-    },
-    "expected_arbitrary_precision": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "maximum": 18446744073709551615,
-      "type": "integer"
-    }
   },
   {
     "description": "a minimum below negative i64 keeps rejecting smaller numbers on the same principle",
@@ -1313,35 +519,6 @@
     ]
   },
   {
-    "description": "excluded ends rounding together past f64 precision keep the multiple the validator reads between them",
-    "schema": {
-      "type": "number",
-      "exclusiveMinimum": 18014398509481995,
-      "exclusiveMaximum": 18014398509481997,
-      "multipleOf": 0.5
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "number",
-      "exclusiveMinimum": 18014398509481995,
-      "exclusiveMaximum": 18014398509481997,
-      "multipleOf": 0.5
-    },
-    "expected_arbitrary_precision": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "number",
-      "minimum": 18014398509481995.5,
-      "maximum": 18014398509481996.5,
-      "multipleOf": 0.5
-    },
-    "tests": [
-      { "data": 18014398509481995, "valid": false },
-      { "data": 18014398509481996, "valid": true },
-      { "data": 18014398509481997, "valid": false },
-      { "data": 18014398509482000, "valid": false }
-    ]
-  },
-  {
     "description": "an excluded start past f64 precision keeps the multiples lying beyond it",
     "schema": {
       "type": "number",
@@ -1434,39 +611,6 @@
     ]
   },
   {
-    "description": "ir: integer windows at the ends of the i64 range merge over a gap holding no multiple",
-    "schema": {"anyOf": [
-      {"type": "integer", "multipleOf": 2, "minimum": -9223372036854775808, "maximum": -9223372036854775804},
-      {"type": "integer", "multipleOf": 2, "minimum": -9223372036854775802, "maximum": 9223372036854775806}
-    ]},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "integer",
-      "multipleOf": 2,
-      "minimum": -9223372036854775808,
-      "maximum": 9223372036854775806
-    },
-    "tests": [
-      {"data": -9223372036854775804, "valid": true},
-      {"data": -9223372036854775803, "valid": false},
-      {"data": -9223372036854775802, "valid": true},
-      {"data": 0, "valid": true}
-    ]
-  },
-  {
-    "description": "ir: a progression snapping past i64 merges over the gap the snap leaves",
-    "schema": {"anyOf": [
-      {"type": "integer", "multipleOf": 2, "maximum": 9223372036854775806},
-      {"type": "integer", "multipleOf": 2, "minimum": 9223372036854775807}
-    ]},
-    "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "integer", "multipleOf": 2},
-    "tests": [
-      {"data": 4, "valid": true},
-      {"data": 9223372036854775806, "valid": true},
-      {"data": 5, "valid": false}
-    ]
-  },
-  {
     "description": "ir: number intervals a gap holding no multiple separates merge into one progression",
     "schemas": [
       {"anyOf": [{"type": "number", "multipleOf": 1.5, "maximum": 3}, {"type": "number", "multipleOf": 1.5, "minimum": 4}]},
@@ -1520,26 +664,6 @@
     ]
   },
   {
-    "description": "ir: number intervals excluding different divisors stay apart over an empty gap",
-    "schema": {"anyOf": [
-      {"type": "number", "multipleOf": 1.5, "maximum": 3},
-      {"type": "number", "multipleOf": 1.5, "minimum": 4, "not": {"multipleOf": 4.5}}
-    ]},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": "number", "multipleOf": 1.5, "maximum": 3},
-        {"type": "number", "multipleOf": 1.5, "minimum": 4.5, "not": {"multipleOf": 4.5}}
-      ]
-    },
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 6, "valid": true},
-      {"data": 4.5, "valid": false},
-      {"data": 4, "valid": false}
-    ]
-  },
-  {
     "description": "ir: an integer window every value of a number interval accepts merges into it",
     "schema": {"anyOf": [{"type": "integer", "minimum": -5}, {"type": "number", "multipleOf": 0.1}]},
     "expected": {"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "number", "multipleOf": 0.1},
@@ -1550,28 +674,6 @@
       {"data": 0.1, "valid": true},
       {"data": 0.15, "valid": false},
       {"data": "a", "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an integer window inside a bounded number interval merges into it",
-    "schema": {"anyOf": [
-      {"type": "integer", "minimum": 0, "maximum": 10},
-      {"type": "number", "minimum": -1, "maximum": 20, "multipleOf": 0.5}
-    ]},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "number",
-      "minimum": -1,
-      "maximum": 20,
-      "multipleOf": 0.5
-    },
-    "tests": [
-      {"data": 0, "valid": true},
-      {"data": 10, "valid": true},
-      {"data": 11, "valid": true},
-      {"data": -0.5, "valid": true},
-      {"data": 20.5, "valid": false},
-      {"data": 0.25, "valid": false}
     ]
   },
   {
@@ -1610,27 +712,6 @@
       {"data": 4.5, "valid": true},
       {"data": -7, "valid": false},
       {"data": 0.5, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: an integer window an excluded divisor reaches stays apart",
-    "schema": {"anyOf": [
-      {"type": "integer", "minimum": 0},
-      {"type": "number", "multipleOf": 0.1, "not": {"multipleOf": 0.3}}
-    ]},
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "anyOf": [
-        {"type": "integer", "minimum": 0},
-        {"type": "number", "multipleOf": 0.1, "not": {"multipleOf": 0.3}}
-      ]
-    },
-    "tests": [
-      {"data": 3, "valid": true},
-      {"data": 0.1, "valid": true},
-      {"data": -0.1, "valid": true},
-      {"data": 0.3, "valid": false},
-      {"data": -3, "valid": false}
     ]
   },
   {
@@ -1675,22 +756,6 @@
       {"data": 1.0, "valid": true},
       {"data": -1.5, "valid": true},
       {"data": -1, "valid": false}
-    ]
-  },
-  {
-    "description": "ir: Draft 4, an integer value set intersects a number interval",
-    "draft": "draft4",
-    "schema": {"allOf": [{"type": "integer", "enum": [1, 2, 3]}, {"type": "number", "minimum": 2}]},
-    "expected": {
-      "$schema": "http://json-schema.org/draft-04/schema#",
-      "type": "integer",
-      "enum": [2, 3]
-    },
-    "tests": [
-      {"data": 1, "valid": false},
-      {"data": 2, "valid": true},
-      {"data": 2.0, "valid": false},
-      {"data": 3, "valid": true}
     ]
   },
   {

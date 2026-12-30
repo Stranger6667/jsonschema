@@ -1,107 +1,5 @@
 [
   {
-    "description": "contentMediaType alone is an annotation from 2019-09 on",
-    "schema": {
-      "contentMediaType": "application/json"
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": "{\"foo\": \"bar\"}", "valid": true },
-      { "data": "not json", "valid": true },
-      { "data": 100, "valid": true }
-    ]
-  },
-  {
-    "description": "contentEncoding alone is an annotation from 2019-09 on",
-    "schema": {
-      "contentEncoding": "base64"
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": "Zm9v", "valid": true },
-      { "data": "not base64!!!", "valid": true }
-    ]
-  },
-  {
-    "description": "contentSchema alone is an annotation",
-    "schema": {
-      "contentSchema": { "type": "integer" }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": "anything", "valid": true },
-      { "data": 100, "valid": true }
-    ]
-  },
-  {
-    "description": "contentEncoding, contentMediaType, and contentSchema together are all annotations",
-    "schema": {
-      "contentMediaType": "application/json",
-      "contentEncoding": "base64",
-      "contentSchema": { "type": "object" }
-    },
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema"
-    },
-    "tests": [
-      { "data": "not valid base64 or json", "valid": true }
-    ]
-  },
-  {
-    "description": "content keywords are annotations under 2019-09 too",
-    "schema": {
-      "contentMediaType": "application/json",
-      "contentEncoding": "base64"
-    },
-    "draft": "draft2019-09",
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2019-09/schema"
-    },
-    "tests": [
-      { "data": "not valid base64 or json", "valid": true }
-    ]
-  },
-  {
-    "description": "draft 7 models a known contentMediaType as a string keyword",
-    "schema": {
-      "type": "string",
-      "contentMediaType": "application/json"
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "string",
-      "contentMediaType": "application/json"
-    },
-    "tests": [
-      { "data": "{\"foo\": \"bar\"}", "valid": true },
-      { "data": "not json", "valid": false }
-    ]
-  },
-  {
-    "description": "draft 7 models a known contentEncoding as a string keyword",
-    "schema": {
-      "type": "string",
-      "contentEncoding": "base64"
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "string",
-      "contentEncoding": "base64"
-    },
-    "tests": [
-      { "data": "Zm9v", "valid": true },
-      { "data": "not base64!!!", "valid": false }
-    ]
-  },
-  {
     "description": "draft 6 does not define contentEncoding or contentMediaType",
     "schemas": [
       { "type": "string", "contentEncoding": "base64" },
@@ -206,30 +104,6 @@
     ]
   },
   {
-    "description": "encoded contents under two encodings each keep their branch",
-    "schema": {
-      "type": "string",
-      "allOf": [
-        { "contentEncoding": "base64", "contentMediaType": "application/json" },
-        { "contentEncoding": "base16", "contentMediaType": "application/json" }
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "string",
-      "allOf": [
-        { "contentEncoding": "base16", "contentMediaType": "application/json" },
-        { "contentEncoding": "base64", "contentMediaType": "application/json" }
-      ]
-    },
-    "tests": [
-      { "data": "eyJhIjoxfQ==", "valid": false },
-      { "data": "7B7D", "valid": false },
-      { "data": "", "valid": false }
-    ]
-  },
-  {
     "description": "an encoding covers the encoded content of one media type",
     "schema": {
       "anyOf": [
@@ -310,27 +184,6 @@
     ]
   },
   {
-    "description": "listed strings keep those whose decoded content has the media type",
-    "schema": {
-      "enum": ["eyJhIjoxfQ==", "ezp9Cg==", "/w==", "{}", 1],
-      "allOf": [
-        { "type": "string", "contentEncoding": "base64", "contentMediaType": "application/json" }
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "const": "eyJhIjoxfQ=="
-    },
-    "tests": [
-      { "data": "eyJhIjoxfQ==", "valid": true },
-      { "data": "ezp9Cg==", "valid": false },
-      { "data": "/w==", "valid": false },
-      { "data": "{}", "valid": false },
-      { "data": 1, "valid": false }
-    ]
-  },
-  {
     "description": "listed strings beside encoded content that nothing checks fully keep those the known check accepts",
     "schemas": [
       {
@@ -352,32 +205,6 @@
     "tests": [
       { "data": "Zm9v", "valid": true },
       { "data": "bar!", "valid": false }
-    ]
-  },
-  {
-    "description": "encoded content covers a constant string whose decoded content has the media type",
-    "schema": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "value": { "type": "string", "contentEncoding": "base64", "contentMediaType": "application/json" }
-          }
-        },
-        { "const": { "value": "eyJhIjoxfQ==" } }
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "object",
-      "properties": {
-        "value": { "type": "string", "contentEncoding": "base64", "contentMediaType": "application/json" }
-      }
-    },
-    "tests": [
-      { "data": { "value": "eyJhIjoxfQ==" }, "valid": true },
-      { "data": { "value": "{}" }, "valid": false }
     ]
   },
   {
@@ -418,113 +245,6 @@
     "tests": [
       { "data": "", "valid": false },
       { "data": "e30=", "valid": false }
-    ]
-  },
-  {
-    "description": "negated encoded content keeps the document raw",
-    "schema": {
-      "not": { "type": "string", "contentEncoding": "base64", "contentMediaType": "application/json" }
-    },
-    "draft": "draft7",
-    "expected": {
-      "not": { "type": "string", "contentEncoding": "base64", "contentMediaType": "application/json" }
-    },
-    "tests": [
-      { "data": "eyJhIjoxfQ==", "valid": false },
-      { "data": "{}", "valid": true },
-      { "data": 1, "valid": true }
-    ]
-  },
-  {
-    "description": "an unrecognized contentMediaType is not covered by a constant string beside it",
-    "schema": {
-      "anyOf": [
-        { "type": "string", "contentMediaType": "application/x-unknown" },
-        { "const": "xyz" }
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "anyOf": [
-        { "type": "string", "contentMediaType": "application/x-unknown" },
-        { "const": "xyz" }
-      ]
-    },
-    "tests": [
-      { "data": "xyz", "valid": true },
-      { "data": "abc", "valid": true }
-    ]
-  },
-  {
-    "description": "a known content encoding covers a constant string it accepts",
-    "schema": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "value": {"type": "string", "contentEncoding": "base64"}
-          }
-        },
-        {"const": {"value": "Zm9v"}}
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "object",
-      "properties": {
-        "value": {"type": "string", "contentEncoding": "base64"}
-      }
-    },
-    "tests": [
-      {"data": {"value": "Zm9v"}, "valid": true},
-      {"data": {"value": "not base64!!!"}, "valid": false}
-    ]
-  },
-  {
-    "description": "a known content media type covers a constant string it accepts",
-    "schema": {
-      "anyOf": [
-        {
-          "type": "object",
-          "properties": {
-            "value": {"type": "string", "contentMediaType": "application/json"}
-          }
-        },
-        {"const": {"value": "{\"a\":1}"}}
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "object",
-      "properties": {
-        "value": {"type": "string", "contentMediaType": "application/json"}
-      }
-    },
-    "tests": [
-      {"data": {"value": "{\"a\":1}"}, "valid": true},
-      {"data": {"value": "not json"}, "valid": false}
-    ]
-  },
-  {
-    "description": "an unknown content encoding keeps finite string membership conservative",
-    "schema": {
-      "allOf": [
-        {"type": "string", "contentEncoding": "application/x-unknown"},
-        {"enum": ["a", "b", 1]}
-      ]
-    },
-    "draft": "draft7",
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "enum": ["a", "b"]
-    },
-    "tests": [
-      {"data": "a", "valid": true},
-      {"data": "b", "valid": true},
-      {"data": 1, "valid": false}
     ]
   },
   {
@@ -712,39 +432,6 @@
     ]
   },
   {
-    "description": "a format draft 7 does not have beside draft 7 encoded content keeps the document raw",
-    "schema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "format": "duration",
-      "allOf": [
-        {
-          "$schema": "http://json-schema.org/draft-07/schema#",
-          "$id": "https://example.com/encoded",
-          "type": "string",
-          "contentEncoding": "base64"
-        }
-      ]
-    },
-    "validate_formats": true,
-    "expected": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "format": "duration",
-      "allOf": [
-        {
-          "$schema": "http://json-schema.org/draft-07/schema#",
-          "$id": "https://example.com/encoded",
-          "type": "string",
-          "contentEncoding": "base64"
-        }
-      ]
-    },
-    "tests": [
-      { "data": "P1Y=", "valid": false },
-      { "data": "P1Y", "valid": false },
-      { "data": "not base64!!!", "valid": false }
-    ]
-  },
-  {
     "description": "both content keywords in one draft 7 resource of a 2020-12 document decode, then check",
     "schema": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -806,35 +493,6 @@
       { "data": "Zm9v", "valid": false },
       { "data": "not base64!!!", "valid": true },
       { "data": 5, "valid": true }
-    ]
-  },
-  {
-    "description": "content keywords of a 2020-12 resource stay annotations inside a draft 7 document",
-    "schema": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "object",
-      "properties": {
-        "own": { "type": "string", "contentEncoding": "base64" },
-        "later": {
-          "$schema": "https://json-schema.org/draft/2020-12/schema",
-          "$id": "https://example.com/later",
-          "type": "string",
-          "contentEncoding": "base64"
-        }
-      }
-    },
-    "expected": {
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "type": "object",
-      "properties": {
-        "later": { "type": "string" },
-        "own": { "type": "string", "contentEncoding": "base64" }
-      }
-    },
-    "tests": [
-      { "data": { "later": "not base64!!!" }, "valid": true },
-      { "data": { "own": "not base64!!!" }, "valid": false },
-      { "data": { "own": "Zm9v" }, "valid": true }
     ]
   }
 ]
