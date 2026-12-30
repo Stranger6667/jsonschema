@@ -280,18 +280,7 @@ impl Recording {
         }
         let unknown = self.classify(&nodes);
         let edges = MergedEdges::new(count, &self.edges, RepeatedEdges::Merged);
-        let mut graph = RecordedGraph {
-            nodes: &nodes,
-            edges: &edges,
-            unevaluated,
-        };
         let mut kept = vec![KeptResults::None; count];
-        for node in nodes_between(count, &self.edges, &self.unevaluated) {
-            kept[node.index()] = KeptResults::ForMarking;
-        }
-        for point in memo_points(&edges, &mut graph) {
-            kept[point.index()] = KeptResults::ForRun;
-        }
         // The cycle guard cuts short a walk that comes back to a node on its instance, so through a
         // cycle that stays on one instance, a walk's result depends on where it entered the cycle
         let cycles = edges.same_instance_cycles(&unknown);
@@ -299,6 +288,17 @@ impl Recording {
             // Collecting evaluated members follows the cycle too, from schemas that are not on it
             kept.fill(KeptResults::EvaluatingCycle);
         } else {
+            for node in nodes_between(count, &self.edges, &self.unevaluated) {
+                kept[node.index()] = KeptResults::ForMarking;
+            }
+            let mut graph = RecordedGraph {
+                nodes: &nodes,
+                edges: &edges,
+                unevaluated,
+            };
+            for point in memo_points(&edges, &mut graph) {
+                kept[point.index()] = KeptResults::ForRun;
+            }
             for (kept, cycle) in kept.iter_mut().zip(cycles) {
                 match cycle {
                     SameInstanceCycle::None | SameInstanceCycle::SingleTarget => {}
