@@ -285,11 +285,10 @@ fn replace_in_object(schema: &Schema, leaf: &ObjectLeaf, replacement: &dyn Repla
     replacement.object(replaced)
 }
 
-/// The node holding `leaf` as it stands.
+/// The node for an object leaf whose keywords were replaced: a replaced `propertyNames` may accept
+/// fewer keys than the leaf needs, which no object has.
 pub(crate) fn object_node(leaf: ObjectLeaf) -> Schema {
-    Schema::new(SchemaKind::Object(
-        NonEmpty::new(leaf).expect("replacing keeps the leaf's window"),
-    ))
+    NonEmpty::new(leaf).map_or_else(Schema::falsy, |leaf| Schema::new(SchemaKind::Object(leaf)))
 }
 
 /// The renames each side takes so one map can bind every key.

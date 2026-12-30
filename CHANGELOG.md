@@ -38,6 +38,7 @@
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Wrong results and exponential validation time in `Pyo3` and `Magnus` validators for recursive schemas on an instance that contains itself.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- Panic in `CanonicalSchema::covers` for some schemas with nested `not` and `$ref`s.
 - Exponential validation time for nested arrays and objects when the schema of each level has `unevaluatedProperties` or `unevaluatedItems`.
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - `canonicalize` and `CanonicalSchema::intersect` output changing when canonicalized again, for unions of objects whose properties are `$ref`s.

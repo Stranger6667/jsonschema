@@ -2,6 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{hash_map::DefaultHasher, BTreeMap, BTreeSet, HashSet},
     hash::{Hash, Hasher},
+    ops::Range,
     ptr, slice,
 };
 
@@ -10326,6 +10327,47 @@ fn any_of_objects_requiring_one_key_each(alternatives: usize, prefix: &str) -> V
     json!({"anyOf": alternatives})
 }
 
+fn nested_negations(third_names: &Value, fourth_names: &Value, last: &Value) -> Value {
+    let second = json!({"$ref": "#/$defs/Whole/not"});
+    let third = json!({"$ref": "#/$defs/Third"});
+    let fourth = json!({"$ref": "#/$defs/Fourth"});
+    let fifth = json!({"$ref": "#/$defs/Fifth"});
+    let sixth = json!({"$ref": "#/$defs/Sixth"});
+    json!({
+        "$ref": "#/$defs/First",
+        "$defs": {
+            "First": {"contains": second, "not": second},
+            "Whole": {"not": {"contains": third, "not": third}},
+            "Third": {"contains": fourth, "not": fourth, "propertyNames": third_names},
+            "Fourth": {"contains": fifth, "not": fifth, "propertyNames": fourth_names},
+            "Fifth": {"not": sixth, "propertyNames": sixth},
+            "Sixth": last
+        }
+    })
+}
+
+fn beside_nested_negations(schema: &Value, limited: &Value) -> Value {
+    json!({
+        "allOf": [{"$ref": "#/$defs/First"}, schema],
+        "$defs": {
+            "First": {"not": {"$ref": "#/$defs/Second"}, "properties": {"a": {"$ref": "#/$defs/Second"}}},
+            "Second": {"not": {"$ref": "#/$defs/Third"}, "properties": {"a": {"$ref": "#/$defs/Third"}}},
+            "Third": {"anyOf": [{"$ref": "#/$defs/Fourth"}], "properties": {"a": {"$ref": "#/$defs/Fourth"}}},
+            "Fourth": {"not": {"$ref": "#/$defs/Fifth"}, "propertyNames": {"$ref": "#/$defs/Fourth"}},
+            "Fifth": {"propertyNames": {"$ref": "#"}},
+            "Limited": limited,
+            "Any": {}
+        }
+    })
+}
+
+fn all_of_contains(constants: Range<usize>) -> Value {
+    let branches: Vec<Value> = constants
+        .map(|constant| json!({"contains": {"const": constant}}))
+        .collect();
+    json!({"allOf": branches})
+}
+
 fn expression_tree_of_many_kinds(kinds: usize, required: &[&str], span: &Value) -> Value {
     let alternatives: Vec<Value> = (0..kinds)
         .map(|kind| {
@@ -10462,6 +10504,48 @@ fn report_beside_a_wide_definition(message_properties: &Value) -> Value {
     &any_of_objects_requiring_one_key_each(1001, "second"),
     UnknownContainmentReason::TooManyCombinations;
     "two choices with more pairs of alternatives than a comparison may intersect"
+)]
+#[test_case(
+    &nested_negations(&json!({"$ref": "#/$defs/Whole"}), &json!({"$ref": "#/$defs/Fifth"}), &json!({"required": ["a"]})),
+    &nested_negations(&json!({"$ref": "#/$defs/Fourth"}), &json!({"$ref": "#/$defs/Whole"}), &json!({"maxProperties": 1})),
+    UnknownContainmentReason::TooManyCombinations;
+    "property names constrained by references to objects"
+)]
+#[test_case(
+    &json!({"not": {}}),
+    &json!({
+        "$ref": "#/$defs/First",
+        "$defs": {
+            "First": {"not": {"$ref": "#/$defs/Second"}, "properties": {"a": {"$ref": "#/$defs/Second"}}, "propertyNames": {"$ref": "#/$defs/Any"}},
+            "Second": {"not": {"$ref": "#/$defs/Third"}, "properties": {"a": {"$ref": "#/$defs/Third"}}},
+            "Third": {"anyOf": [{"$ref": "#/$defs/Fourth"}], "properties": {"a": {"$ref": "#/$defs/Fourth"}}},
+            "Fourth": {"not": {"$ref": "#/$defs/Fifth"}, "propertyNames": {"$ref": "#/$defs/Fourth"}},
+            "Fifth": {"propertyNames": {"$ref": "#"}},
+            "Any": {}
+        }
+    }),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "property names constrained by the document root under nested negations"
+)]
+#[test_case(
+    &json!({"not": {}}),
+    &beside_nested_negations(
+        &json!({"not": {"$ref": "#/$defs/Limited"}}),
+        &json!({
+            "additionalProperties": {"$ref": "#/$defs/Any"},
+            "anyOf": [{"$ref": "#/$defs/Limited/anyOf/0"}],
+            "patternProperties": {"^a": {}},
+            "required": ["a"]
+        })
+    ),
+    UnknownContainmentReason::CounterexampleNotFound;
+    "a negated reference to additional properties accepting every value"
+)]
+#[test_case(
+    &all_of_contains(0..28),
+    &all_of_contains(14..42),
+    UnknownContainmentReason::DifferenceTooLarge;
+    "more contains constants than a comparison may intersect"
 )]
 // The receiver accepts every value the argument accepts in each of these, so no restriction taken from
 // it may give `No`.
@@ -12890,6 +12974,33 @@ fn intersect_draft4_object_leaves_keeps_validation_parity(left: &Value, right: &
     &json!({"allOf": [{"$ref": "#/$defs/node"}, {"type": "object", "required": ["p"]}], "$defs": {"node": {"type": "object", "properties": {"next": {"$ref": "#/$defs/node"}, "leaf": {"type": "string", "pattern": "^(\\d+)(s|m)$"}}}}}),
     Containment::Yes;
     "a pattern inside a recursive reference"
+)]
+// Definitions merge in the order of their names, and only this order runs out of intersections before
+// the two `enum`s are compared.
+#[test_case(
+    &json!({
+        "$schema": "http://json-schema.org/draft-04/schema#",
+        "$ref": "#/definitions/G",
+        "definitions": {
+            "A": {"type": "string"},
+            "Any": {},
+            "B": {"properties": {"a": {"$ref": "#/definitions/A"}}},
+            "C": {"anyOf": [{"$ref": "#/definitions/F"}, {"maxProperties": 1}], "not": {"$ref": "#/definitions/F"}},
+            "D": {"anyOf": [{"$ref": "#/definitions/F"}, {"$ref": "#/definitions/E"}], "properties": {"b": {"$ref": "#/definitions/B"}}},
+            "E": {"allOf": [{"$ref": "#/definitions/B"}, {"required": ["a"]}], "not": {"$ref": "#/definitions/C"}},
+            "F": {"properties": {"a": {"maxProperties": 0}, "b": {"type": "integer", "enum": [1, 2, 4]}}, "additionalProperties": {"$ref": "#/definitions/Any"}, "not": {"$ref": "#/definitions/A"}},
+            "G": {"anyOf": [{"$ref": "#/definitions/D"}, {"$ref": "#/definitions/E"}], "not": {"$ref": "#/definitions/D"}}
+        }
+    }),
+    &json!({"$schema": "http://json-schema.org/draft-04/schema#", "maxProperties": 0}),
+    Containment::No;
+    "integer enums of draft 4 under nested negations"
+)]
+#[test_case(
+    &json!({"not": {}}),
+    &beside_nested_negations(&json!({"allOf": [{"$ref": "#/$defs/Limited"}, {"enum": [0]}]}), &json!({"const": ""})),
+    Containment::Yes;
+    "a reference to a constant beside another constant"
 )]
 fn covers_decides(outer: &Value, inner: &Value, expected: Containment) {
     let outer = canonicalize(outer).expect("canonicalizes");

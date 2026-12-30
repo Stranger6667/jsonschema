@@ -325,7 +325,13 @@ fn intersect_pair(left: &Schema, right: &Schema, ctx: &CanonicalizationContext) 
             },
         ) => {
             if first == second {
-                typed_group(*first, intersect(body.clone(), other.clone(), ctx))
+                typed_group(
+                    *first,
+                    canonicalize_value_set(shared_members(
+                        listed_members(body.kind()),
+                        listed_members(other.kind()),
+                    )),
+                )
             } else {
                 Schema::falsy()
             }
@@ -722,28 +728,19 @@ fn choice_conflicts(schema: &Schema, other: &Schema, ctx: &CanonicalizationConte
     })
 }
 
-fn opaque_all_of(branches: Vec<Schema>) -> Schema {
+/// The `allOf` of branches without a merged form. A branch accepting every value says nothing, and
+/// one accepting none decides the whole.
+pub(crate) fn opaque_all_of(mut branches: Vec<Schema>) -> Schema {
+    branches.retain(|branch| !matches!(branch.kind(), SchemaKind::True));
     for branch in &branches {
-        if let SchemaKind::Not(inner) = branch.kind() {
-            if branches.iter().any(|candidate| candidate == inner) {
-                return Schema::falsy();
-            }
+        let rejects_every_value = matches!(branch.kind(), SchemaKind::False)
+            || matches!(branch.kind(), SchemaKind::Not(inner) if branches.contains(inner));
+        if rejects_every_value {
+            return Schema::falsy();
         }
     }
     match AtLeastTwo::new(branches) {
-        Ok(branches) => {
-            debug_assert!(
-                branches.as_slice().iter().all(|branch| !matches!(
-                    branch.kind(),
-                    SchemaKind::True
-                        | SchemaKind::False
-                        | SchemaKind::AllOf(_)
-                        | SchemaKind::AnyOf(_)
-                )),
-                "opaque `allOf` branches are flattened, non-trivial, and distributable unions are eliminated"
-            );
-            Schema::new(SchemaKind::AllOf(branches))
-        }
+        Ok(branches) => Schema::new(SchemaKind::AllOf(branches)),
         Err(mut lone) => lone.pop().unwrap_or_else(Schema::truthy),
     }
 }
@@ -4782,11 +4779,12 @@ fn restrict_array_member(
         contains.is_empty()
             || !ctx.integer_valued_numbers_are_integers()
             || ctx.has_custom_formats()
+            || ctx.saw_inexact_intersection()
             || leaf
                 .contains
                 .iter()
                 .any(|requirement| contains_reference(&requirement.schema)),
-        "outside Draft 4 only `contains` holding a reference or a custom format remain on an undecidable finite member"
+        "outside Draft 4 only `contains` holding a reference or a custom format remain on a finite member checked exactly"
     );
     let mut restricted = Vec::with_capacity(elements.len());
     for (index, element) in elements.iter().enumerate() {
@@ -4853,12 +4851,12 @@ pub(crate) fn no_key_breaks(violation: &ObjectViolation) -> bool {
 pub(crate) fn object_leaf(mut leaf: ObjectLeaf, ctx: &CanonicalizationContext) -> Schema {
     normalize_additional(&mut leaf, ctx);
     normalize_property_names(&mut leaf, ctx);
-    // A violation no key can cause accepts nothing; negation never builds one, so reaching here is
-    // a constructor bug.
-    debug_assert!(
-        !leaf.violations.iter().any(no_key_breaks),
-        "a violation no key can cause remained after construction"
-    );
+    // A violation no key can cause accepts nothing.
+    // e.g.  {"type": "object", "not": {"additionalProperties": {"$ref": "#/$defs/any"}}}
+    //       with `any` accepting every value  =>  {"not": {}}
+    if leaf.violations.iter().any(no_key_breaks) {
+        return Schema::falsy();
+    }
     // Every key must satisfy the constraint, yet a violation needs one that breaks it.
     if let Some(names) = &leaf.property_names {
         for violation in &leaf.violations {
@@ -5422,20 +5420,18 @@ fn accepts_key(names: &Schema, key: &str, ctx: &CanonicalizationContext) -> Verd
                 .map(|branch| accepts_key(branch, key, ctx)),
         ),
         SchemaKind::Not(_) | SchemaKind::OneOf(_) | SchemaKind::Reference(_) => Verdict::Unknown,
-        // An opaque `allOf` branch keeps the narrowing intersection from merging into a string
-        // leaf, so the type set it introduced stays a branch of its own.
+        // `propertyNames` stays an `allOf` with the `string` type where a branch has no merged form
+        // or the run is out of intersections, so its branches may accept any type.
         SchemaKind::MultiType(set) => Verdict::from_bool(set.contains(JsonType::String)),
-        // Normalization stores the rest of `propertyNames` as a string value set, a string leaf,
-        // or a union of those: everything else was narrowed or merged away.
+        // A typed group holds integers.
         SchemaKind::TypedGroup { .. }
-        | SchemaKind::True
         | SchemaKind::False
         | SchemaKind::Integer(_)
         | SchemaKind::Number(_)
         | SchemaKind::Array(_)
-        | SchemaKind::Object(_)
-        | SchemaKind::Raw(_) => {
-            unreachable!("a key constraint survives normalization only in the string domain")
+        | SchemaKind::Object(_) => Verdict::Rejects,
+        SchemaKind::True | SchemaKind::Raw(_) => {
+            unreachable!("`propertyNames` holds neither `true` nor a whole document")
         }
     }
 }

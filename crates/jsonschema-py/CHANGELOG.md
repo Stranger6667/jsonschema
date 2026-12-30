@@ -38,6 +38,7 @@
 - Exponential validation time for nested arrays that `unevaluatedItems` rejects when its subschema has `unevaluatedItems` too.
 - Memory use growing with the square of the depth when building a validator for nested `not`.
 - Memory use growing with the square of the number of `allOf`, `anyOf` or `oneOf` branches when building a validator for branches with the same `$ref`.
+- Panic in `CanonicalSchema.covers` for some schemas with nested `not` and `$ref`s.
 - Exponential validation time for nested schemas that each check the same value with `unevaluatedProperties` or `unevaluatedItems`.
 - Exponential validation time for schemas where many `$ref`s lead to the same definition.
 

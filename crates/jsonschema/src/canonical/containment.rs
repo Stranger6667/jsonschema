@@ -683,7 +683,7 @@ impl Replacement for ReadTargets<'_> {
                 .expect("an `allOf` holds branches")
         });
         if inexact {
-            rename::branches_under(branches, SchemaKind::AllOf)
+            algebra::opaque_all_of(branches)
         } else {
             combined
         }
