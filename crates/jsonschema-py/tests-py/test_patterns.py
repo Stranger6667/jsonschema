@@ -48,6 +48,34 @@ def test_unfinished_regex_match(backend, schema, expected):
     ) == expected
 
 
+def test_unfinished_regex_match_in_an_instance_that_contains_itself(backend):
+    schema = {
+        "properties": {"a": {"$ref": "#"}},
+        "anyOf": [{"properties": {"b": {"pattern": UNFINISHED_PATTERN}}}, {"type": "object"}],
+    }
+    instance = {"b": UNFINISHED_SUBJECT}
+    instance["a"] = instance
+    assert backend.is_valid(schema, instance)
+    assert list(backend.iter_errors(schema, instance)) == []
+
+
+# Whether `string` accepts the instance depends on whether the pattern matches
+def test_kept_results_of_an_unfinished_regex_match(backend):
+    schema = {
+        "properties": {
+            "a": {
+                "if": {"$ref": "#/$defs/string"},
+                "else": {"properties": {"b": {"not": {"pattern": UNFINISHED_PATTERN}}}},
+            }
+        },
+        "$defs": {"string": {"properties": {"a": {"$ref": "#/$defs/string"}, "b": {"pattern": UNFINISHED_PATTERN}}}},
+    }
+    instance = {"b": UNFINISHED_SUBJECT}
+    instance["a"] = instance
+    assert backend.is_valid(schema, instance)
+    assert list(backend.iter_errors(schema, instance)) == []
+
+
 @pytest.mark.parametrize(
     ("instance", "expected"),
     [("café", True), ("Café", False), ("cafe", True)],

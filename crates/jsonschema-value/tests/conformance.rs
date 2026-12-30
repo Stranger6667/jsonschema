@@ -356,6 +356,20 @@ impl<'a> Node<'a, ArenaJson> for ArenaRef<'a> {
             self.index,
         ))
     }
+
+    fn push_containers(&self, containers: &mut Vec<Self>) {
+        let indexes: Vec<u32> = match self.slot() {
+            Slot::Array(items) => items.clone(),
+            Slot::Object(members) => members.iter().map(|(_, index)| *index).collect(),
+            _ => Vec::new(),
+        };
+        containers.extend(
+            indexes
+                .into_iter()
+                .map(|index| self.sibling(index))
+                .filter(|node| matches!(node.slot(), Slot::Array(_) | Slot::Object(_))),
+        );
+    }
 }
 
 #[derive(Clone, Copy)]

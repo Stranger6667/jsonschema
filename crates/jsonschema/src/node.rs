@@ -5,8 +5,8 @@ use crate::{
     keywords::{items::ArrayShapeKeywords, BoxedValidator, BuiltinKeyword, Keyword},
     paths::{LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
-    validator::{EvaluationResult, MemoKey, MemoScope, Validate, ValidationContext},
-    Array, Json, Node, SerdeJson, ValidationError,
+    validator::{AssumedKey, EvaluationResult, MemoKey, MemoScope, Validate, ValidationContext},
+    Array, Json, Node, NodeIdentity, SerdeJson, ValidationError,
 };
 use referencing::Uri;
 use std::{
@@ -445,7 +445,7 @@ impl<F: Json> WeakTarget<F> {
         let node_id = self.node_id();
         let identity = instance.identity();
         if ctx.enter::<F>(node_id, identity) {
-            ctx.record_cut(node_id, identity);
+            ctx.record_cut::<F>(node_id, instance);
             return None;
         }
         let result = run(ctx);
@@ -476,6 +476,12 @@ impl<F: Json> SchemaNodeInner<F> {
         std::ptr::from_ref(self) as usize
     }
 
+    /// Whether `instance` is a container that contains itself or is in such a value.
+    #[inline]
+    fn is_in_itself(instance: &F::Node<'_>, ctx: &ValidationContext) -> bool {
+        !ctx.is_on_tree::<F>() && instance.container_identity().is_some()
+    }
+
     /// `is_valid` of a `$ref` target. `guarded` tells whether its guard entry is on top.
     ///
     /// With [`Self::start_report`], the only way from a reference to the keywords of its
@@ -483,6 +489,54 @@ impl<F: Json> SchemaNodeInner<F> {
     #[allow(clippy::inline_always)]
     #[inline(always)]
     fn is_valid_as_target(
+        &self,
+        guarded: bool,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> bool {
+        if !ctx.is_on_tree::<F>() {
+            return self.is_valid_in_itself(guarded, instance, ctx);
+        }
+        self.is_valid_on_tree(guarded, instance, ctx)
+    }
+
+    /// [`Self::is_valid_as_target`] where the instance contains itself or is in such a value.
+    #[inline(never)]
+    fn is_valid_in_itself(
+        &self,
+        guarded: bool,
+        instance: &F::Node<'_>,
+        ctx: &mut ValidationContext,
+    ) -> bool {
+        // Nothing comes back to a scalar through its members
+        let Some(identity) = instance.container_identity() else {
+            return self.is_valid_on_tree(guarded, instance, ctx);
+        };
+        let key = self.assumed_key(identity, ctx);
+        if let Some(kept) = ctx.assumed_result(key) {
+            return kept;
+        }
+        let visit = ctx.start_assumed();
+        let result = self.validators.is_valid(instance, ctx);
+        ctx.end_assumed(visit, Some(key), guarded, result);
+        result
+    }
+
+    fn assumed_key(&self, identity: NodeIdentity, ctx: &mut ValidationContext) -> AssumedKey {
+        AssumedKey {
+            node_id: self.address(),
+            instance: identity,
+            entered: if self.kept_results() == KeptResults::EvaluatingCycle {
+                ctx.entered_targets(self.cycle.get(), identity)
+            } else {
+                0
+            },
+        }
+    }
+
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn is_valid_on_tree(
         &self,
         guarded: bool,
         instance: &F::Node<'_>,
@@ -561,8 +615,7 @@ impl<F: Json> SchemaNodeInner<F> {
     }
 
     /// `is_valid` through the results kept for the run. The target is on no cycle that stays on
-    /// one instance, so where no value contains itself, its results do not depend on where it is
-    /// entered from.
+    /// one instance, so its results do not depend on where it is entered from.
     #[inline(never)]
     fn is_valid_for_run(&self, instance: &F::Node<'_>, ctx: &mut ValidationContext) -> bool {
         let scope = ctx.start_memo_scope::<F>(instance);
@@ -605,12 +658,7 @@ impl<F: Json> SchemaNodeInner<F> {
 
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn start_report_under(
-        &self,
-        mut scope: MemoScope,
-        ctx: &mut ValidationContext,
-    ) -> Option<Report> {
-        scope.key = scope.key.filter(|_| F::ACYCLIC);
+    fn start_report_under(&self, scope: MemoScope, ctx: &mut ValidationContext) -> Option<Report> {
         if scope
             .key
             .is_some_and(|key| ctx.reports_nothing(self.address(), key))
@@ -659,7 +707,7 @@ impl<F: Json> SchemaNodeInner<F> {
         } else {
             (self.validators.is_valid(instance, ctx), true)
         };
-        ctx.end_cycle_walk::<F>(interrupted, instance.container_identity());
+        ctx.end_cycle_walk(interrupted, instance.container_identity());
         ctx.cache_result(node_id, key.filter(|_| computed), result, visit);
         result
     }
@@ -706,6 +754,11 @@ impl<F: Json> SchemaNodeInner<F> {
         ctx: &mut ValidationContext,
         report: impl FnOnce(&mut ValidationContext) -> (T, bool),
     ) -> T {
+        if !ctx.is_on_tree::<F>() {
+            if let Some(identity) = instance.container_identity() {
+                return self.report_in_itself(guarded, identity, ctx, report);
+            }
+        }
         let Some(identity) = instance.identity() else {
             return report(ctx).0;
         };
@@ -725,7 +778,28 @@ impl<F: Json> SchemaNodeInner<F> {
             }
             result
         };
-        ctx.end_cycle_walk::<F>(interrupted, instance.container_identity());
+        ctx.end_cycle_walk(interrupted, instance.container_identity());
+        result
+    }
+
+    /// Runs `report`, the errors path of a target on a container that contains itself or is in
+    /// such a value, unless the target is known to accept it.
+    fn report_in_itself<T: Default>(
+        &self,
+        guarded: bool,
+        identity: NodeIdentity,
+        ctx: &mut ValidationContext,
+        report: impl FnOnce(&mut ValidationContext) -> (T, bool),
+    ) -> T {
+        let key = self.assumed_key(identity, ctx);
+        let kept = ctx.assumed_result(key);
+        if kept == Some(true) {
+            return T::default();
+        }
+        let visit = ctx.start_assumed();
+        let (result, nothing) = report(ctx);
+        // Below a target that is reporting, one that rejects can report nothing
+        ctx.end_assumed(visit, kept.is_none().then_some(key), guarded, nothing);
         result
     }
 
@@ -775,10 +849,11 @@ fn validate_target<'i, F: Json>(
     tracker: Option<&RefTracker>,
     ctx: &mut ValidationContext,
 ) -> Result<(), ValidationError<'i>> {
-    if node.inner.runs_unkept(guarded, instance, ctx) {
+    let in_itself = SchemaNodeInner::<F>::is_in_itself(instance, ctx);
+    if !in_itself && node.inner.runs_unkept(guarded, instance, ctx) {
         return node.validate(instance, location, tracker, ctx);
     }
-    if node.inner.is_on_cycle() {
+    if in_itself || node.inner.is_on_cycle() {
         return validate_on_cycle(node, guarded, instance, location, tracker, ctx);
     }
     let Some(report) = node.inner.start_report(guarded, instance, ctx) else {
@@ -801,10 +876,11 @@ fn collect_target_errors<'i, F: Json>(
     ctx: &mut ValidationContext,
     errors: &mut Vec<ValidationError<'i>>,
 ) {
-    if node.inner.runs_unkept(guarded, instance, ctx) {
+    let in_itself = SchemaNodeInner::<F>::is_in_itself(instance, ctx);
+    if !in_itself && node.inner.runs_unkept(guarded, instance, ctx) {
         return node.collect_errors(instance, location, tracker, ctx, errors);
     }
-    if node.inner.is_on_cycle() {
+    if in_itself || node.inner.is_on_cycle() {
         return collect_errors_on_cycle(node, guarded, instance, location, tracker, ctx, errors);
     }
     let Some(report) = node.inner.start_report(guarded, instance, ctx) else {
@@ -1033,6 +1109,19 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
         target
             .guarded(instance, ctx, |ctx| {
                 let node = target.materialize();
+                if !ctx.is_on_tree::<F>() {
+                    let visit = ctx.start_assumed();
+                    let result = node.evaluate_with_location(
+                        instance,
+                        location,
+                        instance_location,
+                        tracker,
+                        ctx,
+                    );
+                    let accepts = matches!(result, EvaluationResult::Valid { .. });
+                    ctx.end_assumed(visit, None, true, accepts);
+                    return result;
+                }
                 // `is_valid` in it depends on the entry this target now has
                 let interrupted = instance
                     .identity()
@@ -1046,7 +1135,7 @@ impl<F: Json> Validate<F> for PendingSchemaNode<F> {
                     ctx,
                 );
                 if let Some(interrupted) = interrupted {
-                    ctx.end_cycle_walk::<F>(interrupted, instance.container_identity());
+                    ctx.end_cycle_walk(interrupted, instance.container_identity());
                 }
                 result
             })
@@ -1096,42 +1185,11 @@ impl<F: Json> SchemaNode<F> {
     ) -> bool {
         match self.inner.kept_results() {
             KeptResults::None => self.is_valid(instance, ctx),
-            KeptResults::ForMarking | KeptResults::ForRun if F::ACYCLIC => {
+            KeptResults::ForMarking | KeptResults::ForRun if ctx.is_on_tree::<F>() => {
                 self.inner.is_valid_for_run(instance, ctx)
             }
-            KeptResults::ForMarking | KeptResults::ForRun => {
-                self.is_valid_while_marking_cyclic(instance, ctx)
-            }
-            _ if F::ACYCLIC => self.inner.is_valid_as_target(false, instance, ctx),
-            // The guard also cuts these short where no value contains itself.
-            _ => self.is_valid(instance, ctx),
+            _ => self.inner.is_valid_as_target(false, instance, ctx),
         }
-    }
-
-    /// [`Self::is_valid_while_marking`] where a value can contain itself: once one was reached
-    /// inside itself, results depend on where it was entered from.
-    #[inline(never)]
-    fn is_valid_while_marking_cyclic(
-        &self,
-        instance: &F::Node<'_>,
-        ctx: &mut ValidationContext,
-    ) -> bool {
-        if ctx.was_cut_short() {
-            return self.is_valid(instance, ctx);
-        }
-        let node_id = self.node_id();
-        let scope = ctx.start_memo_scope::<F>(instance);
-        let result = if let Some(cached) = ctx.get_cached_result(node_id, scope.key) {
-            cached
-        } else {
-            let visit = ctx.start_ref_visit();
-            let computed = self.is_valid(instance, ctx);
-            let key = scope.key.filter(|_| !ctx.was_cut_short());
-            ctx.cache_result(node_id, key, computed, visit);
-            computed
-        };
-        ctx.end_memo_scope(scope);
-        result
     }
 
     /// The validator of `keyword` in this node.

@@ -3,7 +3,10 @@
 use std::{collections::hash_map::Entry, mem::ManuallyDrop, sync::Arc};
 
 use crate::{
-    cycle_results::{CycleTarget, CycleWalk, KeptCycleResults, Outcome, CYCLE_MIN_VISITS},
+    cycle_results::{
+        is_on, AssumedResults, AssumedRun, Cycle, CycleTarget, CycleWalk, KeptCycleResults,
+        Outcome, CYCLE_MIN_VISITS,
+    },
     error::ErrorIterator,
     evaluation::{
         Annotations, ChildList, ErrorDescription, Evaluation, EvaluationArena, EvaluationNode,
@@ -70,6 +73,22 @@ fn lowest_mark(left: u32, right: u32) -> u32 {
         .wrapping_add(1)
 }
 
+/// What a run takes the instance for, where representations let a value contain itself.
+///
+/// In a tree, validation comes back to a `$ref` target it has not left only through a reference
+/// cycle that stays on one instance, which the schema tells before any run. A run takes the
+/// instance for a tree until it does come back and finds that the value contains itself.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum InstanceKind {
+    #[default]
+    Tree,
+    /// This run took it for a tree and found a value that contains itself. Its outcome is dropped,
+    /// and everything left in it accepts.
+    NotTree,
+    /// Results depend on the values validation is inside of.
+    ContainsItself,
+}
+
 /// Validation state for cycle detection and memoization.
 #[derive(Default)]
 pub struct ValidationContext {
@@ -86,8 +105,9 @@ pub struct ValidationContext {
     /// The lowest entry of `marking`, counted from 1, that the innermost visit to a `$ref` target
     /// assumed to be accepted, or 0.
     assumed_mark: u32,
-    /// See [`Self::was_cut_short`].
+    /// See [`Self::assumed_validity`].
     was_cut_short: bool,
+    instance_kind: InstanceKind,
     evaluation_path_calls: u32,
     /// The walk of the instance that `$ref` targets on a cycle run on.
     cycle: CycleWalk,
@@ -110,6 +130,24 @@ const _: () = assert!(std::mem::size_of::<ValidationContext>() == 152);
 pub(crate) struct RefVisit {
     visits: u32,
     outer_assumed_mark: u32,
+}
+
+/// A visit to a `$ref` target on a container that contains itself or is in such a value, from
+/// [`ValidationContext::start_assumed`] to [`ValidationContext::end_assumed`].
+#[derive(Clone, Copy)]
+pub(crate) struct AssumedVisit {
+    run: AssumedRun,
+    outer_assumed_mark: u32,
+}
+
+/// What [`ValidationContext::end_assumed`] keeps the result of a target under.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct AssumedKey {
+    pub(crate) node_id: usize,
+    pub(crate) instance: NodeIdentity,
+    /// The targets on the guard that change what this one evaluates, from
+    /// [`ValidationContext::entered_targets`], or 0.
+    pub(crate) entered: usize,
 }
 
 /// What a `$ref` target's results for one instance are kept under.
@@ -223,19 +261,91 @@ struct LazyState {
     /// `is_valid_cache` for scalars, by the scope of each.
     scalar_results: Option<AHashMap<(usize, u64), bool>>,
     scalar_scopes: ScalarScopes,
+    /// Only created once validation comes back to a container it is checking.
+    returns: Option<Box<Returns>>,
+}
+
+/// What a run knows about the containers of an instance that may contain itself.
+#[derive(Default)]
+struct Returns {
+    /// Containers with no value in them that contains itself.
+    trees: AHashSet<NodeIdentity>,
+    /// Results for containers where [`InstanceKind::ContainsItself`], by `$ref` target.
+    assumed_results: AssumedResults<AssumedKey>,
+    /// The number of each set of targets that was on the guard for one instance.
+    entered: AHashMap<Box<[usize]>, usize>,
+}
+
+/// Whether `instance` or a value in it contains itself. Otherwise `trees` gets every container
+/// in it.
+pub(crate) fn contains_itself<F: Json>(
+    instance: &F::Node<'_>,
+    trees: &mut AHashSet<NodeIdentity>,
+) -> bool {
+    enum Step<N> {
+        Enter(N),
+        Leave(NodeIdentity),
+    }
+    let mut entered = AHashSet::default();
+    let mut containers = Vec::new();
+    let mut steps = vec![Step::Enter(instance.clone())];
+    while let Some(step) = steps.pop() {
+        match step {
+            Step::Enter(node) => {
+                let Some(identity) = node.identity().filter(|node| !trees.contains(node)) else {
+                    continue;
+                };
+                if !entered.insert(identity) {
+                    return true;
+                }
+                steps.push(Step::Leave(identity));
+                node.push_containers(&mut containers);
+                steps.extend(containers.drain(..).map(Step::Enter));
+            }
+            Step::Leave(identity) => {
+                entered.remove(&identity);
+                trees.insert(identity);
+            }
+        }
+    }
+    false
+}
+
+/// Runs `run` in the fresh `ctx`, and again if the instance turns out not to be a tree.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn run_in<F: Json, T>(
+    ctx: &mut ValidationContext,
+    mut run: impl FnMut(&mut ValidationContext) -> T,
+) -> T {
+    if F::ACYCLIC {
+        return run(ctx);
+    }
+    let assumes_matches = ctx.matches.is_some();
+    let result = run(ctx);
+    if ctx.instance_kind == InstanceKind::Tree {
+        return result;
+    }
+    F::forget_errors();
+    *ctx = ValidationContext {
+        instance_kind: InstanceKind::ContainsItself,
+        matches: ctx.matches.take().filter(|_| assumes_matches),
+        ..ValidationContext::default()
+    };
+    run(ctx)
 }
 
 /// Runs `run` in a fresh context that assumes the outcomes in `matches`.
 #[inline]
-fn in_context<T>(
+fn in_context<F: Json, T>(
     matches: &mut Option<Box<MatchAssumptions>>,
-    run: impl FnOnce(&mut ValidationContext) -> T,
+    run: impl FnMut(&mut ValidationContext) -> T,
 ) -> T {
     let mut ctx = ValidationContext {
         matches: matches.take(),
         ..ValidationContext::default()
     };
-    let result = run(&mut ctx);
+    let result = run_in::<F, _>(&mut ctx, run);
     *matches = ctx.matches.take();
     result
 }
@@ -412,13 +522,15 @@ impl ValidationContext {
             self.validating.push(key);
             return false;
         }
+        if self.instance_kind == InstanceKind::NotTree {
+            return true;
+        }
         if self.validating.len() > SCANNED_GUARD_ENTRIES
             || (self.validating.len() > DROP_COUNTS_AT_ENTRIES && self.has_guard_counts())
         {
             return self.enter_counted(key);
         }
         if self.validating.contains(&key) {
-            self.was_cut_short = true;
             return true;
         }
         self.validating.push(key);
@@ -467,7 +579,6 @@ impl ValidationContext {
     #[inline(never)]
     fn enter_counted(&mut self, key: (usize, NodeIdentity)) -> bool {
         let Some(topmost) = self.topmost_entries(key) else {
-            self.was_cut_short = true;
             return true;
         };
         // The instance can also sit deeper on its own path, as in a self-referencing list.
@@ -476,7 +587,6 @@ impl ValidationContext {
             .get(&key.1)
             .is_some_and(|&count| count > topmost);
         if deeper && self.validating.contains(&key) {
-            self.was_cut_short = true;
             return true;
         }
         *self.guarded_instances().entry(key.1).or_insert(0) += 1;
@@ -530,10 +640,79 @@ impl ValidationContext {
         }
     }
 
-    /// Whether the guard cut the walk short at a value reached again on its own path.
+    fn returns(&mut self) -> &mut Returns {
+        self.lazy().returns.get_or_insert_default()
+    }
+
+    /// Whether the run takes the instance for a tree.
     #[inline]
-    pub(crate) fn was_cut_short(&self) -> bool {
-        self.was_cut_short
+    pub(crate) fn is_on_tree<F: Json>(&self) -> bool {
+        F::ACYCLIC || self.instance_kind == InstanceKind::Tree
+    }
+
+    /// Validation came back to `instance` before it was through with it. Looks for a value that
+    /// contains itself the first time a run does.
+    #[cold]
+    #[inline(never)]
+    fn come_back_to<F: Json>(&mut self, instance: &F::Node<'_>) {
+        if self.instance_kind == InstanceKind::Tree
+            && instance.container_identity().is_some()
+            && contains_itself::<F>(instance, &mut self.returns().trees)
+        {
+            self.instance_kind = InstanceKind::NotTree;
+        }
+    }
+
+    /// The number of the set of targets on `cycle` that the guard holds for `instance`.
+    pub(crate) fn entered_targets(
+        &mut self,
+        cycle: Option<&Arc<Cycle>>,
+        instance: NodeIdentity,
+    ) -> usize {
+        let mut targets: Vec<usize> = self
+            .validating
+            .iter()
+            .filter(|&&(target, on)| on == instance && is_on(cycle, target))
+            .map(|&(target, _)| target)
+            .collect();
+        targets.sort_unstable();
+        let entered = &mut self.returns().entered;
+        let next = entered.len();
+        *entered.entry(targets.into()).or_insert(next)
+    }
+
+    /// The kept result of a target on a container, where the value contains itself.
+    pub(crate) fn assumed_result(&mut self, key: AssumedKey) -> Option<bool> {
+        if self.instance_kind == InstanceKind::NotTree {
+            return Some(true);
+        }
+        self.returns().assumed_results.get(key)
+    }
+
+    /// Starts a target [`Self::assumed_result`] has no accepting result for.
+    pub(crate) fn start_assumed(&mut self) -> AssumedVisit {
+        AssumedVisit {
+            run: self.returns().assumed_results.start(),
+            outer_assumed_mark: std::mem::take(&mut self.assumed_mark),
+        }
+    }
+
+    /// Ends `visit`, keeping its result under `key`. `guarded` tells whether the target's guard
+    /// entry is on top.
+    pub(crate) fn end_assumed(
+        &mut self,
+        visit: AssumedVisit,
+        key: Option<AssumedKey>,
+        guarded: bool,
+        accepts: bool,
+    ) {
+        let own = guarded.then(|| self.validating.len() - 1);
+        let assumed_mark = self.assumed_mark;
+        self.assumed_mark = lowest_mark(visit.outer_assumed_mark, assumed_mark);
+        let key = key.filter(|_| assumed_mark == 0);
+        self.returns()
+            .assumed_results
+            .keep(key, own, accepts, accepts, visit.run);
     }
 
     /// Whether validation came back to a schema on an instance it was checking, which it then
@@ -545,23 +724,29 @@ impl ValidationContext {
 
     /// Returns `true` if this `(validators, instance)` pair is already being marked (cycle).
     #[inline]
-    pub(crate) fn enter_marking(
+    pub(crate) fn enter_marking<F: Json>(
         &mut self,
         validators_id: usize,
-        instance_identity: Option<NodeIdentity>,
+        instance: &F::Node<'_>,
     ) -> bool {
-        let Some(identity) = instance_identity else {
+        let Some(identity) = instance.identity() else {
             return false;
         };
         let key = (validators_id, identity);
-        let cycle = self.marking.contains(&key);
-        self.record_marking(validators_id, identity, cycle);
-        if cycle {
-            self.was_cut_short = true;
-            return true;
+        let entry = self.marking.iter().position(|&entry| entry == key);
+        self.record_marking(validators_id, identity, entry.is_some());
+        let Some(entry) = entry else {
+            self.marking.push(key);
+            return false;
+        };
+        self.was_cut_short = true;
+        if !F::ACYCLIC {
+            self.come_back_to::<F>(instance);
+            if self.instance_kind == InstanceKind::ContainsItself {
+                self.assume_entry(entry);
+            }
         }
-        self.marking.push(key);
-        false
+        true
     }
 
     #[inline]
@@ -600,11 +785,11 @@ impl ValidationContext {
         instance: &F::Node<'_>,
     ) -> bool {
         (!self.marking.is_empty() || self.cycle.keeps_results())
-            && self.assume_mark(validators_id, instance.identity())
+            && self.assume_mark::<F>(validators_id, instance)
     }
 
-    fn assume_mark(&mut self, validators_id: usize, identity: Option<NodeIdentity>) -> bool {
-        let Some(identity) = identity else {
+    fn assume_mark<F: Json>(&mut self, validators_id: usize, instance: &F::Node<'_>) -> bool {
+        let Some(identity) = instance.identity() else {
             return false;
         };
         let Some(index) = self
@@ -616,10 +801,18 @@ impl ValidationContext {
             self.record_marking(validators_id, identity, false);
             return false;
         };
-        let mark = u32::try_from(index + 1).expect("marks nest fewer than u32::MAX deep");
-        self.assumed_mark = lowest_mark(self.assumed_mark, mark);
+        if !F::ACYCLIC {
+            self.come_back_to::<F>(instance);
+        }
+        self.assume_entry(index);
         self.record_marking(validators_id, identity, true);
         true
+    }
+
+    /// The result being computed depends on `marking` holding its entry at `index`.
+    fn assume_entry(&mut self, index: usize) {
+        let mark = u32::try_from(index + 1).expect("marks nest fewer than u32::MAX deep");
+        self.assumed_mark = lowest_mark(self.assumed_mark, mark);
     }
 
     #[inline]
@@ -707,15 +900,12 @@ impl ValidationContext {
 
     /// `container` identifies the instance if it keeps its identity for the whole run.
     #[inline]
-    pub(crate) fn end_cycle_walk<F: Json>(
+    pub(crate) fn end_cycle_walk(
         &mut self,
         interrupted: CycleWalk,
         container: Option<NodeIdentity>,
     ) {
         if self.cycle.keeps_results() {
-            // An instance that contains itself can be walked below one whose members are being
-            // marked, and its results do not record that mark.
-            let container = container.filter(|_| F::ACYCLIC || self.assumed_mark == 0);
             self.lazy().cycle_results.end(container);
         }
         self.cycle = interrupted;
@@ -753,9 +943,30 @@ impl ValidationContext {
 
     /// The guard cut short a target entered again on `instance`.
     #[inline]
-    pub(crate) fn record_cut(&mut self, node_id: usize, instance: Option<NodeIdentity>) {
-        if self.cycle.keeps_results() && instance == Some(self.cycle.instance) {
+    pub(crate) fn record_cut<F: Json>(&mut self, node_id: usize, instance: &F::Node<'_>) {
+        if !F::ACYCLIC {
+            self.come_back_to::<F>(instance);
+            if self.instance_kind != InstanceKind::Tree {
+                self.record_assumed_cut(node_id, instance.identity());
+            }
+        }
+        if self.cycle.keeps_results()
+            && self.instance_kind != InstanceKind::NotTree
+            && instance.identity() == Some(self.cycle.instance)
+        {
             self.record_kept_cut(node_id);
+        }
+    }
+
+    #[inline(never)]
+    fn record_assumed_cut(&mut self, node_id: usize, instance: Option<NodeIdentity>) {
+        self.was_cut_short = true;
+        let entry = self
+            .validating
+            .iter()
+            .position(|&(entered, on)| entered == node_id && Some(on) == instance);
+        if let Some(entry) = entry {
+            self.returns().assumed_results.depend_on(entry);
         }
     }
 
@@ -1274,9 +1485,10 @@ impl<F: Json> Validator<F> {
     pub fn validate<'i>(&self, instance: F::Node<'i>) -> Result<(), ValidationError<'i>> {
         let mut ctx = ValidationContext::new();
         let entry = self.entry();
-        let result = self
-            .root
-            .validate(&instance, &LazyLocation::new(), entry.as_ref(), &mut ctx);
+        let result = run_in::<F, _>(&mut ctx, |ctx| {
+            self.root
+                .validate(&instance, &LazyLocation::new(), entry.as_ref(), ctx)
+        });
         match ctx.matches {
             None => result,
             Some(first) => self
@@ -1291,15 +1503,18 @@ impl<F: Json> Validator<F> {
     #[must_use]
     pub fn iter_errors<'i>(&'i self, instance: F::Node<'i>) -> ErrorIterator<'i> {
         let mut ctx = ValidationContext::new();
-        let mut errors = Vec::new();
         let entry = self.entry();
-        self.root.collect_errors(
-            &instance,
-            &LazyLocation::new(),
-            entry.as_ref(),
-            &mut ctx,
-            &mut errors,
-        );
+        let mut errors = run_in::<F, _>(&mut ctx, |ctx| {
+            let mut errors = Vec::new();
+            self.root.collect_errors(
+                &instance,
+                &LazyLocation::new(),
+                entry.as_ref(),
+                ctx,
+                &mut errors,
+            );
+            errors
+        });
         if let Some(first) = ctx.matches {
             errors = self.errors_under_every_outcome(&instance, *first);
         }
@@ -1311,7 +1526,7 @@ impl<F: Json> Validator<F> {
     #[inline]
     pub fn is_valid(&self, instance: F::Node<'_>) -> bool {
         let mut ctx = ValidationContext::new();
-        let valid = self.root.is_valid(&instance, &mut ctx);
+        let valid = run_in::<F, _>(&mut ctx, |ctx| self.root.is_valid(&instance, ctx));
         match ctx.matches {
             None => valid,
             Some(first) => self.valid_under_every_outcome(&instance, *first),
@@ -1321,7 +1536,7 @@ impl<F: Json> Validator<F> {
     #[cold]
     fn valid_under_every_outcome(&self, instance: &F::Node<'_>, first: MatchAssumptions) -> bool {
         unfinished_matches::validity(assume_each_outcome(
-            |matches| in_context(matches, |ctx| self.root.is_valid(instance, ctx)),
+            |matches| in_context::<F, _>(matches, |ctx| self.root.is_valid(instance, ctx)),
             first,
         ))
     }
@@ -1333,12 +1548,9 @@ impl<F: Json> Validator<F> {
         first: MatchAssumptions,
     ) -> Vec<ValidationError<'i>> {
         let entry = self.entry();
-        let root = self
-            .root
-            .false_schema_error(instance, &LazyLocation::new(), entry.as_ref());
         let outcomes = assume_each_outcome(
             |matches| {
-                in_context(matches, |ctx| {
+                in_context::<F, _>(matches, |ctx| {
                     let mut errors = Vec::new();
                     self.root.collect_errors(
                         instance,
@@ -1352,7 +1564,10 @@ impl<F: Json> Validator<F> {
             },
             first,
         );
-        unfinished_matches::errors(outcomes, root)
+        unfinished_matches::errors(outcomes, || {
+            self.root
+                .false_schema_error(instance, &LazyLocation::new(), entry.as_ref())
+        })
     }
     /// Evaluate the schema and expose structured output formats.
     #[must_use]
@@ -1360,9 +1575,10 @@ impl<F: Json> Validator<F> {
     pub fn evaluate(&self, instance: F::Node<'_>) -> Evaluation {
         let mut ctx = ValidationContext::new();
         let entry = self.entry();
-        let root =
+        let root = run_in::<F, _>(&mut ctx, |ctx| {
             self.root
-                .evaluate_instance(&instance, &LazyLocation::new(), entry.as_ref(), &mut ctx);
+                .evaluate_instance(&instance, &LazyLocation::new(), entry.as_ref(), ctx)
+        });
         match ctx.matches.take() {
             None => {
                 let arena = ctx.arena();

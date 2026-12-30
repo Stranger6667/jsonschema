@@ -47,28 +47,6 @@ mod __validator_impl {
     type __Bound<'py> = __py3::Bound<'py, __py3::PyAny>;
     type __Map<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Object;
     type __Array<'py> = <__Value<'py> as __NodeExt<'py, __Json>>::Array;
-    static __JSONSCHEMA_VALIDATE_MARK: jsonschema::__private::stacks::Stack<
-        (usize, usize),
-    > = {
-        std::thread_local! {
-            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
-            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
-            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
-            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
-        }
-        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
-    };
-    static __JSONSCHEMA_EVAL_MARK: jsonschema::__private::stacks::Stack<
-        (usize, usize),
-    > = {
-        std::thread_local! {
-            static ITEMS : std::cell::RefCell < Vec < (usize, usize) >> = const {
-            std::cell::RefCell::new(Vec::new()) }; static AT_EXIT : std::cell::RefCell <
-            std::mem::ManuallyDrop < Vec < (usize, usize) >> > = const {
-            std::cell::RefCell::new(std::mem::ManuallyDrop::new(Vec::new())) };
-        }
-        jsonschema::__private::stacks::Stack::new(&ITEMS, &AT_EXIT)
-    };
     fn is_branch_valid_0(instance: __Value<'_>) -> bool {
         let __py = instance.py();
         match __json::narrow_object(instance) {
@@ -735,7 +713,27 @@ mod __validator_impl {
     fn validate_ref_0(instance: __Value<'_>) -> bool {
         __nesting::with(|__level| validate_ref_0_nested(instance, __level))
     }
+    #[inline]
     fn validate_ref_0_nested(instance: __Value<'_>, __level: &__nesting::Level) -> bool {
+        if __level.is_on_tree() {
+            if __level.enter() {
+                let __accepts = validate_ref_0_on_tree(instance, __level);
+                __level.leave();
+                __accepts
+            } else {
+                true
+            }
+        } else {
+            match __nesting::start_target::<__Json>(validate_ref_0, &instance, || 0) {
+                Some(__accepts) => __accepts,
+                None => __nesting::end_check(validate_ref_0_on_tree(instance, __level)),
+            }
+        }
+    }
+    fn validate_ref_0_on_tree(
+        instance: __Value<'_>,
+        __level: &__nesting::Level,
+    ) -> bool {
         let __py = instance.py();
         match __json::narrow_object(instance) {
             Some(obj) => '__all_6: {
@@ -743,29 +741,19 @@ mod __validator_impl {
                     let key_str = (&*key);
                     if !(match key_str {
                         "child" => {
-                            __level
-                                .nested(
-                                    true,
-                                    |__exact| {
-                                        if __exact {
-                                            if __nesting::mark(
-                                                &__JSONSCHEMA_VALIDATE_MARK,
-                                                (
-                                                    (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
-                                                    instance.as_ptr() as usize,
-                                                ),
-                                            ) {
-                                                let __result = validate_ref_0_nested(instance, __level);
-                                                __nesting::unmark(&__JSONSCHEMA_VALIDATE_MARK);
-                                                __result
-                                            } else {
-                                                true
-                                            }
-                                        } else {
-                                            validate_ref_0_nested(instance, __level)
-                                        }
-                                    },
-                                )
+                            if __nesting::enter_member::<
+                                __Json,
+                            >(
+                                __level,
+                                (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
+                                &instance,
+                            ) {
+                                let __result = validate_ref_0_nested(instance, __level);
+                                __nesting::leave_member::<__Json>(__level, &instance);
+                                __result
+                            } else {
+                                true
+                            }
                         }
                         _ => true,
                     }) {
@@ -788,10 +776,17 @@ mod __validator_impl {
         if validate_ref_0(instance) {
             return false;
         }
-        let __start = __errors.mark();
-        let __stop = validate_ref_0_errors_body(instance, __path, __errors);
-        __errors.place_below_reference(__start, "/$defs/tree", None, 0usize, __site);
-        __stop
+        if !__nesting::enter() {
+            return false;
+        }
+        let __reported = {
+            let __start = __errors.mark();
+            let __stop = validate_ref_0_errors_body(instance, __path, __errors);
+            __errors.place_below_reference(__start, "/$defs/tree", None, 0usize, __site);
+            __stop
+        };
+        __nesting::leave();
+        __reported
     }
     fn validate_ref_0_errors_body<'__i>(
         instance: __Value<'__i>,
@@ -799,67 +794,46 @@ mod __validator_impl {
         __errors: &mut __err::Errors<'__i>,
     ) -> bool {
         let __py = instance.py();
-        __nesting::with(|__level| {
-            match __json::narrow_object(instance) {
-                Some(obj) => {
-                    for (key, value) in __ObjectExt::members(&obj) {
-                        let key_str = (&*key);
-                        match key_str {
-                            "child" => {
-                                let instance = value;
-                                let __path = &__path.push("child");
-                                {
-                                    let __exact = __level.is_exact();
-                                    if __level
-                                        .nested(
-                                            false,
-                                            |__exact| {
-                                                if __exact {
-                                                    if __nesting::mark(
-                                                        &__JSONSCHEMA_VALIDATE_MARK,
-                                                        (
-                                                            (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
-                                                            instance.as_ptr() as usize,
-                                                        ),
-                                                    ) {
-                                                        let __result = validate_ref_0_errors(
-                                                            instance,
-                                                            __path,
-                                                            __errors,
-                                                            "/$defs/tree/properties/child/$ref",
-                                                        );
-                                                        __nesting::unmark(&__JSONSCHEMA_VALIDATE_MARK);
-                                                        __result
-                                                    } else {
-                                                        false
-                                                    }
-                                                } else {
-                                                    validate_ref_0_errors(
-                                                        instance,
-                                                        __path,
-                                                        __errors,
-                                                        "/$defs/tree/properties/child/$ref",
-                                                    )
-                                                }
-                                            },
-                                        )
-                                    {
-                                        return true;
-                                    }
-                                }
+        match __json::narrow_object(instance) {
+            Some(obj) => {
+                for (key, value) in __ObjectExt::members(&obj) {
+                    let key_str = (&*key);
+                    match key_str {
+                        "child" => {
+                            let instance = value;
+                            let __path = &__path.push("child");
+                            if if __nesting::enter_member_errors::<
+                                __Json,
+                            >(
+                                (validate_ref_0 as fn(__Value<'_>) -> bool) as usize,
+                                &instance,
+                            ) {
+                                let __result = validate_ref_0_errors(
+                                    instance,
+                                    __path,
+                                    __errors,
+                                    "/$defs/tree/properties/child/$ref",
+                                );
+                                __nesting::leave_member_errors::<__Json>(&instance);
+                                __result
+                            } else {
+                                false
+                            } {
+                                return true;
                             }
-                            _ => {}
                         }
+                        _ => {}
                     }
                 }
-                None => {}
             }
-            false
-        })
+            None => {}
+        }
+        false
     }
     pub(super) fn is_valid(instance: __Value<'_>) -> bool {
         let __py = instance.py();
-        __nesting::with(|__level| {
+        __nesting::clear();
+        __nesting::with(move |__level| {
             match __json::narrow_object(instance) {
                 Some(obj) => '__all_7: {
                     for (key, instance) in __ObjectExt::members(&obj) {
@@ -1201,6 +1175,7 @@ mod __validator_impl {
         __errors: &mut __err::Errors<'__i>,
     ) -> bool {
         let __py = instance.py();
+        __nesting::clear();
         match __json::narrow_object(instance) {
             Some(obj) => {
                 for (key, value) in __ObjectExt::members(&obj) {
@@ -2452,11 +2427,14 @@ mod __validator_impl {
     }
     pub(super) fn run_is_valid(instance: __Value<'_>) -> bool {
         let __py = instance.py();
-        __nesting::run(|| { is_valid(instance) })
+        __nesting::run::<__Json, _>(|| { is_valid(instance) })
     }
     pub(super) fn run_validate<'__i>(instance: __Value<'__i>) -> Option<__VE<'__i>> {
         let __py = instance.py();
-        __nesting::run(|| {
+        __nesting::run::<
+            __Json,
+            _,
+        >(|| {
             let mut __errors = __err::Errors::new(true);
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
             __errors.into_first()
@@ -2464,7 +2442,10 @@ mod __validator_impl {
     }
     pub(super) fn run_collect_errors<'__i>(instance: __Value<'__i>) -> Vec<__VE<'__i>> {
         let __py = instance.py();
-        __nesting::run(|| {
+        __nesting::run::<
+            __Json,
+            _,
+        >(|| {
             let mut __errors = __err::Errors::new(false);
             let _ = errors(instance, &__paths::LazyLocation::new(), &mut __errors);
             __errors.into_vec()

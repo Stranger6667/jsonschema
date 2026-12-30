@@ -53,7 +53,7 @@ pub(crate) fn evaluates_every_member<F: Json>(
         Marking::Validated => true,
         // A subschema that fails fails the schema too, whatever it evaluates. Where the instance
         // contains itself, it may be assumed to be valid instead.
-        Marking::Verdict => F::ACYCLIC,
+        Marking::Verdict => ctx.is_on_tree::<F>(),
         Marking::Report | Marking::Cycle => false,
     };
     validates && !unevaluated.is_reached_from_cycle() && !ctx.assumed_validity()

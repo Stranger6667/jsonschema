@@ -25,11 +25,29 @@ use super::super::{
 
 /// Break a self-referential eval-tracking cycle under an unevaluated keyword: a re-entry on
 /// the same (helper fn pointer, instance pointer) evaluates nothing, as the runtime's marking does.
-fn cycle_guarded_dispatch(
+fn cycle_guarded_dispatch<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
     target: &TokenStream,
-    node_address: &TokenStream,
     call: &TokenStream,
 ) -> TokenStream {
+    let node_address = E::node_address(format_ident!("instance"));
+    if ctx.counts_nesting() {
+        let json = E::json_representation();
+        return quote! {
+            if __nesting::enter_target_errors::<#json>(
+                &__JSONSCHEMA_EVAL_MARK,
+                (#target as usize, #node_address),
+                &instance,
+            ) {
+                let __evaluated = #call;
+                __nesting::leave_target_errors::<#json>(&__JSONSCHEMA_EVAL_MARK, &instance);
+                __evaluated
+            } else {
+                __ref_memo::cut();
+                false
+            }
+        };
+    }
     quote! {
         {
             let __mark = (#target as usize, #node_address);
@@ -80,7 +98,7 @@ fn compile_branch_guard<E: ValueEmitter>(
         compile_guard_validity,
     );
     let func_ident = format_ident!("{}", func_name);
-    let mut call = quote! { #func_ident(instance) };
+    let mut call = ctx.is_valid_call(&func_ident);
     // A guard still compiling closes a cycle, as a `$ref` to a target still compiling does.
     if ctx.is_valid_fns.is_compiling(&location) && !ctx.endless_ref_targets.is_empty() {
         ctx.uses_ref_cycle = true;
@@ -89,8 +107,8 @@ fn compile_branch_guard<E: ValueEmitter>(
             &E::node_address(format_ident!("instance")),
             &func_ident,
         );
-        call = super::ref_::shared_cycle_guarded_is_valid(&mark, &call);
-    } else if ctx.endless_ref_targets.is_empty() && nests_unevaluated {
+        call = super::ref_::shared_cycle_guarded_is_valid(ctx, &mark, &call);
+    } else if ctx.same_instance_ref_targets.is_empty() && nests_unevaluated {
         // The keyword applying the subschema validates it too, so each level would otherwise
         // validate those below it twice.
         ctx.kept_guard_calls += 1;
@@ -501,11 +519,7 @@ impl EvalKind {
         // Only a value that contains itself comes back to the instance.
         Some(
             if reentered && ctx.endless_ref_targets.contains(&resolved.location) {
-                cycle_guarded_dispatch(
-                    &quote! { #func_ident as *const () },
-                    &E::node_address(format_ident!("instance")),
-                    &call,
-                )
+                cycle_guarded_dispatch(ctx, &quote! { #func_ident as *const () }, &call)
             } else {
                 call
             },
@@ -890,11 +904,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let stack = kind.recursive_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
                     let call = kind.kept_call(ctx, &quote! { target });
-                    let guarded = cycle_guarded_dispatch(
-                        &quote! { target },
-                        &E::node_address(format_ident!("instance")),
-                        &call,
-                    );
+                    let guarded = cycle_guarded_dispatch(ctx, &quote! { target }, &call);
                     let eval = quote! {
                         {
                             let __recursive_target = #stack.with(|stack| {
@@ -936,11 +946,7 @@ fn push_ref_dispatch<E: ValueEmitter>(
                     let stack = kind.dynamic_stack();
                     ctx.looked_up_stacks.insert(stack.to_string());
                     let call = kind.kept_call(ctx, &quote! { target });
-                    let guarded = cycle_guarded_dispatch(
-                        &quote! { target },
-                        &E::node_address(format_ident!("instance")),
-                        &call,
-                    );
+                    let guarded = cycle_guarded_dispatch(ctx, &quote! { target }, &call);
                     let eval = quote! {
                         {
                             let __dynamic_target = #stack.with(|stack| {

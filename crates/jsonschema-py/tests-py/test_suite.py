@@ -273,6 +273,28 @@ def test_codegen_evaluated_by_a_reference_in_an_instance_that_contains_itself(sc
     assert jsonschema_rs.is_valid(schema, instance) is expected
 
 
+# `node` applies to an object twice, the second time inside the first
+@pytest.mark.parametrize(("member", "expected"), [({}, True), (1, False)])
+def test_codegen_evaluate_an_instance_that_contains_itself(member, expected):
+    schema = {
+        "$defs": {
+            "node": {
+                "type": "object",
+                "additionalProperties": {"$ref": "#/$defs/node"},
+                "allOf": [{"$ref": "#/$defs/titled"}],
+            },
+            "titled": {"title": "titled", "$ref": "#/$defs/node"},
+        },
+        "$ref": "#/$defs/node",
+    }
+    instance = dict_containing_itself()
+    instance["b"] = member
+    generated = json.loads(jsonschema_testsuite_pyo3.evaluate(schema_key(schema), instance))
+    runtime = jsonschema_rs.evaluate(schema, instance)
+    assert runtime.valid is expected
+    assert generated == [runtime.list(), runtime.hierarchical()]
+
+
 @pytest.mark.parametrize(("innermost", "expected"), [({}, False), (1, True)])
 def test_codegen_evaluate_not_with_an_instance_of_many_levels(innermost, expected):
     schema = {

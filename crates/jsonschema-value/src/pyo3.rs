@@ -50,6 +50,10 @@ impl Json for Pyo3 {
     // one probe with the key's cached hash.
     const MEMBERS_PER_PROPERTY: usize = 1;
 
+    fn forget_errors() {
+        CALL.with(|call| call.pending.take());
+    }
+
     fn prepare_key(key: &str) -> Py<PyString> {
         Python::attach(|py| PyString::intern(py, key).unbind())
     }
@@ -1037,6 +1041,31 @@ impl<'py> Node<'py, Pyo3> for PyNode<'py> {
 
     fn identity(&self) -> Option<NodeIdentity> {
         Some(NodeIdentity::new(self.as_ptr() as usize))
+    }
+
+    fn push_containers(&self, containers: &mut Vec<Self>) {
+        let is_container = |member: &PyNode<'py>| {
+            matches!(
+                object_type(*member),
+                ObjType::Dict | ObjType::List | ObjType::Tuple | ObjType::Enum
+            )
+        };
+        match object_type(*self) {
+            ObjType::Dict => {
+                let dict = unsafe { self.cast_unchecked::<PyDict>() };
+                containers.extend(object_values(dict).filter(is_container));
+            }
+            kind @ (ObjType::List | ObjType::Tuple) => {
+                let array = PyArray::new(*self, kind == ObjType::Tuple);
+                containers.extend(array.elements().filter(is_container));
+            }
+            ObjType::Enum if stock_enum_value(*self).is_some() => {
+                unwrap_enum(*self).push_containers(containers);
+            }
+            // Other enums run Python code to give their value
+            ObjType::Enum => containers.push(*self),
+            _ => {}
+        }
     }
 }
 

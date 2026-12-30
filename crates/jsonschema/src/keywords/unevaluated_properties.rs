@@ -832,8 +832,7 @@ impl<F: Json> PropertyValidators<F> {
         // Break cycles from self-referential `$dynamicRef`/`$recursiveRef` where the
         // pending node resolves back to this same validators for the same instance.
         let validators_id = std::ptr::from_ref(self) as usize;
-        let identity = instance.identity();
-        if ctx.enter_marking(validators_id, identity) {
+        if ctx.enter_marking::<F>(validators_id, instance) {
             return;
         }
         self.mark_evaluated_properties_inner(
@@ -843,7 +842,7 @@ impl<F: Json> PropertyValidators<F> {
             include_unevaluated,
             marking,
         );
-        if identity.is_some() {
+        if instance.identity().is_some() {
             ctx.exit_marking();
         }
     }

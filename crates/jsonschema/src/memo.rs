@@ -314,14 +314,11 @@ impl Recording {
                     SameInstanceCycle::Inverting => *kept = KeptResults::InvertingCycle,
                 }
             }
-            // A value that contains itself brings validation back to a cycle it left
-            if F::ACYCLIC {
-                for members in cycles.members {
-                    let targets = || members.iter().filter_map(|member| nodes[member.index()]);
-                    let cycle = Arc::new(Cycle::new(targets().map(SchemaNode::node_id)));
-                    for target in targets() {
-                        target.set_cycle(Arc::clone(&cycle));
-                    }
+            for members in cycles.members {
+                let targets = || members.iter().filter_map(|member| nodes[member.index()]);
+                let cycle = Arc::new(Cycle::new(targets().map(SchemaNode::node_id)));
+                for target in targets() {
+                    target.set_cycle(Arc::clone(&cycle));
                 }
             }
         }

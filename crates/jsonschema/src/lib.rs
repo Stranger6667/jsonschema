@@ -3991,9 +3991,12 @@ pub mod __private {
     /// validation under each of its outcomes, as the runtime validator does.
     pub mod unfinished_matches {
         use std::{
+            borrow::Cow,
             cell::{Cell, RefCell},
             mem::{self, ManuallyDrop},
         };
+
+        use serde_json::Value;
 
         use crate::{
             paths::LazyLocation,
@@ -4186,11 +4189,11 @@ pub mod __private {
             errors.into_vec()
         }
 
-        /// The errors under every outcome for the unfinished matches that `first` reached. `root` is
-        /// an error of the whole schema for the whole instance.
+        /// The errors under every outcome for the unfinished matches that `first` reached. `root`
+        /// gives an error of the whole schema for the whole instance.
         fn errors_after<'i, N: Copy>(
             first: MatchAssumptions,
-            root: ValidationError<'i>,
+            root: impl FnOnce() -> ValidationError<'i>,
             collect: Collect<'i, N>,
             node: N,
         ) -> Vec<ValidationError<'i>> {
@@ -4223,7 +4226,7 @@ pub mod __private {
                 };
                 errors_after(
                     first,
-                    super::error::at_root(instance(), base),
+                    || super::error::at_root(instance(), base),
                     collect,
                     node,
                 )
@@ -4246,7 +4249,7 @@ pub mod __private {
                 match first_run(|| collect_all(collect, node)) {
                     Ok(first) => errors_after(
                         first,
-                        super::error::at_root(instance(), base),
+                        || super::error::at_root(instance(), base),
                         collect,
                         node,
                     ),
@@ -4271,14 +4274,21 @@ pub mod __private {
                     Ok(first) => first,
                     Err(evaluation) => return evaluation,
                 };
-                let root = super::error::at_root(instance(), base);
+                // The location is the same for any instance
+                let root =
+                    super::error::at_root(LazyInstance::Ready(Cow::Owned(Value::Null)), base);
                 let location = crate::evaluation::format_keyword_location(
                     root.schema_path(),
                     root.absolute_keyword_location_uri(),
                 );
                 <Validator>::evaluation_from_errors(
                     location,
-                    &errors_after(first, root, collect, node),
+                    &errors_after(
+                        first,
+                        || super::error::at_root(instance(), base),
+                        collect,
+                        node,
+                    ),
                 )
             })
         }
@@ -4353,13 +4363,21 @@ pub mod __private {
             }
         }
     }
-    /// How deep generated code nests through `$ref` cycles, for representations where a value can
-    /// contain itself. A run counts the nesting only; past the limit it stops, and starts over
-    /// with every such `$ref` guarded against validating an instance inside itself.
+    /// Runs of generated code for representations where a value can contain itself.
+    ///
+    /// A run takes the instance for a tree and counts how deep it nests through `$ref` cycles. It
+    /// stops once it comes back to a value that contains itself, or past the limit, and starts over
+    /// as an exact run, where every result remembers which `$ref` targets it assumed to accept.
     pub mod nesting {
-        use std::cell::Cell;
+        use std::{cell::Cell, mem::ManuallyDrop};
 
         use super::stacks::Stack;
+        use crate::{
+            cycle_results::{AssumedResults, AssumedRun},
+            hash::{AHashMap, AHashSet},
+            json::{Json, Node, NodeIdentity},
+            validator::contains_itself,
+        };
 
         /// Past what documents nest, and well within the stack of a small thread.
         const LIMIT: u32 = 128;
@@ -4370,6 +4388,82 @@ pub mod __private {
 
         std::thread_local! {
             static LEVEL: Level = const { Level(Cell::new(0)) };
+            /// Nothing drops it, so it works while the thread exits. [`run`] takes back what it
+            /// puts in.
+            static STATE: Cell<ManuallyDrop<Option<Box<State>>>> =
+                const { Cell::new(ManuallyDrop::new(None)) };
+        }
+
+        /// What a run knows once it comes back to a value.
+        #[derive(Default)]
+        struct State {
+            /// Containers with no value in them that contains itself.
+            trees: AHashSet<NodeIdentity>,
+            results: AssumedResults<ResultKey>,
+            /// Checks running, innermost last, `None` for one on a scalar, whose result is not kept.
+            /// An exact run nests as deep as the instance, so they are not on the stack.
+            checks: Vec<Option<(ResultKey, AssumedRun)>>,
+            /// Targets running without keeping their results, innermost last.
+            unkept: Vec<AssumedRun>,
+            /// Targets running in an exact run, innermost last.
+            guard: Vec<Running>,
+            /// The positions in `guard`.
+            positions: AHashMap<Running, usize>,
+            /// The number of each member name.
+            names: AHashMap<Box<str>, usize>,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        struct Running {
+            target: usize,
+            instance: NodeIdentity,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        struct ResultKey {
+            running: Running,
+            /// The dynamic scope the target runs in.
+            scope: usize,
+            check: Check,
+        }
+
+        #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+        enum Check {
+            IsValid,
+            /// Whether the target evaluates the member with this name, by its number in `names`,
+            /// or the item with this index.
+            Evaluates(usize),
+        }
+
+        impl State {
+            /// Puts `running` on the guard. `false` when it is there: what runs now depends on it.
+            fn enter(&mut self, running: Running) -> bool {
+                if let Some(&position) = self.positions.get(&running) {
+                    self.results.depend_on(position);
+                    return false;
+                }
+                self.positions.insert(running, self.guard.len());
+                self.guard.push(running);
+                true
+            }
+
+            fn leave(&mut self) -> usize {
+                let running = self.guard.pop().expect("a target runs");
+                self.positions.remove(&running);
+                self.guard.len()
+            }
+        }
+
+        fn with_state<T>(f: impl FnOnce(&mut State) -> T) -> T {
+            let mut state = replace_state(None).unwrap_or_default();
+            let result = f(&mut state);
+            replace_state(Some(state));
+            result
+        }
+
+        #[inline]
+        fn replace_state(state: Option<Box<State>>) -> Option<Box<State>> {
+            ManuallyDrop::into_inner(STATE.replace(ManuallyDrop::new(state)))
         }
 
         /// How deep the current run on this thread is.
@@ -4382,71 +4476,82 @@ pub mod __private {
             LEVEL.with(f)
         }
 
-        impl Level {
-            /// `check` one level deeper, called with whether the run is an exact one. A stopped
-            /// run goes no further, and its result is dropped: `stopped` stands for the check's.
-            #[inline]
-            pub fn nested(&self, stopped: bool, mut check: impl FnMut(bool) -> bool) -> bool {
-                let level = self.0.get();
-                if level >= LIMIT {
-                    return if self.goes_past_limit() {
-                        check(true)
-                    } else {
-                        stopped
-                    };
-                }
-                self.0.set(level + 1);
-                let result = check(false);
-                self.0.set(self.0.get() - 1);
-                result
-            }
-
-            #[cold]
-            #[inline(never)]
-            fn goes_past_limit(&self) -> bool {
-                let exact = self.is_exact();
-                if !exact {
-                    self.0.set(STOPPED);
-                }
-                exact
-            }
-
-            #[inline]
-            #[must_use]
-            pub fn is_exact(&self) -> bool {
-                self.0.get() == EXACT
-            }
-        }
-
-        /// Puts `mark` on `marks`, or returns `false` when it is there: the instance is being
-        /// validated against the target already.
-        #[cold]
+        /// [`Level::enter`] for code without the level.
         #[inline(never)]
         #[must_use]
-        pub fn mark(marks: &Stack<(usize, usize)>, mark: (usize, usize)) -> bool {
-            marks.enter(mark)
+        pub fn enter() -> bool {
+            with(Level::enter)
         }
 
-        /// Takes the last mark off.
-        #[cold]
+        /// [`Level::leave`] for code without the level.
         #[inline(never)]
-        pub fn unmark(marks: &Stack<(usize, usize)>) {
-            marks.pop(1);
+        pub fn leave() {
+            with(Level::leave);
+        }
+
+        impl Level {
+            /// Goes one level deeper. `false` when the run stopped and goes no further.
+            #[inline]
+            #[must_use]
+            pub fn enter(&self) -> bool {
+                let level = self.0.get();
+                if level < LIMIT {
+                    self.0.set(level + 1);
+                } else if level != EXACT {
+                    self.0.set(STOPPED);
+                    return false;
+                }
+                true
+            }
+
+            /// Ends [`Self::enter`].
+            #[inline]
+            pub fn leave(&self) {
+                let level = self.0.get();
+                if level != EXACT {
+                    self.0.set(level - 1);
+                }
+            }
+
+            /// Whether the run still takes the instance for a tree.
+            #[inline]
+            #[must_use]
+            pub fn is_on_tree(&self) -> bool {
+                self.0.get() <= LIMIT
+            }
+        }
+
+        fn is_exact() -> bool {
+            with(|level| level.0.get() == EXACT)
+        }
+
+        /// Whether results for `instance` come from this module: the run stopped, or it is an exact
+        /// one and `instance` is a container. Nothing comes back to a scalar through its members.
+        #[inline]
+        pub(super) fn leaves_tree<F: Json>(instance: &F::Node<'_>) -> bool {
+            !F::ACYCLIC
+                && !with(Level::is_on_tree)
+                && (!is_exact() || instance.container_identity().is_some())
         }
 
         /// The result of `run`, from an exact run if the first one stopped.
         #[inline]
-        pub fn run<T>(mut run: impl FnMut() -> T) -> T {
+        pub fn run<F: Json, T>(mut run: impl FnMut() -> T) -> T {
+            let outer = replace_state(None);
             let (result, level) = run_from(0, &mut run);
-            if level <= LIMIT {
+            let result = if level <= LIMIT {
                 result
             } else {
-                run_exactly(run)
-            }
+                drop(result);
+                run_exactly::<F, T>(run)
+            };
+            replace_state(outer);
+            result
         }
 
         #[cold]
-        fn run_exactly<T>(run: impl FnOnce() -> T) -> T {
+        fn run_exactly<F: Json, T>(run: impl FnOnce() -> T) -> T {
+            F::forget_errors();
             run_from(EXACT, run).0
         }
 
@@ -4457,6 +4562,294 @@ pub mod __private {
             let outer = with(|current| current.0.replace(level));
             let result = run();
             (result, with(|current| current.0.replace(outer)))
+        }
+
+        /// Drops the results of the previous walk of the instance in this run, which can assume
+        /// other outcomes for the regex matches the engine did not finish.
+        #[inline]
+        pub fn clear() {
+            if !with(Level::is_on_tree) {
+                with_state(|state| state.results = AssumedResults::default());
+            }
+        }
+
+        /// Validation came back to `instance` before it was through with it: the run stops if a
+        /// value there contains itself.
+        #[cold]
+        #[inline(never)]
+        fn come_back_to<F: Json>(instance: &F::Node<'_>) {
+            if instance.container_identity().is_some()
+                && with(Level::is_on_tree)
+                && with_state(|state| contains_itself::<F>(instance, &mut state.trees))
+            {
+                with(|level| level.0.set(STOPPED));
+            }
+        }
+
+        /// Puts `mark` on `marks`. `false` when it is there: the instance is being checked against
+        /// the target already.
+        #[inline]
+        fn enter_on_tree<F: Json>(
+            marks: &Stack<(usize, usize)>,
+            mark: (usize, usize),
+            instance: &F::Node<'_>,
+        ) -> bool {
+            let entered = marks.enter(mark);
+            if !entered {
+                come_back_to::<F>(instance);
+            }
+            entered
+        }
+
+        /// Puts `target` on the guard of an exact run. `false` when it is there or the run stopped.
+        #[cold]
+        #[inline(never)]
+        fn enter_past_tree<F: Json>(target: usize, instance: &F::Node<'_>) -> bool {
+            let Some(instance) = instance.container_identity().filter(|_| is_exact()) else {
+                return false;
+            };
+            with_state(|state| state.enter(Running { target, instance }))
+        }
+
+        #[cold]
+        #[inline(never)]
+        fn leave_past_tree() {
+            with_state(State::leave);
+        }
+
+        /// [`enter_past_tree`] for a target whose result is not kept.
+        #[cold]
+        #[inline(never)]
+        fn start_past_tree<F: Json>(target: usize, instance: &F::Node<'_>) -> bool {
+            let entered = enter_past_tree::<F>(target, instance);
+            if entered {
+                with_state(|state| {
+                    let run = state.results.start();
+                    state.unkept.push(run);
+                });
+            }
+            entered
+        }
+
+        /// Ends [`start_past_tree`]. Results that came back to the target are dropped.
+        #[cold]
+        #[inline(never)]
+        fn end_past_tree() {
+            with_state(|state| {
+                let own = state.leave();
+                let run = state.unkept.pop().expect("a target runs");
+                state.results.keep(None, Some(own), false, false, run);
+            });
+        }
+
+        /// Whether a run past the tree guards `instance` in `State`, and not on the marks.
+        #[inline]
+        fn is_guarded_past_tree<F: Json>(instance: &F::Node<'_>) -> bool {
+            !F::ACYCLIC && is_exact() && instance.container_identity().is_some()
+        }
+
+        /// Puts `mark` of the target to run on the guard. `false` when the instance is being
+        /// checked against the target already: it accepts. [`leave_target`] ends it. Both return
+        /// before the target runs, so that they take no stack at each level.
+        #[inline]
+        #[must_use]
+        pub fn enter_target<F: Json>(
+            marks: &Stack<(usize, usize)>,
+            mark: (usize, usize),
+            instance: &F::Node<'_>,
+        ) -> bool {
+            if leaves_tree::<F>(instance) {
+                enter_past_tree::<F>(mark.0, instance)
+            } else {
+                enter_on_tree::<F>(marks, mark, instance)
+            }
+        }
+
+        #[inline]
+        pub fn leave_target<F: Json>(marks: &Stack<(usize, usize)>, instance: &F::Node<'_>) {
+            if is_guarded_past_tree::<F>(instance) {
+                leave_past_tree();
+            } else {
+                marks.pop(1);
+            }
+        }
+
+        /// [`enter_target`] for a reference that nothing but a value that contains itself brings
+        /// back to its instance: a run on a tree needs no mark.
+        #[inline]
+        #[must_use]
+        pub fn enter_member<F: Json>(level: &Level, target: usize, instance: &F::Node<'_>) -> bool {
+            level.is_on_tree()
+                || !leaves_tree::<F>(instance)
+                || enter_past_tree::<F>(target, instance)
+        }
+
+        #[inline]
+        pub fn leave_member<F: Json>(level: &Level, instance: &F::Node<'_>) {
+            if !level.is_on_tree() && is_guarded_past_tree::<F>(instance) {
+                leave_past_tree();
+            }
+        }
+
+        /// [`enter_target`] for a call giving the errors of the target or what it evaluates: nothing
+        /// inside itself.
+        #[inline]
+        #[must_use]
+        pub fn enter_target_errors<F: Json>(
+            marks: &Stack<(usize, usize)>,
+            mark: (usize, usize),
+            instance: &F::Node<'_>,
+        ) -> bool {
+            if leaves_tree::<F>(instance) {
+                start_past_tree::<F>(mark.0, instance)
+            } else {
+                enter_on_tree::<F>(marks, mark, instance)
+            }
+        }
+
+        #[inline]
+        pub fn leave_target_errors<F: Json>(marks: &Stack<(usize, usize)>, instance: &F::Node<'_>) {
+            if is_guarded_past_tree::<F>(instance) {
+                end_past_tree();
+            } else {
+                marks.pop(1);
+            }
+        }
+
+        /// [`enter_member`] for a call reporting the errors of the target.
+        #[inline]
+        #[must_use]
+        pub fn enter_member_errors<F: Json>(target: usize, instance: &F::Node<'_>) -> bool {
+            !leaves_tree::<F>(instance) || start_past_tree::<F>(target, instance)
+        }
+
+        #[inline]
+        pub fn leave_member_errors<F: Json>(instance: &F::Node<'_>) {
+            if is_guarded_past_tree::<F>(instance) {
+                end_past_tree();
+            }
+        }
+
+        /// [`guard`](super::evaluation::guard) for the targets that `evaluate` runs.
+        #[must_use]
+        pub fn guard<F: Json>(
+            marks: &Stack<(usize, usize)>,
+            mark: (usize, usize),
+            instance: &F::Node<'_>,
+            enter: bool,
+        ) -> bool {
+            let Some(identity) = instance.container_identity().filter(|_| is_exact()) else {
+                if enter && leaves_tree::<F>(instance) {
+                    return true;
+                }
+                return super::evaluation::guard(marks, mark, enter);
+            };
+            with_state(|state| {
+                if enter {
+                    !state.enter(Running {
+                        target: mark.0,
+                        instance: identity,
+                    })
+                } else {
+                    let own = state.leave();
+                    let run = state.results.start();
+                    state.results.keep(None, Some(own), false, false, run);
+                    false
+                }
+            })
+        }
+
+        /// Whether `target` accepts `instance`, for a run past the tree. Without an answer the
+        /// target has to run and give [`end_check`] its result. No function here calls it, as that
+        /// would take a stack frame at each level.
+        #[cold]
+        #[inline(never)]
+        pub fn start_target<'a, F: Json>(
+            target: fn(F::Node<'a>) -> bool,
+            instance: &F::Node<'a>,
+            scope: fn() -> usize,
+        ) -> Option<bool> {
+            if !is_exact() {
+                return Some(true);
+            }
+            let Some(identity) = instance.container_identity() else {
+                with_state(|state| state.checks.push(None));
+                return None;
+            };
+            start_check(target as usize, identity, scope, Check::IsValid)
+        }
+
+        /// The kept result of `check`. Without one the check has to run and give [`end_check`] its
+        /// result.
+        #[inline(never)]
+        fn start_check(
+            target: usize,
+            instance: NodeIdentity,
+            scope: fn() -> usize,
+            check: Check,
+        ) -> Option<bool> {
+            let key = ResultKey {
+                running: Running { target, instance },
+                scope: scope(),
+                check,
+            };
+            with_state(|state| {
+                let kept = state.results.get(key);
+                if kept.is_none() {
+                    let run = state.results.start();
+                    state.checks.push(Some((key, run)));
+                }
+                kept
+            })
+        }
+
+        /// Keeps `result` of the innermost check running, and gives it back.
+        #[inline(never)]
+        #[must_use]
+        pub fn end_check(result: bool) -> bool {
+            with_state(|state| {
+                let Some((key, run)) = state.checks.pop().expect("a check runs") else {
+                    return;
+                };
+                let own = (state.guard.last() == Some(&key.running)).then(|| state.guard.len() - 1);
+                state.results.keep(Some(key), own, result, result, run);
+            });
+            result
+        }
+
+        /// [`start_target`] for whether `target` evaluates the member `name` of `instance`.
+        #[cold]
+        #[inline(never)]
+        pub(super) fn start_member<F: Json>(
+            target: usize,
+            instance: &F::Node<'_>,
+            scope: fn() -> usize,
+            name: &str,
+        ) -> Option<bool> {
+            let number = with_state(|state| {
+                if let Some(&number) = state.names.get(name) {
+                    return number;
+                }
+                let number = state.names.len();
+                state.names.insert(name.into(), number);
+                number
+            });
+            start_item::<F>(target, instance, scope, number)
+        }
+
+        /// [`start_target`] for whether `target` evaluates the item of `instance` at `index`.
+        #[cold]
+        #[inline(never)]
+        pub(super) fn start_item<F: Json>(
+            target: usize,
+            instance: &F::Node<'_>,
+            scope: fn() -> usize,
+            index: usize,
+        ) -> Option<bool> {
+            let Some(instance) = instance.container_identity().filter(|_| is_exact()) else {
+                return Some(false);
+            };
+            start_check(target, instance, scope, Check::Evaluates(index))
         }
     }
     /// Results of `$ref` cycles that reach deeper instances, so the keywords that reach one
@@ -4470,6 +4863,7 @@ pub mod __private {
 
         use ahash::AHashMap;
 
+        use super::nesting;
         use crate::{
             json::{Json, Node, NodeIdentity},
             validator::{MemoKey, ScalarScopes, MEMO_MIN_VISITS},
@@ -4647,6 +5041,12 @@ pub mod __private {
             key: &str,
             scope: fn() -> usize,
         ) -> bool {
+            if nesting::leaves_tree::<F>(&instance) {
+                return match nesting::start_member::<F>(target as usize, &instance, scope, key) {
+                    Some(evaluates) => evaluates,
+                    None => nesting::end_check(target(instance, object, key)),
+                };
+            }
             let Some(identity) = instance.container_identity() else {
                 return target(instance, object, key);
             };
@@ -4679,6 +5079,12 @@ pub mod __private {
             item: F::Node<'a>,
             scope: fn() -> usize,
         ) -> bool {
+            if nesting::leaves_tree::<F>(&instance) {
+                return match nesting::start_item::<F>(target as usize, &instance, scope, index) {
+                    Some(evaluates) => evaluates,
+                    None => nesting::end_check(target(instance, array, index, item)),
+                };
+            }
             let Some(identity) = instance.container_identity() else {
                 return target(instance, array, index, item);
             };
@@ -4724,6 +5130,9 @@ pub mod __private {
             target: fn(F::Node<'a>) -> bool,
             instance: F::Node<'a>,
         ) -> bool {
+            if nesting::leaves_tree::<F>(&instance) {
+                return target(instance);
+            }
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };
@@ -4746,6 +5155,9 @@ pub mod __private {
             instance: F::Node<'a>,
             scope: fn() -> usize,
         ) -> bool {
+            if nesting::leaves_tree::<F>(&instance) {
+                return target(instance);
+            }
             let Some((key, opened)) = memo_key::<F>(&instance) else {
                 return target(instance);
             };

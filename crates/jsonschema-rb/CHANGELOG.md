@@ -28,6 +28,7 @@
 - `JSONSchema.canonicalize` leaving a whole document unsimplified when merging a recursive definition takes it off its reference cycle.
 - Valid objects rejected when a `required` behind a `$ref` lists the same name twice.
 - Panic during validation for schemas with `unevaluatedProperties` and recursive references under `patternProperties`.
+- Wrong results and exponential validation time for recursive schemas on a `Hash` or `Array` that contains itself.
 - Process crash on Ruby 3.2 when a schema names an empty property, such as `""` in `dependencies` or `required`.
 - `dereference` output failing to build when a keyword that a circular `$ref` overrides in Draft 4, 6 or 7 refers to a schema that is only in another such keyword.
 - Stack overflow during validation for schemas with `unevaluatedProperties` that refer back to themselves through `not` inside `if`.

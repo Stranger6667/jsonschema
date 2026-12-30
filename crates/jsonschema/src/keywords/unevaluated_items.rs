@@ -167,12 +167,11 @@ impl<F: Json> ItemsValidators<F> {
         // Break cycles from self-referential `$dynamicRef`/`$recursiveRef` under
         // `unevaluatedItems`.
         let validators_id = std::ptr::from_ref::<ItemsValidators<F>>(self) as usize;
-        let identity = instance.identity();
-        if ctx.enter_marking(validators_id, identity) {
+        if ctx.enter_marking::<F>(validators_id, instance) {
             return;
         }
         self.mark_evaluated_indexes_inner(instance, indexes, ctx, include_unevaluated, marking);
-        if identity.is_some() {
+        if instance.identity().is_some() {
             ctx.exit_marking();
         }
     }
@@ -247,7 +246,7 @@ impl<F: Json> ItemsValidators<F> {
                         if validator.is_valid(&item, ctx) {
                             *is_evaluated = true;
                         } else {
-                            assumed_validity |= !F::ACYCLIC && ctx.assumed_validity();
+                            assumed_validity |= !ctx.is_on_tree::<F>() && ctx.assumed_validity();
                         }
                     }
                 }

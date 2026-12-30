@@ -310,10 +310,10 @@ pub(crate) fn validity(outcomes: Outcomes<bool>) -> bool {
 }
 
 /// Errors present under every outcome, or the engine failure when the outcomes disagree on
-/// validity or share no error. `root` is an error of the whole schema for the whole instance.
+/// validity or share no error. `root` gives an error of the whole schema for the whole instance.
 pub(crate) fn errors<'i>(
     outcomes: Outcomes<Vec<ValidationError<'i>>>,
-    root: ValidationError<'i>,
+    root: impl FnOnce() -> ValidationError<'i>,
 ) -> Vec<ValidationError<'i>> {
     let Outcomes {
         results,
@@ -325,7 +325,7 @@ pub(crate) fn errors<'i>(
     if is_complete && (others.is_empty() || !shared.is_empty()) {
         return shared;
     }
-    vec![undecided(others, sites, root).into_unfinished_match(error)]
+    vec![undecided(others, sites, root()).into_unfinished_match(error)]
 }
 
 /// The keyword whose outcome is unknown: the one that reached a match with its instance location,

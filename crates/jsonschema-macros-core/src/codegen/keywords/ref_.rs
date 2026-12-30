@@ -18,15 +18,29 @@ use serde_json::Value;
 
 /// Break a self-referential `$dynamicRef`/`$recursiveRef` `is_valid` cycle: a re-entry on
 /// the same (helper fn pointer, instance pointer) is valid, so the outer call's checks decide.
-fn cycle_guarded_is_valid(node_address: &TokenStream, call: &TokenStream) -> TokenStream {
+fn cycle_guarded_is_valid<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    node_address: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
     let mark_expr = quote! { (target as usize, #node_address) };
-    shared_cycle_guarded_is_valid(&mark_expr, call)
+    shared_cycle_guarded_is_valid(ctx, &mark_expr, call)
 }
 
-pub(super) fn shared_cycle_guarded_is_valid(
+pub(super) fn shared_cycle_guarded_is_valid<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
     mark_expr: &TokenStream,
     call: &TokenStream,
 ) -> TokenStream {
+    if ctx.counts_nesting() {
+        return guarded_run::<E>(
+            &quote! { enter_target },
+            &quote! { leave_target },
+            mark_expr,
+            call,
+            true,
+        );
+    }
     quote! {
         {
             let __mark = #mark_expr;
@@ -41,13 +55,74 @@ pub(super) fn shared_cycle_guarded_is_valid(
     }
 }
 
-/// Same cycle guard for the error-reporting dispatch; a re-entry reports nothing.
-fn cycle_guarded_errors(node_address: &TokenStream, call: &TokenStream) -> TokenStream {
-    let mark_expr = quote! { (target_errors as usize, #node_address) };
-    shared_cycle_guarded_errors(&mark_expr, call)
+/// `call` between `enter` and `leave`, where coming back to the instance, which gives `inside`, can
+/// also mean that it contains itself.
+fn guarded_run<E: ValueEmitter>(
+    enter: &TokenStream,
+    leave: &TokenStream,
+    mark: &TokenStream,
+    call: &TokenStream,
+    inside: bool,
+) -> TokenStream {
+    let json = E::json_representation();
+    quote! {
+        if __nesting::#enter::<#json>(&__JSONSCHEMA_VALIDATE_MARK, #mark, &instance) {
+            let __result = #call;
+            __nesting::#leave::<#json>(&__JSONSCHEMA_VALIDATE_MARK, &instance);
+            __result
+        } else {
+            #inside
+        }
+    }
 }
 
-fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> TokenStream {
+/// The dispatch to `function` below its instance, which only a value that contains itself brings
+/// back to that instance.
+fn member_is_valid<E: ValueEmitter>(
+    function: &proc_macro2::Ident,
+    call: &TokenStream,
+) -> TokenStream {
+    let json = E::json_representation();
+    let node = E::node_param(None);
+    quote! {
+        if __nesting::enter_member::<#json>(
+            __level,
+            (#function as fn(#node) -> bool) as usize,
+            &instance,
+        ) {
+            let __result = #call;
+            __nesting::leave_member::<#json>(__level, &instance);
+            __result
+        } else {
+            true
+        }
+    }
+}
+
+/// Same cycle guard for the error-reporting dispatch; a re-entry reports nothing.
+fn cycle_guarded_errors<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    node_address: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
+    let mark_expr = quote! { (target_errors as usize, #node_address) };
+    shared_cycle_guarded_errors(ctx, &mark_expr, call)
+}
+
+fn shared_cycle_guarded_errors<E: ValueEmitter>(
+    ctx: &CompileContext<'_, E>,
+    mark_expr: &TokenStream,
+    call: &TokenStream,
+) -> TokenStream {
+    if ctx.counts_nesting() {
+        return call_errors(&guarded_run::<E>(
+            &quote! { enter_target_errors },
+            &quote! { leave_target_errors },
+            mark_expr,
+            call,
+            false,
+        ));
+    }
     quote! {
         {
             let __mark = #mark_expr;
@@ -62,32 +137,25 @@ fn shared_cycle_guarded_errors(mark_expr: &TokenStream, call: &TokenStream) -> T
     }
 }
 
-/// `call`, under the cycle guard in an exact run; a re-entry results in `reentered`.
-fn cycle_guarded_in_exact_run(
-    mark: &TokenStream,
+/// [`member_is_valid`] for the error-reporting dispatch.
+fn member_errors<E: ValueEmitter>(
+    function: &proc_macro2::Ident,
     call: &TokenStream,
-    reentered: bool,
 ) -> TokenStream {
-    quote! {
-        if __exact {
-            if __nesting::mark(&__JSONSCHEMA_VALIDATE_MARK, #mark) {
-                let __result = #call;
-                __nesting::unmark(&__JSONSCHEMA_VALIDATE_MARK);
-                __result
-            } else {
-                #reentered
-            }
+    let json = E::json_representation();
+    let node = E::node_param(None);
+    call_errors(&quote! {
+        if __nesting::enter_member_errors::<#json>(
+            (#function as fn(#node) -> bool) as usize,
+            &instance,
+        ) {
+            let __result = #call;
+            __nesting::leave_member_errors::<#json>(&instance);
+            __result
         } else {
-            #call
+            false
         }
-    }
-}
-
-/// Same for the error-reporting dispatch, which counts the nesting itself; a re-entry reports
-/// nothing.
-fn cycle_guarded_errors_in_exact_run(mark: &TokenStream, call: &TokenStream) -> TokenStream {
-    let call = cycle_guarded_in_exact_run(mark, call, false);
-    call_errors(&quote! { __level.nested(false, |__exact| #call) })
+    })
 }
 
 /// The cycle guard mark of a `$ref` target on the instance, by its `is_valid` function in both
@@ -130,7 +198,7 @@ fn ref_call<E: ValueEmitter>(
     location: &str,
 ) -> TokenStream {
     if !ctx.revisited_ref_targets.contains(location) {
-        return ctx.is_valid_call(func_ident, location);
+        return ctx.is_valid_call(func_ident);
     }
     kept_call(ctx, func_ident)
 }
@@ -261,11 +329,11 @@ fn compile_target<E: ValueEmitter>(
     // A target still compiling closes a cycle, and gets its error function once it compiles.
     let cycle = ctx.is_valid_fns.is_compiling(&resolved.location);
     let same_instance_cycle = cycle && ctx.closes_same_instance_cycle(&resolved.location);
-    // Only a value that contains itself never ends such a cycle, so it takes the guard once the
-    // nesting is past what other values have.
+    // Only a value that contains itself never ends such a cycle, so it runs without a guard until
+    // the nesting is past what other values have.
     let nesting_cycle =
         cycle && !same_instance_cycle && ctx.endless_ref_targets.contains(&resolved.location);
-    if same_instance_cycle || nesting_cycle {
+    if same_instance_cycle {
         ctx.uses_ref_cycle = true;
     }
     let call = ref_call(ctx, &func_ident, &resolved.location);
@@ -296,14 +364,13 @@ fn compile_target<E: ValueEmitter>(
             if same_instance_cycle {
                 let mark = ref_mark(&node, &node_address, &func_ident);
                 ref_check(
-                    shared_cycle_guarded_is_valid(&mark, &is_valid),
-                    shared_cycle_guarded_errors(&mark, &quote! { { #scoped_errors __stop } }),
+                    shared_cycle_guarded_is_valid(ctx, &mark, &is_valid),
+                    shared_cycle_guarded_errors(ctx, &mark, &quote! { { #scoped_errors __stop } }),
                 )
             } else if nesting_cycle {
-                let mark = ref_mark(&node, &node_address, &func_ident);
                 ref_check(
-                    ctx.count_nesting(cycle_guarded_in_exact_run(&mark, &is_valid, true)),
-                    cycle_guarded_errors_in_exact_run(&mark, &quote! { { #scoped_errors __stop } }),
+                    member_is_valid::<E>(&func_ident, &is_valid),
+                    member_errors::<E>(&func_ident, &quote! { { #scoped_errors __stop } }),
                 )
             } else {
                 ref_check(
@@ -329,18 +396,18 @@ fn compile_target<E: ValueEmitter>(
             // The guard comes before the memo, as in the runtime: a target re-entered on an
             // instance is valid there whatever its memo holds.
             ref_check(
-                shared_cycle_guarded_is_valid(&mark, &is_valid),
+                shared_cycle_guarded_is_valid(ctx, &mark, &is_valid),
                 shared_cycle_guarded_errors(
+                    ctx,
                     &mark,
                     &quote! { #errors_ident(instance, __path, __errors, #site) },
                 ),
             )
         } else if nesting_cycle {
-            let mark = ref_mark(&node, &node_address, &func_ident);
             ref_check(
-                ctx.count_nesting(cycle_guarded_in_exact_run(&mark, &is_valid, true)),
-                cycle_guarded_errors_in_exact_run(
-                    &mark,
+                member_is_valid::<E>(&func_ident, &is_valid),
+                member_errors::<E>(
+                    &func_ident,
                     &quote! { #errors_ident(instance, __path, __errors, #site) },
                 ),
             )
@@ -522,7 +589,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
             }},
         )
     };
-    let guarded_is_valid = cycle_guarded_is_valid(&node_address, &dynamic_is_valid);
+    let guarded_is_valid = cycle_guarded_is_valid(ctx, &node_address, &dynamic_is_valid);
     let is_valid = quote! {
         {
             let __dynamic_target = #lookup;
@@ -542,7 +609,7 @@ fn through_dynamic_scope<E: ValueEmitter>(
         ErrorsBlock::Expr(expr) => expr.clone(),
         ErrorsBlock::AlwaysValid => quote! {},
     };
-    let guarded_errors = cycle_guarded_errors(&node_address, &dynamic_errors);
+    let guarded_errors = cycle_guarded_errors(ctx, &node_address, &dynamic_errors);
     CompiledExpr::with_errors(
         is_valid,
         quote! {

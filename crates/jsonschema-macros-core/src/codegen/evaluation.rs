@@ -1319,6 +1319,11 @@ pub(super) fn compile<E: ValueEmitter>(
     }
     let tables = tables.to_string();
     let json = E::json_representation();
+    let (guard, guarded_instance) = if ctx.counts_nesting() {
+        (quote! { __nesting::guard::<#json> }, quote! { &instance, })
+    } else {
+        (quote! { __eval::guard }, quote! {})
+    };
     let direct_checks = direct
         .iter()
         .enumerate()
@@ -1435,9 +1440,10 @@ pub(super) fn compile<E: ValueEmitter>(
             ) -> bool {
                 let instance = ::core::clone::Clone::clone(instance);
                 #prelude
-                __eval::guard(
+                #guard(
                     &__JSONSCHEMA_VALIDATE_MARK,
                     ((#guarded as fn(#node) -> bool) as usize, #node_address),
+                    #guarded_instance
                     enter,
                 )
             }
