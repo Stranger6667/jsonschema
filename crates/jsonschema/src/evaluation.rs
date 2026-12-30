@@ -3152,25 +3152,6 @@ pub mod generated {
             self.leaf(units, unit, errors, annotated, position)
         }
 
-        /// `units` with one node added for the `contentEncoding` unit at `encoding` and the
-        /// `contentMediaType` unit after it: the former when the content cannot be decoded.
-        #[must_use]
-        pub fn reported_content<F: Json>(
-            &mut self,
-            units: ChildList,
-            encoding: usize,
-            instance: &F::Node<'_>,
-            location: &LazyLocation,
-            position: InstancePosition,
-        ) -> ChildList {
-            let errors = self.unit_errors::<F>(encoding, instance, location);
-            if errors.is_empty() {
-                self.reported_leaf::<F>(units, encoding + 1, instance, location, false, position)
-            } else {
-                self.leaf(units, encoding, errors, false, position)
-            }
-        }
-
         /// `units` with the node of the unit at `unit`, over `children`, added.
         #[cfg_attr(debug_assertions, inline)]
         #[must_use]
@@ -3396,7 +3377,7 @@ pub mod generated {
                 let child = self.reference_schema::<F>(schema, guard, evaluate, item, &path, below);
                 children.push(&mut self.arena, child);
             }
-            let annotations = Some(Annotations::boolean(len > skip));
+            let annotations = (len > skip).then(|| Annotations::boolean(true));
             self.unit(units, unit, Vec::new(), annotations, children, position)
         }
 
@@ -3521,7 +3502,7 @@ pub mod generated {
                 let run_units = self.run_units(schema);
                 children.push_run(&mut self.arena, position, &mut run, run_units);
             }
-            let annotations = Some(Annotations::boolean(len > skip));
+            let annotations = (len > skip).then(|| Annotations::boolean(true));
             self.unit(units, unit, Vec::new(), annotations, children, position)
         }
 
@@ -5134,11 +5115,9 @@ mod tests {
         json!([]),
         &[
             r#"[true,"","",""]"#,
-            r#"  [true,"/items","/items","",{"annotations":false}]"#,
+            r#"  [true,"/items","/items",""]"#,
         ],
-        &[
-            r#"["/items",null,"",false]"#,
-        ],
+        &[],
         &[];
         "empty array"
     )]
@@ -5224,7 +5203,7 @@ mod tests {
             r#"          [true,"/items/items/type","/items/items/type","/0/1"]"#,
             r#"    [true,"/items","/items","/1"]"#,
             r#"      [true,"/items/type","/items/type","/1"]"#,
-            r#"      [true,"/items/items","/items/items","/1",{"annotations":false}]"#,
+            r#"      [true,"/items/items","/items/items","/1"]"#,
             r#"    [false,"/items","/items","/2"]"#,
             r#"      [true,"/items/type","/items/type","/2"]"#,
             r#"      [false,"/items/items","/items/items","/2",{"droppedAnnotations":true}]"#,

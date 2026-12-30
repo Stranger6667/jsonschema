@@ -7,7 +7,7 @@ use crate::{
     evaluation::{ChildList, ErrorDescription},
     keywords::{
         discriminator::{Candidates, Discriminator, Dispatch, NoDispatch},
-        CompilationResult,
+        CompilationResult, CompiledKeyword, KeywordResult,
     },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
@@ -316,13 +316,13 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     match schema {
         Value::Array(items) => match items.as_slice() {
-            [item] => Some(SingleOneOfValidator::compile(ctx, item)),
-            _ => Some(OneOfValidator::compile(ctx, schema)),
+            [item] => SingleOneOfValidator::compile(ctx, item).map(CompiledKeyword::Check),
+            _ => OneOfValidator::compile(ctx, schema).map(CompiledKeyword::Check),
         },
-        _ => Some(OneOfValidator::compile(ctx, schema)),
+        _ => OneOfValidator::compile(ctx, schema).map(CompiledKeyword::Check),
     }
 }
 

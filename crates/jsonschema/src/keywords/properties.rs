@@ -6,9 +6,11 @@ use crate::{
     error::ValidationError,
     evaluation::{Annotations, ChildList, ErrorDescription, InstancePosition},
     keywords::{
+        additional_properties::checks_declared,
         helpers::{unit, unit_over, SchemaSite},
         required::CheckedBySiblingValidator,
-        BoxedValidator, BuiltinKeyword, CompilationResult,
+        BoxedValidator, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+        NoValidator,
     },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
@@ -114,7 +116,7 @@ pub(crate) fn checked_by_unevaluated<'a, F: Json>(
         )
         && !parent.contains_key("additionalProperties")
         && properties.len() < HASHMAP_THRESHOLD
-        && extract_required2(ctx, parent).is_none()
+        && required_pair(ctx, parent).is_none()
         && !ctx.is_keyword_overridden("properties")
         && !ctx.is_keyword_overridden("unevaluatedProperties"))
     .then_some(properties)
@@ -517,10 +519,6 @@ impl<F: Json> Validate<F> for SmallPropertiesWithRequired2Validator<F> {
         }
     }
 
-    fn reports_units(&self) -> bool {
-        true
-    }
-
     // `required` reports its unit before `properties`, as when they are not fused.
     fn evaluate_units(
         &self,
@@ -691,10 +689,23 @@ impl<F: Json> Validate<F> for BigPropertiesValidator<F> {
     }
 }
 
-/// Whether `parent` has a keyword ordered between `required` and `properties`, whose unit a
-/// validator reporting both would put after `required`.
-pub(crate) fn has_keyword_between_required_and_properties(parent: &Map<String, Value>) -> bool {
-    [
+/// The two `required` names that `properties` checks and reports together with its own members. Both
+/// keywords compile from this, so `required` skips its names only where `properties` checks them.
+pub(crate) fn required_pair<'a, F: Json>(
+    ctx: &compiler::Context<F>,
+    parent: &'a Map<String, Value>,
+) -> Option<(&'a str, &'a str)> {
+    let Some(Value::Object(properties)) = parent.get("properties") else {
+        return None;
+    };
+    let Some(Value::Array(required)) = parent.get("required") else {
+        return None;
+    };
+    let [Value::String(first), Value::String(second)] = required.as_slice() else {
+        return None;
+    };
+    // Their units go between the units of `required` and `properties`
+    let has_keyword_between = [
         "dependentRequired",
         "pattern",
         "format",
@@ -704,43 +715,21 @@ pub(crate) fn has_keyword_between_required_and_properties(parent: &Map<String, V
         "uniqueItems",
     ]
     .iter()
-    .any(|keyword| parent.contains_key(*keyword))
-}
-
-/// The two `required` names, when `properties` can fuse with them.
-fn extract_required2<'a, F: Json>(
-    ctx: &compiler::Context<F>,
-    parent: &'a Map<String, Value>,
-) -> Option<(&'a str, &'a str)> {
-    // `required` compiles under the validation vocabulary only
-    if !ctx.has_vocabulary(&Vocabulary::Validation) {
-        return None;
-    }
-    if has_keyword_between_required_and_properties(parent) {
-        return None;
-    }
-    // No patternProperties (uses separate validator paths)
-    if parent.contains_key("patternProperties") {
-        return None;
-    }
-    if ctx.is_keyword_overridden("required") {
-        return None;
-    }
-    // `required::compile` keeps its own validator once `additionalProperties` takes this shape
-    if matches!(
-        parent.get("additionalProperties"),
-        Some(Value::Bool(false) | Value::Object(_))
-    ) {
-        return None;
-    }
-    if let Some(Value::Array(items)) = parent.get("required") {
-        if let [Value::String(first), Value::String(second)] = items.as_slice() {
-            if first != second {
-                return Some((first, second));
-            }
-        }
-    }
-    None
+    .any(|keyword| parent.contains_key(*keyword));
+    (first != second
+        && properties.len() < HASHMAP_THRESHOLD
+        && ctx.has_vocabulary(&Vocabulary::Applicator)
+        && ctx.has_vocabulary(&Vocabulary::Validation)
+        && !ctx.is_keyword_overridden("properties")
+        && !ctx.is_keyword_overridden("required")
+        && !has_keyword_between
+        // Beside them other validators check `properties`
+        && !parent.contains_key("patternProperties")
+        && !matches!(
+            parent.get("additionalProperties"),
+            Some(Value::Bool(false) | Value::Object(_))
+        ))
+    .then_some((first, second))
 }
 
 #[inline]
@@ -748,43 +737,31 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    match parent.get("additionalProperties") {
-        // `additionalProperties: false` or a schema checks `properties` itself
-        Some(Value::Bool(false) | Value::Object(_))
-            if !ctx.is_keyword_overridden("additionalProperties") =>
-        {
-            None
-        }
-        _ => {
-            if let Value::Object(map) = schema {
-                if checked_by_unevaluated(ctx, parent).is_some() {
-                    return Some(SmallPropertiesValidator::compile(ctx, map).map(|inner| {
-                        Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>
-                    }));
-                }
-                if map.len() < HASHMAP_THRESHOLD {
-                    if let Some((first, second)) = extract_required2(ctx, parent) {
-                        Some(SmallPropertiesWithRequired2Validator::compile(
-                            ctx, map, first, second,
-                        ))
-                    } else {
-                        Some(SmallPropertiesValidator::compile(ctx, map))
-                    }
-                } else {
-                    Some(BigPropertiesValidator::compile(ctx, map))
-                }
-            } else {
-                let location = ctx.location().join("properties");
-                Some(Err(ValidationError::single_type_error(
-                    location.clone(),
-                    location,
-                    Location::new(),
-                    LazyInstance::Ready(Cow::Borrowed(schema)),
-                    JsonType::Object,
-                )))
-            }
-        }
+) -> KeywordResult<'a, F> {
+    if checks_declared(ctx, parent) {
+        return Ok(NoValidator::CheckedBySibling.into());
+    }
+    let Value::Object(map) = schema else {
+        let location = ctx.location().join("properties");
+        return Err(ValidationError::single_type_error(
+            location.clone(),
+            location,
+            Location::new(),
+            LazyInstance::Ready(Cow::Borrowed(schema)),
+            JsonType::Object,
+        ));
+    };
+    if checked_by_unevaluated(ctx, parent).is_some() {
+        SmallPropertiesValidator::compile(ctx, map)
+            .map(|inner| Box::new(CheckedBySiblingValidator { inner }) as BoxedValidator<F>)
+            .map(CompiledKeyword::Check)
+    } else if let Some((first, second)) = required_pair(ctx, parent) {
+        SmallPropertiesWithRequired2Validator::compile(ctx, map, first, second)
+            .map(CompiledKeyword::Combined)
+    } else if map.len() < HASHMAP_THRESHOLD {
+        SmallPropertiesValidator::compile(ctx, map).map(CompiledKeyword::Check)
+    } else {
+        BigPropertiesValidator::compile(ctx, map).map(CompiledKeyword::Check)
     }
 }
 

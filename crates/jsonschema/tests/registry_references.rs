@@ -1223,6 +1223,34 @@ fn root_leaves_its_identifier_to_the_document_that_refers_to_it() {
     assert_eq!(valid, [[true, false, false]; 4]);
 }
 
+#[test_case(&json!({"$ref": "#/$defs/a", "$defs": {"a": {"type": "integer"}}}), &json!(1), &json!("s"); "pointer")]
+#[test_case(&json!({"type": ["integer", "object"], "properties": {"a": {"$ref": "#"}}}), &json!({"a": 1}), &json!({"a": "s"}); "root")]
+#[test_case(&json!({"$ref": "#a", "$defs": {"a": {"$anchor": "a", "type": "integer"}}}), &json!(1), &json!("s"); "anchor")]
+#[test_case(&json!({"$dynamicRef": "#a", "$defs": {"a": {"$dynamicAnchor": "a", "type": "integer"}}}), &json!(1), &json!("s"); "dynamic reference")]
+#[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "$recursiveAnchor": true, "type": ["integer", "object"], "properties": {"a": {"$id": "inner", "$recursiveAnchor": true, "properties": {"b": {"$recursiveRef": "#"}}}}}), &json!({"a": {"b": 1}}), &json!({"a": {"b": "s"}}); "recursive reference")]
+fn fragment_of_the_base_uri_does_not_matter(schema: &Value, valid: &Value, invalid: &Value) {
+    let read = |base_uri: &str| {
+        let options = jsonschema::options().with_base_uri(base_uri);
+        let validator = options.build(schema).expect("valid schema");
+        assert!(validator.is_valid(valid));
+        assert!(!validator.is_valid(invalid));
+        json!([
+            validator.evaluate(valid).hierarchical(),
+            validator.evaluate(invalid).hierarchical(),
+            options.bundle(schema).expect("bundles"),
+            options.dereference(schema).expect("dereferences"),
+            canonical::options()
+                .with_base_uri(base_uri)
+                .canonicalize(schema)
+                .expect("canonicalizes")
+                .to_json_schema(),
+        ])
+    };
+    let expected = read("http://x/root.json");
+    assert_eq!(read("http://x/root.json#a"), expected);
+    assert_eq!(read("http://x/root.json#/$defs/a"), expected);
+}
+
 #[test]
 fn one_schema_in_two_drafts_is_ambiguous() {
     let schema = json!({"$id": "http://x/shared", "$ref": "#/definitions/v", "minimum": 5, "definitions": {"v": {}}});

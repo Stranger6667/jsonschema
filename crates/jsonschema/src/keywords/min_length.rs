@@ -4,7 +4,7 @@ use crate::{
     evaluation::{ChildList, ErrorDescription, InstancePosition},
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit, unit, SchemaSite},
-        BuiltinKeyword, CompilationResult,
+        BuiltinKeyword, CompiledKeyword, KeywordResult,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -138,10 +138,6 @@ impl<F: Json> Validate<F> for LengthRangeValidator {
         }
     }
 
-    fn reports_units(&self) -> bool {
-        true
-    }
-
     fn evaluate_units(
         &self,
         instance: &F::Node<'_>,
@@ -172,30 +168,36 @@ impl<F: Json> Validate<F> for LengthRangeValidator {
     }
 }
 
+/// The bounds that `minLength` checks off one measurement. `minLength` and `maxLength` both compile
+/// from this, so `maxLength` steps aside only where `minLength` checks it.
+pub(crate) fn length_range<F: Json>(
+    ctx: &compiler::Context<F>,
+    parent: &Map<String, Value>,
+) -> Option<(u64, u64)> {
+    let minimum = size_limit(ctx, ctx.built_in_keyword(parent, "minLength")?)?;
+    let maximum = size_limit(ctx, ctx.built_in_keyword(parent, "maxLength")?)?;
+    Some((minimum, maximum))
+}
+
 #[inline]
 pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::MinLength);
     let Some(minimum) = size_limit(ctx, schema) else {
-        return Some(Err(fail_on_non_positive_integer(schema, location.clone())));
+        return Err(fail_on_non_positive_integer(schema, location.clone()));
     };
-    // `max_length::compile` steps aside when it sees this pair
-    let maximum = parent
-        .get("maxLength")
-        .filter(|_| !ctx.is_keyword_overridden("maxLength"))
-        .and_then(|max| size_limit(ctx, max));
-    if let Some(maximum) = maximum {
-        return Some(Ok(Box::new(LengthRangeValidator {
+    if let Some((minimum, maximum)) = length_range(ctx, parent) {
+        return Ok(CompiledKeyword::Combined(Box::new(LengthRangeValidator {
             minimum,
             maximum,
             min_site: SchemaSite::new(ctx, location),
             max_site: SchemaSite::new(ctx, ctx.keyword_location(BuiltinKeyword::MaxLength)),
         })));
     }
-    Some(Ok(Box::new(MinLengthValidator {
+    Ok(CompiledKeyword::Check(Box::new(MinLengthValidator {
         limit: minimum,
         location,
     })))

@@ -776,7 +776,7 @@ mod __validator_impl {
                             __units,
                             3usize,
                             Vec::new(),
-                            Some(__eval::boolean(arr.len() > 0usize)),
+                            (arr.len() > 0usize).then(|| __eval::boolean(true)),
                             __children,
                             __position,
                         );

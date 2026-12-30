@@ -11,9 +11,11 @@ use crate::{
         format_keyword_location, Annotations, ChildList, ErrorDescription, EvaluationNode,
         InstancePosition,
     },
+    keywords::{if_::evaluate_condition, BoxedValidator, CompiledKeyword},
+    node::SchemaNode,
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
-    validator::ValidationContext,
+    validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, ValidationError,
 };
 use referencing::Uri;
@@ -131,6 +133,93 @@ pub(crate) fn fail_on_non_positive_integer(
             JsonType::Integer,
         )
     }
+}
+
+/// A keyword that accepts every instance, so only `evaluate` runs it.
+pub(crate) enum AcceptingKeyword<F: Json> {
+    /// Applies a subschema that accepts every value.
+    Subschema(BoxedValidator<F>),
+    /// An `if` without `then` and `else`.
+    Condition(SchemaNode<F>),
+    /// Describes instances of the type.
+    Annotation(JsonType, Annotations),
+    /// Its value turns it off.
+    Disabled,
+}
+
+impl<F: Json> AcceptingKeyword<F> {
+    pub(crate) fn evaluate(
+        &self,
+        instance: &F::Node<'_>,
+        location: &LazyLocation,
+        instance_location: InstancePosition,
+        tracker: Option<&RefTracker>,
+        ctx: &mut ValidationContext,
+    ) -> EvaluationResult {
+        let (annotations, children) = match self {
+            AcceptingKeyword::Subschema(validator) => {
+                return validator.evaluate_with_location(
+                    instance,
+                    location,
+                    instance_location,
+                    tracker,
+                    ctx,
+                )
+            }
+            AcceptingKeyword::Condition(condition) => (
+                None,
+                evaluate_condition(
+                    condition,
+                    instance,
+                    location,
+                    instance_location,
+                    tracker,
+                    ctx,
+                )
+                .unwrap_or_default(),
+            ),
+            AcceptingKeyword::Annotation(described, annotation) => (
+                (instance.json_type() == *described).then(|| annotation.clone()),
+                ChildList::default(),
+            ),
+            AcceptingKeyword::Disabled => (None, ChildList::default()),
+        };
+        EvaluationResult::Valid {
+            annotations,
+            children,
+        }
+    }
+}
+
+/// A keyword that only describes instances of the type `described` by its `value`.
+pub(crate) fn annotate<F: Json>(described: JsonType, value: &Value) -> CompiledKeyword<F> {
+    CompiledKeyword::EvaluateOnly(AcceptingKeyword::Annotation(
+        described,
+        Annotations::new(value.clone()),
+    ))
+}
+
+/// Evaluates a keyword that checks `instance` and describes it by `annotation`.
+pub(crate) fn evaluate_annotated<F: Json>(
+    validator: &impl Validate<F>,
+    instance: &F::Node<'_>,
+    ctx: &mut ValidationContext,
+    annotation: &Annotations,
+) -> EvaluationResult {
+    let mut collected = Vec::new();
+    // The description depends on the error kind and the instance alone; see `Validate::evaluate`.
+    validator.collect_errors(instance, &LazyLocation::new(), None, ctx, &mut collected);
+    let errors: Vec<_> = collected
+        .iter()
+        .map(ErrorDescription::from_validation_error)
+        .collect();
+    let mut result = if errors.is_empty() {
+        EvaluationResult::valid_empty()
+    } else {
+        EvaluationResult::invalid_empty(errors)
+    };
+    result.annotate(annotation.clone());
+    result
 }
 
 /// A schema position with the locations its output reports, rendered on first use.

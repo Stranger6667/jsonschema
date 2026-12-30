@@ -5,7 +5,10 @@ use crate::{
     compiler::{self, DeferredAbsoluteLocation},
     error::ValidationError,
     evaluation::{Annotations, ChildList},
-    keywords::CompilationResult,
+    keywords::{
+        additional_properties::checks_declared, CompilationResult, CompiledKeyword, KeywordResult,
+        NoValidator,
+    },
     node::SchemaNode,
     options::PatternEngineOptions,
     paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
@@ -238,34 +241,29 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    if matches!(
-        parent.get("additionalProperties"),
-        Some(Value::Bool(false) | Value::Object(_))
-    ) && !ctx.is_keyword_overridden("additionalProperties")
-    {
-        // `additionalProperties: false` or a schema checks `patternProperties` itself
-        return None;
+) -> KeywordResult<'a, F> {
+    if checks_declared(ctx, parent) {
+        return Ok(NoValidator::CheckedBySibling.into());
     }
 
     let Value::Object(map) = schema else {
         let location = ctx.location().join("patternProperties");
-        return Some(Err(ValidationError::single_type_error(
+        return Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Object,
-        )));
+        ));
     };
     let ctx = ctx.new_at_location("patternProperties");
 
     if let Some(validator) = try_compile_as_literals(&ctx, map) {
-        return Some(validator);
+        return validator.map(CompiledKeyword::Check);
     }
 
     if let Some(validator) = try_compile_as_sequences(&ctx, map) {
-        return Some(validator);
+        return validator.map(CompiledKeyword::Check);
     }
 
     let result = match ctx.config().pattern_options() {
@@ -284,7 +282,7 @@ pub(crate) fn compile<'a, F: Json>(
             .map(|patterns| build_validator_from_entries(&ctx, patterns))
         }
     };
-    Some(result)
+    result.map(CompiledKeyword::Check)
 }
 
 /// Compile the patterns as `LiteralMatcher`s when every one of them is.

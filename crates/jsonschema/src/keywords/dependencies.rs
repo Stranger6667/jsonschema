@@ -5,7 +5,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::{ChildList, ErrorDescription},
-    keywords::{required, BoxedValidator, CompilationResult},
+    keywords::{required, BoxedValidator, CompilationResult, CompiledKeyword, KeywordResult},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -51,10 +51,10 @@ impl DependenciesValidator {
             for (key, subschema) in map {
                 let ctx = kctx.new_at_location(key.as_str());
                 let s = match subschema {
-                    Value::Array(_) => Dependency::Names(
-                        required::compile_with_path(subschema, kctx.location().clone().into())
-                            .expect("The required validator compilation does not return None")?,
-                    ),
+                    Value::Array(_) => Dependency::Names(required::compile_with_path(
+                        subschema,
+                        kctx.location().clone().into(),
+                    )?),
                     _ => {
                         Dependency::Schema(compiler::compile(&ctx, ctx.as_resource_ref(subschema))?)
                     }
@@ -217,8 +217,7 @@ impl DependentRequiredValidator {
                     }
                     dependencies.push((
                         F::prepare_key(key),
-                        required::compile_with_path(subschema, kctx.location().clone().into())
-                            .expect("The required validator compilation does not return None")?,
+                        required::compile_with_path(subschema, kctx.location().clone().into())?,
                     ));
                 } else {
                     let location = ictx.location().clone();
@@ -430,24 +429,24 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    Some(DependenciesValidator::compile(ctx, schema))
+) -> KeywordResult<'a, F> {
+    DependenciesValidator::compile(ctx, schema).map(CompiledKeyword::Check)
 }
 #[inline]
 pub(crate) fn compile_dependent_required<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    Some(DependentRequiredValidator::compile(ctx, schema))
+) -> KeywordResult<'a, F> {
+    DependentRequiredValidator::compile(ctx, schema).map(CompiledKeyword::Check)
 }
 #[inline]
 pub(crate) fn compile_dependent_schemas<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    Some(DependentSchemasValidator::compile(ctx, schema))
+) -> KeywordResult<'a, F> {
+    DependentSchemasValidator::compile(ctx, schema).map(CompiledKeyword::Check)
 }
 #[cfg(test)]
 mod tests {

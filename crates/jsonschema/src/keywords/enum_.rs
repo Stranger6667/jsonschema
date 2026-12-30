@@ -2,7 +2,10 @@ use crate::{
     compiler,
     error::ValidationError,
     hash::AHashSet,
-    keywords::{BuiltinKeyword, CompilationResult, NotNullable, Nullability, Nullable},
+    keywords::{
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NotNullable,
+        Nullability, Nullable,
+    },
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     properties::{KeyHead, PropertyName},
     types::{JsonType, JsonTypeSet},
@@ -363,51 +366,51 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::Array(items) = schema {
         let location = ctx.keyword_location(BuiltinKeyword::Enum);
         if items.len() == 1 {
             let value = items.iter().next().expect("Vec is not empty");
-            Some(SingleValueEnumValidator::compile(value, location))
+            SingleValueEnumValidator::compile(value, location).map(CompiledKeyword::Check)
         } else if items
             .iter()
             .all(|v| matches!(v, Value::String(_) | Value::Null))
         {
             let small = items.len() <= STRING_ENUM_THRESHOLD;
             match (small, items.iter().any(Value::is_null)) {
-                (true, true) => Some(SmallStringEnumValidator::<Nullable>::compile(
-                    items, location,
-                )),
-                (true, false) => Some(SmallStringEnumValidator::<NotNullable>::compile(
-                    items, location,
-                )),
-                (false, true) => Some(BigStringEnumValidator::<Nullable>::compile(
-                    schema, items, location,
-                )),
-                (false, false) => Some(BigStringEnumValidator::<NotNullable>::compile(
-                    schema, items, location,
-                )),
+                (true, true) => SmallStringEnumValidator::<Nullable>::compile(items, location)
+                    .map(CompiledKeyword::Check),
+                (true, false) => SmallStringEnumValidator::<NotNullable>::compile(items, location)
+                    .map(CompiledKeyword::Check),
+                (false, true) => {
+                    BigStringEnumValidator::<Nullable>::compile(schema, items, location)
+                        .map(CompiledKeyword::Check)
+                }
+                (false, false) => {
+                    BigStringEnumValidator::<NotNullable>::compile(schema, items, location)
+                        .map(CompiledKeyword::Check)
+                }
             }
         } else if items.iter().all(|v| v.is_null() || v.as_i64().is_some()) {
             if items.iter().any(Value::is_null) {
-                Some(IntegerEnumValidator::<Nullable>::compile(items, location))
+                IntegerEnumValidator::<Nullable>::compile(items, location)
+                    .map(CompiledKeyword::Check)
             } else {
-                Some(IntegerEnumValidator::<NotNullable>::compile(
-                    items, location,
-                ))
+                IntegerEnumValidator::<NotNullable>::compile(items, location)
+                    .map(CompiledKeyword::Check)
             }
         } else {
-            Some(EnumValidator::compile(items, location))
+            EnumValidator::compile(items, location).map(CompiledKeyword::Check)
         }
     } else {
         let location = ctx.location().join("enum");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::Array,
-        )))
+        ))
     }
 }
 

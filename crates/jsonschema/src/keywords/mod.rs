@@ -43,7 +43,9 @@ use core::fmt;
 use referencing::{Draft, Vocabulary};
 use serde_json::{Map, Value};
 
-use crate::{compiler, error, validator::Validate, Json, SerdeJson};
+use crate::{
+    compiler, error, keywords::helpers::AcceptingKeyword, validator::Validate, Json, SerdeJson,
+};
 
 /// Whether a validator specialized for one type also accepts `null`
 pub(crate) trait Nullability: Send + Sync + fmt::Debug + 'static {
@@ -68,11 +70,50 @@ pub(crate) type CompilationResult<'a, F = SerdeJson> =
     Result<BoxedValidator<F>, error::ValidationError<'a>>;
 pub(crate) type BoxedValidator<F = SerdeJson> = Box<dyn Validate<F>>;
 
-type CompileFunc<'a, F> = fn(
-    &'a compiler::Context<F>,
-    &'a Map<String, Value>,
-    &'a Value,
-) -> Option<CompilationResult<'a, F>>;
+type CompileFunc<'a, F> =
+    fn(&'a compiler::Context<F>, &'a Map<String, Value>, &'a Value) -> KeywordResult<'a, F>;
+
+pub(crate) type KeywordResult<'a, F = SerdeJson> =
+    Result<CompiledKeyword<F>, error::ValidationError<'a>>;
+
+/// What a built-in keyword compiles to in its schema.
+pub(crate) enum CompiledKeyword<F: Json = SerdeJson> {
+    /// Every method runs the validator.
+    Check(BoxedValidator<F>),
+    /// Like `Check`, for a validator that also checks sibling keywords and reports a unit for each.
+    Combined(BoxedValidator<F>),
+    /// Accepts every instance, so only `evaluate` runs it.
+    EvaluateOnly(AcceptingKeyword<F>),
+    None(NoValidator),
+}
+
+impl<F: Json> CompiledKeyword<F> {
+    /// For a keyword that applies the subschema `value` and accepts every instance when it is `true`.
+    pub(crate) fn with_subschema(value: &Value, validator: BoxedValidator<F>) -> Self {
+        if *value == Value::Bool(true) {
+            CompiledKeyword::EvaluateOnly(AcceptingKeyword::Subschema(validator))
+        } else {
+            CompiledKeyword::Check(validator)
+        }
+    }
+}
+
+/// Why a keyword of a schema has no validator of its own.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum NoValidator {
+    /// The validator of a sibling checks it and reports its unit.
+    CheckedBySibling,
+    /// The draft does not define it, so the schema keeps its value as an annotation.
+    Annotation,
+    /// Nothing is reported for it: it does nothing in this schema, or a sibling reads it.
+    Ignored,
+}
+
+impl<F: Json> From<NoValidator> for CompiledKeyword<F> {
+    fn from(reason: NoValidator) -> Self {
+        CompiledKeyword::None(reason)
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) enum Keyword {
@@ -277,21 +318,6 @@ pub(crate) fn keyword_is_leaf(keyword: &Keyword) -> bool {
         Keyword::Builtin(BuiltinKeyword::ContentSchema) | Keyword::Custom(_) => false,
         Keyword::Builtin(_) => keyword_priority(keyword) < 40,
     }
-}
-
-/// Whether the keyword accepts every instance when its value is `true`.
-pub(crate) fn accepts_all_when_true(keyword: &Keyword) -> bool {
-    matches!(
-        keyword,
-        Keyword::Builtin(
-            BuiltinKeyword::AdditionalProperties
-                | BuiltinKeyword::PropertyNames
-                | BuiltinKeyword::Items
-                | BuiltinKeyword::AdditionalItems
-                | BuiltinKeyword::UnevaluatedProperties
-                | BuiltinKeyword::UnevaluatedItems
-        )
-    )
 }
 
 pub(crate) fn get_for_draft<'a, F: Json>(
@@ -586,6 +612,35 @@ pub(crate) fn get_for_draft<'a, F: Json>(
     }
 }
 
+/// Why `keyword`, for which `get_for_draft` has no compile function, has no validator.
+pub(crate) fn without_compile_function<F: Json>(
+    ctx: &compiler::Context<'_, F>,
+    keyword: &str,
+) -> NoValidator {
+    let draft = ctx.draft();
+    match keyword {
+        // The specification rules out collecting a comment
+        "$comment" if draft >= Draft::Draft7 => NoValidator::Ignored,
+        // Describes a meta-schema, not instances
+        "$vocabulary" if draft >= Draft::Draft201909 => NoValidator::Ignored,
+        _ if !ctx.is_known_keyword(keyword) => NoValidator::Annotation,
+        "$schema" | "$id" | "id" | "$anchor" | "$dynamicAnchor" | "$defs" | "definitions" => {
+            NoValidator::Ignored
+        }
+        "$recursiveAnchor" if draft == Draft::Draft201909 => NoValidator::Ignored,
+        // `if` checks them
+        "then" | "else" if ctx.has_vocabulary(&Vocabulary::Applicator) => NoValidator::Ignored,
+        // `contains` reads them
+        "minContains" | "maxContains" if ctx.has_vocabulary(&Vocabulary::Validation) => {
+            NoValidator::Ignored
+        }
+        // `minimum` and `maximum` read them
+        "exclusiveMinimum" | "exclusiveMaximum" if draft == Draft::Draft4 => NoValidator::Ignored,
+        // A keyword of an earlier draft, or of a vocabulary that is not in use
+        _ => NoValidator::Annotation,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::{tests_util, Draft};
@@ -601,6 +656,8 @@ mod tests {
     #[test_case(Draft::Draft202012, &json!({"contentEncoding": true}), r#"true is not of type "string""#, "/contentEncoding"; "contentEncoding in 2020-12")]
     #[test_case(Draft::Draft4, &json!({"maximum": 10, "exclusiveMaximum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMaximum"; "exclusiveMaximum in draft 4")]
     #[test_case(Draft::Draft4, &json!({"minimum": 1, "exclusiveMinimum": 5}), r#"5 is not of type "boolean""#, "/exclusiveMinimum"; "exclusiveMinimum in draft 4")]
+    #[test_case(Draft::Draft7, &json!({"properties": {}, "required": [1, "a"]}), r#"1 is not of type "string""#, "/required"; "first of two required names")]
+    #[test_case(Draft::Draft202012, &json!({"properties": {}, "required": ["a", 1]}), r#"1 is not of type "string""#, "/required"; "second of two required names")]
     fn a_value_of_the_wrong_type_behind_a_reference_fails_the_build(
         draft: Draft,
         subschema: &Value,

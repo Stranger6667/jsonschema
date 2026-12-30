@@ -4,7 +4,7 @@ use std::{borrow::Cow, sync::Arc};
 use crate::{
     compiler::{self, DeferredAbsoluteLocation},
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult},
+    keywords::{BuiltinKeyword, CompiledKeyword, KeywordResult},
     options::PatternEngineOptions,
     paths::{KeywordLocation, LazyEvaluationPath, LazyLocation, Location, RefTracker},
     regex::{
@@ -256,46 +256,52 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::String(item) = schema {
         // Try literal optimizations before compiling a full regex.
         match ctx.analyze_pattern(item) {
             Some(PatternOptimization::Exact(exact)) => {
-                return Some(Ok(Box::new(ExactPatternValidator {
+                return Ok(CompiledKeyword::Check(Box::new(ExactPatternValidator {
                     exact,
                     pattern: item.clone(),
                     location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             Some(PatternOptimization::Prefix(prefix)) => {
-                return Some(Ok(Box::new(PrefixPatternValidator {
+                return Ok(CompiledKeyword::Check(Box::new(PrefixPatternValidator {
                     prefix,
                     pattern: item.clone(),
                     location: ctx.keyword_location(BuiltinKeyword::Pattern),
                 })));
             }
             Some(PatternOptimization::Alternation(alternatives)) => {
-                return Some(Ok(Box::new(AlternationPatternValidator {
-                    alternatives,
-                    pattern: item.clone(),
-                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
-                })));
+                return Ok(CompiledKeyword::Check(Box::new(
+                    AlternationPatternValidator {
+                        alternatives,
+                        pattern: item.clone(),
+                        location: ctx.keyword_location(BuiltinKeyword::Pattern),
+                    },
+                )));
             }
             Some(PatternOptimization::NoWhitespace) => {
-                return Some(Ok(Box::new(NoWhitespacePatternValidator {
-                    pattern: item.clone(),
-                    location: ctx.keyword_location(BuiltinKeyword::Pattern),
-                })));
+                return Ok(CompiledKeyword::Check(Box::new(
+                    NoWhitespacePatternValidator {
+                        pattern: item.clone(),
+                        location: ctx.keyword_location(BuiltinKeyword::Pattern),
+                    },
+                )));
             }
             None => {}
         }
         if let Some(sequence) = ctx.get_or_compile_sequence(item) {
             let options = ctx.config().pattern_options();
             if !options.has_limits() {
-                return Some(Ok(PatternValidator::boxed(ctx, item, sequence)));
+                return Ok(CompiledKeyword::Check(PatternValidator::boxed(
+                    ctx, item, sequence,
+                )));
             }
             let sequence = Arc::clone(&sequence.sequence);
-            return Some(match options {
+            return match options {
                 PatternEngineOptions::FancyRegex { .. } => match ctx.get_or_compile_regex(item) {
                     Ok(fallback) => Ok(PatternValidator::boxed(
                         ctx,
@@ -314,35 +320,44 @@ pub(crate) fn compile<'a, F: Json>(
                         Err(()) => Err(invalid_regex(ctx, schema)),
                     }
                 }
-            });
+            }
+            .map(CompiledKeyword::Check);
         }
         // Fall back to regex compilation
         match ctx.config().pattern_options() {
             PatternEngineOptions::FancyRegex { .. } => {
                 if let Some(regex) = all_match(ctx, item) {
-                    return Some(Ok(PatternValidator::boxed(ctx, item, Arc::new(regex))));
+                    return Ok(CompiledKeyword::Check(PatternValidator::boxed(
+                        ctx,
+                        item,
+                        Arc::new(regex),
+                    )));
                 }
                 let Ok(regex) = ctx.get_or_compile_regex(item) else {
-                    return Some(Err(invalid_regex(ctx, schema)));
+                    return Err(invalid_regex(ctx, schema));
                 };
-                Some(Ok(PatternValidator::boxed(ctx, item, regex)))
+                Ok(CompiledKeyword::Check(PatternValidator::boxed(
+                    ctx, item, regex,
+                )))
             }
             PatternEngineOptions::Regex { .. } => {
                 let Ok(regex) = ctx.get_or_compile_standard_regex(item) else {
-                    return Some(Err(invalid_regex(ctx, schema)));
+                    return Err(invalid_regex(ctx, schema));
                 };
-                Some(Ok(PatternValidator::boxed(ctx, item, regex)))
+                Ok(CompiledKeyword::Check(PatternValidator::boxed(
+                    ctx, item, regex,
+                )))
             }
         }
     } else {
         let location = ctx.location().join("pattern");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::String,
-        )))
+        ))
     }
 }
 

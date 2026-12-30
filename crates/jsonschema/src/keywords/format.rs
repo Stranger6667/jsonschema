@@ -18,7 +18,10 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::Annotations,
-    keywords::{rfc3986, BuiltinKeyword, CompilationResult},
+    keywords::{
+        helpers::{annotate, evaluate_annotated},
+        rfc3986, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+    },
     options::{PatternEngineOptions, PatternSyntax},
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
@@ -1213,31 +1216,9 @@ macro_rules! impl_format_evaluate {
             if !instance.is_string() {
                 return EvaluationResult::valid_empty();
             }
-            evaluate_format::<F>(self, instance, ctx, &self.annotation)
+            evaluate_annotated::<F>(self, instance, ctx, &self.annotation)
         }
     };
-}
-
-fn evaluate_format<F: Json>(
-    validator: &impl Validate<F>,
-    instance: &F::Node<'_>,
-    ctx: &mut ValidationContext,
-    annotation: &Annotations,
-) -> EvaluationResult {
-    let mut collected = Vec::new();
-    // The description depends on the error kind and the instance alone; see `Validate::evaluate`.
-    validator.collect_errors(instance, &LazyLocation::new(), None, ctx, &mut collected);
-    let errors: Vec<_> = collected
-        .iter()
-        .map(crate::evaluation::ErrorDescription::from_validation_error)
-        .collect();
-    let mut result = if errors.is_empty() {
-        EvaluationResult::valid_empty()
-    } else {
-        EvaluationResult::invalid_empty(errors)
-    };
-    result.annotate(annotation.clone());
-    result
 }
 
 macro_rules! format_validators {
@@ -1547,52 +1528,10 @@ impl<F: Json> Validate<F> for CustomFormatValidator {
         _tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        let reads = match self.check {
-            CustomFormat::String(_) => instance.is_string(),
-            CustomFormat::Number(_) => instance.is_number(),
-        };
-        if !reads {
+        if instance.json_type() != self.check.reads() {
             return EvaluationResult::valid_empty();
         }
-        evaluate_format::<F>(self, instance, ctx, &self.annotation)
-    }
-}
-
-/// Format annotation-only validator used when format assertion is disabled.
-///
-/// Always validates successfully but emits the required annotation per spec §7.2.1.
-struct AnnotationOnlyFormatValidator {
-    annotation: Annotations,
-}
-
-impl<F: Json> Validate<F> for AnnotationOnlyFormatValidator {
-    fn is_valid(&self, _instance: &F::Node<'_>, _ctx: &mut ValidationContext) -> bool {
-        true
-    }
-
-    fn validate<'i>(
-        &self,
-        _instance: &F::Node<'i>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> Result<(), ValidationError<'i>> {
-        Ok(())
-    }
-
-    fn evaluate(
-        &self,
-        instance: &F::Node<'_>,
-        _location: &LazyLocation,
-        _tracker: Option<&RefTracker>,
-        _ctx: &mut ValidationContext,
-    ) -> EvaluationResult {
-        if !instance.is_string() {
-            return EvaluationResult::valid_empty();
-        }
-        let mut result = EvaluationResult::valid_empty();
-        result.annotate(self.annotation.clone());
-        result
+        evaluate_annotated::<F>(self, instance, ctx, &self.annotation)
     }
 }
 
@@ -1601,6 +1540,15 @@ impl<F: Json> Validate<F> for AnnotationOnlyFormatValidator {
 pub(crate) enum CustomFormat {
     String(Arc<dyn Fn(&str) -> bool + Send + Sync>),
     Number(Arc<dyn Fn(&Number) -> bool + Send + Sync>),
+}
+
+impl CustomFormat {
+    fn reads(&self) -> JsonType {
+        match self {
+            Self::String(_) => JsonType::String,
+            Self::Number(_) => JsonType::Number,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, VariantArray)]
@@ -1806,82 +1754,79 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Value::String(format) = schema {
         if ctx.validates_formats_by_default() {
             // Format validation is enabled: each specific validator carries its own annotation
             if let Some((name, func)) = ctx.get_format(format) {
-                return Some(CustomFormatValidator::compile(
-                    ctx,
-                    name.clone(),
-                    func.clone(),
-                ));
+                return CustomFormatValidator::compile(ctx, name.clone(), func.clone())
+                    .map(CompiledKeyword::Check);
             }
             let draft = ctx.draft();
             match builtin_format(draft, format) {
-                Some(BuiltinFormat::Date) => Some(DateValidator::compile(ctx)),
-                Some(BuiltinFormat::DateTime) => Some(DateTimeValidator::compile(ctx)),
-                Some(BuiltinFormat::Duration) => Some(DurationValidator::compile(ctx)),
-                Some(BuiltinFormat::Email) => Some(EmailValidator::compile(ctx)),
-                Some(BuiltinFormat::Hostname) => Some(HostnameValidator::compile(ctx)),
-                Some(BuiltinFormat::HostnameDraft4) => Some(HostnameValidatorDraft4::compile(ctx)),
+                Some(BuiltinFormat::Date) => DateValidator::compile(ctx),
+                Some(BuiltinFormat::DateTime) => DateTimeValidator::compile(ctx),
+                Some(BuiltinFormat::Duration) => DurationValidator::compile(ctx),
+                Some(BuiltinFormat::Email) => EmailValidator::compile(ctx),
+                Some(BuiltinFormat::Hostname) => HostnameValidator::compile(ctx),
+                Some(BuiltinFormat::HostnameDraft4) => HostnameValidatorDraft4::compile(ctx),
                 #[cfg(feature = "idna")]
-                Some(BuiltinFormat::IdnEmail) => Some(IdnEmailValidator::compile(ctx)),
+                Some(BuiltinFormat::IdnEmail) => IdnEmailValidator::compile(ctx),
                 #[cfg(feature = "idna")]
-                Some(BuiltinFormat::IdnHostname) => Some(IdnHostnameValidator::compile(ctx)),
-                Some(BuiltinFormat::Ipv4) => Some(IpV4Validator::compile(ctx)),
-                Some(BuiltinFormat::Ipv6) => Some(IpV6Validator::compile(ctx)),
-                Some(BuiltinFormat::Iri) => Some(IriValidator::compile(ctx)),
-                Some(BuiltinFormat::IriReference) => Some(IriReferenceValidator::compile(ctx)),
-                Some(BuiltinFormat::JsonPointer) => Some(JsonPointerValidator::compile(ctx)),
-                Some(BuiltinFormat::Regex) => Some(RegexValidator::compile(ctx)),
+                Some(BuiltinFormat::IdnHostname) => IdnHostnameValidator::compile(ctx),
+                Some(BuiltinFormat::Ipv4) => IpV4Validator::compile(ctx),
+                Some(BuiltinFormat::Ipv6) => IpV6Validator::compile(ctx),
+                Some(BuiltinFormat::Iri) => IriValidator::compile(ctx),
+                Some(BuiltinFormat::IriReference) => IriReferenceValidator::compile(ctx),
+                Some(BuiltinFormat::JsonPointer) => JsonPointerValidator::compile(ctx),
+                Some(BuiltinFormat::Regex) => RegexValidator::compile(ctx),
                 Some(BuiltinFormat::RelativeJsonPointer) => {
-                    Some(RelativeJsonPointerValidator::compile(ctx))
+                    RelativeJsonPointerValidator::compile(ctx)
                 }
-                Some(BuiltinFormat::Time) => Some(TimeValidator::compile(ctx)),
-                Some(BuiltinFormat::Uri) => Some(UriValidator::compile(ctx)),
-                Some(BuiltinFormat::UriReference) => Some(UriReferenceValidator::compile(ctx)),
-                Some(BuiltinFormat::UriTemplate) => Some(UriTemplateValidator::compile(ctx)),
-                Some(BuiltinFormat::Uuid) => Some(UuidValidator::compile(ctx)),
+                Some(BuiltinFormat::Time) => TimeValidator::compile(ctx),
+                Some(BuiltinFormat::Uri) => UriValidator::compile(ctx),
+                Some(BuiltinFormat::UriReference) => UriReferenceValidator::compile(ctx),
+                Some(BuiltinFormat::UriTemplate) => UriTemplateValidator::compile(ctx),
+                Some(BuiltinFormat::Uuid) => UuidValidator::compile(ctx),
                 None => {
                     if ctx.are_unknown_formats_ignored() {
-                        None
-                    } else {
-                        let message = if ctx.asserts_formats_by_dialect() {
-                            format!(
-                                "Unknown format: '{format}'. The meta-schema asserts formats, so unrecognized ones cannot be ignored. Register a check for it or disable format validation"
-                            )
-                        } else {
-                            format!(
-                                "Unknown format: '{format}'. Adjust configuration to ignore unrecognized formats"
-                            )
-                        };
-                        let location = ctx.location().join("format");
-                        Some(Err(ValidationError::compile_error(
-                            location.clone(),
-                            location,
-                            Location::new(),
-                            LazyInstance::Ready(Cow::Borrowed(schema)),
-                            message,
-                        )))
+                        return Ok(annotate(JsonType::String, schema));
                     }
+                    let message = if ctx.asserts_formats_by_dialect() {
+                        format!(
+                            "Unknown format: '{format}'. The meta-schema asserts formats, so unrecognized ones cannot be ignored. Register a check for it or disable format validation"
+                        )
+                    } else {
+                        format!(
+                            "Unknown format: '{format}'. Adjust configuration to ignore unrecognized formats"
+                        )
+                    };
+                    let location = ctx.location().join("format");
+                    Err(ValidationError::compile_error(
+                        location.clone(),
+                        location,
+                        Location::new(),
+                        LazyInstance::Ready(Cow::Borrowed(schema)),
+                        message,
+                    ))
                 }
             }
+            .map(CompiledKeyword::Check)
         } else {
-            // Format validation disabled: annotation-only per spec §7.2.1
-            Some(Ok(Box::new(AnnotationOnlyFormatValidator {
-                annotation: Annotations::new(Value::String(format.clone())),
-            })))
+            let described = ctx
+                .get_format(format)
+                .map_or(JsonType::String, |(_, check)| check.reads());
+            Ok(annotate(described, schema))
         }
     } else {
         let location = ctx.location().join("format");
-        Some(Err(ValidationError::single_type_error(
+        Err(ValidationError::single_type_error(
             location.clone(),
             location,
             Location::new(),
             LazyInstance::Ready(Cow::Borrowed(schema)),
             JsonType::String,
-        )))
+        ))
     }
 }
 

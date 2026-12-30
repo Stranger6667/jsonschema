@@ -186,6 +186,74 @@ fn location_problems_outside_the_suite(base_uri: &str, schema: &Value, instance:
     assert_eq!(locations::one_per_line(&problems), "");
 }
 
+#[test_case(Draft::Draft4, &json!({"uniqueItems": false}), &json!([1, 1]), &json!([["", null], ["/uniqueItems", null]]); "unique items false")]
+#[test_case(Draft::Draft201909, &json!({"$ref": "#/x", "x": {"items": []}}), &json!([1]), &json!([["", {"x": {"items": []}}], ["/$ref", null], ["/$ref/items", null]]); "items without schemas")]
+#[test_case(Draft::Draft202012, &json!({"$ref": "#/x", "x": {"prefixItems": []}}), &json!([1]), &json!([["", {"x": {"prefixItems": []}}], ["/$ref", null], ["/$ref/prefixItems", null]]); "prefix items without schemas")]
+#[test_case(Draft::Draft7, &json!({"format": "color"}), &json!("red"), &json!([["", null], ["/format", "color"]]); "unknown format")]
+#[test_case(Draft::Draft7, &json!({"format": "color"}), &json!(1), &json!([["", null], ["/format", null]]); "unknown format and a number")]
+#[test_case(Draft::Draft7, &json!({"contentEncoding": "base64"}), &json!("YQ=="), &json!([["", null], ["/contentEncoding", "base64"]]); "content encoding")]
+#[test_case(Draft::Draft7, &json!({"contentMediaType": "application/json"}), &json!("{"), &json!([["", null], ["/contentMediaType", "application/json"]]); "content media type of another content")]
+#[test_case(Draft::Draft7, &json!({"contentMediaType": "text/plain"}), &json!(1), &json!([["", null], ["/contentMediaType", null]]); "unknown content media type and a number")]
+#[test_case(Draft::Draft7, &json!({"contentEncoding": "rot13", "contentMediaType": "application/json"}), &json!("{"), &json!([["", null], ["/contentEncoding", "rot13"], ["/contentMediaType", "application/json"]]); "unknown content encoding")]
+#[test_case(Draft::Draft7, &json!({"$comment": "c", "title": "t"}), &json!(1), &json!([["", {"title": "t"}]]); "comment")]
+#[test_case(Draft::Draft201909, &json!({"$vocabulary": {}, "title": "t"}), &json!(1), &json!([["", {"title": "t"}]]); "vocabulary")]
+#[test_case(Draft::Draft202012, &json!({"additionalItems": false, "$recursiveRef": "#", "$recursiveAnchor": "a"}), &json!([1]), &json!([["", {"additionalItems": false, "$recursiveRef": "#", "$recursiveAnchor": "a"}]]); "keywords of draft 2019-09")]
+fn units_and_annotations(draft: Draft, schema: &Value, instance: &Value, expected: &Value) {
+    let validator = jsonschema::options()
+        .with_draft(draft)
+        .build(schema)
+        .expect("Valid schema");
+    assert_eq!(&annotated_units(&validator, instance), expected);
+}
+
+#[test]
+fn keywords_of_vocabularies_not_in_use_annotate_the_schema() {
+    let registry = Registry::new()
+        .add(
+            "https://example.com/meta",
+            json!({
+                "$id": "https://example.com/meta",
+                "$schema": "https://json-schema.org/draft/2020-12/schema",
+                "$vocabulary": {"https://json-schema.org/draft/2020-12/vocab/core": true}
+            }),
+        )
+        .and_then(RegistryBuilder::prepare)
+        .expect("Valid meta-schema");
+    let mut schema = json!({
+        "$schema": "https://example.com/meta",
+        "$defs": {},
+        "minimum": 5,
+        "minContains": 1,
+        "then": false,
+        "contentEncoding": "base64",
+        "unevaluatedItems": false
+    });
+    let validator = jsonschema::options()
+        .with_registry(&registry)
+        .build(&schema)
+        .expect("Valid schema");
+    let units = annotated_units(&validator, &json!(1));
+    let keywords = schema.as_object_mut().expect("an object");
+    keywords.remove("$schema");
+    keywords.remove("$defs");
+    assert_eq!(units, json!([["", keywords]]));
+}
+
+/// The path of every output unit, with its annotations.
+fn annotated_units(validator: &Validator, instance: &Value) -> Value {
+    let output = serde_json::to_value(validator.evaluate(instance).list()).expect("list output");
+    let units = output["details"].as_array().expect("units");
+    units
+        .iter()
+        .map(|unit| {
+            let annotations = unit
+                .get("annotations")
+                .or_else(|| unit.get("droppedAnnotations"));
+            json!([unit["evaluationPath"], annotations])
+        })
+        .collect()
+}
+
 /// Nine references, the last one to a place inside a resource that is embedded in the schema.
 fn chain_into_embedded_resource() -> Value {
     let mut schema = json!({

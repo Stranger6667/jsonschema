@@ -1,7 +1,7 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::CompilationResult,
+    keywords::{CompilationResult, CompiledKeyword, KeywordResult},
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     validator::{Validate, ValidationContext},
@@ -88,8 +88,8 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    Some(NotValidator::compile(ctx, schema))
+) -> KeywordResult<'a, F> {
+    NotValidator::compile(ctx, schema).map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

@@ -10843,6 +10843,9 @@ struct EvaluateDependentRequiredDraft7;
 #[jsonschema::validator(schema = r#"{"prefixItems": [{"type": "integer"}, true], "items": {"type": "string"}}"#, draft = Draft202012)]
 struct EvaluatePrefixItems;
 
+#[jsonschema::validator(schema = r##"{"$ref": "#/x", "x": {"prefixItems": []}}"##, draft = Draft202012)]
+struct EvaluatePrefixItemsWithoutSchemas;
+
 #[jsonschema::validator(schema = r#"{"prefixItems": [{}], "items": false}"#, draft = Draft202012)]
 struct EvaluateItemsFalse;
 
@@ -11122,6 +11125,8 @@ struct EvaluateContentMediaTypeDraft6;
 struct EvaluateRefCycleOnOneInstance;
 #[jsonschema::validator(schema = r##"{"properties": {"b": {"$ref": "#/$defs/node"}}, "$defs": {"node": {"maximum": 1, "allOf": [{"$ref": "#/$defs/node"}]}}}"##, draft = Draft202012)]
 struct EvaluateFailingRefCycleOnOneInstance;
+#[jsonschema::validator(schema = r##"{"properties": {"a": {"$ref": "#/$defs/s"}, "b": {"$ref": "#"}}, "$defs": {"s": {"type": "string"}}, "maximum": 1}"##, base_uri = "https://example.com/root.json#item", draft = Draft202012)]
+struct EvaluateBaseUriWithFragment;
 #[jsonschema::validator(schema = r##"{"minimum": 1, "allOf": [{"$ref": "#"}]}"##, draft = Draft202012)]
 struct EvaluateRefCycleThroughRoot;
 #[jsonschema::validator(schema = r##"{"properties": {"b": {"maximum": 1, "allOf": [{"$ref": "#/properties/b"}]}}}"##, draft = Draft202012)]
@@ -11237,6 +11242,8 @@ struct EvaluateCustomFormat;
 struct EvaluateNumberFormat;
 #[jsonschema::validator(schema = r#"{"type":"integer","format":"even"}"#, draft = Draft7, formats = { "even" => number(crate::is_even_number) })]
 struct EvaluateIntegerNumberFormat;
+#[jsonschema::validator(schema = r#"{"format":"even"}"#, draft = Draft202012, formats = { "even" => number(crate::is_even_number) })]
+struct EvaluateNumberFormatAnnotation;
 #[jsonschema::validator(schema = r#"{"type":"string","format":"currency"}"#, draft = Draft201909, validate_formats = true, formats = { "currency" => crate::is_currency_format })]
 struct EvaluateCustomFormatAsserted;
 #[jsonschema::validator(schema = r#"{"type":"string","format":"email"}"#, draft = Draft7, validate_formats = true, formats = { "email" => crate::is_literal_x })]
@@ -11259,6 +11266,12 @@ struct EvaluateNoValidationVocabulary;
     resources = { "json-schema:///meta/no-applicator" => { schema = r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"# } }
 )]
 struct EvaluateNoApplicatorVocabulary;
+#[jsonschema::validator(
+    schema = r##"{"$schema":"json-schema:///meta/no-applicator","$ref":"#/x","x":{"items":[true],"additionalItems":false}}"##,
+    draft = Draft202012,
+    resources = { "json-schema:///meta/no-applicator" => { schema = r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"# } }
+)]
+struct EvaluateAdditionalItemsNoApplicatorVocabulary;
 #[jsonschema::validator(
     schema = r#"{"$schema":"json-schema:///meta/optional","type":"number","minimum":2}"#,
     draft = Draft201909,
@@ -11409,6 +11422,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateValues::evaluate, serde_json::json!({"enum": [1, 2, "a"], "const": 1}), None, Draft::Draft202012 ; "values")]
 #[test_case(EvaluateItemCounts::evaluate, serde_json::json!({"maxItems": 2, "minItems": 1, "uniqueItems": true}), None, Draft::Draft202012 ; "item_counts")]
 #[test_case(EvaluateUniqueItemsFalse::evaluate, serde_json::json!({"uniqueItems": false, "minItems": 1}), None, Draft::Draft202012 ; "unique_items_false")]
+#[test_case(RecursiveRefInDraft202012Validator::evaluate, serde_json::json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "properties": {"a": true, "b": {"$recursiveRef": "#", "unevaluatedProperties": false}}}), None, Draft::Draft202012 ; "recursive_ref_draft2020")]
 #[test_case(EvaluateAnnotations::evaluate, serde_json::json!({"title": "t", "x-vendor": [1, {"a": null}], "$comment": "c", "minimum": 1}), None, Draft::Draft202012 ; "annotations")]
 #[test_case(EvaluateDraft4Const::evaluate, serde_json::json!({"const": 1, "maximum": 1}), None, Draft::Draft4 ; "draft4_const_annotation")]
 #[test_case(EvaluateSchemaKeyword::evaluate, serde_json::json!({"$schema": "https://json-schema.org/draft/2020-12/schema", "type": "string"}), None, Draft::Draft202012 ; "schema_keyword")]
@@ -11467,6 +11481,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateAdditionalItemsIgnored::evaluate, serde_json::json!({"items": {"type": "integer"}, "additionalItems": false}), None, Draft::Draft7 ; "additional_items_ignored")]
 #[test_case(EvaluateAdditionalItemsWithoutItems::evaluate, serde_json::json!({"additionalItems": {"$id": "http://example.com/tail", "$ref": "#/$defs/s", "$defs": {"s": {"type": "string"}}}}), None, Draft::Draft202012 ; "additional_items_without_items")]
 #[test_case(EvaluateAdditionalItemsBesideSchemaItems::evaluate, serde_json::json!({"items": {"type": "integer"}, "additionalItems": {"$id": "http://a b"}}), None, Draft::Draft202012 ; "additional_items_beside_schema_items")]
+#[test_case(EvaluatePrefixItemsWithoutSchemas::evaluate, serde_json::json!({"$ref": "#/x", "x": {"prefixItems": []}}), None, Draft::Draft202012 ; "prefix_items_without_schemas")]
 #[test_case(EvaluatePrefixItemsDraft201909::evaluate, serde_json::json!({"prefixItems": [{"type": "integer"}], "items": {"type": "string"}}), None, Draft::Draft201909 ; "prefix_items_draft2019")]
 #[test_case(EvaluateItemsNumber::evaluate, serde_json::json!({"items": {"type": "number"}}), None, Draft::Draft202012 ; "items_number")]
 #[test_case(EvaluateNestedItems::evaluate, serde_json::json!({"items": {"type": "array", "items": {"type": "number"}}}), None, Draft::Draft202012 ; "nested_items")]
@@ -11590,6 +11605,7 @@ type EvaluateFn = fn(&serde_json::Value) -> jsonschema::Evaluation;
 #[test_case(EvaluateContentMediaTypeDraft6::evaluate, serde_json::json!({"contentMediaType": "application/json"}), None, Draft::Draft6 ; "content_media_type_draft6")]
 #[test_case(EvaluateRefCycleOnOneInstance::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/node"}}, "$defs": {"node": {"minimum": 1, "allOf": [{"$ref": "#/$defs/node"}]}}}), None, Draft::Draft202012 ; "ref_cycle_on_one_instance")]
 #[test_case(EvaluateFailingRefCycleOnOneInstance::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/node"}}, "$defs": {"node": {"maximum": 1, "allOf": [{"$ref": "#/$defs/node"}]}}}), None, Draft::Draft202012 ; "failing_ref_cycle_on_one_instance")]
+#[test_case(EvaluateBaseUriWithFragment::evaluate, serde_json::json!({"properties": {"a": {"$ref": "#/$defs/s"}, "b": {"$ref": "#"}}, "$defs": {"s": {"type": "string"}}, "maximum": 1}), Some("https://example.com/root.json"), Draft::Draft202012 ; "base_uri_with_fragment")]
 #[test_case(EvaluateRefCycleThroughRoot::evaluate, serde_json::json!({"minimum": 1, "allOf": [{"$ref": "#"}]}), None, Draft::Draft202012 ; "ref_cycle_through_root")]
 #[test_case(EvaluateRefCycleThroughInlineTarget::evaluate, serde_json::json!({"properties": {"b": {"maximum": 1, "allOf": [{"$ref": "#/properties/b"}]}}}), None, Draft::Draft202012 ; "ref_cycle_through_inline_target")]
 #[test_case(EvaluateMutualRefCycleOnOneInstance::evaluate, serde_json::json!({"properties": {"b": {"$ref": "#/$defs/a"}}, "$defs": {"a": {"minimum": 1, "allOf": [{"$ref": "#/$defs/b"}]}, "b": {"maximum": 1, "allOf": [{"$ref": "#/$defs/a"}]}}}), None, Draft::Draft202012 ; "mutual_ref_cycle_on_one_instance")]
@@ -11622,6 +11638,7 @@ fn test_evaluate_matches_runtime(
 #[test_case(EvaluateFolderId::evaluate, serde_json::json!({"$id": "http://localhost:1234/scope_change_defs1.json", "type": "object", "properties": {"list": {"$ref": "baseUriChangeFolder/"}}, "$defs": {"baz": {"$id": "baseUriChangeFolder/", "type": "array", "items": {"$ref": "folderInteger.json"}}}}), &[("http://localhost:1234/baseUriChangeFolder/folderInteger.json", r#"{"type": "integer"}"#)], Draft::Draft202012 ; "folder_id")]
 #[test_case(EvaluateNoValidationVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-validation", "properties": {"a": {"minimum": 10, "type": "string"}, "b": false}, "minLength": 2, "required": ["c"]}), &[("json-schema:///meta/no-validation", r#"{"$id":"json-schema:///meta/no-validation","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true}}"#)], Draft::Draft202012 ; "no_validation_vocabulary")]
 #[test_case(EvaluateNoApplicatorVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-applicator", "type": ["array", "object"], "items": {"type": "string"}, "contains": {"type": "integer"}, "properties": {"a": false}, "if": {"title": "T"}}), &[("json-schema:///meta/no-applicator", r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "no_applicator_vocabulary")]
+#[test_case(EvaluateAdditionalItemsNoApplicatorVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-applicator", "$ref": "#/x", "x": {"items": [true], "additionalItems": false}}), &[("json-schema:///meta/no-applicator", r#"{"$id":"json-schema:///meta/no-applicator","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "additional_items_no_applicator_vocabulary")]
 #[test_case(EvaluateOptionalUnknownVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/optional", "type": "number", "minimum": 2}), &[("json-schema:///meta/optional", r#"{"$id":"json-schema:///meta/optional","$schema":"https://json-schema.org/draft/2019-09/schema","$vocabulary":{"https://json-schema.org/draft/2019-09/vocab/core":true,"https://json-schema.org/draft/2019-09/vocab/validation":true,"json-schema:///vocab/custom":false}}"#)], Draft::Draft201909 ; "optional_unknown_vocabulary")]
 #[test_case(EvaluateNoValidationVocabularyDraft201909::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-validation-2019", "properties": {"a": {"minimum": 10}}, "unevaluatedProperties": {"type": "string"}}), &[("json-schema:///meta/no-validation-2019", r#"{"$id":"json-schema:///meta/no-validation-2019","$schema":"https://json-schema.org/draft/2019-09/schema","$vocabulary":{"https://json-schema.org/draft/2019-09/vocab/core":true,"https://json-schema.org/draft/2019-09/vocab/applicator":true}}"#)], Draft::Draft201909 ; "no_validation_vocabulary_draft2019_09")]
 #[test_case(EvaluateNoUnevaluatedVocabulary::evaluate, serde_json::json!({"$schema": "json-schema:///meta/no-unevaluated", "properties": {"a": {"type": "string"}, "b": {"unevaluatedProperties": true, "unevaluatedItems": true}}, "unevaluatedProperties": false, "unevaluatedItems": false}), &[("json-schema:///meta/no-unevaluated", r#"{"$id":"json-schema:///meta/no-unevaluated","$schema":"https://json-schema.org/draft/2020-12/schema","$vocabulary":{"https://json-schema.org/draft/2020-12/vocab/core":true,"https://json-schema.org/draft/2020-12/vocab/applicator":true,"https://json-schema.org/draft/2020-12/vocab/validation":true}}"#)], Draft::Draft202012 ; "no_unevaluated_vocabulary")]
@@ -11664,6 +11681,7 @@ fn test_evaluate_with_resources_matches_runtime(
 #[test_case(EvaluateCustomFormat::evaluate, serde_json::json!({"type": "string", "format": "currency"}), |options| options.with_draft(Draft::Draft7).with_format("currency", is_currency_format) ; "custom_format")]
 #[test_case(EvaluateNumberFormat::evaluate, serde_json::json!({"format": "even", "items": {"format": "even"}}), |options| options.with_draft(Draft::Draft7).with_number_format("even", is_even_number) ; "number_format")]
 #[test_case(EvaluateIntegerNumberFormat::evaluate, serde_json::json!({"type": "integer", "format": "even"}), |options| options.with_draft(Draft::Draft7).with_number_format("even", is_even_number) ; "integer_number_format")]
+#[test_case(EvaluateNumberFormatAnnotation::evaluate, serde_json::json!({"format": "even"}), |options| options.with_draft(Draft::Draft202012).with_number_format("even", is_even_number) ; "number_format_annotation")]
 #[test_case(EvaluateCustomFormatAsserted::evaluate, serde_json::json!({"type": "string", "format": "currency"}), |options| options.with_draft(Draft::Draft201909).with_format("currency", is_currency_format).should_validate_formats(true) ; "custom_format_asserted")]
 #[test_case(EvaluateCustomFormatOverride::evaluate, serde_json::json!({"type": "string", "format": "email"}), |options| options.with_draft(Draft::Draft7).with_format("email", is_literal_x).should_validate_formats(true) ; "custom_format_override")]
 #[test_case(EvaluateIgnoredUnknownFormat::evaluate, serde_json::json!({"type": "string", "format": "made-up"}), |options| options.with_draft(Draft::Draft7).should_validate_formats(true).should_ignore_unknown_formats(true) ; "ignored_unknown_format")]

@@ -3,7 +3,7 @@ use std::borrow::Cow;
 
 use crate::{
     compiler::{self, CachedTarget, TargetIdentity, TargetNode},
-    keywords::{BoxedValidator, BuiltinKeyword, CompilationResult},
+    keywords::{BoxedValidator, BuiltinKeyword, CompiledKeyword, KeywordResult, NoValidator},
     memo::Incoming,
     node::{PendingSchemaNode, ReferenceTarget, SchemaNode},
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
@@ -330,15 +330,12 @@ fn compile_reference_validator<'a, F: Json>(
     parent: &Map<String, Value>,
     reference: &str,
     keyword: &str,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let dynamic = keyword == "$dynamicRef";
     let ((alias, ref_target_base), resolved) =
-        match ctx.resolve_ref_target(reference, dynamic, |alias| {
+        ctx.resolve_ref_target(reference, dynamic, |alias| {
             extract_ref_target_base(ctx, alias)
-        }) {
-            Ok(target) => target,
-            Err(error) => return Some(Err(ValidationError::from(error))),
-        };
+        })?;
 
     let ref_location = ctx.keyword_location(if dynamic {
         BuiltinKeyword::DynamicRef
@@ -349,13 +346,10 @@ fn compile_reference_validator<'a, F: Json>(
         location: ref_target_base,
         absolute: target_location,
         resource_start,
-    } = match locate_target(ctx, &alias, ref_target_base, &resolved) {
-        Ok(located) => located,
-        Err(error) => return Some(Err(ValidationError::from(error))),
-    };
+    } = locate_target(ctx, &alias, ref_target_base, &resolved)?;
 
     if leads_to_its_holder(&resolved, parent) {
-        return None;
+        return Ok(NoValidator::Ignored.into());
     }
 
     // Every reference naming this schema shares its node; a `$dynamicRef` names the schema it
@@ -368,11 +362,9 @@ fn compile_reference_validator<'a, F: Json>(
     };
     if let Some((target, recorded)) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
         ctx.record_reference(edge_keyword, recorded);
-        return Some(Ok(RefTarget::from(target).into_validator(
-            ref_location,
-            ref_target_base,
-            target_location,
-        )));
+        return Ok(CompiledKeyword::Check(
+            RefTarget::from(target).into_validator(ref_location, ref_target_base, target_location),
+        ));
     }
 
     ctx.mark_seen(&identity);
@@ -385,7 +377,7 @@ fn compile_reference_validator<'a, F: Json>(
             identity,
             edge_keyword,
         );
-        return Some(Ok(Box::new(RefValidator {
+        return Ok(CompiledKeyword::Check(Box::new(RefValidator {
             inner: placeholder,
             ref_location,
             ref_target_base,
@@ -396,29 +388,30 @@ fn compile_reference_validator<'a, F: Json>(
     let (contents, resolver, draft) = resolved.into_inner();
     let vocabularies = resolver.find_vocabularies(draft, contents);
     let resource_ref = draft.create_resource_ref(contents);
-    let inner_ctx = match ctx.with_resolver_and_draft(
-        resolver,
-        resource_ref.draft(),
-        vocabularies,
-        ref_target_base.clone(),
-    ) {
-        Ok(inner_ctx) => inner_ctx.with_resource_start(resource_start),
-        Err(error) => return Some(Err(error)),
-    };
-    Some(
-        ctx.compile_ref_target(|| {
-            compiler::compile_with_identity(
-                inner_ctx,
-                resource_ref,
-                &identity,
-                Incoming::Reference(edge_keyword),
-            )
-        })
-        .map(|target| {
-            RefTarget::from(target).into_validator(ref_location, ref_target_base, target_location)
-        })
-        .map_err(ValidationError::to_owned),
-    )
+    let inner_ctx = ctx
+        .with_resolver_and_draft(
+            resolver,
+            resource_ref.draft(),
+            vocabularies,
+            ref_target_base.clone(),
+        )?
+        .with_resource_start(resource_start);
+    ctx.compile_ref_target(|| {
+        compiler::compile_with_identity(
+            inner_ctx,
+            resource_ref,
+            &identity,
+            Incoming::Reference(edge_keyword),
+        )
+    })
+    .map(|target| {
+        CompiledKeyword::Check(RefTarget::from(target).into_validator(
+            ref_location,
+            ref_target_base,
+            target_location,
+        ))
+    })
+    .map_err(ValidationError::to_owned)
 }
 
 /// Compile the subschema at the escaped JSON Pointer `pointer` in `document` as a `$ref` to it from
@@ -451,19 +444,13 @@ fn compile_recursive_validator<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &Map<String, Value>,
     reference: &str,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let ref_location = ctx.keyword_location(BuiltinKeyword::RecursiveRef);
-    let ref_target_base =
-        match ctx.ref_target(reference, |alias| extract_ref_target_base(ctx, alias)) {
-            Ok((_, base)) => base,
-            Err(error) => return Some(Err(ValidationError::from(error))),
-        };
-    let resolved = match ctx.lookup_recursive_reference() {
-        Ok(resolved) => resolved,
-        Err(error) => return Some(Err(ValidationError::from(error))),
-    };
+    let (_, ref_target_base) =
+        ctx.ref_target(reference, |alias| extract_ref_target_base(ctx, alias))?;
+    let resolved = ctx.lookup_recursive_reference()?;
     if leads_to_its_holder(&resolved, parent) {
-        return None;
+        return Ok(NoValidator::Ignored.into());
     }
     let target_location = target_location(&resolved.resolver().base_uri(), &ref_target_base);
     // Shares the node of every reference naming the resource it lands on in this dynamic scope.
@@ -471,11 +458,9 @@ fn compile_recursive_validator<'a, F: Json>(
 
     if let Some((target, recorded)) = ctx.lookup_cached_target(&identity, resolved.resolver()) {
         ctx.record_reference(EdgeKeyword::RecursiveRef, recorded);
-        return Some(Ok(RefTarget::from(target).into_validator(
-            ref_location,
-            ref_target_base,
-            target_location,
-        )));
+        return Ok(CompiledKeyword::Check(
+            RefTarget::from(target).into_validator(ref_location, ref_target_base, target_location),
+        ));
     }
 
     ctx.mark_seen(&identity);
@@ -484,27 +469,19 @@ fn compile_recursive_validator<'a, F: Json>(
     let vocabularies = resolver.find_vocabularies(draft, contents);
     let resource_ref = draft.create_resource_ref(contents);
     let target_base = ref_target_base.clone();
-    let inner_ctx = match ctx.with_resolver_and_draft(
-        resolver,
-        resource_ref.draft(),
-        vocabularies,
-        target_base,
-    ) {
-        Ok(inner_ctx) => inner_ctx,
-        Err(error) => return Some(Err(error)),
-    };
-    Some(
-        compiler::compile_with_identity(
-            inner_ctx,
-            resource_ref,
-            &identity,
-            Incoming::Reference(EdgeKeyword::RecursiveRef),
-        )
-        .map(|target| {
-            RefTarget::from(target).into_validator(ref_location, ref_target_base, target_location)
-        })
-        .map_err(ValidationError::to_owned),
+    let inner_ctx =
+        ctx.with_resolver_and_draft(resolver, resource_ref.draft(), vocabularies, target_base)?;
+    compiler::compile_with_identity(
+        inner_ctx,
+        resource_ref,
+        &identity,
+        Incoming::Reference(EdgeKeyword::RecursiveRef),
     )
+    .map(|target| {
+        RefTarget::from(target).into_validator(ref_location, ref_target_base, target_location)
+    })
+    .map_err(ValidationError::to_owned)
+    .map(CompiledKeyword::Check)
 }
 
 fn invalid_reference<'a, F: Json>(
@@ -528,11 +505,11 @@ pub(crate) fn compile_impl<'a, F: Json>(
     parent: &'a Map<String, Value>,
     schema: &'a Value,
     keyword: &str,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Some(reference) = schema.as_str() {
         compile_reference_validator(ctx, parent, reference, keyword)
     } else {
-        Some(Err(invalid_reference(ctx, keyword, schema)))
+        Err(invalid_reference(ctx, keyword, schema))
     }
 }
 
@@ -541,7 +518,7 @@ pub(crate) fn compile_dynamic_ref<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     compile_impl(ctx, parent, schema, "$dynamicRef")
 }
 
@@ -550,7 +527,7 @@ pub(crate) fn compile_ref<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     compile_impl(ctx, parent, schema, "$ref")
 }
 
@@ -559,11 +536,11 @@ pub(crate) fn compile_recursive_ref<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     if let Some(reference) = schema.as_str() {
         compile_recursive_validator(ctx, parent, reference)
     } else {
-        Some(Err(invalid_reference(ctx, "$recursiveRef", schema)))
+        Err(invalid_reference(ctx, "$recursiveRef", schema))
     }
 }
 

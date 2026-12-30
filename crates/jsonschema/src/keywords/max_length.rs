@@ -3,7 +3,8 @@ use crate::{
     error::ValidationError,
     keywords::{
         helpers::{fail_on_non_positive_integer, size_limit},
-        BuiltinKeyword, CompilationResult,
+        min_length::length_range,
+        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NoValidator,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -70,19 +71,12 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    // a sibling `minLength` checks both bounds off one measurement
-    if size_limit(ctx, schema).is_some()
-        && !ctx.is_keyword_overridden("minLength")
-        && parent
-            .get("minLength")
-            .and_then(|min| size_limit(ctx, min))
-            .is_some()
-    {
-        return None;
+) -> KeywordResult<'a, F> {
+    if length_range(ctx, parent).is_some() {
+        return Ok(NoValidator::CheckedBySibling.into());
     }
     let location = ctx.keyword_location(BuiltinKeyword::MaxLength);
-    Some(MaxLengthValidator::compile(ctx, schema, location))
+    MaxLengthValidator::compile(ctx, schema, location).map(CompiledKeyword::Check)
 }
 
 #[cfg(test)]

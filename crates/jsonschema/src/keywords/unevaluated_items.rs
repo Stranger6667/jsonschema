@@ -21,7 +21,7 @@ use crate::{
 use super::{
     ref_,
     unevaluated::{self, expect_initialized, Checked, Marking, ReferenceTarget, Subschema},
-    CompilationResult,
+    CompilationResult, CompiledKeyword, KeywordResult,
 };
 
 /// The cell reference cycles share while their target compiles.
@@ -997,12 +997,13 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &'a compiler::Context<F>,
     parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     // Only `evaluate` runs `true`; the results the other methods keep don't depend on it
     if *schema != Value::Bool(true) {
         ctx.record_unevaluated();
     }
-    Some(UnevaluatedItemsValidator::compile(ctx, parent))
+    UnevaluatedItemsValidator::compile(ctx, parent)
+        .map(|validator| CompiledKeyword::with_subschema(schema, validator))
 }
 
 #[cfg(test)]

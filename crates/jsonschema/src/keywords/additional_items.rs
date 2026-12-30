@@ -4,13 +4,14 @@ use crate::{
     evaluation::{Annotations, ChildList},
     keywords::{
         helpers::{false_schema_unit, SchemaSite},
-        CompilationResult,
+        items::evaluate_rest,
+        CompilationResult, CompiledKeyword, KeywordResult, NoValidator,
     },
     node::SchemaNode,
     paths::{LazyLocation, Location, RefTracker},
     types::{JsonType, JsonTypeSet},
     validator::{EvaluationResult, Validate, ValidationContext},
-    Array, Json, LazyInstance, Node, SerdeJson,
+    Array, Draft, Json, LazyInstance, Node, SerdeJson,
 };
 use serde_json::{Map, Value};
 use std::borrow::Cow;
@@ -86,19 +87,14 @@ impl<F: Json> Validate<F> for AdditionalItemsObjectValidator<F> {
         tracker: Option<&RefTracker>,
         ctx: &mut ValidationContext,
     ) -> EvaluationResult {
-        let Some(array) = instance.as_array() else {
-            return EvaluationResult::valid_empty();
-        };
-        let mut children = ChildList::default();
-        for (idx, item) in array.elements().enumerate().skip(self.items_count) {
-            let child = self
-                .node
-                .evaluate_instance_below(&item, &location.push(idx), tracker, ctx);
-            children.push(ctx.arena(), child);
-        }
-        let mut result = EvaluationResult::from_children(children);
-        result.annotate(Annotations::boolean(array.len() > self.items_count));
-        result
+        evaluate_rest(
+            &self.node,
+            self.items_count,
+            instance,
+            location,
+            tracker,
+            ctx,
+        )
     }
 }
 
@@ -166,7 +162,9 @@ impl<F: Json> Validate<F> for AdditionalItemsBooleanValidator {
             children.push(ctx.arena(), node);
         }
         let mut result = EvaluationResult::from_children(children);
-        result.annotate(Annotations::boolean(array.len() > self.items_count));
+        if array.len() > self.items_count {
+            result.annotate(Annotations::boolean(true));
+        }
         result
     }
 }
@@ -176,38 +174,38 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     parent: &Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    if let Some(items) = parent.get("items") {
-        match items {
-            Value::Array(items) => {
-                let kctx = ctx.new_at_location("additionalItems");
-                let items_count = items.len();
-                match schema {
-                    Value::Object(_) | Value::Bool(true) => Some(
-                        AdditionalItemsObjectValidator::compile(&kctx, schema, items_count),
-                    ),
-                    Value::Bool(false) => {
-                        Some(AdditionalItemsBooleanValidator::compile(&kctx, items_count))
-                    }
-                    // Anything else is not a schema; fail the build like `additionalProperties`.
-                    _ => {
-                        let location = kctx.location().clone();
-                        Some(Err(ValidationError::multiple_type_error(
-                            location.clone(),
-                            location,
-                            Location::new(),
-                            LazyInstance::Ready(Cow::Borrowed(schema)),
-                            JsonTypeSet::from(JsonType::Object).insert(JsonType::Boolean),
-                        )))
-                    }
-                }
-            }
-            // Without an array-form `items` there is no tail, so the keyword is inert;
-            // `items: false` itself rejects every element.
-            _ => None,
+) -> KeywordResult<'a, F> {
+    let Some(Value::Array(items)) = parent.get("items") else {
+        // Without an array-form `items` there is no tail, so the keyword is inert;
+        // `items: false` itself rejects every element. Draft 2020-12 does not define the keyword.
+        return Ok(if ctx.draft() >= Draft::Draft202012 {
+            NoValidator::Annotation
+        } else {
+            NoValidator::Ignored
         }
-    } else {
-        None
+        .into());
+    };
+    let kctx = ctx.new_at_location("additionalItems");
+    let items_count = items.len();
+    match schema {
+        Value::Object(_) | Value::Bool(true) => {
+            AdditionalItemsObjectValidator::compile(&kctx, schema, items_count)
+                .map(|validator| CompiledKeyword::with_subschema(schema, validator))
+        }
+        Value::Bool(false) => {
+            AdditionalItemsBooleanValidator::compile(&kctx, items_count).map(CompiledKeyword::Check)
+        }
+        // Anything else is not a schema; fail the build like `additionalProperties`.
+        _ => {
+            let location = kctx.location().clone();
+            Err(ValidationError::multiple_type_error(
+                location.clone(),
+                location,
+                Location::new(),
+                LazyInstance::Ready(Cow::Borrowed(schema)),
+                JsonTypeSet::from(JsonType::Object).insert(JsonType::Boolean),
+            ))
+        }
     }
 }
 
@@ -254,13 +252,13 @@ mod tests {
             " @ ok",
             "  /items @ ok ann=true",
             "    /items/0 @/0 ok",
-            "  /additionalItems @ ok ann=false",
+            "  /additionalItems @ ok",
         ] ; "every item covered"
     )]
     #[test_case(
         &json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": [{}], "additionalItems": false}),
         &json!([]),
-        &[" @ ok", "  /items @ ok", "  /additionalItems @ ok ann=false"] ; "empty array"
+        &[" @ ok", "  /items @ ok", "  /additionalItems @ ok"] ; "empty array"
     )]
     #[test_case(
         &json!({"$schema": "http://json-schema.org/draft-07/schema#", "items": [{}], "additionalItems": true}),

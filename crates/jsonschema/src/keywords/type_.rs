@@ -3,7 +3,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::ErrorDescription,
-    keywords::{BuiltinKeyword, CompilationResult},
+    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult},
     paths::Location,
     types::{JsonType, JsonTypeSet},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
@@ -353,37 +353,39 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _parent: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
+) -> KeywordResult<'a, F> {
     let location = ctx.keyword_location(BuiltinKeyword::Type);
     match schema {
-        Value::String(item) => Some(compile_single_type(item.as_str(), location, schema)),
+        Value::String(item) => {
+            compile_single_type(item.as_str(), location, schema).map(CompiledKeyword::Check)
+        }
         Value::Array(items) => {
             if items.len() == 1 {
                 let item = &items[0];
                 if let Value::String(ty) = item {
-                    Some(compile_single_type(ty.as_str(), location, item))
+                    compile_single_type(ty.as_str(), location, item).map(CompiledKeyword::Check)
                 } else {
-                    Some(Err(ValidationError::single_type_error(
+                    Err(ValidationError::single_type_error(
                         location.clone(),
                         location.clone(),
                         Location::new(),
                         LazyInstance::Ready(Cow::Borrowed(item)),
                         JsonType::String,
-                    )))
+                    ))
                 }
             } else {
-                Some(MultipleTypesValidator::compile(items, location))
+                MultipleTypesValidator::compile(items, location).map(CompiledKeyword::Check)
             }
         }
         _ => {
             let location = ctx.location().join("type");
-            Some(Err(ValidationError::multiple_type_error(
+            Err(ValidationError::multiple_type_error(
                 location.clone(),
                 location,
                 Location::new(),
                 LazyInstance::Ready(Cow::Borrowed(schema)),
                 JsonTypeSet::from(JsonType::String).insert(JsonType::Array),
-            )))
+            ))
         }
     }
 }

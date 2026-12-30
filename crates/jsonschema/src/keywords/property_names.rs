@@ -2,7 +2,7 @@ use crate::{
     compiler,
     error::ValidationError,
     evaluation::ChildList,
-    keywords::CompilationResult,
+    keywords::{CompilationResult, CompiledKeyword, KeywordResult},
     node::SchemaNode,
     paths::{LazyLocation, RefTracker},
     validator::{EvaluationResult, Validate, ValidationContext},
@@ -127,8 +127,9 @@ pub(crate) fn compile<'a, F: Json>(
     ctx: &compiler::Context<F>,
     _: &'a Map<String, Value>,
     schema: &'a Value,
-) -> Option<CompilationResult<'a, F>> {
-    Some(PropertyNamesValidator::compile(ctx, schema))
+) -> KeywordResult<'a, F> {
+    PropertyNamesValidator::compile(ctx, schema)
+        .map(|validator| CompiledKeyword::with_subschema(schema, validator))
 }
 
 #[cfg(test)]

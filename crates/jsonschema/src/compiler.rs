@@ -11,10 +11,10 @@ use crate::{
         unevaluated::ReferenceTarget,
         unevaluated_items::{ItemsValidators, PendingItemsValidators},
         unevaluated_properties::{PendingPropertyValidators, PropertyValidators},
-        BoxedValidator, BuiltinKeyword, Keyword,
+        BoxedValidator, BuiltinKeyword, CompiledKeyword, Keyword, NoValidator,
     },
     memo::{Incoming, LocationBelowNode, Recording, RecordingMark},
-    node::{PendingSchemaNode, SchemaNode},
+    node::{CompiledValidator, PendingSchemaNode, SchemaNode},
     options::{PatternCache, PatternEngineOptions, PatternSyntax, ValidationOptions},
     paths::{KeywordLocation, Location, LocationSegment},
     regex::{Compiled, LazyRegex, PatternOptimization, SequenceMatcher},
@@ -803,7 +803,7 @@ impl<'a, F: Json> Context<'a, F> {
         Ok(translated)
     }
 
-    fn is_known_keyword(&self, keyword: &str) -> bool {
+    pub(crate) fn is_known_keyword(&self, keyword: &str) -> bool {
         self.draft.is_known_keyword(keyword)
     }
     pub(crate) fn supports_adjacent_validation(&self) -> bool {
@@ -2229,7 +2229,12 @@ pub(crate) fn resolve_base_uri(
     schema_id: Option<&str>,
 ) -> Result<Uri<String>, referencing::Error> {
     match (base_uri, schema_id) {
-        (Some(base_uri), _) => uri::from_str(base_uri),
+        (Some(base_uri), _) => {
+            let mut base_uri = uri::from_str(base_uri)?;
+            // References resolve against a base URI without its fragment
+            base_uri.set_fragment(None);
+            Ok(base_uri)
+        }
         (None, Some(schema_id)) if !uri::is_relative(schema_id) => uri::from_str(schema_id),
         (None, _) => Ok(DEFAULT_BASE.clone()),
     }
@@ -2674,13 +2679,15 @@ fn compile_without_cache<'a, F: Json>(
             if !ctx.supports_adjacent_validation() {
                 // Drafts 4-7 ignore every `$ref` sibling, annotations included
                 if let Some(reference) = schema.get("$ref") {
-                    return if let Some(validator) =
-                        keywords::ref_::compile_ref(ctx, schema, reference)
+                    return if let CompiledKeyword::Check(validator) =
+                        keywords::ref_::compile_ref(ctx, schema, reference)?
                     {
-                        let validators = [(BuiltinKeyword::Ref.into(), validator?)];
                         Ok(SchemaNode::from_keywords(
                             ctx,
-                            validators,
+                            [CompiledValidator::new(
+                                BuiltinKeyword::Ref.into(),
+                                validator,
+                            )],
                             None,
                             Vec::new(),
                             None,
@@ -2699,22 +2706,21 @@ fn compile_without_cache<'a, F: Json>(
             let array_shape = keywords::items::array_shape_fusion(ctx, schema);
             let mut array_shape_keywords = None;
             for (keyword, value) in schema {
-                if array_shape {
-                    match keyword.as_str() {
-                        // Checked by the fused validator compiled from `items`.
-                        "type" | "minItems" | "maxItems" => continue,
-                        "items" => {
-                            let (validator, keywords) =
-                                keywords::items::ArrayShapeValidator::compile(ctx, schema, value)
-                                    .map_err(ValidationError::to_owned)?;
-                            validators.push((BuiltinKeyword::Items.into(), validator));
-                            array_shape_keywords = Some(keywords);
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
-                if let Some(factory) = ctx.get_keyword_factory(keyword) {
+                let reason = if array_shape
+                    && matches!(keyword.as_str(), "type" | "minItems" | "maxItems")
+                {
+                    NoValidator::CheckedBySibling
+                } else if array_shape && keyword == "items" {
+                    let (validator, keywords) =
+                        keywords::items::ArrayShapeValidator::compile(ctx, schema, value)
+                            .map_err(ValidationError::to_owned)?;
+                    validators.push(CompiledValidator::new(
+                        BuiltinKeyword::Items.into(),
+                        validator,
+                    ));
+                    array_shape_keywords = Some(keywords);
+                    continue;
+                } else if let Some(factory) = ctx.get_keyword_factory(keyword) {
                     let path = ctx.location().join(keyword);
                     let validator = CustomKeyword::new(
                         factory.init(schema, value, path.clone(), keyword)?,
@@ -2722,23 +2728,33 @@ fn compile_without_cache<'a, F: Json>(
                         keyword.clone(),
                     );
                     let validator: BoxedValidator<F> = Box::new(validator);
-                    validators.push((Keyword::custom(keyword), validator));
-                } else if let Some((keyword, validator)) =
-                    keywords::get_for_draft(ctx, schema, keyword)
-                        .and_then(|(keyword, f)| f(ctx, schema, value).map(|v| (keyword, v)))
+                    validators.push(CompiledValidator::new(Keyword::custom(keyword), validator));
+                    continue;
+                } else if let Some((name, compile)) = keywords::get_for_draft(ctx, schema, keyword)
                 {
-                    let entry = (keyword, validator.map_err(ValidationError::to_owned)?);
-                    if keywords::if_::is_without_branches(&entry.0, schema)
-                        || (matches!(value, Value::Bool(true))
-                            && keywords::accepts_all_when_true(&entry.0))
-                    {
-                        evaluate_only.push(entry);
-                    } else {
-                        validators.push(entry);
+                    match compile(ctx, schema, value).map_err(ValidationError::to_owned)? {
+                        CompiledKeyword::Check(validator) => {
+                            validators.push(CompiledValidator::new(name, validator));
+                            continue;
+                        }
+                        CompiledKeyword::Combined(validator) => {
+                            validators.push(CompiledValidator::combined(name, validator));
+                            continue;
+                        }
+                        CompiledKeyword::EvaluateOnly(accepting) => {
+                            evaluate_only.push((name, accepting));
+                            continue;
+                        }
+                        CompiledKeyword::None(reason) => reason,
                     }
-                } else if !ctx.is_known_keyword(keyword) {
-                    // Keywords the draft does not define are kept as annotations
-                    annotations.insert(keyword.clone(), value.clone());
+                } else {
+                    keywords::without_compile_function(ctx, keyword)
+                };
+                match reason {
+                    NoValidator::Annotation => {
+                        annotations.insert(keyword.clone(), value.clone());
+                    }
+                    NoValidator::CheckedBySibling | NoValidator::Ignored => {}
                 }
             }
             let annotations = if annotations.is_empty() {
