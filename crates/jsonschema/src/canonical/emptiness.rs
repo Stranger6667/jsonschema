@@ -367,6 +367,23 @@ fn order_of(
     }
 }
 
+/// The keys of each reference cycle among the root and `definitions`, one list per strongly
+/// connected component, the root left out.
+pub(crate) fn cycles(root: &Schema, definitions: &DefinitionMap) -> Vec<Vec<Arc<str>>> {
+    let edges = reference_edges(root, definitions);
+    strongly_connected(&edges)
+        .into_iter()
+        .filter(|component| is_cyclic(component, &edges))
+        .map(|component| {
+            component
+                .into_iter()
+                .filter(|key| key.as_ref() != ROOT_DEFINITION_KEY)
+                .collect::<Vec<_>>()
+        })
+        .filter(|cycle| !cycle.is_empty())
+        .collect()
+}
+
 /// Every definition key, ordered so a body comes after every body it reads. Only the bodies on one
 /// cycle have no such order among themselves.
 pub(crate) fn targets_first(definitions: &DefinitionMap) -> Vec<Arc<str>> {

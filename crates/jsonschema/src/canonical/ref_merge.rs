@@ -7,6 +7,8 @@
 
 use std::{collections::BTreeSet, mem, sync::Arc};
 
+use ahash::{AHashMap, AHashSet};
+
 use crate::canonical::{
     algebra,
     context::CanonicalizationContext,
@@ -17,7 +19,7 @@ use crate::canonical::{
     },
     negate,
     parse::{self, ParseOutput},
-    DefinitionMap,
+    DefinitionMap, ROOT_DEFINITION_KEY,
 };
 
 /// Intersections one pass may spend. Past it the document is left as parsed: still correct, but
@@ -109,15 +111,90 @@ impl MergedDocument {
         );
         let order =
             order.unwrap_or_else(|| emptiness::dependency_order(&parsed.root, &parsed.definitions));
+        let mut cycles: Option<Cycles> = None;
+        let mut cyclic = order.cyclic;
+        let mut left_a_cycle = false;
+        let mut pass = Self::pass(
+            parsed.definitions.clone(),
+            &order.keys,
+            &cyclic,
+            empty_bodies(&parsed.definitions),
+            ctx,
+        )?;
+        let mut merged_a_body = pass.merged_a_body;
+        let mut readers: Option<Readers> = None;
+        // Merging a body on a cycle can drop the reference that closes it. The body then leaves
+        // the cycle, and the bodies reading it merge again, now reading through it. Merging closes
+        // no new cycle, so the cycles only shrink and the loop ends.
+        while !pass.merged_on_cycles.is_empty() {
+            let left = cycles.get_or_insert_with(|| Cycles::of(&cyclic)).split(
+                &parsed.root,
+                &pass.merged_on_cycles,
+                pass.resolving.targets(),
+            );
+            if left.is_empty() {
+                break;
+            }
+            for uri in &left {
+                let was_on_a_cycle = cyclic.remove(uri);
+                debug_assert!(was_on_a_cycle, "only a body on a cycle leaves one");
+            }
+            let readers =
+                readers.get_or_insert_with(|| Readers::of(&parsed.root, &parsed.definitions));
+            let definitions = pass.resolving.into_targets();
+            let rereading: DefinitionMap = readers
+                .through(&left, &cyclic)
+                .into_iter()
+                .map(|uri| {
+                    let body = definitions[&uri].clone();
+                    (uri, body)
+                })
+                .collect();
+            let next = emptiness::dependency_order(&parsed.root, &rereading);
+            debug_assert!(
+                next.cyclic.is_subset(&cyclic),
+                "merging closes no new cycle"
+            );
+            pass = Self::pass(definitions, &next.keys, &cyclic, pass.empty, ctx)?;
+            merged_a_body |= pass.merged_a_body;
+            left_a_cycle = true;
+        }
+        let has_cycles = if left_a_cycle {
+            let on_cycles: DefinitionMap = cyclic
+                .iter()
+                .map(|uri| (Arc::clone(uri), pass.resolving.targets()[uri].clone()))
+                .collect();
+            emptiness::dependency_order(&parsed.root, &on_cycles).has_cycles
+        } else {
+            order.has_cycles
+        };
+        Some(Self {
+            resolving: pass.resolving,
+            plain: pass.plain,
+            is_partial: false,
+            has_cycles,
+            cyclic,
+            merged_a_body,
+            empty_bodies: pass.empty,
+        })
+    }
+
+    /// One merge of the bodies `keys` names, in that order, over `definitions`.
+    fn pass(
+        definitions: DefinitionMap,
+        keys: &[Arc<str>],
+        cyclic: &BTreeSet<Arc<str>>,
+        mut empty: BTreeSet<Arc<str>>,
+        ctx: &CanonicalizationContext,
+    ) -> Option<Pass> {
         let plain = ctx.fresh();
-        let mut resolving = resolving_context(&parsed.definitions, order.cyclic.clone(), ctx);
+        let mut resolving = resolving_context(definitions, cyclic.clone(), ctx);
         let mut merged_a_body = false;
-        let mut merged_on_a_cycle = false;
-        let mut empty = empty_bodies(&parsed.definitions);
-        for uri in order.keys {
+        let mut merged_on_cycles = Vec::new();
+        for uri in keys {
             let body = resolving
                 .targets()
-                .get(&uri)
+                .get(uri)
                 .cloned()
                 .expect("the order names the map's own keys");
             let merged = merge_until_stable(&body, resolving.targets(), &resolving, &plain, &empty);
@@ -130,33 +207,20 @@ impl MergedDocument {
                 continue;
             };
             merged_a_body = true;
-            merged_on_a_cycle |= order.cyclic.contains(&uri);
+            if cyclic.contains(uri) {
+                merged_on_cycles.push(Arc::clone(uri));
+            }
             if matches!(merged.kind(), SchemaKind::False) {
-                empty.insert(Arc::clone(&uri));
+                empty.insert(Arc::clone(uri));
             }
-            resolving.targets_mut().insert(uri, merged);
+            resolving.targets_mut().insert(Arc::clone(uri), merged);
         }
-        // Merging a body on a cycle can drop the reference that closes it. The body then leaves
-        // the cycle and merges further on the next read, so this form would not reproduce itself.
-        if merged_on_a_cycle {
-            // Merging closes no new cycle, so only the bodies on one can still be on one.
-            let on_cycles: DefinitionMap = order
-                .cyclic
-                .iter()
-                .map(|uri| (Arc::clone(uri), resolving.targets()[uri].clone()))
-                .collect();
-            if emptiness::dependency_order(&parsed.root, &on_cycles).cyclic != order.cyclic {
-                return None;
-            }
-        }
-        Some(Self {
+        Some(Pass {
             resolving,
             plain,
-            is_partial: false,
-            has_cycles: order.has_cycles,
-            cyclic: order.cyclic,
             merged_a_body,
-            empty_bodies: empty,
+            merged_on_cycles,
+            empty,
         })
     }
 
@@ -180,15 +244,16 @@ impl MergedDocument {
                 order.push(uri);
             }
         }
+        let empty = empty_bodies(&definitions);
         let mut document = Self {
-            resolving: resolving_context(&definitions, BTreeSet::new(), ctx)
+            resolving: resolving_context(definitions, BTreeSet::new(), ctx)
                 .within(MERGE_BUDGET.saturating_mul(u64::try_from(roots).unwrap_or(u64::MAX))),
             plain: ctx.fresh(),
             is_partial: true,
             has_cycles: false,
             cyclic: BTreeSet::new(),
             merged_a_body: false,
-            empty_bodies: empty_bodies(&definitions),
+            empty_bodies: empty,
         };
         for uri in order {
             let body = &document.definitions()[&uri];
@@ -244,6 +309,105 @@ impl MergedDocument {
     }
 }
 
+/// The state one merge of a document's bodies leaves.
+struct Pass {
+    resolving: CanonicalizationContext,
+    plain: CanonicalizationContext,
+    merged_a_body: bool,
+    /// The bodies on a reference cycle the pass merged.
+    merged_on_cycles: Vec<Arc<str>>,
+    empty: BTreeSet<Arc<str>>,
+}
+
+/// The bodies on reference cycles, in groups that no cycle crosses.
+struct Cycles {
+    members: Vec<Vec<Arc<str>>>,
+    cycle_of: AHashMap<Arc<str>, usize>,
+}
+
+impl Cycles {
+    /// The bodies of `cyclic` as one group, which the first split breaks into its cycles.
+    fn of(cyclic: &BTreeSet<Arc<str>>) -> Self {
+        Self {
+            members: vec![cyclic.iter().cloned().collect()],
+            cycle_of: cyclic.iter().map(|uri| (Arc::clone(uri), 0)).collect(),
+        }
+    }
+
+    /// The keys no longer on a cycle once `merged` hold the bodies in `definitions`. Only the
+    /// cycles through a merged body are walked again, since the rest keep their references.
+    fn split(
+        &mut self,
+        root: &Schema,
+        merged: &[Arc<str>],
+        definitions: &DefinitionMap,
+    ) -> Vec<Arc<str>> {
+        let walked: BTreeSet<usize> = merged
+            .iter()
+            .filter_map(|uri| self.cycle_of.get(uri).copied())
+            .collect();
+        let mut left = Vec::new();
+        for index in walked {
+            let members = mem::take(&mut self.members[index]);
+            let bodies: DefinitionMap = members
+                .iter()
+                .map(|uri| (Arc::clone(uri), definitions[uri].clone()))
+                .collect();
+            let cycles = emptiness::cycles(root, &bodies);
+            let still: AHashSet<&Arc<str>> = cycles.iter().flatten().collect();
+            for uri in &members {
+                if !still.contains(uri) {
+                    self.cycle_of.remove(uri);
+                    left.push(Arc::clone(uri));
+                }
+            }
+            for cycle in cycles {
+                let index = self.members.len();
+                for uri in &cycle {
+                    self.cycle_of.insert(Arc::clone(uri), index);
+                }
+                self.members.push(cycle);
+            }
+        }
+        left
+    }
+}
+
+/// The bodies and the root reading each body, as parsed. Merging only inlines what a body
+/// already reads, so a body reads nothing these edges miss.
+struct Readers(AHashMap<Arc<str>, Vec<Arc<str>>>);
+
+impl Readers {
+    fn of(root: &Schema, definitions: &DefinitionMap) -> Self {
+        let mut readers: AHashMap<Arc<str>, Vec<Arc<str>>> = AHashMap::new();
+        for (reader, targets) in emptiness::reference_edges(root, definitions) {
+            for (target, _) in targets.iter() {
+                readers
+                    .entry(Arc::clone(target))
+                    .or_default()
+                    .push(Arc::clone(&reader));
+            }
+        }
+        Self(readers)
+    }
+
+    /// The bodies whose merge can change once `left` are read through: their readers, and the
+    /// readers of every reader off `cyclic`, since only those are read through in turn.
+    fn through(&self, left: &[Arc<str>], cyclic: &BTreeSet<Arc<str>>) -> AHashSet<Arc<str>> {
+        let mut found = AHashSet::new();
+        let mut pending: Vec<&Arc<str>> = left.iter().collect();
+        while let Some(uri) = pending.pop() {
+            for reader in self.0.get(uri).into_iter().flatten() {
+                if found.insert(Arc::clone(reader)) && !cyclic.contains(reader) {
+                    pending.push(reader);
+                }
+            }
+        }
+        found.remove(ROOT_DEFINITION_KEY);
+        found
+    }
+}
+
 /// `merge_nested_all_of` until it stops changing, since one round's rebuilt leaves can hold
 /// `allOf`s the next round merges. `None` where the first round changes nothing.
 ///
@@ -285,13 +449,13 @@ fn needed_approximation(ctx: &CanonicalizationContext) -> bool {
 
 /// A context that resolves references through `definitions`, except to the `cyclic` keys.
 fn resolving_context(
-    definitions: &DefinitionMap,
+    definitions: DefinitionMap,
     cyclic: BTreeSet<Arc<str>>,
     ctx: &CanonicalizationContext,
 ) -> CanonicalizationContext {
     ctx.fresh()
         .within(MERGE_BUDGET)
-        .resolving(Arc::new(definitions.clone()), cyclic)
+        .resolving(Arc::new(definitions), cyclic)
 }
 
 /// Whether this document can be merged at all.

@@ -2649,6 +2649,25 @@ fn cause(pointer: &str, keywords: &[&str]) -> Cause {
     "a keyword for another type beside conditionals on one key and unevaluatedItems in a draft without it"
 )]
 #[test_case(
+    &json!({
+        "allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}],
+        "properties": {"p": {"$ref": "#/$defs/k"}},
+        "$defs": {
+            "o": {"type": "object"},
+            "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]},
+            "k": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "next": {"$ref": "#/$defs/k"}}}
+        }
+    }),
+    &[
+        ("/$defs/k", UnsatisfiableReason::Conflict(vec![cause("/$defs/k", &["type"]), cause("/$defs/k", &["properties", "required"])])),
+        ("/$defs/k/properties/next", UnsatisfiableReason::Empty(cause("/$defs/k/properties/next", &["$ref"]))),
+        ("/$defs/k/properties/q", UnsatisfiableReason::Empty(cause("/$defs/k/properties/q", &["$ref"]))),
+        ("/$defs/m", UnsatisfiableReason::Conflict(vec![cause("/$defs/o", &["type"]), cause("/$defs/m/allOf/1", &["type"])])),
+        ("/properties/p", UnsatisfiableReason::Empty(cause("/properties/p", &["$ref"]))),
+    ];
+    "a recursive definition that requires a definition accepting nothing"
+)]
+#[test_case(
     &json!({"type": "object", "required": ["a"], "properties": {"a": {"$ref": "#"}}}),
     &[
         ("", UnsatisfiableReason::Conflict(vec![cause("", &["type"]), cause("", &["properties", "required"])])),
@@ -10886,6 +10905,57 @@ fn an_empty_pattern_leaves_neither_a_key_constraint_nor_an_additional_schema() {
     assert_eq!(
         bare.covers(&additional).expect("compares"),
         Containment::Yes
+    );
+}
+
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/o"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k"}}}),
+    &json!({"$ref": "#/$defs/o"}),
+    &json!({"required": ["r"], "properties": {"p": {"$ref": "#/$defs/k"}}}),
+    &json!({"type": "object", "required": ["r"], "properties": {"p": false}});
+    "a recursive definition that accepts nothing once merged"
+)]
+#[test_case(
+    &json!({"allOf": [{"$ref": "#/$defs/m2"}, {"required": ["r"]}], "properties": {"p": {"$ref": "#/$defs/k"}}}),
+    &json!({"$ref": "#/$defs/m2"}),
+    &json!({"required": ["r"], "properties": {"p": {"$ref": "#/$defs/k"}}}),
+    &json!({"type": "object", "required": ["r", "z"], "properties": {"p": false}});
+    "a definition that the recursive one and the other part both read"
+)]
+#[test_case(
+    &json!({"allOf": [{"required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}}}, {"properties": {"p": {"$ref": "#/$defs/k"}}}]}),
+    &json!({"required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}}}),
+    &json!({"properties": {"p": {"$ref": "#/$defs/k"}}}),
+    &json!({"type": ["null", "boolean", "number", "string", "array"]});
+    "a part that the definition it reads empties"
+)]
+fn a_document_and_an_intersection_of_its_parts_reach_the_same_form(
+    document: &Value,
+    left: &Value,
+    right: &Value,
+    expected: &Value,
+) {
+    let definitions = json!({
+        "o": {"type": "object"},
+        "m": {"allOf": [{"$ref": "#/$defs/o"}, {"type": "integer"}]},
+        "m2": {"allOf": [{"$ref": "#/$defs/o"}, {"required": ["z"]}]},
+        "k": {"type": "object", "required": ["q"], "properties": {"q": {"$ref": "#/$defs/m"}, "w": {"$ref": "#/$defs/m2"}, "next": {"$ref": "#/$defs/k"}}}
+    });
+    let with_definitions = |schema: &Value| {
+        let mut schema = schema.as_object().expect("object").clone();
+        schema.insert("$defs".into(), definitions.clone());
+        canonicalize(&Value::Object(schema)).expect("canonicalizes")
+    };
+    let expected = latest(expected.as_object().expect("object").clone());
+    let (left, right) = (with_definitions(left), with_definitions(right));
+    assert_eq!(with_definitions(document).to_json_schema(), expected);
+    assert_eq!(
+        left.intersect(&right).expect("intersects").to_json_schema(),
+        expected
+    );
+    assert_eq!(
+        right.intersect(&left).expect("intersects").to_json_schema(),
+        expected
     );
 }
 
