@@ -116,13 +116,15 @@ mod bench {
         });
 
         // Ranges that neither overlap nor touch, so none merges with another.
-        let separate_ranges = |kind: &str| {
+        let separate_ranges = |kind: &str, lowest: &str, highest: &str| {
             json!({"anyOf": (0..1000_usize)
-                .map(|i| json!({"type": kind, "minimum": i * 10, "maximum": i * 10 + 5}))
+                .map(|i| json!({"type": kind, lowest: i * 10, highest: i * 10 + 5}))
                 .collect::<Vec<_>>()})
         };
-        let separate_integer_ranges = separate_ranges("integer");
-        let separate_number_ranges = separate_ranges("number");
+        let separate_integer_ranges = separate_ranges("integer", "minimum", "maximum");
+        let separate_number_ranges = separate_ranges("number", "minimum", "maximum");
+        let separate_string_lengths = separate_ranges("string", "minLength", "maxLength");
+        let separate_array_lengths = separate_ranges("array", "minItems", "maxItems");
 
         let object_with_properties = json!({
             "type": "object",
@@ -262,6 +264,8 @@ mod bench {
             ("wide_numeric_grid", &wide_numeric_grid),
             ("separate_integer_ranges", &separate_integer_ranges),
             ("separate_number_ranges", &separate_number_ranges),
+            ("separate_string_lengths", &separate_string_lengths),
+            ("separate_array_lengths", &separate_array_lengths),
             ("object_with_properties", &object_with_properties),
             ("chained_refs", &chained_refs),
             ("open_api", &open_api),
