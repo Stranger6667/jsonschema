@@ -2,13 +2,11 @@ use crate::codegen::emit::ValueEmitter;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use super::super::{
-    compile_schema,
-    draft::DraftExt,
-    errors::{invalid_schema_non_empty_array_expression, invalid_schema_type_expression},
-    refs::resolve_lone_top_level_ref,
-    CompileContext, CompiledExpr,
+    compile_schema, draft::DraftExt, errors::invalid_keyword_value_expression,
+    refs::resolve_lone_top_level_ref, CompileContext, CompiledExpr,
 };
 use crate::context::BranchHelper;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
@@ -83,12 +81,10 @@ pub(crate) fn compile<E: ValueEmitter>(
     value: &Value,
 ) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
-    let Some(schemas) = value.as_array() else {
-        return invalid_schema_type_expression(value, &["array"]);
+    let schemas = match keyword_value::array("oneOf", value) {
+        Ok(schemas) => schemas,
+        Err(error) => return invalid_keyword_value_expression(error),
     };
-    if schemas.is_empty() {
-        return invalid_schema_non_empty_array_expression();
-    }
 
     let discriminator_plan = build_discriminator_plan(ctx, schemas);
 

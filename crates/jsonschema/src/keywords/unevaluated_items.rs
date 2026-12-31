@@ -665,7 +665,7 @@ fn compile_items<'a, F: Json>(
                 }
                 // Schema-form `items` applies to every element.
                 Value::Object(_) | Value::Bool(_) => usize::MAX,
-                // A non-schema `items` is ignored and evaluates nothing, as is any
+                // A custom `items` with such a value evaluates nothing, nor does any
                 // `additionalItems` beside it.
                 _ => return Ok((None, false)),
             };
@@ -1008,25 +1008,30 @@ pub(crate) fn compile<'a, F: Json>(
 
 #[cfg(test)]
 mod tests {
-    use crate::{error::ValidationErrorKind, tests_util};
+    use crate::{error::ValidationErrorKind, tests_util, Keyword, ValidationError};
     use referencing::{Draft, Retrieve, Uri};
     use serde_json::{json, Map, Value};
     use test_case::{test_case, test_matrix};
 
-    // A non-schema `items` is ignored, as is any `additionalItems` beside it, so neither
-    // evaluates a single element. Only a registry resource can carry such a value, since
-    // top-level builds are meta-validated.
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": 42, "unevaluatedItems": false}); "invalid items alone")]
-    #[test_case(&json!({"$schema": "https://json-schema.org/draft/2019-09/schema", "items": 42, "additionalItems": false, "unevaluatedItems": false}); "beside additionalItems")]
-    fn ignored_items_evaluates_nothing(resource: &Value) {
-        let registry = crate::Registry::new()
-            .add("https://example.com/tail", resource)
-            .expect("resource accepted")
-            .prepare()
-            .expect("registry build failed");
+    struct AcceptAny;
+
+    impl<'i> Keyword<'i> for AcceptAny {
+        fn is_valid(&self, _: &'i Value) -> bool {
+            true
+        }
+        fn validate(&self, _: &'i Value) -> Result<(), ValidationError<'i>> {
+            Ok(())
+        }
+    }
+
+    #[test_case(&json!({"items": 42, "unevaluatedItems": false}); "alone")]
+    #[test_case(&json!({"items": 42, "additionalItems": false, "unevaluatedItems": false}); "beside additionalItems")]
+    fn custom_items_with_a_non_schema_value_evaluates_nothing(schema: &Value) {
         let validator = crate::options()
-            .with_registry(&registry)
-            .build(&json!({"$ref": "https://example.com/tail"}))
+            .with_draft(Draft::Draft201909)
+            .with_keyword("items", |_, _, _| Ok(Box::new(AcceptAny)))
+            .without_schema_validation()
+            .build(schema)
             .expect("schema compiles");
         tests_util::is_valid_with(&validator, &json!([]));
         tests_util::is_not_valid_with(&validator, &json!([1]));

@@ -1,4 +1,5 @@
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use referencing::{Draft, Uri};
@@ -10,6 +11,7 @@ use crate::context::{json_pointer, CompileContext};
 use super::{
     dispatch::compile_typed,
     draft::DraftExt,
+    errors::invalid_keyword_value_expression,
     expr::{call_errors, ErrorsBlock, IsValidExpr},
     helpers::get_or_create_is_valid_fn,
     keywords, CompiledExpr,
@@ -194,6 +196,9 @@ fn compile_in_dialect<E: ValueEmitter>(
         let applicator_vocab_enabled = ctx.supports_applicator_vocabulary();
 
         let type_value = schema.get("type").filter(|_| validation_vocab_enabled);
+        if let Some(Err(error)) = type_value.map(keyword_value::types) {
+            return invalid_keyword_value_expression(error);
+        }
         let has_type_constraint = type_value.is_some();
         let has_const_or_enum = validation_vocab_enabled
             && ((ctx.draft.supports_const_keyword() && schema.contains_key("const"))
@@ -255,6 +260,14 @@ fn compile_in_dialect<E: ValueEmitter>(
                     Phase::References,
                     keywords::ref_::compile_recursive(ctx, value),
                 ));
+            }
+        }
+        // Annotations in these drafts, so `string` does not compile them.
+        if !ctx.draft.supports_content_validation_keywords() {
+            for keyword in ["contentEncoding", "contentMediaType"] {
+                if let Some(Err(error)) = ctx.keyword(schema, keyword).map(keyword_value::string) {
+                    untyped.push((Phase::Typed, invalid_keyword_value_expression(error)));
+                }
             }
         }
         if applicator_vocab_enabled {

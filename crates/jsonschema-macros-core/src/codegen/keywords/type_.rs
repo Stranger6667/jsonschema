@@ -1,27 +1,21 @@
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_value::types::JsonType;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
-use super::super::{
-    dispatch::build_type_error_expr,
-    errors::{
-        invalid_schema_non_empty_array_expression, invalid_schema_type_expression,
-        invalid_schema_unexpected_type_expression,
-    },
-    CompileContext, CompiledExpr,
-};
+use super::super::{dispatch::build_type_error_expr, CompileContext, CompiledExpr};
 
 /// Match pattern for a type checked by its JSON type alone.
 /// `None` for "number"/"integer", whose checks include an integer sub-guard.
-pub(crate) fn simple_type_pattern<E: ValueEmitter>(ty: &str) -> Option<TokenStream> {
+pub(crate) fn simple_type_pattern<E: ValueEmitter>(ty: JsonType) -> Option<TokenStream> {
     Some(match ty {
-        "string" => E::pattern_string(),
-        "boolean" => E::pattern_boolean(),
-        "null" => E::pattern_null(),
-        "array" => E::pattern_array(),
-        "object" => E::pattern_object(),
-        _ => return None,
+        JsonType::String => E::pattern_string(),
+        JsonType::Boolean => E::pattern_boolean(),
+        JsonType::Null => E::pattern_null(),
+        JsonType::Array => E::pattern_array(),
+        JsonType::Object => E::pattern_object(),
+        JsonType::Number | JsonType::Integer => return None,
     })
 }
 
@@ -29,38 +23,20 @@ fn wrap_type_check(is_valid: &TokenStream, error_expr: &TokenStream) -> Compiled
     CompiledExpr::from_check_and_error(is_valid.clone(), error_expr.clone())
 }
 
+/// The check for a `type` that `keyword_value::types` takes.
 pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Value) -> CompiledExpr {
-    fn is_known_type_name(name: &str) -> bool {
-        matches!(
-            name,
-            "string" | "number" | "integer" | "boolean" | "null" | "array" | "object"
-        )
-    }
-
     let schema_path = ctx.schema_path_for_keyword("type");
+    let named = |name: &Value| name.as_str().and_then(|name| name.parse().ok());
 
     match value {
-        Value::String(ty) => generate_type_check(ctx, ty.as_str(), &schema_path),
-        Value::Array(types) => {
-            let mut type_names = Vec::with_capacity(types.len());
-            for item in types {
-                let Some(type_name) = item.as_str() else {
-                    return invalid_schema_type_expression(item, &["string"]);
-                };
-                if !is_known_type_name(type_name) {
-                    return invalid_schema_unexpected_type_expression();
-                }
-                type_names.push(type_name);
-            }
-            if type_names.is_empty() {
-                return invalid_schema_non_empty_array_expression();
-            }
-            if let &[type_name] = type_names.as_slice() {
-                return generate_type_check(ctx, type_name, &schema_path);
+        Value::Array(names) => {
+            let types: Vec<JsonType> = names.iter().filter_map(named).collect();
+            if let &[ty] = types.as_slice() {
+                return generate_type_check(ctx, ty, &schema_path);
             }
 
-            let has_integer = type_names.contains(&"integer");
-            let has_number = type_names.contains(&"number");
+            let has_integer = types.contains(&JsonType::Integer);
+            let has_number = types.contains(&JsonType::Number);
 
             if has_integer || has_number {
                 // Bare (non-block) arms, so each carries its own trailing comma: `type_match`
@@ -74,7 +50,7 @@ pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Valu
                     quote! { #pattern => #integer_check, }
                 };
                 let mut arms = vec![number_arm];
-                for &ty in &type_names {
+                for &ty in &types {
                     if let Some(pattern) = simple_type_pattern::<E>(ty) {
                         arms.push(quote! { #pattern => true, });
                     }
@@ -85,7 +61,7 @@ pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Valu
                     &build_type_error_expr::<E>(value, &schema_path),
                 )
             } else {
-                let patterns: Vec<TokenStream> = type_names
+                let patterns: Vec<TokenStream> = types
                     .iter()
                     .filter_map(|&ty| simple_type_pattern::<E>(ty))
                     .collect();
@@ -95,25 +71,26 @@ pub(crate) fn compile<E: ValueEmitter>(ctx: &CompileContext<'_, E>, value: &Valu
                 )
             }
         }
-        _ => invalid_schema_type_expression(value, &["string", "array"]),
+        name => named(name).map_or_else(CompiledExpr::always_true, |ty| {
+            generate_type_check(ctx, ty, &schema_path)
+        }),
     }
 }
 
 fn generate_type_check<E: ValueEmitter>(
     ctx: &CompileContext<'_, E>,
-    value: &str,
+    ty: JsonType,
     schema_path: &str,
 ) -> CompiledExpr {
-    let is_valid = match value {
-        "string" => E::instance_is_string(),
-        "number" => E::instance_is_number(),
-        "integer" => E::instance_is_integer(ctx.draft),
-        "boolean" => E::instance_is_boolean(),
-        "null" => E::instance_is_null(),
-        "array" => E::instance_is_array(),
-        "object" => E::instance_is_object(),
-        _ => return invalid_schema_unexpected_type_expression(),
+    let is_valid = match ty {
+        JsonType::String => E::instance_is_string(),
+        JsonType::Number => E::instance_is_number(),
+        JsonType::Integer => E::instance_is_integer(ctx.draft),
+        JsonType::Boolean => E::instance_is_boolean(),
+        JsonType::Null => E::instance_is_null(),
+        JsonType::Array => E::instance_is_array(),
+        JsonType::Object => E::instance_is_object(),
     };
-    let error_expr = build_type_error_expr::<E>(&Value::String(value.to_string()), schema_path);
+    let error_expr = build_type_error_expr::<E>(&Value::from(ty.as_str()), schema_path);
     wrap_type_check(&is_valid, &error_expr)
 }

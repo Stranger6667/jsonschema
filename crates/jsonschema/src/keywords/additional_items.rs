@@ -319,13 +319,12 @@ mod tests {
         tests_util::is_valid_with(&validator, instance);
     }
 
-    // A non-array `items` value leaves no tuple tail either, so `additionalItems` beside it is
-    // ignored just like the invalid `items` itself. Only a registry resource can carry such a
-    // pair, since top-level builds are meta-validated.
+    // The error names `items`, not the `additionalItems` beside it. Only a registry resource can
+    // carry such a pair, since top-level builds are meta-validated.
     #[test_case(&json!(42))]
     #[test_case(&json!("items"))]
     #[test_case(&json!(null))]
-    fn non_array_items_makes_additional_items_inert(items: &Value) {
+    fn non_schema_items_fails_compilation(items: &Value) {
         let resource = json!({
             "$schema": "http://json-schema.org/draft-07/schema#",
             "additionalItems": {"type": "string"},
@@ -336,12 +335,17 @@ mod tests {
             .expect("resource accepted")
             .prepare()
             .expect("registry build failed");
-        let validator = crate::options()
+        let error = crate::options()
             .with_registry(&registry)
             .build(&json!({"$ref": "https://example.com/tail"}))
-            .expect("Invalid schema");
-        assert!(validator.is_valid(&json!([1, 2])));
-        assert!(validator.is_valid(&json!(null)));
+            .expect_err("Should fail to build");
+        assert_eq!(
+            (error.to_string(), error.schema_path().as_str()),
+            (
+                format!("{items} is not of types \"boolean\", \"object\""),
+                "/items"
+            )
+        );
     }
 
     // A non-schema `additionalItems` beside an array-form `items` fails the build, like

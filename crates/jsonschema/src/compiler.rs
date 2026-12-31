@@ -809,9 +809,6 @@ impl<'a, F: Json> Context<'a, F> {
     pub(crate) fn supports_adjacent_validation(&self) -> bool {
         !matches!(self.draft, Draft::Draft4 | Draft::Draft6 | Draft::Draft7)
     }
-    pub(crate) fn supports_integer_valued_numbers(&self) -> bool {
-        !matches!(self.draft, Draft::Draft4)
-    }
     pub(crate) fn validates_formats_by_default(&self) -> bool {
         self.config.validate_formats().unwrap_or_else(|| {
             self.asserts_formats_by_dialect() || formats_are_assertions_by_default(self.draft)

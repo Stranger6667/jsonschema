@@ -39,6 +39,7 @@
 - `validate` naming only the first of several unexpected properties in the error for `additionalProperties: false`.
 - `hostname` rejecting Punycode labels with an uppercase or mixed-case `xn--` prefix, such as `Xn--bcher-kva.example`, in Draft 7 and later.
 - Schemas with a non-string in a `required` of two names behind a reference building without an error when `properties` is also present.
+- Schemas with a non-schema `items`, an empty `allOf`, `anyOf`, `oneOf` or `type`, or a `multipleOf` of zero or less behind a reference building without an error.
 - Built-in `properties` and `patternProperties` applied beside `additionalProperties` when a custom keyword replaces them.
 - `hostname` accepting Punycode labels that decode to a label with `--` in the 3rd and 4th positions, such as `xn--aa---o47jg78q`, in Draft 7 and later.
 - Valid `pattern` with a lookaround, an unescaped `]` and a control character escape, such as `(?=])\cA`, rejected as an invalid regular expression.

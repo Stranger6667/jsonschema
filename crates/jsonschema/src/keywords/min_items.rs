@@ -2,13 +2,14 @@ use crate::{
     compiler,
     error::ValidationError,
     keywords::{
-        helpers::{fail_on_non_positive_integer, size_limit},
-        BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+        helpers::invalid_value_at, BuiltinKeyword, CompilationResult, CompiledKeyword,
+        KeywordResult,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{evaluate_assertion, EvaluationResult, Validate, ValidationContext},
     Array, Json, Node,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 pub(crate) struct MinItemsValidator {
@@ -23,9 +24,8 @@ impl MinItemsValidator {
         schema: &'a Value,
         location: KeywordLocation,
     ) -> CompilationResult<'a, F> {
-        let Some(limit) = size_limit(ctx, schema) else {
-            return Err(fail_on_non_positive_integer(schema, location.clone()));
-        };
+        let limit = keyword_value::size(ctx.draft(), schema)
+            .map_err(|error| invalid_value_at(location.clone(), error))?;
         Ok(Box::new(MinItemsValidator { limit, location }))
     }
 }

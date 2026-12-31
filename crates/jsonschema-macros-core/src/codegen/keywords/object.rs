@@ -2,7 +2,7 @@ use super::{
     super::{
         compile_schema,
         draft::DraftExt,
-        errors::{invalid_schema_expression, invalid_schema_type_expression},
+        errors::{invalid_keyword_value_expression, invalid_schema_expression},
         expr::IsValidExpr,
         CompileContext, CompiledExpr,
     },
@@ -10,9 +10,11 @@ use super::{
     properties, property_names, required, unevaluated_properties,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 fn property_names_implied_by_coverage(schema: &Map<String, Value>) -> bool {
     let sole_pattern = schema
@@ -79,44 +81,38 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     let required_fields: Vec<&str> = if validation_vocab_enabled {
         match schema.get("required") {
             None => Vec::new(),
-            Some(value @ Value::Array(arr)) => {
-                let mut required = Vec::with_capacity(arr.len());
-                for item in arr {
-                    if let Some(name) = item.as_str() {
-                        if required.contains(&name) {
-                            checks.push((
-                                invalid_schema_expression(&format!(
-                                    "{value} has non-unique elements"
-                                )),
-                                false,
-                            ));
-                            break;
-                        }
-                        required.push(name);
-                    } else {
-                        checks.push((invalid_schema_type_expression(item, &["string"]), false));
-                        break;
+            Some(value) => match keyword_value::property_names(value) {
+                Ok(names) => {
+                    let mut seen = HashSet::with_capacity(names.len());
+                    if !names.iter().all(|name| seen.insert(*name)) {
+                        checks.push((
+                            invalid_schema_expression(&format!("{value} has non-unique elements")),
+                            false,
+                        ));
                     }
+                    names
                 }
-                required
-            }
-            Some(other) => {
-                checks.push((invalid_schema_type_expression(other, &["array"]), false));
-                Vec::new()
-            }
+                Err(error) => {
+                    checks.push((invalid_keyword_value_expression(error), false));
+                    Vec::new()
+                }
+            },
         }
     } else {
         Vec::new()
     };
 
     let properties_map = if applicator_vocab_enabled {
-        match schema.get("properties") {
-            Some(Value::Object(map)) => Some(map),
-            Some(other) => {
-                checks.push((invalid_schema_type_expression(other, &["object"]), false));
+        match schema
+            .get("properties")
+            .map(keyword_value::object)
+            .transpose()
+        {
+            Ok(properties) => properties,
+            Err(error) => {
+                checks.push((invalid_keyword_value_expression(error), false));
                 None
             }
-            None => None,
         }
     } else {
         None

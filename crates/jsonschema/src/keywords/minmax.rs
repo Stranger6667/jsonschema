@@ -1,16 +1,17 @@
 use crate::{
     compiler,
     error::ValidationError,
-    keywords::{BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult},
+    keywords::{
+        helpers::invalid_value, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
+    },
     numeric,
-    paths::{KeywordLocation, LazyLocation, Location, RefTracker},
-    types::JsonType,
+    paths::{KeywordLocation, LazyLocation, RefTracker},
     validator::{Validate, ValidationContext},
-    Json, LazyInstance, Node,
+    Json, Node,
 };
+use jsonschema_graph::keyword_value;
 use jsonschema_value::num_cmp::NumCmp;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 
 macro_rules! define_numeric_keywords {
     ($($struct_name:ident => $fn_name:path => $error_fn_name:ident),* $(,)?) => {
@@ -381,21 +382,6 @@ where
     Ok(Box::new(V::from((limit, schema.clone(), location))))
 }
 
-fn number_type_error<'a, F: Json>(
-    ctx: &compiler::Context<F>,
-    keyword: BuiltinKeyword,
-    schema: &'a Value,
-) -> KeywordResult<'a, F> {
-    let location = ctx.location().join(keyword.as_str());
-    Err(ValidationError::single_type_error(
-        location.clone(),
-        location,
-        Location::new(),
-        LazyInstance::Ready(Cow::Borrowed(schema)),
-        JsonType::Number,
-    ))
-}
-
 macro_rules! create_numeric_validator {
     ($validator_type:ident, $ctx:expr, $keyword:expr, $limit:expr, $schema:expr) => {{
         let validator = if let Some(limit) = $limit.as_u64() {
@@ -529,12 +515,9 @@ pub(crate) fn compile_minimum<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Number(limit) => {
-            create_numeric_validator!(Minimum, ctx, BuiltinKeyword::Minimum, limit, schema)
-        }
-        _ => number_type_error(ctx, BuiltinKeyword::Minimum, schema),
-    }
+    let limit = keyword_value::number("minimum", schema)
+        .map_err(|error| invalid_value(ctx, "minimum", error))?;
+    create_numeric_validator!(Minimum, ctx, BuiltinKeyword::Minimum, limit, schema)
 }
 
 #[inline]
@@ -543,12 +526,9 @@ pub(crate) fn compile_maximum<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Number(limit) => {
-            create_numeric_validator!(Maximum, ctx, BuiltinKeyword::Maximum, limit, schema)
-        }
-        _ => number_type_error(ctx, BuiltinKeyword::Maximum, schema),
-    }
+    let limit = keyword_value::number("maximum", schema)
+        .map_err(|error| invalid_value(ctx, "maximum", error))?;
+    create_numeric_validator!(Maximum, ctx, BuiltinKeyword::Maximum, limit, schema)
 }
 
 #[inline]
@@ -557,18 +537,15 @@ pub(crate) fn compile_exclusive_minimum<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Number(limit) => {
-            create_numeric_validator!(
-                ExclusiveMinimum,
-                ctx,
-                BuiltinKeyword::ExclusiveMinimum,
-                limit,
-                schema
-            )
-        }
-        _ => number_type_error(ctx, BuiltinKeyword::ExclusiveMinimum, schema),
-    }
+    let limit = keyword_value::number("exclusiveMinimum", schema)
+        .map_err(|error| invalid_value(ctx, "exclusiveMinimum", error))?;
+    create_numeric_validator!(
+        ExclusiveMinimum,
+        ctx,
+        BuiltinKeyword::ExclusiveMinimum,
+        limit,
+        schema
+    )
 }
 
 #[inline]
@@ -577,18 +554,15 @@ pub(crate) fn compile_exclusive_maximum<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Number(limit) => {
-            create_numeric_validator!(
-                ExclusiveMaximum,
-                ctx,
-                BuiltinKeyword::ExclusiveMaximum,
-                limit,
-                schema
-            )
-        }
-        _ => number_type_error(ctx, BuiltinKeyword::ExclusiveMaximum, schema),
-    }
+    let limit = keyword_value::number("exclusiveMaximum", schema)
+        .map_err(|error| invalid_value(ctx, "exclusiveMaximum", error))?;
+    create_numeric_validator!(
+        ExclusiveMaximum,
+        ctx,
+        BuiltinKeyword::ExclusiveMaximum,
+        limit,
+        schema
+    )
 }
 
 #[cfg(test)]

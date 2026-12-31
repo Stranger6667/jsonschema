@@ -1,11 +1,12 @@
 use super::{
     super::{
-        analyze_pattern, compile_regex_match, errors::invalid_schema_type_expression,
+        analyze_pattern, compile_regex_match, errors::invalid_keyword_value_expression,
         expr::ErrorsBlock, translate_and_validate_regex, CompileContext, CompiledExpr, RegexSite,
     },
     object_pass::ClusterSubschemas,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
@@ -13,8 +14,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     value: &Value,
     cluster: &ClusterSubschemas<'_>,
 ) -> Option<CompiledExpr> {
-    let Value::Object(patterns) = value else {
-        return Some(invalid_schema_type_expression(value, &["object"]));
+    let patterns = match keyword_value::object(value) {
+        Ok(patterns) => patterns,
+        Err(error) => return Some(invalid_keyword_value_expression(error)),
     };
 
     if patterns.is_empty() {

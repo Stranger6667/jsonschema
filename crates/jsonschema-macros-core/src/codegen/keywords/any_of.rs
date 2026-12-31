@@ -1,9 +1,8 @@
 use super::super::{
-    compile_schema,
-    errors::{invalid_schema_non_empty_array_expression, invalid_schema_type_expression},
-    CompileContext, CompiledExpr,
+    compile_schema, errors::invalid_keyword_value_expression, CompileContext, CompiledExpr,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use quote::{format_ident, quote};
 use serde_json::Value;
 
@@ -12,12 +11,10 @@ pub(crate) fn compile<E: ValueEmitter>(
     value: &Value,
 ) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
-    let Some(schemas) = value.as_array() else {
-        return invalid_schema_type_expression(value, &["array"]);
+    let schemas = match keyword_value::array("anyOf", value) {
+        Ok(schemas) => schemas,
+        Err(error) => return invalid_keyword_value_expression(error),
     };
-    if schemas.is_empty() {
-        return invalid_schema_non_empty_array_expression();
-    }
     let compiled: Vec<_> = ctx.with_schema_path_segment("anyOf", |ctx| {
         schemas
             .iter()

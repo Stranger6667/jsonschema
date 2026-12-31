@@ -1,12 +1,13 @@
 use super::{
     super::{
-        draft::DraftExt, errors::invalid_schema_type_expression, parse_nonnegative_integer_keyword,
-        CompileContext, CompiledExpr,
+        draft::DraftExt, errors::invalid_keyword_value_expression,
+        parse_nonnegative_integer_keyword, CompileContext, CompiledExpr,
     },
     additional_items, compile_count_range, contains, items, prefix_items, unevaluated_items,
     unique_items,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use quote::format_ident;
 use serde_json::{Map, Value};
 
@@ -48,8 +49,8 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     let mut prefix_items_check = None;
     let prefix_len = if applicator_vocab_enabled && ctx.draft.supports_prefix_items_keyword() {
         if let Some(prefix_items_value) = schema.get("prefixItems") {
-            match prefix_items_value {
-                Value::Array(schemas) => {
+            match keyword_value::array("prefixItems", prefix_items_value) {
+                Ok(schemas) => {
                     if let Some((compiled, len)) = prefix_items::compile(ctx, schemas) {
                         prefix_items_check = Some(compiled);
                         Some(len)
@@ -57,8 +58,8 @@ pub(in super::super) fn compile<E: ValueEmitter>(
                         None
                     }
                 }
-                other => {
-                    checks.push(invalid_schema_type_expression(other, &["array"]));
+                Err(error) => {
+                    checks.push(invalid_keyword_value_expression(error));
                     None
                 }
             }

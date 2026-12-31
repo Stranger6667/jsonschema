@@ -2,14 +2,14 @@ use crate::{
     compiler,
     error::ValidationError,
     keywords::{
-        helpers::{keyword_type_error, AcceptingKeyword},
+        helpers::{invalid_value, AcceptingKeyword},
         BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
     paths::{KeywordLocation, LazyLocation, RefTracker},
-    types::JsonType,
     validator::{Validate, ValidationContext},
     Array, Json, Node,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 fn has_unique_items<F: Json>(instance: &F::Node<'_>) -> bool {
@@ -61,18 +61,13 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    match schema {
-        Value::Bool(true) => {
-            UniqueItemsValidator::compile(ctx.keyword_location(BuiltinKeyword::UniqueItems))
-                .map(CompiledKeyword::Check)
-        }
-        Value::Bool(false) => Ok(CompiledKeyword::EvaluateOnly(AcceptingKeyword::Disabled)),
-        _ => Err(keyword_type_error(
-            ctx,
-            "uniqueItems",
-            schema,
-            JsonType::Boolean,
-        )),
+    let must_be_unique =
+        keyword_value::boolean(schema).map_err(|error| invalid_value(ctx, "uniqueItems", error))?;
+    if must_be_unique {
+        UniqueItemsValidator::compile(ctx.keyword_location(BuiltinKeyword::UniqueItems))
+            .map(CompiledKeyword::Check)
+    } else {
+        Ok(CompiledKeyword::EvaluateOnly(AcceptingKeyword::Disabled))
     }
 }
 

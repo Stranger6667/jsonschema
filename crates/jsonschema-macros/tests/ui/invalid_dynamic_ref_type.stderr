@@ -1,4 +1,4 @@
-error: Invalid `$dynamicRef`: expected a string
+error: 1 is not of type "string"
  --> tests/ui/invalid_dynamic_ref_type.rs:1:1
   |
 1 | / #[jsonschema::validator(

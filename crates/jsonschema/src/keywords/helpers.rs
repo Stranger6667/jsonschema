@@ -3,7 +3,7 @@
 use crate::LazyInstance;
 use std::borrow::Cow;
 
-use serde_json::{Map, Value};
+use serde_json::{json, Map, Value};
 
 use crate::{
     compiler::{self, DeferredAbsoluteLocation},
@@ -18,121 +18,94 @@ use crate::{
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, ValidationError,
 };
+use jsonschema_graph::keyword_value::{self, InvalidKeywordValue};
 use referencing::Uri;
 use std::sync::{Arc, OnceLock};
 
-/// The compilation error for a `keyword` whose value is not of the type it takes.
-pub(crate) fn keyword_type_error<'a, F: Json>(
+/// The compilation error for a `keyword` that does not take its value.
+pub(crate) fn invalid_value<'a, F: Json>(
     ctx: &compiler::Context<F>,
     keyword: &str,
-    value: &'a Value,
-    expected: JsonType,
+    error: InvalidKeywordValue<'a>,
 ) -> ValidationError<'a> {
-    let location = ctx.location().join(keyword);
-    ValidationError::single_type_error(
-        location.clone(),
-        location,
-        Location::new(),
-        LazyInstance::Ready(Cow::Borrowed(value)),
-        expected,
-    )
+    invalid_value_at(ctx.location().join(keyword), error)
 }
 
-/// A non-negative bound on a collection size, saturating at `u64::MAX`.
-///
-/// Sizes are `usize`-bounded, so a bound at or past `u64::MAX` rules out nothing that `u64::MAX`
-/// already allows: `max*` still accepts every instance that can exist, `min*` still rejects every
-/// one. Saturating keeps the runtime check a plain `u64` compare rather than a bignum.
-///
-/// `None` for anything that is not a non-negative integer under this draft; the caller turns that
-/// into a compilation error.
-pub(crate) fn size_limit<F: Json>(ctx: &compiler::Context<F>, schema: &Value) -> Option<u64> {
-    if let Some(limit) = schema.as_u64() {
-        return Some(limit);
-    }
-    if is_integer_past_u64(schema) {
-        return Some(u64::MAX);
-    }
-    // Draft 4 writes a bound as an integer literal; later drafts also read integer-valued floats.
-    if ctx.supports_integer_valued_numbers() {
-        // Anything past `u64` was handled above, so the cast cannot lose the value.
-        #[allow(clippy::cast_possible_truncation)]
-        if let Some(limit) = schema
-            .as_f64()
-            .filter(|limit| *limit >= 0.0 && limit.trunc() == *limit)
-        {
-            return Some(limit as u64);
+/// The compilation error for a value that the keyword at `location` does not take.
+pub(crate) fn invalid_value_at(
+    location: Location,
+    error: InvalidKeywordValue<'_>,
+) -> ValidationError<'_> {
+    let instance = |value| LazyInstance::Ready(Cow::Borrowed(value));
+    let schema_path = location.clone();
+    match error {
+        InvalidKeywordValue::Type { value, expected } => {
+            let mut types = expected.iter();
+            if let (Some(ty), None) = (types.next(), types.next()) {
+                ValidationError::single_type_error(
+                    schema_path,
+                    location,
+                    Location::new(),
+                    instance(value),
+                    ty,
+                )
+            } else {
+                ValidationError::multiple_type_error(
+                    schema_path,
+                    location,
+                    Location::new(),
+                    instance(value),
+                    expected,
+                )
+            }
         }
+        InvalidKeywordValue::UnknownTypeName(value) => ValidationError::compile_error(
+            schema_path,
+            location,
+            Location::new(),
+            instance(value),
+            "Unexpected type",
+        ),
+        InvalidKeywordValue::UnknownListedTypeName(value) => ValidationError::enumeration(
+            schema_path,
+            location,
+            Location::new(),
+            instance(value),
+            &Arc::new(json!([
+                "array", "boolean", "integer", "null", "number", "object", "string"
+            ])),
+        ),
+        InvalidKeywordValue::EmptyArray(value) => {
+            ValidationError::min_items(schema_path, location, Location::new(), instance(value), 1)
+        }
+        InvalidKeywordValue::BelowZero(value) => ValidationError::minimum(
+            schema_path,
+            location,
+            Location::new(),
+            instance(value),
+            0.into(),
+        ),
+        InvalidKeywordValue::ZeroOrBelow(value) => ValidationError::exclusive_minimum(
+            schema_path,
+            location,
+            Location::new(),
+            instance(value),
+            0.into(),
+        ),
     }
-    None
 }
 
-/// Whether the value is an integer too large for `u64`.
-#[cfg(feature = "arbitrary-precision")]
-fn is_integer_past_u64(schema: &Value) -> bool {
-    // The raw JSON text survives here, so a bare digit run is exactly an integer literal, and
-    // `as_u64` already claimed every one that fits.
-    match schema {
-        Value::Number(number) => number.as_str().bytes().all(|byte| byte.is_ascii_digit()),
-        _ => false,
-    }
-}
-
-/// Whether the value is an integer too large for `u64`.
-#[cfg(not(feature = "arbitrary-precision"))]
-fn is_integer_past_u64(schema: &Value) -> bool {
-    // Without the raw text such a value is an `f64`, and every `f64` at or past `2^64` is an exact
-    // integer; Draft 4's integer-literal rule cannot be checked here.
-    schema
-        .as_f64()
-        .is_some_and(|value| value >= crate::canonical::json::U64_UPPER_EXCLUSIVE_F64)
-}
-
-/// Extract a u64 value from a schema map, returning a compilation error if invalid.
-///
-/// Reached when meta-validation is off or the schema is a registry resource.
+/// The value of `keyword` in `parent` as a bound on a size.
 #[inline]
-pub(crate) fn map_get_u64<'a, F: Json>(
-    m: &'a Map<String, Value>,
+pub(crate) fn size_beside<'a, F: Json>(
+    parent: &'a Map<String, Value>,
     ctx: &compiler::Context<F>,
     keyword: &str,
-) -> Option<Result<u64, ValidationError<'a>>> {
-    let schema_value = ctx.built_in_keyword(m, keyword)?;
-    Some(match size_limit(ctx, schema_value) {
-        Some(limit) => Ok(limit),
-        None => Err(fail_on_non_positive_integer(
-            schema_value,
-            ctx.location().join(keyword),
-        )),
-    })
-}
-
-/// Create a compilation error for schema values that must be non-negative integers.
-///
-/// Reached when meta-validation is off or the schema is a registry resource.
-pub(crate) fn fail_on_non_positive_integer(
-    schema_value: &Value,
-    schema_path: Location,
-) -> ValidationError<'_> {
-    if schema_value.is_i64() {
-        // Negative integer
-        ValidationError::minimum(
-            schema_path.clone(),
-            schema_path,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema_value)),
-            0.into(),
-        )
-    } else {
-        // Wrong type (string, object, etc.)
-        ValidationError::single_type_error(
-            schema_path.clone(),
-            schema_path,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema_value)),
-            JsonType::Integer,
-        )
-    }
+) -> Result<Option<u64>, ValidationError<'a>> {
+    ctx.built_in_keyword(parent, keyword)
+        .map(|value| keyword_value::size(ctx.draft(), value))
+        .transpose()
+        .map_err(|error| invalid_value(ctx, keyword, error))
 }
 
 /// A keyword that accepts every instance, so only `evaluate` runs it.

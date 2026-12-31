@@ -1,8 +1,9 @@
 use super::super::{
-    analyze_pattern, compile_regex_match, errors::invalid_schema_type_expression,
+    analyze_pattern, compile_regex_match, errors::invalid_keyword_value_expression,
     translate_and_validate_regex, CompileContext, CompiledExpr, RegexSite,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use serde_json::Value;
@@ -29,8 +30,9 @@ pub(crate) fn compile<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> CompiledExpr {
-    let Some(pattern) = value.as_str() else {
-        return invalid_schema_type_expression(value, &["string"]);
+    let pattern = match keyword_value::string(value) {
+        Ok(pattern) => pattern,
+        Err(error) => return invalid_keyword_value_expression(error),
     };
     let schema_path = ctx.schema_path_for_keyword("pattern");
     match analyze_pattern(ctx, pattern) {

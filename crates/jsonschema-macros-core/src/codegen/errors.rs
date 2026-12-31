@@ -1,3 +1,5 @@
+use jsonschema_graph::keyword_value::InvalidKeywordValue;
+use jsonschema_value::types::JsonType;
 use quote::quote;
 use serde_json::Value;
 
@@ -15,17 +17,27 @@ pub(super) fn invalid_schema_expression(message: &str) -> CompiledExpr {
     }})
 }
 
-pub(super) fn invalid_schema_unexpected_type_expression() -> CompiledExpr {
-    invalid_schema_expression("Unexpected type")
-}
-
-pub(super) fn invalid_schema_non_empty_array_expression() -> CompiledExpr {
-    invalid_schema_expression("[] has less than 1 item")
-}
-
-pub(super) fn invalid_schema_expected_string_keyword_expression(keyword: &str) -> CompiledExpr {
-    let message = format!("Invalid `{keyword}`: expected a string");
-    invalid_schema_expression(&message)
+/// The compile error for a value its keyword does not take, worded as the runtime words it.
+pub(super) fn invalid_keyword_value_expression(error: InvalidKeywordValue<'_>) -> CompiledExpr {
+    match error {
+        InvalidKeywordValue::Type { value, expected } => {
+            let expected: Vec<_> = expected.iter().map(JsonType::as_str).collect();
+            invalid_schema_type_expression(value, &expected)
+        }
+        InvalidKeywordValue::UnknownTypeName(_) => invalid_schema_expression("Unexpected type"),
+        InvalidKeywordValue::UnknownListedTypeName(value) => invalid_schema_expression(&format!(
+            r#"{value} is not one of "array", "boolean" or 5 other candidates"#
+        )),
+        InvalidKeywordValue::EmptyArray(value) => {
+            invalid_schema_expression(&format!("{value} has less than 1 item"))
+        }
+        InvalidKeywordValue::BelowZero(value) => {
+            invalid_schema_expression(&format!("{value} is less than the minimum of 0"))
+        }
+        InvalidKeywordValue::ZeroOrBelow(value) => invalid_schema_expression(&format!(
+            "{value} is less than or equal to the minimum of 0"
+        )),
+    }
 }
 
 pub(super) fn invalid_schema_type_expression(
@@ -43,18 +55,5 @@ pub(super) fn invalid_schema_type_expression(
             .join(", ");
         format!(r"{value_repr} is not of types {expected}")
     };
-    invalid_schema_expression(&message)
-}
-
-pub(super) fn invalid_schema_minimum_expression(value: &Value, minimum: &str) -> CompiledExpr {
-    let message = format!("{value} is less than the minimum of {minimum}");
-    invalid_schema_expression(&message)
-}
-
-pub(super) fn invalid_schema_exclusive_minimum_expression(
-    value: &Value,
-    minimum: &str,
-) -> CompiledExpr {
-    let message = format!("{value} is less than or equal to the minimum of {minimum}");
     invalid_schema_expression(&message)
 }

@@ -1,21 +1,18 @@
 use super::super::{
-    compile_schema,
-    errors::{invalid_schema_non_empty_array_expression, invalid_schema_type_expression},
-    CompileContext, CompiledExpr,
+    compile_schema, errors::invalid_keyword_value_expression, CompileContext, CompiledExpr,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use serde_json::Value;
 
 pub(crate) fn compile<E: ValueEmitter>(
     ctx: &mut CompileContext<'_, E>,
     value: &Value,
 ) -> CompiledExpr {
-    let Some(schemas) = value.as_array() else {
-        return invalid_schema_type_expression(value, &["array"]);
+    let schemas = match keyword_value::array("allOf", value) {
+        Ok(schemas) => schemas,
+        Err(error) => return invalid_keyword_value_expression(error),
     };
-    if schemas.is_empty() {
-        return invalid_schema_non_empty_array_expression();
-    }
     let mut compiled = Vec::with_capacity(schemas.len());
     for (idx, schema) in schemas.iter().enumerate() {
         let expr = ctx.with_schema_path_segment("allOf", |ctx| {

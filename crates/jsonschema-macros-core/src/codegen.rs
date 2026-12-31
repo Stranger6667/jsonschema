@@ -1,4 +1,5 @@
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use referencing::Draft;
@@ -12,11 +13,10 @@ use self::{
         collect_dynamic_anchor_bindings, get_or_create_is_valid_fn, get_or_create_item_eval_fn,
         get_or_create_key_eval_fn,
     },
-    numeric::value_as_u64,
     regex::{analyze_pattern, compile_regex_match, translate_and_validate_regex, RegexSite},
 };
 use crate::context::{CodegenConfig, CompileContext, RefResultsKey};
-use errors::{invalid_schema_minimum_expression, invalid_schema_type_expression};
+use errors::{invalid_keyword_value_expression, invalid_schema_type_expression};
 
 mod dispatch;
 mod draft;
@@ -30,7 +30,6 @@ pub(crate) mod evaluation;
 mod expr;
 mod helpers;
 mod keywords;
-mod numeric;
 mod object_schema;
 mod ref_revisits;
 mod refs;
@@ -179,31 +178,11 @@ fn is_openapi_document(config: &CodegenConfig) -> bool {
         .is_ok_and(|root| resolver.is_openapi_document(root.contents()))
 }
 
-// Draft 4 does not treat integer-valued floats like `-2.0` as integers.
-// The `jsonschema` runtime helpers can't be reused here without a dependency cycle.
-fn is_negative_integer_valued_number(draft: Draft, value: &Value) -> bool {
-    if value.as_i64().is_some_and(|n| n < 0) {
-        return true;
-    }
-    if matches!(draft, Draft::Draft4) {
-        return false;
-    }
-    value
-        .as_f64()
-        .is_some_and(|n| n.is_finite() && n < 0.0 && n.fract() == 0.0)
-}
-
 pub(crate) fn parse_nonnegative_integer_keyword(
     draft: Draft,
     value: &Value,
 ) -> Result<u64, CompiledExpr> {
-    if let Some(parsed) = value_as_u64(draft, value) {
-        Ok(parsed)
-    } else if is_negative_integer_valued_number(draft, value) {
-        Err(invalid_schema_minimum_expression(value, "0"))
-    } else {
-        Err(invalid_schema_type_expression(value, &["integer"]))
-    }
+    keyword_value::size(draft, value).map_err(invalid_keyword_value_expression)
 }
 
 /// Compile a schema into validation code.

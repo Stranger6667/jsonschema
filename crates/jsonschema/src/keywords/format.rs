@@ -8,6 +8,7 @@ use std::{
 };
 
 use email_address::{EmailAddress, Options as EmailAddressOptions};
+use jsonschema_graph::keyword_value;
 use jsonschema_value::JsonNumber;
 use serde_json::{Map, Number, Value};
 use strum::VariantArray;
@@ -19,7 +20,7 @@ use crate::{
     error::ValidationError,
     evaluation::Annotations,
     keywords::{
-        helpers::{annotate, evaluate_annotated},
+        helpers::{annotate, evaluate_annotated, invalid_value},
         rfc3986, BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult,
     },
     options::{PatternEngineOptions, PatternSyntax},
@@ -1755,78 +1756,69 @@ pub(crate) fn compile<'a, F: Json>(
     _: &'a Map<String, Value>,
     schema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::String(format) = schema {
-        if ctx.validates_formats_by_default() {
-            // Format validation is enabled: each specific validator carries its own annotation
-            if let Some((name, func)) = ctx.get_format(format) {
-                return CustomFormatValidator::compile(ctx, name.clone(), func.clone())
-                    .map(CompiledKeyword::Check);
-            }
-            let draft = ctx.draft();
-            match builtin_format(draft, format) {
-                Some(BuiltinFormat::Date) => DateValidator::compile(ctx),
-                Some(BuiltinFormat::DateTime) => DateTimeValidator::compile(ctx),
-                Some(BuiltinFormat::Duration) => DurationValidator::compile(ctx),
-                Some(BuiltinFormat::Email) => EmailValidator::compile(ctx),
-                Some(BuiltinFormat::Hostname) => HostnameValidator::compile(ctx),
-                Some(BuiltinFormat::HostnameDraft4) => HostnameValidatorDraft4::compile(ctx),
-                #[cfg(feature = "idna")]
-                Some(BuiltinFormat::IdnEmail) => IdnEmailValidator::compile(ctx),
-                #[cfg(feature = "idna")]
-                Some(BuiltinFormat::IdnHostname) => IdnHostnameValidator::compile(ctx),
-                Some(BuiltinFormat::Ipv4) => IpV4Validator::compile(ctx),
-                Some(BuiltinFormat::Ipv6) => IpV6Validator::compile(ctx),
-                Some(BuiltinFormat::Iri) => IriValidator::compile(ctx),
-                Some(BuiltinFormat::IriReference) => IriReferenceValidator::compile(ctx),
-                Some(BuiltinFormat::JsonPointer) => JsonPointerValidator::compile(ctx),
-                Some(BuiltinFormat::Regex) => RegexValidator::compile(ctx),
-                Some(BuiltinFormat::RelativeJsonPointer) => {
-                    RelativeJsonPointerValidator::compile(ctx)
-                }
-                Some(BuiltinFormat::Time) => TimeValidator::compile(ctx),
-                Some(BuiltinFormat::Uri) => UriValidator::compile(ctx),
-                Some(BuiltinFormat::UriReference) => UriReferenceValidator::compile(ctx),
-                Some(BuiltinFormat::UriTemplate) => UriTemplateValidator::compile(ctx),
-                Some(BuiltinFormat::Uuid) => UuidValidator::compile(ctx),
-                None => {
-                    if ctx.are_unknown_formats_ignored() {
-                        return Ok(annotate(JsonType::String, schema));
-                    }
-                    let message = if ctx.asserts_formats_by_dialect() {
-                        format!(
-                            "Unknown format: '{format}'. The meta-schema asserts formats, so unrecognized ones cannot be ignored. Register a check for it or disable format validation"
-                        )
-                    } else {
-                        format!(
-                            "Unknown format: '{format}'. Adjust configuration to ignore unrecognized formats"
-                        )
-                    };
-                    let location = ctx.location().join("format");
-                    Err(ValidationError::compile_error(
-                        location.clone(),
-                        location,
-                        Location::new(),
-                        LazyInstance::Ready(Cow::Borrowed(schema)),
-                        message,
-                    ))
-                }
-            }
-            .map(CompiledKeyword::Check)
-        } else {
-            let described = ctx
-                .get_format(format)
-                .map_or(JsonType::String, |(_, check)| check.reads());
-            Ok(annotate(described, schema))
+    let format =
+        keyword_value::string(schema).map_err(|error| invalid_value(ctx, "format", error))?;
+    if ctx.validates_formats_by_default() {
+        // Format validation is enabled: each specific validator carries its own annotation
+        if let Some((name, func)) = ctx.get_format(format) {
+            return CustomFormatValidator::compile(ctx, name.clone(), func.clone())
+                .map(CompiledKeyword::Check);
         }
+        let draft = ctx.draft();
+        match builtin_format(draft, format) {
+            Some(BuiltinFormat::Date) => DateValidator::compile(ctx),
+            Some(BuiltinFormat::DateTime) => DateTimeValidator::compile(ctx),
+            Some(BuiltinFormat::Duration) => DurationValidator::compile(ctx),
+            Some(BuiltinFormat::Email) => EmailValidator::compile(ctx),
+            Some(BuiltinFormat::Hostname) => HostnameValidator::compile(ctx),
+            Some(BuiltinFormat::HostnameDraft4) => HostnameValidatorDraft4::compile(ctx),
+            #[cfg(feature = "idna")]
+            Some(BuiltinFormat::IdnEmail) => IdnEmailValidator::compile(ctx),
+            #[cfg(feature = "idna")]
+            Some(BuiltinFormat::IdnHostname) => IdnHostnameValidator::compile(ctx),
+            Some(BuiltinFormat::Ipv4) => IpV4Validator::compile(ctx),
+            Some(BuiltinFormat::Ipv6) => IpV6Validator::compile(ctx),
+            Some(BuiltinFormat::Iri) => IriValidator::compile(ctx),
+            Some(BuiltinFormat::IriReference) => IriReferenceValidator::compile(ctx),
+            Some(BuiltinFormat::JsonPointer) => JsonPointerValidator::compile(ctx),
+            Some(BuiltinFormat::Regex) => RegexValidator::compile(ctx),
+            Some(BuiltinFormat::RelativeJsonPointer) => {
+                RelativeJsonPointerValidator::compile(ctx)
+            }
+            Some(BuiltinFormat::Time) => TimeValidator::compile(ctx),
+            Some(BuiltinFormat::Uri) => UriValidator::compile(ctx),
+            Some(BuiltinFormat::UriReference) => UriReferenceValidator::compile(ctx),
+            Some(BuiltinFormat::UriTemplate) => UriTemplateValidator::compile(ctx),
+            Some(BuiltinFormat::Uuid) => UuidValidator::compile(ctx),
+            None => {
+                if ctx.are_unknown_formats_ignored() {
+                    return Ok(annotate(JsonType::String, schema));
+                }
+                let message = if ctx.asserts_formats_by_dialect() {
+                    format!(
+                        "Unknown format: '{format}'. The meta-schema asserts formats, so unrecognized ones cannot be ignored. Register a check for it or disable format validation"
+                    )
+                } else {
+                    format!(
+                        "Unknown format: '{format}'. Adjust configuration to ignore unrecognized formats"
+                    )
+                };
+                let location = ctx.location().join("format");
+                Err(ValidationError::compile_error(
+                    location.clone(),
+                    location,
+                    Location::new(),
+                    LazyInstance::Ready(Cow::Borrowed(schema)),
+                    message,
+                ))
+            }
+        }
+        .map(CompiledKeyword::Check)
     } else {
-        let location = ctx.location().join("format");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::String,
-        ))
+        let described = ctx
+            .get_format(format)
+            .map_or(JsonType::String, |(_, check)| check.reads());
+        Ok(annotate(described, schema))
     }
 }
 

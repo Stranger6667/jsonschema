@@ -1,10 +1,11 @@
 use super::{
-    super::{CompileContext, CompiledExpr},
+    super::{errors::invalid_keyword_value_expression, CompileContext, CompiledExpr},
     format,
     minmax::{self, ComparisonOp},
     multiple_of,
 };
 use crate::codegen::emit::ValueEmitter;
+use jsonschema_graph::keyword_value;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use referencing::Draft;
@@ -18,17 +19,20 @@ pub(in super::super) fn compile<E: ValueEmitter>(
     let mut items: Vec<CompiledExpr> = Vec::new();
 
     if matches!(ctx.draft, Draft::Draft4) {
-        let exclusive_min = schema
-            .get("exclusiveMinimum")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        let exclusive_max = schema
-            .get("exclusiveMaximum")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-
         let minimum = schema.get("minimum");
         let maximum = schema.get("maximum");
+        let mut is_exclusive = |keyword: &str, bound: Option<&Value>| {
+            let value = bound.and_then(|_| schema.get(keyword));
+            match value.map(keyword_value::boolean).transpose() {
+                Ok(exclusive) => exclusive.unwrap_or(false),
+                Err(error) => {
+                    items.push(invalid_keyword_value_expression(error));
+                    false
+                }
+            }
+        };
+        let exclusive_min = is_exclusive("exclusiveMinimum", minimum);
+        let exclusive_max = is_exclusive("exclusiveMaximum", maximum);
         compile_inclusive_min_max(
             ctx,
             minimum.filter(|_| !exclusive_min),
@@ -107,16 +111,16 @@ fn compile_equal_bounds<E: ValueEmitter>(
     if min_value != max_value {
         return None;
     }
-    if min_value.as_u64().is_none() && min_value.as_i64().is_none() {
-        return None;
-    }
+    let limit = min_value
+        .as_number()
+        .filter(|limit| limit.is_u64() || limit.is_i64())?;
     let min_path = ctx.schema_path_for_keyword("minimum");
     let max_path = ctx.schema_path_for_keyword("maximum");
     let value_json = serde_json::to_string(min_value).unwrap();
     let limit_expr = build_limit_value_expr(min_value, &value_json);
     let eq_check = equal_bound_check(min_value);
-    let below_check = minmax::generate_numeric_check(ComparisonOp::Lt, min_value);
-    let above_check = minmax::generate_numeric_check(ComparisonOp::Gt, min_value);
+    let below_check = minmax::generate_numeric_check(ComparisonOp::Lt, limit);
+    let above_check = minmax::generate_numeric_check(ComparisonOp::Gt, limit);
     Some(CompiledExpr::from_first_error(
         eq_check,
         quote! {
@@ -170,11 +174,12 @@ fn compile_bound<E: ValueEmitter>(
     keyword: &str,
 ) -> CompiledExpr {
     let err_instance = E::err_instance(format_ident!("instance"));
-    if !value.is_number() {
-        return CompiledExpr::from_error(minmax::generate_numeric_check(op, value));
-    }
+    let limit = match keyword_value::number(keyword, value) {
+        Ok(limit) => limit,
+        Err(error) => return invalid_keyword_value_expression(error),
+    };
 
-    let check = minmax::generate_numeric_check(op, value);
+    let check = minmax::generate_numeric_check(op, limit);
     let schema_path = ctx.schema_path_for_keyword(keyword);
     let value_json = serde_json::to_string(value).unwrap();
 

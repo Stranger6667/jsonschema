@@ -6,16 +6,16 @@ use crate::{
     error::ValidationError,
     evaluation::{Annotations, ChildList, ErrorDescription, InstancePosition},
     keywords::{
-        helpers::{annotate, evaluate_annotated, keyword_type_error, unit_over, SchemaSite},
+        helpers::{annotate, evaluate_annotated, invalid_value, unit_over, SchemaSite},
         BuiltinKeyword, CompilationResult, CompiledKeyword, KeywordResult, NoValidator,
     },
     paths::{KeywordLocation, LazyLocation, Location, RefTracker},
     types::JsonType,
     validator::{EvaluationResult, Validate, ValidationContext},
-    Json, LazyInstance, Node,
+    Json, Node,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
-use std::borrow::Cow;
 
 /// Validator for `contentMediaType` keyword.
 pub(crate) struct ContentMediaTypeValidator {
@@ -323,51 +323,32 @@ pub(crate) fn compile_media_type<'a, F: Json>(
     schema: &'a Map<String, Value>,
     subschema: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if let Value::String(media_type) = subschema {
-        let Some(func) = ctx.get_content_media_type_check(media_type.as_str()) else {
-            return Ok(annotate(JsonType::String, subschema));
-        };
-        if let Some(content_encoding) = ctx.built_in_keyword(schema, "contentEncoding") {
-            if let Value::String(content_encoding) = content_encoding {
-                let Some(converter) = ctx.get_content_encoding_convert(content_encoding) else {
-                    return Ok(annotate(JsonType::String, subschema));
-                };
-                ContentMediaTypeAndEncodingValidator::compile(
-                    ctx,
-                    media_type,
-                    content_encoding,
-                    func,
-                    converter,
-                )
-                .map(CompiledKeyword::Combined)
-            } else {
-                let location = ctx.location().join("contentEncoding");
-                Err(ValidationError::single_type_error(
-                    location.clone(),
-                    location,
-                    Location::new(),
-                    LazyInstance::Ready(Cow::Borrowed(content_encoding)),
-                    JsonType::String,
-                ))
-            }
-        } else {
-            ContentMediaTypeValidator::compile(
-                media_type,
-                func,
-                ctx.keyword_location(BuiltinKeyword::ContentMediaType),
-            )
-            .map(CompiledKeyword::Check)
-        }
-    } else {
-        let location = ctx.location().join("contentMediaType");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(subschema)),
-            JsonType::String,
-        ))
-    }
+    let media_type = keyword_value::string(subschema)
+        .map_err(|error| invalid_value(ctx, "contentMediaType", error))?;
+    let Some(func) = ctx.get_content_media_type_check(media_type) else {
+        return Ok(annotate(JsonType::String, subschema));
+    };
+    let Some(content_encoding) = ctx.built_in_keyword(schema, "contentEncoding") else {
+        return ContentMediaTypeValidator::compile(
+            media_type,
+            func,
+            ctx.keyword_location(BuiltinKeyword::ContentMediaType),
+        )
+        .map(CompiledKeyword::Check);
+    };
+    let content_encoding = keyword_value::string(content_encoding)
+        .map_err(|error| invalid_value(ctx, "contentEncoding", error))?;
+    let Some(converter) = ctx.get_content_encoding_convert(content_encoding) else {
+        return Ok(annotate(JsonType::String, subschema));
+    };
+    ContentMediaTypeAndEncodingValidator::compile(
+        ctx,
+        media_type,
+        content_encoding,
+        func,
+        converter,
+    )
+    .map(CompiledKeyword::Combined)
 }
 
 #[inline]
@@ -395,26 +376,17 @@ pub(crate) fn compile_content_encoding<'a, F: Json>(
             NoValidator::CheckedBySibling.into()
         });
     }
-    if let Value::String(content_encoding) = subschema {
-        let Some(func) = ctx.get_content_encoding_check(content_encoding) else {
-            return Ok(annotate(JsonType::String, subschema));
-        };
-        ContentEncodingValidator::compile(
-            content_encoding,
-            func,
-            ctx.keyword_location(BuiltinKeyword::ContentEncoding),
-        )
-        .map(CompiledKeyword::Check)
-    } else {
-        let location = ctx.location().join("contentEncoding");
-        Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(subschema)),
-            JsonType::String,
-        ))
-    }
+    let content_encoding = keyword_value::string(subschema)
+        .map_err(|error| invalid_value(ctx, "contentEncoding", error))?;
+    let Some(func) = ctx.get_content_encoding_check(content_encoding) else {
+        return Ok(annotate(JsonType::String, subschema));
+    };
+    ContentEncodingValidator::compile(
+        content_encoding,
+        func,
+        ctx.keyword_location(BuiltinKeyword::ContentEncoding),
+    )
+    .map(CompiledKeyword::Check)
 }
 
 /// A content keyword that Draft 2019-09 and later only collect as an annotation.
@@ -423,16 +395,8 @@ fn compile_annotation<'a, F: Json>(
     keyword: BuiltinKeyword,
     value: &'a Value,
 ) -> KeywordResult<'a, F> {
-    if value.is_string() {
-        Ok(annotate(JsonType::String, value))
-    } else {
-        Err(keyword_type_error(
-            ctx,
-            keyword.as_str(),
-            value,
-            JsonType::String,
-        ))
-    }
+    keyword_value::string(value).map_err(|error| invalid_value(ctx, keyword.as_str(), error))?;
+    Ok(annotate(JsonType::String, value))
 }
 
 pub(crate) fn compile_media_type_annotation<'a, F: Json>(

@@ -6,18 +6,18 @@ use crate::{
     error::ValidationError,
     evaluation::{Annotations, ChildList},
     keywords::{
-        additional_properties::checks_declared, CompilationResult, CompiledKeyword, KeywordResult,
-        NoValidator,
+        additional_properties::checks_declared, helpers::invalid_value, CompilationResult,
+        CompiledKeyword, KeywordResult, NoValidator,
     },
     node::SchemaNode,
     options::PatternEngineOptions,
     paths::{LazyEvaluationPath, LazyLocation, Location, RefTracker},
     regex::{LiteralMatcher, RegexEngine},
-    types::JsonType,
     unfinished_matches::MatchSite,
     validator::{EvaluationResult, Validate, ValidationContext},
     Json, Node, Object, SerdeJson,
 };
+use jsonschema_graph::keyword_value;
 use serde_json::{Map, Value};
 
 /// `patternProperties` with two or more patterns.
@@ -246,16 +246,8 @@ pub(crate) fn compile<'a, F: Json>(
         return Ok(NoValidator::CheckedBySibling.into());
     }
 
-    let Value::Object(map) = schema else {
-        let location = ctx.location().join("patternProperties");
-        return Err(ValidationError::single_type_error(
-            location.clone(),
-            location,
-            Location::new(),
-            LazyInstance::Ready(Cow::Borrowed(schema)),
-            JsonType::Object,
-        ));
-    };
+    let map = keyword_value::object(schema)
+        .map_err(|error| invalid_value(ctx, "patternProperties", error))?;
     let ctx = ctx.new_at_location("patternProperties");
 
     if let Some(validator) = try_compile_as_literals(&ctx, map) {

@@ -9227,19 +9227,6 @@ fn test_multi_type_number_fallback(instance: serde_json::Value) {
     );
 }
 
-#[jsonschema::validator(schema = r#"{"type":42,"minLength":1}"#, draft = Draft202012)]
-struct TypeNonStringArrayValue;
-
-#[test_case(serde_json::json!(5) ; "number_rejected")]
-#[test_case(serde_json::json!(true) ; "bool_rejected")]
-fn test_type_non_string_array_value(instance: serde_json::Value) {
-    // A `type` whose value is neither a string nor an array is malformed; codegen emits a
-    // reject-everything validator rather than a compile error.
-    assert!(!TypeNonStringArrayValue::is_valid(&instance));
-    assert!(TypeNonStringArrayValue::validate(&instance).is_err());
-    assert!(!TypeNonStringArrayValue::evaluate(&instance).flag().valid);
-}
-
 #[jsonschema::validator(
     schema = r##"{"$schema":"http://json-schema.org/draft-06/schema#","definitions":{"a":{"properties":{"resourceType":{"const":"A"},"x":{"type":"integer"}},"required":["resourceType"],"additionalProperties":false},"b":{"properties":{"resourceType":{"const":"B"},"y":{"type":"string"}},"required":["resourceType"],"additionalProperties":false}},"oneOf":[{"$ref":"#/definitions/a"},{"$ref":"#/definitions/b"}]}"##
 )]
