@@ -160,6 +160,9 @@ pub(crate) struct CanonicalizationContext {
     /// An `allOf` over unions takes the product of their branches, which reaches the same pair
     /// of nodes many times.
     intersections: RefCell<AHashMap<(Schema, Schema), Remembered>>,
+    /// The intersections being computed. A union compares its branches by intersecting them, and a
+    /// branch may be a `$ref` whose target leads back to a pair further up the stack.
+    unfinished: RefCell<AHashSet<(Schema, Schema)>>,
     /// The union each `oneOf` read so far accepts the same values as, or `None` where it has none.
     /// Kept like `intersections`: what an assumption decided is gone with it.
     one_of_unions: RefCell<AHashMap<Schema, Option<Schema>>>,
@@ -272,6 +275,7 @@ impl CanonicalizationContext {
             pattern_lengths: RefCell::new(AHashMap::new()),
             pattern_inclusions: RefCell::new(AHashMap::new()),
             intersections: RefCell::new(AHashMap::new()),
+            unfinished: RefCell::new(AHashSet::new()),
             one_of_unions: RefCell::new(AHashMap::new()),
             uncheckable_keywords: RefCell::new(AHashMap::new()),
             inexact_intersection: Cell::new(false),
@@ -452,6 +456,7 @@ impl CanonicalizationContext {
             ctx: self,
             depth,
             outside: self.intersections.take(),
+            unfinished: self.unfinished.take(),
             outside_unions: self.one_of_unions.take(),
             attempted: self.attempted.take(),
         };
@@ -520,7 +525,7 @@ impl CanonicalizationContext {
             return None;
         }
         self.opened.borrow_mut().push(Arc::clone(uri));
-        let result = read(body);
+        let result = self.with_no_unfinished(|| read(body));
         self.opened.borrow_mut().pop();
         Some(result)
     }
@@ -615,7 +620,7 @@ impl CanonicalizationContext {
         if self.searching_candidates.replace(true) {
             return None;
         }
-        let found = search();
+        let found = self.with_no_unfinished(search);
         self.searching_candidates.set(false);
         Some(found)
     }
@@ -961,6 +966,32 @@ impl CanonicalizationContext {
         Some(remembered.result)
     }
 
+    /// Run `compute`, which takes the intersection of this pair. `None` where that intersection is
+    /// being computed already: starting it again would never end.
+    pub(crate) fn computing_intersection<T>(
+        &self,
+        left: &Schema,
+        right: &Schema,
+        compute: impl FnOnce() -> T,
+    ) -> Option<T> {
+        let key = intersection_key(left.clone(), right.clone());
+        if !self.unfinished.borrow_mut().insert(key.clone()) {
+            return None;
+        }
+        let computed = compute();
+        self.unfinished.borrow_mut().remove(&key);
+        Some(computed)
+    }
+
+    /// Run `work`, which reads some schemas differently than the intersections being computed do,
+    /// so asking for one of those again inside it is a new question.
+    fn with_no_unfinished<T>(&self, work: impl FnOnce() -> T) -> T {
+        let outside = self.unfinished.take();
+        let result = work();
+        self.unfinished.replace(outside);
+        result
+    }
+
     /// Remember this pair's intersection, whether taking it approximated, and whether it rests on
     /// a keyword no checker covers.
     pub(crate) fn remember_intersection(
@@ -1009,6 +1040,8 @@ struct Held<'a> {
     depth: usize,
     /// What the run remembered before this assumption, which holds without it.
     outside: AHashMap<(Schema, Schema), Remembered>,
+    /// The intersections being computed when this assumption started, which hold without it.
+    unfinished: AHashSet<(Schema, Schema)>,
     /// The `oneOf` unions the run remembered before this assumption.
     outside_unions: AHashMap<Schema, Option<Schema>>,
     /// The nested proofs started before this assumption.
@@ -1025,6 +1058,7 @@ impl Drop for Held<'_> {
         );
         assumed.truncate(self.depth);
         *self.ctx.intersections.borrow_mut() = mem::take(&mut self.outside);
+        *self.ctx.unfinished.borrow_mut() = mem::take(&mut self.unfinished);
         *self.ctx.one_of_unions.borrow_mut() = mem::take(&mut self.outside_unions);
         *self.ctx.attempted.borrow_mut() = mem::take(&mut self.attempted);
     }

@@ -13690,6 +13690,58 @@ fn covers_and_subtract_fit_a_default_stack_where_every_target_names_every_other(
     assert_ne!(left_over, Satisfiability::Yes);
 }
 
+// Comparing two branches of the result asks for the intersection being computed.
+#[test_case(CanonicalSchema::intersect, |left, right| left && right; "intersect")]
+#[test_case(CanonicalSchema::subtract, |left, right| left && !right; "subtract")]
+fn combining_an_object_with_a_recursive_schema_that_leads_back_to_itself(
+    combine: fn(
+        &CanonicalSchema,
+        &CanonicalSchema,
+    ) -> Result<CanonicalSchema, CanonicalizationError>,
+    expected: fn(bool, bool) -> bool,
+) {
+    let object = json!({"type": "object"});
+    let recursive = json!({
+        "anyOf": [{}, {"$ref": "#/$defs/only"}],
+        "unevaluatedItems": false,
+        "$defs": {
+            "base": {"properties": {"next": {"$ref": "#"}}},
+            "both": {"allOf": [{"$ref": "#/$defs/base"}, {"$ref": "#/$defs/object"}]},
+            "object": {"type": "object", "dependentSchemas": {"next": {"$ref": "#/$defs/base"}}},
+            "only": {
+                "$ref": "#/$defs/object",
+                "not": {"$ref": "#/$defs/both"},
+                "unevaluatedItems": false
+            }
+        }
+    });
+    let combined = combine(
+        &canonicalize(&object).expect("canonicalizes"),
+        &canonicalize(&recursive).expect("canonicalizes"),
+    )
+    .expect("combines")
+    .to_json_schema();
+    for instance in [
+        json!({}),
+        json!({"next": {}}),
+        json!({"next": []}),
+        json!({"next": [1]}),
+        json!({"next": {"next": [1]}}),
+        json!([]),
+        json!([1]),
+        json!("text"),
+    ] {
+        assert_eq!(
+            jsonschema::is_valid(&combined, &instance),
+            expected(
+                jsonschema::is_valid(&object, &instance),
+                jsonschema::is_valid(&recursive, &instance)
+            ),
+            "{instance}"
+        );
+    }
+}
+
 #[test_case(&json!({
     "anyOf": [
         {"type": "array", "contains": {"type": "null"}},
