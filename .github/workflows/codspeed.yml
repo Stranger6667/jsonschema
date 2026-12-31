@@ -27,6 +27,12 @@ jobs:
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # Every benchmark binary repeats link-time optimization of the whole dependency tree. The Python
+    # and Ruby jobs measure the fully optimized build. Set for the job, as the build cache key
+    # includes these variables.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "off"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
     strategy:
       matrix:
         # `cache` names the entry whose build cache to use; an entry without it saves its own.
@@ -86,6 +92,10 @@ jobs:
   rust-memory:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    # The same build settings as `rust`, whose cache this job restores.
+    env:
+      CARGO_PROFILE_BENCH_LTO: "off"
+      CARGO_PROFILE_BENCH_CODEGEN_UNITS: "16"
     strategy:
       matrix:
         include:
